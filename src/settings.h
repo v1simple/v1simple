@@ -264,6 +264,13 @@ class SettingsManager {
     void mergeLocalSliderAdjustments();
     void markRestorePending(const char* reason);
     void clearRestorePending();
+    enum class StorageMutationAdmission {
+        Ready,
+        SettingsUnavailable,
+        WifiCredentialRecoveryPending,
+        StorageRecoveryPending,
+    };
+    StorageMutationAdmission admitStorageMutation();
     bool resolveWifiCredentialTransaction();
     bool resolveRestoreTransaction(bool apply = true);
     bool resolveProfileDeleteTransaction(bool apply = true);

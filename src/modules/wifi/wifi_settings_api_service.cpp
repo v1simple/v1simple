@@ -14,6 +14,14 @@ namespace WifiSettingsApiService {
 
 namespace {
 
+constexpr char kMaskedApPassword[] = "********";
+
+bool copyApField(const String& source, String& destination) {
+    destination = source;
+    return destination.length() == source.length() &&
+        (source.length() == 0 || std::memcmp(destination.c_str(), source.c_str(), source.length()) == 0);
+}
+
 bool exactBool(const ExactUrlEncodedForm& form, const char* key, bool& value) {
     String raw;
     if (!form.read(key, raw)) return false;
@@ -50,7 +58,7 @@ void handleApiDeviceSettingsGet(WebServer& server, const Runtime& runtime) {
 
     WifiJson::Document doc;
     doc["ap_ssid"] = settings.apSSID;
-    doc["ap_password"] = "********"; // Don't send actual password
+    doc["ap_password"] = kMaskedApPassword;
     doc["isDefaultPassword"] = (settings.apPassword == "setupv1simple");
     doc["proxy_ble"] = settings.proxyBLE;
     doc["proxy_name"] = settings.proxyName;
@@ -93,40 +101,49 @@ void handleApiDeviceSettingsSaveBody(WebServer& server, const Runtime& runtime,
         return;
     }
     static constexpr const char* kAllowedFields[] = {
-        "ap_ssid", "ap_password", "proxy_ble", "proxy_name", "autoPowerOffMinutes",
+        "ap_ssid", "ap_password", "ap_password_action", "proxy_ble", "proxy_name", "autoPowerOffMinutes",
         "apTimeoutMinutes", "alpEnabled", "alpAlertPersistSec", "alpDisableV1LaserOnPush",
     };
-    if (!form.hasOnly(kAllowedFields, sizeof(kAllowedFields) / sizeof(kAllowedFields[0])) ||
-        (form.has("ap_password") != form.has("ap_ssid"))) {
+    const bool hasApSsid = form.has("ap_ssid");
+    const bool hasApPassword = form.has("ap_password");
+    const bool legacyApForm = !form.has("ap_password_action");
+    String passwordAction;
+    if (!legacyApForm && !form.read("ap_password_action", passwordAction, true)) {
+        server.send(503, "application/json", "{\"error\":\"Settings parameter unavailable\"}");
+        return;
+    }
+    const bool validApFields = legacyApForm
+        ? (hasApSsid == hasApPassword)
+        : (passwordAction == "keep" && hasApSsid && !hasApPassword) ||
+          (passwordAction == "replace" && hasApPassword);
+    if (!form.hasOnly(kAllowedFields, sizeof(kAllowedFields) / sizeof(kAllowedFields[0])) || !validApFields) {
         server.send(400, "application/json", "{\"error\":\"Unknown or incomplete settings field\"}");
         return;
     }
 
-    const V1Settings& currentSettings = runtime.getSettings(runtime.ctx);
     DeviceSettingsUpdate update;
-    if (form.has("ap_ssid")) {
+    if (hasApSsid || hasApPassword) {
         String apSsid;
         String apPass;
-        if (!form.read("ap_ssid", apSsid) || !form.has("ap_password") ||
-            !form.read("ap_password", apPass, true)) {
+        if ((hasApSsid && !form.read("ap_ssid", apSsid)) ||
+            (hasApPassword && !form.read("ap_password", apPass, true))) {
             server.send(503, "application/json", "{\"error\":\"Settings parameter unavailable\"}");
             return;
         }
-        if (apSsid.length() > MAX_WIFI_SSID_LEN ||
-            (apPass.length() > MAX_AP_PASSWORD_LEN && apPass != "********")) {
+        if (apSsid.length() > MAX_WIFI_SSID_LEN || apPass.length() > MAX_AP_PASSWORD_LEN) {
             server.send(400, "application/json", "{\"error\":\"Settings text exceeds byte limit\"}");
             return;
         }
-        if (apPass == "********") {
-            apPass = currentSettings.apPassword;
-            if (apPass.length() != currentSettings.apPassword.length() ||
-                (apPass.length() != 0 && std::memcmp(apPass.c_str(), currentSettings.apPassword.c_str(),
-                                                     apPass.length()) != 0)) {
-                server.send(503, "application/json", "{\"error\":\"Settings memory unavailable\"}");
-                return;
-            }
+        // The legacy form used the GET mask as its keep signal. Explicit
+        // replacements may contain that same text as the actual password.
+        const V1Settings& currentSettings = runtime.getSettings(runtime.ctx);
+        const bool keepPassword = !hasApPassword || (legacyApForm && apPass == kMaskedApPassword);
+        if ((!hasApSsid && !copyApField(currentSettings.apSSID, apSsid)) ||
+            (keepPassword && !copyApField(currentSettings.apPassword, apPass))) {
+            server.send(503, "application/json", "{\"error\":\"Settings memory unavailable\"}");
+            return;
         }
-        if (apSsid.length() == 0 || apPass.length() < 8) {
+        if (apSsid.length() == 0 || apPass.length() < MIN_AP_PASSWORD_LEN) {
             server.send(400, "application/json",
                         "{\"error\":\"AP SSID required and password must be at least 8 characters\"}");
             return;

@@ -240,6 +240,11 @@ void test_device_settings_exact_body_rejects_unknown_and_incomplete_fields_witho
              "proxy_ble=true&proxy_nmae=Road",
              "ap_password=12345678",
              "ap_ssid=Road",
+             "ap_ssid=Road&ap_password_action=keep&ap_password=12345678",
+             "ap_password_action=keep",
+             "ap_ssid=Road&ap_password_action=replace",
+             "ap_ssid=Road&ap_password=12345678&ap_password_action=unknown",
+             "ap_ssid=Road&ap_password=12345678&ap_password_action=",
          }) {
         WebServer server(80);
         WifiSettingsApiService::handleApiDeviceSettingsSaveBody(
@@ -247,6 +252,40 @@ void test_device_settings_exact_body_rejects_unknown_and_incomplete_fields_witho
         TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
         TEST_ASSERT_EQUAL_INT(0, probe.deviceApplyCalls);
     }
+}
+
+void test_device_settings_ap_password_intent_preserves_legacy_and_literal_values() {
+    Probe probe;
+    probe.settings.apSSID = "Original AP";
+    probe.settings.apPassword = "OriginalPassword";
+    WebServer server(80);
+    const auto save = [&](const char* body) {
+        WifiSettingsApiService::handleApiDeviceSettingsSaveBody(
+            server, makeDeviceRuntime(probe), reinterpret_cast<const uint8_t*>(body), std::strlen(body));
+        TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    };
+
+    save("autoPowerOffMinutes=10");
+    TEST_ASSERT_FALSE(probe.deviceUpdate.hasApCredentials);
+    TEST_ASSERT_TRUE(probe.deviceUpdate.hasAutoPowerOffMinutes);
+
+    save("ap_ssid=Renamed&ap_password_action=keep");
+    TEST_ASSERT_TRUE(probe.deviceUpdate.hasApCredentials);
+    TEST_ASSERT_EQUAL_STRING("Renamed", probe.deviceUpdate.apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("OriginalPassword", probe.deviceUpdate.apPassword.c_str());
+
+    save("ap_password_action=replace&ap_password=********");
+    TEST_ASSERT_EQUAL_STRING("Original AP", probe.deviceUpdate.apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("********", probe.deviceUpdate.apPassword.c_str());
+
+    save("ap_ssid=Other&ap_password_action=replace&ap_password=UpdatedPassword");
+    TEST_ASSERT_EQUAL_STRING("Other", probe.deviceUpdate.apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("UpdatedPassword", probe.deviceUpdate.apPassword.c_str());
+
+    save("ap_ssid=Legacy&ap_password=********");
+    TEST_ASSERT_EQUAL_STRING("Legacy", probe.deviceUpdate.apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("OriginalPassword", probe.deviceUpdate.apPassword.c_str());
+    TEST_ASSERT_EQUAL_INT(5, probe.deviceApplyCalls);
 }
 
 void test_device_settings_exact_body_uses_utf8_byte_limits_without_truncation() {
@@ -421,6 +460,7 @@ int main() {
     RUN_TEST(test_quiet_post_reports_persist_failure);
     RUN_TEST(test_device_settings_post_reports_persist_failure);
     RUN_TEST(test_device_settings_exact_body_rejects_unknown_and_incomplete_fields_without_apply);
+    RUN_TEST(test_device_settings_ap_password_intent_preserves_legacy_and_literal_values);
     RUN_TEST(test_device_settings_exact_body_uses_utf8_byte_limits_without_truncation);
     RUN_TEST(test_shipped_ui_multipart_device_settings_form_remains_compatible);
     RUN_TEST(test_display_save_reports_persist_failure_without_live_effects);

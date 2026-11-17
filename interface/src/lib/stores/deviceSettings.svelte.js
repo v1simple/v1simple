@@ -12,9 +12,14 @@ function resetDeviceSettingsState() {
 }
 
 async function fetchDeviceSettingsOnce(fetchVersion) {
-    const res = await fetchJsonWithTimeout('/api/device/settings');
-    if (!res.ok || fetchVersion !== stateVersion || settingsConsumerCount <= 0) return undefined;
-    return res.data;
+    try {
+        const res = await fetchJsonWithTimeout('/api/device/settings', { cache: 'no-store' });
+        if (!res.ok || fetchVersion !== stateVersion || settingsConsumerCount <= 0) return undefined;
+        return res.data;
+    } catch {
+        // An invalidated request still needs its queued read if this one fails.
+        return undefined;
+    }
 }
 
 export function refreshDeviceSettings() {
@@ -37,8 +42,6 @@ export function refreshDeviceSettings() {
                 settingsConsumerCount > 0
             );
             return latest;
-        } catch {
-            return undefined;
         } finally {
             if (settingsFetchPromise === fetchPromise) {
                 settingsFetchPromise = null;

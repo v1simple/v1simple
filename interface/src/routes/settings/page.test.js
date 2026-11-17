@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as settingsLazyComponents from '#lib/features/settings/settingsLazyComponents.js';
+import { retainDeviceSettings } from '#lib/stores/deviceSettings.svelte.js';
 import { apiFixtureMatchers, installFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
 
@@ -86,7 +87,7 @@ function installDefaultFetch(
             {
                 method: 'GET',
                 match: '/api/device/settings',
-                respond: jsonResponse({ ap_ssid: 'V1', ap_password: '',
+                respond: jsonResponse({ ap_ssid: 'V1', ap_password: '********',
                     autoPowerOffMinutes: 0, apTimeoutMinutes: 0 })
             },
             { method: 'GET', match: '/api/wifi/networks', respond: jsonResponse({ slots }) },
@@ -306,16 +307,25 @@ describe('settings route page', () => {
     });
 
     it('preserves the legacy AP timeout without offering an ineffective control', async () => {
+        let apName = 'V1';
         const fetchMock = installDefaultFetch([
             {
                 method: 'GET',
                 match: '/api/device/settings',
-                respond: jsonResponse({
-                    ap_ssid: 'V1',
+                respond: () => jsonResponse({
+                    ap_ssid: apName,
                     ap_password: '********',
                     autoPowerOffMinutes: 30,
                     apTimeoutMinutes: 15
                 })
+            },
+            {
+                method: 'POST',
+                match: '/api/device/settings',
+                respond: ({ init }) => {
+                    apName = init.body.get('ap_ssid');
+                    return jsonResponse({ success: true });
+                }
             }
         ]);
         const { unmount } = render(Page);
@@ -337,10 +347,9 @@ describe('settings route page', () => {
                 url === '/api/device/settings' && init?.method === 'POST');
             expect(Object.fromEntries(post[1].body)).toEqual({
                 ap_ssid: 'UpdatedAP',
-                ap_password: '********',
-                autoPowerOffMinutes: '30',
-                apTimeoutMinutes: '15'
+                ap_password_action: 'keep'
             });
+            expect(name).toHaveValue('UpdatedAP');
         } finally {
             unmount();
         }
@@ -383,6 +392,10 @@ describe('settings route page', () => {
         ['API failure', true]
     ])('requires a successful settings retry after %s before saving', async (failure, disablePowerOff) => {
         let reads = 0;
+        let device = {
+            ap_ssid: 'OriginalAP', ap_password: '********',
+            autoPowerOffMinutes: 30, apTimeoutMinutes: 15
+        };
         const fetchMock = installDefaultFetch([
             {
                 method: 'GET',
@@ -393,12 +406,20 @@ describe('settings route page', () => {
                             ? Promise.reject(new Error('settings unavailable'))
                             : jsonResponse({ error: 'settings unavailable' }, 500);
                     }
-                    return jsonResponse({
-                        ap_ssid: 'OriginalAP',
-                        ap_password: '********',
-                        autoPowerOffMinutes: 30,
-                        apTimeoutMinutes: 15
-                    });
+                    return jsonResponse(device);
+                }
+            },
+            {
+                method: 'POST',
+                match: '/api/device/settings',
+                respond: ({ init }) => {
+                    device = {
+                        ...device,
+                        ap_ssid: init.body.get('ap_ssid'),
+                        autoPowerOffMinutes: Number(init.body.get('autoPowerOffMinutes') ??
+                            device.autoPowerOffMinutes)
+                    };
+                    return jsonResponse({ success: true });
                 }
             }
         ]);
@@ -440,9 +461,9 @@ describe('settings route page', () => {
         expect(posts).toHaveLength(1);
         expect(Object.fromEntries(posts[0][1].body)).toEqual({
             ap_ssid: 'ChosenAP',
+            ap_password_action: 'replace',
             ap_password: 'ChosenPassword',
-            autoPowerOffMinutes: disablePowerOff ? '0' : '30',
-            apTimeoutMinutes: '15'
+            ...(disablePowerOff && { autoPowerOffMinutes: '0' })
         });
 
         unmount();
@@ -454,7 +475,8 @@ describe('settings route page', () => {
                 {
                     method: 'GET',
                     match: '/api/device/settings',
-                    respond: jsonResponse({ ap_ssid: 'V1' })
+                    respond: jsonResponse({ ap_ssid: 'V1', ap_password: '********',
+                        autoPowerOffMinutes: 0, apTimeoutMinutes: 0 })
                 },
                 {
                     method: 'GET',
@@ -2960,28 +2982,67 @@ describe('settings route page', () => {
         unmount();
     });
 
-    it('shows success message on save success', async () => {
+    it('saves only a changed shutdown timer and waits for device readback', async () => {
+        let shutdownMinutes = 0;
         const fetchMock = installDefaultFetch([
+            {
+                method: 'GET',
+                match: '/api/device/settings',
+                respond: () => jsonResponse({ ap_ssid: 'V1', ap_password: '********',
+                    autoPowerOffMinutes: shutdownMinutes, apTimeoutMinutes: 0 })
+            },
             {
                 method: 'POST',
                 match: '/api/device/settings',
-                respond: jsonResponse({ success: true })
+                respond: ({ init }) => {
+                    shutdownMinutes = Number(init.body.get('autoPowerOffMinutes'));
+                    return jsonResponse({ success: true });
+                }
             }
         ]);
         const { unmount } = render(Page);
 
-        const saveButton = await screen.findByRole('button', { name: /save settings/i });
-        await fireEvent.click(saveButton);
-        await screen.findByText(
-            'Settings saved! New AP credentials apply the next time the AP starts.'
-        );
-        const postCall = fetchMock.mock.calls.find(
-            ([url, init]) => url === '/api/device/settings' && init?.method === 'POST'
-        );
-        expect(postCall).toBeTruthy();
-        expect(postCall[1].body.has('proxy_ble')).toBe(false);
-        expect(postCall[1].body.has('proxy_name')).toBe(false);
-        unmount();
+        try {
+            const powerOff = await screen.findByLabelText(/minutes after disconnect/i);
+            const save = screen.getByRole('button', { name: /save settings/i });
+            expect(screen.getByLabelText('AP Password')).toHaveValue('');
+            await fireEvent.click(save);
+            expect(screen.getByText('No changes to save.')).toBeInTheDocument();
+            expect(fetchMock.mock.calls.filter(([url, init]) =>
+                url === '/api/device/settings' && init?.method === 'POST')).toHaveLength(0);
+            await fireEvent.input(powerOff, { target: { value: '10' } });
+            await fireEvent.click(save);
+            await screen.findByText('Settings saved!');
+            const requests = fetchMock.mock.calls.filter(([url]) => url === '/api/device/settings');
+            expect(requests).toHaveLength(3);
+            expect(Object.fromEntries(requests[1][1].body)).toEqual({ autoPowerOffMinutes: '10' });
+            expect(requests[2][1]).toMatchObject({ cache: 'no-store' });
+            expect(powerOff).toHaveValue(10);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('submits an explicitly entered mask as a password replacement', async () => {
+        const fetchMock = installDefaultFetch();
+        const { unmount } = render(Page);
+
+        try {
+            const password = await screen.findByLabelText('AP Password');
+            expect(password).toHaveValue('');
+            await fireEvent.input(password, { target: { value: '********' } });
+            await fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
+            await screen.findByText('Settings saved! New AP credentials apply the next time the AP starts.');
+            const post = fetchMock.mock.calls.find(([url, init]) =>
+                url === '/api/device/settings' && init?.method === 'POST');
+            expect(Object.fromEntries(post[1].body)).toEqual({
+                ap_password_action: 'replace',
+                ap_password: '********'
+            });
+            expect(password).toHaveValue('');
+        } finally {
+            unmount();
+        }
     });
 
     it.each(['POST', 'readback'])(
@@ -3034,9 +3095,9 @@ describe('settings route page', () => {
                 expect(posts).toHaveLength(1);
                 expect(Object.fromEntries(posts[0][1].body)).toEqual({
                     ap_ssid: 'SavedName',
+                    ap_password_action: 'replace',
                     ap_password: 'SavedPassword',
-                    autoPowerOffMinutes: '10',
-                    apTimeoutMinutes: '15'
+                    autoPowerOffMinutes: '10'
                 });
 
                 if (phase === 'readback') {
@@ -3068,7 +3129,7 @@ describe('settings route page', () => {
                 await waitFor(() => expect(save).toBeEnabled());
                 for (const control of controls) expect(control).toBeEnabled();
                 expect(name).toHaveValue('SavedName');
-                expect(password).toHaveValue('********');
+                expect(password).toHaveValue('');
                 expect(powerOff).toHaveValue(10);
                 expect(wifiName).toHaveValue('IndependentWifiDraft');
                 await fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
@@ -3093,42 +3154,124 @@ describe('settings route page', () => {
         const { unmount } = render(Page);
 
         const saveButton = await screen.findByRole('button', { name: /save settings/i });
+        const name = screen.getByLabelText('AP Name');
+        await fireEvent.input(name, { target: { value: 'RejectedName' } });
         await fireEvent.click(saveButton);
 
         await screen.findByText('Failed to save settings');
         expect(saveButton).toBeEnabled();
-        expect(screen.getByLabelText('AP Name')).toBeEnabled();
+        expect(name).toBeEnabled();
+        expect(name).toHaveValue('RejectedName');
         expect(screen.getByLabelText(/minutes after disconnect/i)).toBeEnabled();
         unmount();
     });
 
-    it('unlocks settings and keeps the submitted values when save readback fails', async () => {
-        let settingsReads = 0;
-        installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/device/settings',
-                respond: () => {
-                    settingsReads += 1;
-                    return settingsReads === 1
-                        ? jsonResponse({ ap_ssid: 'V1', autoPowerOffMinutes: 30 })
-                        : jsonResponse({ error: 'readback unavailable' }, 500);
+    it.each([
+        ['acknowledged', jsonResponse({ error: 'readback unavailable' }, 503)],
+        ['lost', jsonResponse({ ap_ssid: 'SavedName', ap_password: '********' })],
+        ['malformed', jsonResponse({ ap_ssid: 'SavedName', autoPowerOffMinutes: 30 })]
+    ])('keeps a draft locked after a %s save until Retry reads complete settings',
+        async (reply, failedReadback) => {
+            let settingsReads = 0;
+            let device = { ap_ssid: 'V1', ap_password: '********',
+                autoPowerOffMinutes: 30, apTimeoutMinutes: 15 };
+            const fetchMock = installDefaultFetch([
+                { method: 'GET', match: '/api/device/settings', respond: () =>
+                    ++settingsReads === 2 ? failedReadback : jsonResponse(device) },
+                { method: 'POST', match: '/api/device/settings', respond: ({ init }) => {
+                    device = { ...device, ap_ssid: init.body.get('ap_ssid') };
+                    if (reply === 'lost') throw new Error('response lost after commit');
+                    if (reply === 'malformed') {
+                        return { ok: true, json: async () => { throw new SyntaxError('incomplete response'); } };
+                    }
+                    return jsonResponse({ success: true });
+                } }
+            ]);
+            const { unmount } = render(Page);
+            try {
+                const name = await screen.findByLabelText('AP Name');
+                const password = screen.getByLabelText('AP Password');
+                await fireEvent.input(name, { target: { value: 'SavedName' } });
+                await fireEvent.input(password, { target: { value: 'EnteredPassword' } });
+                const save = screen.getByRole('button', { name: /save settings/i });
+                await fireEvent.click(save);
+                const retry = await screen.findByRole('button', { name: /retry settings/i });
+                expect(settingsReads).toBe(2);
+                expect(screen.queryByText(/^Settings saved/)).not.toBeInTheDocument();
+                expect(name).toBeDisabled();
+                expect(name).toHaveValue('SavedName');
+                expect(password).toHaveValue('EnteredPassword');
+                expect(save).toBeDisabled();
+                await fireEvent.click(save);
+
+                await fireEvent.click(retry);
+                await waitFor(() => expect(save).toBeEnabled());
+                expect(settingsReads).toBe(3);
+                expect(name).toHaveValue('SavedName');
+                expect(password).toHaveValue('');
+                expect(fetchMock.mock.calls.filter(([url, init]) =>
+                    url === '/api/device/settings' && init?.method === 'POST')).toHaveLength(1);
+                if (reply !== 'acknowledged') {
+                    expect(screen.getByText(/Save reply was lost or unreadable/)).toBeInTheDocument();
+                    expect(screen.queryByText(/^Settings saved/)).not.toBeInTheDocument();
                 }
-            }
+            } finally { unmount(); }
+        }
+    );
+
+    it('keeps a draft when a lost save reply is followed by different device values', async () => {
+        const fetchMock = installDefaultFetch([
+            { method: 'POST', match: '/api/device/settings', respond: () => {
+                throw new Error('response lost before commit');
+            } }
         ]);
         const { unmount } = render(Page);
-        const name = await screen.findByLabelText('AP Name');
-        await fireEvent.input(name, { target: { value: 'SavedName' } });
-        const save = screen.getByRole('button', { name: /save settings/i });
-        await fireEvent.click(save);
+        try {
+            const name = await screen.findByLabelText('AP Name');
+            await fireEvent.input(name, { target: { value: 'DraftName' } });
+            await fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
+            await screen.findByText('The device reports different settings. AP name: V1. Your draft is still editable.');
+            expect(name).toHaveValue('DraftName');
+            expect(name).toBeEnabled();
+            expect(fetchMock.mock.calls.filter(([url]) => url === '/api/device/settings')).toHaveLength(3);
+        } finally { unmount(); }
+    });
 
-        await screen.findByText('Failed to load settings');
-        await waitFor(() => expect(save).toBeEnabled());
-        expect(name).toBeEnabled();
-        expect(name).toHaveValue('SavedName');
-        expect(screen.getByLabelText(/minutes after disconnect/i)).toBeEnabled();
-        expect(screen.getByLabelText(/minutes after disconnect/i)).toHaveValue(30);
-        unmount();
+    it.each(['save', 'restore'])('refreshes remaining device-settings consumers after leaving during %s', async (write) => {
+        const reply = createDeferred();
+        const endpoint = write === 'save' ? '/api/device/settings' : '/api/settings/restore';
+        const fetchMock = installDefaultFetch([
+            { method: 'POST', match: endpoint, respond: () => reply.promise }
+        ]);
+        const deviceReads = () => fetchMock.mock.calls.filter(([url, init]) =>
+            url === '/api/device/settings' && (init?.method || 'GET') === 'GET');
+        vi.stubGlobal('confirm', vi.fn(() => true));
+        const release = retainDeviceSettings();
+        const { unmount } = render(Page);
+        let mounted = true;
+        try {
+            const name = await screen.findByLabelText('AP Name');
+            if (write === 'save') {
+                await fireEvent.input(name, { target: { value: 'NextAP' } });
+                await fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
+            } else {
+                await startRestore(JSON.stringify({ _type: 'v1simple_backup', _version: 1 }));
+            }
+            await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) =>
+                url === endpoint && init?.method === 'POST')).toBe(true));
+            expect(deviceReads()).toHaveLength(1);
+            unmount();
+            mounted = false;
+            reply.resolve(jsonResponse({ success: true }));
+            await waitFor(() => expect(deviceReads()).toHaveLength(2));
+            expect(deviceReads()[1][1]).toMatchObject({ cache: 'no-store' });
+            expect(fetchMock.mock.calls.filter(([url, init]) =>
+                url === endpoint && init?.method === 'POST')).toHaveLength(1);
+        } finally {
+            reply.resolve(jsonResponse({ success: true }));
+            if (mounted) unmount();
+            release();
+        }
     });
 
     it('rejects invalid backup JSON before posting restore', async () => {
@@ -3216,8 +3359,7 @@ describe('settings route page', () => {
                 } },
                 { method: 'POST', match: '/api/device/settings', respond: ({ init }) => {
                     saved = Object.fromEntries(init.body);
-                    backend = { ...backend, ap_ssid: saved.ap_ssid,
-                        autoPowerOffMinutes: Number(saved.autoPowerOffMinutes) };
+                    backend = { ...backend, autoPowerOffMinutes: Number(saved.autoPowerOffMinutes) };
                     return jsonResponse({ success: true });
                 } }
             ]);
@@ -3244,12 +3386,14 @@ describe('settings route page', () => {
                 expect(screen.queryByText('Settings restored and reloaded.')).not.toBeInTheDocument();
                 if (!committed) expect(screen.getByText('Backup rejected')).toBeInTheDocument();
 
+                await fireEvent.input(screen.getByLabelText(/minutes after disconnect/i), {
+                    target: { value: String(expectedPowerOff + 1) }
+                });
                 await fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
-                await waitFor(() => expect(saved).not.toBeNull());
-                expect(saved).toEqual({ ap_ssid: expectedName, ap_password: '********',
-                    autoPowerOffMinutes: String(expectedPowerOff), apTimeoutMinutes: '15' });
+                await screen.findByText('Settings saved!');
+                expect(saved).toEqual({ autoPowerOffMinutes: String(expectedPowerOff + 1) });
                 expect(backend.ap_ssid).toBe(expectedName);
-                expect(backend.autoPowerOffMinutes).toBe(expectedPowerOff);
+                expect(backend.autoPowerOffMinutes).toBe(expectedPowerOff + 1);
                 expect(fetchMock.mock.calls.filter(([url, init]) =>
                     url === '/api/settings/restore' && init?.method === 'POST')).toHaveLength(1);
             } finally { unmount(); }
@@ -3298,12 +3442,9 @@ describe('settings route page', () => {
                 expect(screen.getByLabelText(/minutes after disconnect/i)).toHaveValue(30);
                 expect(screen.getByRole('button', { name: /save settings/i })).toBeEnabled();
                 await fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
-                await waitFor(() => expect(fetchMock.mock.calls.filter(([url, init]) =>
-                    url === '/api/device/settings' && init?.method === 'POST')).toHaveLength(1));
-                const [, init] = fetchMock.mock.calls.find(([url, init]) =>
-                    url === '/api/device/settings' && init?.method === 'POST');
-                expect(Object.fromEntries(init.body)).toEqual({ ap_ssid: 'RestoredAP', ap_password: '********',
-                    autoPowerOffMinutes: '30', apTimeoutMinutes: '15' });
+                expect(screen.getByText('No changes to save.')).toBeInTheDocument();
+                expect(fetchMock.mock.calls.filter(([url, init]) =>
+                    url === '/api/device/settings' && init?.method === 'POST')).toHaveLength(0);
             } finally { unmount(); }
         }
     );

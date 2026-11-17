@@ -104,36 +104,42 @@ describe('device settings store', () => {
         }
     });
 
-    it('coalesces invalidations during a pending read and returns a fresh result', async () => {
-        vi.useFakeTimers();
-        const bodies = [];
-        vi.stubGlobal('fetch', vi.fn(async (_url, { signal }) => {
-            const body = pendingJson(signal);
-            bodies.push(body);
-            return body.response;
-        }));
-        const release = retainDeviceSettings();
-        const pending = refreshDeviceSettings();
-        try {
-            expect(invalidateDeviceSettings()).toBe(pending);
-            expect(invalidateDeviceSettings()).toBe(pending);
-            expect(fetch).toHaveBeenCalledTimes(1);
+    it.each(['completed', 'interrupted'])(
+        'coalesces invalidations after a %s older read and returns fresh settings',
+        async (outcome) => {
+            vi.useFakeTimers();
+            const bodies = [];
+            vi.stubGlobal('fetch', vi.fn(async (_url, { signal }) => {
+                const body = pendingJson(signal);
+                bodies.push(body);
+                return body.response;
+            }));
+            const release = retainDeviceSettings();
+            const pending = refreshDeviceSettings();
+            try {
+                expect(invalidateDeviceSettings()).toBe(pending);
+                expect(invalidateDeviceSettings()).toBe(pending);
+                expect(fetch).toHaveBeenCalledTimes(1);
 
-            bodies[0].finish({ ap_ssid: 'Before save' });
-            await vi.advanceTimersByTimeAsync(0);
-            expect(fetch).toHaveBeenCalledTimes(2);
-            expect(refreshDeviceSettings()).toBe(pending);
+                if (outcome === 'completed') bodies[0].finish({ ap_ssid: 'Before save' });
+                else bodies[0].fail();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(fetch).toHaveBeenCalledTimes(2);
+                expect(fetch).toHaveBeenLastCalledWith('/api/device/settings',
+                    expect.objectContaining({ cache: 'no-store' }));
+                expect(refreshDeviceSettings()).toBe(pending);
 
-            bodies[1].finish({ ap_ssid: 'After save' });
-            expect(await pending).toEqual({ ap_ssid: 'After save' });
-            expect(fetch).toHaveBeenCalledTimes(2);
-        } finally {
-            release();
-            for (const body of bodies) body.fail();
-            await pending;
+                bodies[1].finish({ ap_ssid: 'After save' });
+                expect(await pending).toEqual({ ap_ssid: 'After save' });
+                expect(fetch).toHaveBeenCalledTimes(2);
+            } finally {
+                release();
+                for (const body of bodies) body.fail();
+                await pending;
+            }
+            expect(vi.getTimerCount()).toBe(0);
         }
-        expect(vi.getTimerCount()).toBe(0);
-    });
+    );
 
     it('accepts a delayed body before the deadline and releases its timer', async () => {
         vi.useFakeTimers();

@@ -7,7 +7,6 @@
         refreshDeviceSettings,
         retainDeviceSettings
     } from '#lib/stores/deviceSettings.svelte.js';
-    import { postSettingsForm } from '#lib/api/settings.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
     import SettingsAutoPowerOffCard from '#lib/features/settings/SettingsAutoPowerOffCard.svelte';
     import PageHeader from '#lib/components/PageHeader.svelte';
@@ -31,18 +30,18 @@
     let settings = $state({
         ap_ssid: '',
         ap_password: '',
-        autoPowerOffMinutes: 0,
-        apTimeoutMinutes: 0
+        autoPowerOffMinutes: 0
     });
 
-    let loading = $state(true);
-    let settingsLoaded = $state(false);
+    let savedSettings = null;
+    let pendingSettingsSave = null;
+    let settingsPhase = $state('initial');
     let settingsRunId = 0;
-    let restoreReadbackRequired = false;
-    let saving = $state(false);
+    const saving = $derived(settingsPhase === 'saving');
     let message = $state(null);
     let restoreFile = $state(null);
     let restoring = $state(false);
+    const settingsEditable = $derived(settingsPhase === 'ready' && !restoring);
     let backingUpNow = $state(false);
 
     let wifiStatus = $state({
@@ -98,6 +97,8 @@
     let wifiModalLoading = $state(false);
     const WIFI_STATUS_ERROR_TEXT = 'Failed to load WiFi status';
     const WIFI_NETWORKS_ERROR_TEXT = 'Failed to load saved WiFi networks';
+    const SETTINGS_LOAD_ERROR_TEXT = 'Failed to load settings';
+    const SETTINGS_READBACK_ERROR_TEXT = 'Could not reload settings. Retry settings before saving.';
     const WIFI_NETWORKS_CHANGED_TEXT = 'Saved WiFi networks changed. Review the list before trying again.';
     const WIFI_SCAN_START_ERROR_TEXT = 'Failed to start WiFi scan';
     const WIFI_SCAN_ERROR_TEXT = 'Failed to update WiFi scan';
@@ -189,37 +190,86 @@
         return null;
     }
 
+    function beginSettingsWrite(phase) {
+        // A read started before the write cannot make the form ready again.
+        settingsRunId += 1;
+        settingsPhase = phase;
+    }
+
+    function publishSettings(data) {
+        const save = pendingSettingsSave;
+        pendingSettingsSave = null;
+        savedSettings = {
+            ap_ssid: data.ap_ssid,
+            autoPowerOffMinutes: data.autoPowerOffMinutes
+        };
+        const apMismatch = save?.apSsid !== undefined && save.apSsid !== data.ap_ssid;
+        const shutdownMismatch = save?.shutdownMinutes !== undefined &&
+            save.shutdownMinutes !== data.autoPowerOffMinutes;
+        settings = {
+            ap_ssid: apMismatch ? save.apSsid : data.ap_ssid,
+            ap_password: save?.outcome === 'rejected' ? settings.ap_password : '',
+            autoPowerOffMinutes: shutdownMismatch ? save.shutdownMinutes : data.autoPowerOffMinutes
+        };
+        clearMessageText(SETTINGS_LOAD_ERROR_TEXT);
+        clearMessageText(SETTINGS_READBACK_ERROR_TEXT);
+        if (!save) return;
+
+        const passwordNote = save.outcome === 'unknown' && save.passwordChanged
+            ? ' Re-enter the password to replace it again.'
+            : '';
+        if (save.outcome === 'rejected') {
+            message = { type: 'error', text: 'Failed to save settings' };
+        } else if (apMismatch || shutdownMismatch) {
+            const observed = [
+                apMismatch ? `AP name: ${data.ap_ssid}.` : '',
+                shutdownMismatch ? `Auto shutdown: ${data.autoPowerOffMinutes} minutes.` : ''
+            ].filter(Boolean).join(' ');
+            message = {
+                type: 'error',
+                text: `The device reports different settings. ${observed} Your draft is still editable.${passwordNote}`
+            };
+        } else if (save.outcome === 'unknown') {
+            message = {
+                type: 'error',
+                text: `Save reply was lost or unreadable. Current settings were reloaded.${passwordNote}`
+            };
+        } else {
+            message = {
+                type: 'success',
+                text: save.apSsid !== undefined || save.passwordChanged
+                    ? 'Settings saved! New AP credentials apply the next time the AP starts.'
+                    : 'Settings saved!'
+            };
+        }
+    }
+
     async function fetchSettings({ force = false } = {}) {
-        if (!componentMounted) return false;
+        if (!componentMounted) {
+            // A submitted write still invalidates shared reads after navigation.
+            if (force) await invalidateDeviceSettings();
+            return false;
+        }
+        const phase = settingsPhase;
+        if (phase === 'unknown') settingsPhase = 'reading';
         const runId = ++settingsRunId;
         const isCurrent = () => componentMounted && runId === settingsRunId;
-        if (!settingsLoaded && !restoring) loading = true;
-        try {
-            const data = force ? await invalidateDeviceSettings() : await refreshDeviceSettings();
-            if (!isCurrent()) return false;
-            if (!data) throw new Error('settings request failed');
-            // A partial reply must not make pre-restore values saveable again.
-            if (restoreReadbackRequired && (
-                typeof data.ap_ssid !== 'string' || typeof data.ap_password !== 'string' ||
-                !Number.isFinite(data.autoPowerOffMinutes) || !Number.isFinite(data.apTimeoutMinutes)
-            )) throw new Error('incomplete restore readback');
-            settings = { ...settings, ...data };
-            settingsLoaded = true;
-            restoreReadbackRequired = false;
-            clearMessageText('Failed to load settings');
-            clearMessageText('Could not reload settings after restore. Retry settings before saving.');
-            return true;
-        } catch (e) {
-            if (isCurrent()) message = {
+        const data = force ? await invalidateDeviceSettings() : await refreshDeviceSettings();
+        if (!isCurrent()) return false;
+        if (typeof data?.ap_ssid !== 'string' || typeof data.ap_password !== 'string' ||
+            !Number.isFinite(data.autoPowerOffMinutes) || !Number.isFinite(data.apTimeoutMinutes)) {
+            settingsPhase = 'unknown';
+            message = {
                 type: 'error',
-                text: restoreReadbackRequired
-                    ? 'Could not reload settings after restore. Retry settings before saving.'
-                    : 'Failed to load settings'
+                text: phase === 'saving' || phase === 'restoring' || savedSettings
+                    ? SETTINGS_READBACK_ERROR_TEXT
+                    : SETTINGS_LOAD_ERROR_TEXT
             };
             return false;
-        } finally {
-            if (isCurrent()) loading = false;
         }
+        publishSettings(data);
+        settingsPhase = 'ready';
+        return true;
     }
 
     async function fetchWifiStatus({
@@ -961,33 +1011,50 @@
     }
 
     async function saveSettings() {
-        if (!settingsLoaded || saving || restoring) return;
+        if (!settingsEditable) return;
 
-        saving = true;
+        const formData = new FormData();
+        const nameChanged = settings.ap_ssid !== savedSettings.ap_ssid;
+        const passwordChanged = settings.ap_password.length > 0;
+        const shutdownChanged = settings.autoPowerOffMinutes !== savedSettings.autoPowerOffMinutes;
+        if (shutdownChanged && !Number.isInteger(settings.autoPowerOffMinutes)) {
+            message = { type: 'error', text: 'Enter a whole number of minutes for auto shutdown.' };
+            return;
+        }
+        if (!nameChanged && !passwordChanged && !shutdownChanged) {
+            message = { type: 'info', text: 'No changes to save.' };
+            return;
+        }
+        if (nameChanged) formData.append('ap_ssid', settings.ap_ssid);
+        if (nameChanged || passwordChanged) {
+            formData.append('ap_password_action', passwordChanged ? 'replace' : 'keep');
+        }
+        if (passwordChanged) formData.append('ap_password', settings.ap_password);
+        if (shutdownChanged) formData.append('autoPowerOffMinutes', settings.autoPowerOffMinutes);
+
+        const submitted = {
+            apSsid: nameChanged ? settings.ap_ssid : undefined,
+            passwordChanged,
+            shutdownMinutes: shutdownChanged ? settings.autoPowerOffMinutes : undefined,
+            outcome: 'unknown'
+        };
+        pendingSettingsSave = submitted;
+        beginSettingsWrite('saving');
         message = null;
-
         try {
-            const formData = new FormData();
-            formData.append('ap_ssid', settings.ap_ssid);
-            formData.append('ap_password', settings.ap_password);
-            formData.append('autoPowerOffMinutes', settings.autoPowerOffMinutes);
-            formData.append('apTimeoutMinutes', settings.apTimeoutMinutes);
-
-            const res = await postSettingsForm(formData, '/api/device/settings');
-
-            if (res.ok) {
-                message = {
-                    type: 'success',
-                    text: 'Settings saved! New AP credentials apply the next time the AP starts.'
-                };
-                await fetchSettings({ force: true });
-            } else {
-                message = { type: 'error', text: 'Failed to save settings' };
+            const res = await fetchJsonWithTimeout('/api/device/settings', {
+                method: 'POST',
+                body: formData
+            });
+            if (res.ok && res.data?.success === true) {
+                submitted.outcome = 'acknowledged';
+            } else if (!res.ok || res.data?.success === false) {
+                submitted.outcome = 'rejected';
             }
-        } catch (e) {
-            message = { type: 'error', text: 'Connection error' };
+        } catch {
+            // The device may have committed the write before its reply was lost.
         } finally {
-            saving = false;
+            await fetchSettings({ force: true });
         }
     }
 
@@ -1086,11 +1153,8 @@
             }
 
             restoreSubmitted = true;
-            // Submission can commit even if its response is lost. Retire every
-            // older form read until a complete post-request readback succeeds.
-            settingsRunId += 1;
-            settingsLoaded = false;
-            restoreReadbackRequired = true;
+            pendingSettingsSave = null;
+            beginSettingsWrite('restoring');
             invalidateSavedWifiNetworks();
             // The restore replaces slot identities. Neither old drafts nor a
             // pre-restore Test/status response may authorize or describe them.
@@ -1114,14 +1178,14 @@
 
             if (!componentMounted) return;
             const data = res.data;
-            if (res.ok && data.success) {
+            if (res.ok && data?.success === true) {
                 // Supersede earlier operation feedback, but wait for readback
                 // before reporting that the restored settings are ready.
                 message = null;
                 restoreFile = null;
                 restoreSucceeded = true;
             } else {
-                message = { type: 'error', text: data.error || 'Failed to restore backup' };
+                message = { type: 'error', text: data?.error || 'Failed to restore backup' };
             }
         } catch (e) {
             if (componentMounted) message = {
@@ -1131,10 +1195,10 @@
                     : 'Failed to read backup file'
             };
         } finally {
-            if (restoreSubmitted && componentMounted) {
+            if (restoreSubmitted) {
                 const [settingsReloaded] = await Promise.all([
                     fetchSettings({ force: true }),
-                    refreshWifiAfterMutation({ afterRestore: true })
+                    componentMounted && refreshWifiAfterMutation({ afterRestore: true })
                 ]);
                 if (componentMounted && restoreSucceeded && settingsReloaded &&
                     !wifiNetworksReadbackRequired && message === null) {
@@ -1163,18 +1227,19 @@
 
     <StatusAlert {message} />
 
-    {#if loading}
+    {#if settingsPhase === 'initial'}
         <div class="state-loading">
             <span class="loading loading-lg loading-spinner"></span>
         </div>
     {:else}
-        {#if !settingsLoaded && !restoring}
-            <button class="btn btn-outline" onclick={() => fetchSettings({ force: true })}>
-                Retry settings
+        {#if (settingsPhase === 'unknown' || settingsPhase === 'reading') && !restoring}
+            <button class="btn btn-outline" disabled={settingsPhase === 'reading'}
+                onclick={() => fetchSettings({ force: true })}>
+                {settingsPhase === 'reading' ? 'Loading settings…' : 'Retry settings'}
             </button>
         {/if}
 
-        <fieldset class="surface-card" disabled={saving || restoring || !settingsLoaded}>
+        <fieldset class="surface-card" disabled={!settingsEditable}>
             <div class="card-body">
                 <CardSectionHead
                     title="Access Point (AP)"
@@ -1203,7 +1268,8 @@
                         type="password"
                         class="input w-full"
                         bind:value={settings.ap_password}
-                        placeholder="At least 8 characters"
+                        autocomplete="new-password"
+                        placeholder="Leave blank to keep the saved password"
                     />
                 </div>
 
@@ -1579,14 +1645,14 @@
             </dialog>
         {/if}
 
-        <fieldset disabled={saving || restoring || !settingsLoaded}>
+        <fieldset disabled={!settingsEditable}>
             <SettingsAutoPowerOffCard bind:settings />
         </fieldset>
 
         <button
             class="btn btn-block btn-primary"
             onclick={saveSettings}
-            disabled={saving || restoring || !settingsLoaded}
+            disabled={!settingsEditable}
         >
             {#if saving}
                 <span class="loading loading-sm loading-spinner"></span>

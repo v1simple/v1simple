@@ -4251,6 +4251,54 @@ void test_device_settings_http_rejects_actual_nvs_failure_and_rolls_back_reboot_
     TEST_ASSERT_TRUE(rebooted.get().proxyBLE);
 }
 
+void test_device_settings_http_preserves_and_explicitly_replaces_password_through_reload() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    SettingsManager manager(storage, profiles);
+    DeviceSettingsUpdate initial;
+    initial.hasApCredentials = true;
+    initial.apSSID = "Fixture AP";
+    initial.apPassword = "original-ap-secret";
+    TEST_ASSERT_TRUE(manager.applyDeviceSettingsUpdate(initial).success);
+
+    WifiSettingsApiService::Runtime runtime{};
+    runtime.ctx = &manager;
+    runtime.getSettings = [](void* ctx) -> const V1Settings& {
+        return static_cast<SettingsManager*>(ctx)->get();
+    };
+    runtime.applySettingsUpdate = [](const DeviceSettingsUpdate& update, void* ctx) {
+        return static_cast<SettingsManager*>(ctx)->applyDeviceSettingsUpdate(update);
+    };
+    auto save = [&runtime](const char* body) {
+        WebServer server(80);
+        WifiSettingsApiService::handleApiDeviceSettingsSaveBody(
+            server, runtime, reinterpret_cast<const uint8_t*>(body), std::strlen(body));
+        TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    };
+
+    save("autoPowerOffMinutes=19");
+    SettingsManager afterTimer(storage, profiles);
+    afterTimer.load();
+    TEST_ASSERT_EQUAL_UINT8(19, afterTimer.get().autoPowerOffMinutes);
+    TEST_ASSERT_EQUAL_STRING("original-ap-secret", afterTimer.get().apPassword.c_str());
+    runtime.ctx = &afterTimer;
+    WebServer readback(80);
+    WifiSettingsApiService::handleApiDeviceSettingsGet(readback, runtime);
+    TEST_ASSERT_EQUAL_INT(200, readback.lastStatusCode);
+    JsonDocument deviceReply;
+    TEST_ASSERT_FALSE(deserializeJson(deviceReply, readback.lastBody));
+    TEST_ASSERT_EQUAL_STRING("********", deviceReply["ap_password"].as<const char*>());
+    TEST_ASSERT_EQUAL_INT(-1, readback.lastBody.indexOf("original-ap-secret"));
+
+    save("ap_password_action=replace&ap_password=********");
+    SettingsManager afterReplacement(storage, profiles);
+    afterReplacement.load();
+    TEST_ASSERT_EQUAL_STRING("Fixture AP", afterReplacement.get().apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("********", afterReplacement.get().apPassword.c_str());
+    TEST_ASSERT_EQUAL_UINT8(19, afterReplacement.get().autoPowerOffMinutes);
+}
+
 void test_audio_and_quiet_http_reject_actual_nvs_failures_and_roll_back_ram() {
     fs::FS fs(g_tempRoot);
     storage.setFilesystem(&fs, true);
@@ -8734,6 +8782,7 @@ int main() {
     RUN_TEST(test_priority_http_uses_one_actual_settings_transaction_and_rolls_back_on_failure);
     RUN_TEST(test_priority_http_preserves_live_and_durable_order_when_primary_alias_allocation_fails);
     RUN_TEST(test_device_settings_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state);
+    RUN_TEST(test_device_settings_http_preserves_and_explicitly_replaces_password_through_reload);
     RUN_TEST(test_audio_and_quiet_http_reject_actual_nvs_failures_and_roll_back_ram);
     RUN_TEST(test_display_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state);
     RUN_TEST(test_display_backup_literal_keys_retain_static_storage);

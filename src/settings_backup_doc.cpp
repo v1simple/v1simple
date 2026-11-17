@@ -2708,15 +2708,19 @@ bool SettingsManager::canOpenProfileStorage() {
     return resolveRestoreTransaction(false) && resolveProfileDeleteTransaction(false);
 }
 
-bool SettingsManager::resolveStorageTransactionsForMutation() {
-    if (!ensureSettingsLoaded()) return false;
+SettingsManager::StorageMutationAdmission SettingsManager::admitStorageMutation() {
+    if (!ensureSettingsLoaded()) return StorageMutationAdmission::SettingsUnavailable;
     if (!resolveWifiCredentialTransaction()) {
-        return false;
+        return StorageMutationAdmission::WifiCredentialRecoveryPending;
     }
-    if (!resolveRestoreTransaction()) {
-        return false;
+    if (!resolveRestoreTransaction() || !resolveProfileDeleteTransaction()) {
+        return StorageMutationAdmission::StorageRecoveryPending;
     }
-    return resolveProfileDeleteTransaction();
+    return StorageMutationAdmission::Ready;
+}
+
+bool SettingsManager::resolveStorageTransactionsForMutation() {
+    return admitStorageMutation() == StorageMutationAdmission::Ready;
 }
 
 bool SettingsManager::prepareBackupSnapshot() {
@@ -2839,22 +2843,25 @@ SettingsBackupApplyResult SettingsManager::applyBackupDocument(const JsonDocumen
                                                                const SettingsRestoreWatchdog& watchdog,
                                                                SettingsBackupScope scope) {
     SettingsBackupApplyResult result;
-    if (!ensureSettingsLoaded()) return result;
+    switch (admitStorageMutation()) {
+    case StorageMutationAdmission::SettingsUnavailable:
+        return result;
+    case StorageMutationAdmission::WifiCredentialRecoveryPending:
+        Serial.println("[Settings] ERROR: Cannot restore while WiFi credential recovery is pending");
+        return result;
+    case StorageMutationAdmission::StorageRecoveryPending:
+        Serial.println("[Settings] ERROR: Cannot restore while storage recovery is pending");
+        return result;
+    case StorageMutationAdmission::Ready:
+        break;
+    }
+
     // Feed at restore phase boundaries and after completed profile transactions.
     auto feedWatchdog = [&watchdog]() {
         if (watchdog.feed) {
             watchdog.feed(watchdog.ctx);
         }
     };
-
-    if (!resolveWifiCredentialTransaction()) {
-        Serial.println("[Settings] ERROR: Cannot restore while WiFi credential recovery is pending");
-        return result;
-    }
-    if (!resolveRestoreTransaction() || !resolveProfileDeleteTransaction()) {
-        Serial.println("[Settings] ERROR: Cannot restore while storage recovery is pending");
-        return result;
-    }
 
     std::unique_ptr<RestoreApplyStaging> staging;
 #ifdef UNIT_TEST

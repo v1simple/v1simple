@@ -53,6 +53,8 @@ void exercise_missing_restore_card(bool mirrored) {
         TEST_ASSERT_EQUAL_STRING("", offline.getWifiStaSlotPassword(0, &unavailable).c_str());
         TEST_ASSERT_TRUE(unavailable);
         TEST_ASSERT_FALSE(offline.setWifiStaSlotCredentials(0, "Road Network", "would-be-newer", "Saved", 0));
+        TEST_ASSERT_FALSE(
+            offline.applyBackupDocument(credentialRestore("Road Network", "would-be-newer"), true).success);
         TEST_ASSERT_EQUAL(mirrored, media.little.exists(RESTORE_TRANSACTION_PATH));
         TEST_ASSERT_FALSE(media.little.exists(WIFI_CLIENT_SD_SECRET_PATH));
     }
@@ -63,6 +65,8 @@ void exercise_missing_restore_card(bool mirrored) {
     SettingsManager other(storage, otherProfiles);
     other.load();
     TEST_ASSERT_FALSE(other.resolveStorageTransactionsForMutation());
+    TEST_ASSERT_FALSE(
+        other.applyBackupDocument(credentialRestore("Road Network", "would-be-newer"), true).success);
     TEST_ASSERT_FALSE(media.otherCard.exists(WIFI_CLIENT_SD_SECRET_PATH));
     // Even a matching journal file on another volume cannot prove its card
     // participated in the original write. A different witness also fails.

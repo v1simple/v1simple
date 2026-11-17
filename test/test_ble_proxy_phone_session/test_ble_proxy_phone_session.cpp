@@ -278,7 +278,7 @@ void test_phone_callback_during_release_rejects_write_and_pins_buffers() {
     auto* const queue = f.client.phone2v1Queue_;
     f.input.setGetValueEntryHook([&]() {
         f.client.releaseProxyQueues();
-        TEST_ASSERT_TRUE(f.client.proxyQueueReleasePending_.load());
+        TEST_ASSERT_TRUE(f.client.proxyQueueLifetime_.releasePending());
         TEST_ASSERT_EQUAL_PTR(queue, f.client.phone2v1Queue_);
         TEST_ASSERT_EQUAL_UINT32(0, g_mock_heap_caps_free_calls);
     });

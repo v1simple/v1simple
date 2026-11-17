@@ -200,7 +200,7 @@ bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
 
     // Linearize runtime disable before advertising or peer teardown so a
     // callback on the other core cannot enter during the main-loop sequence.
-    proxyEpochObserver_.close();
+    proxyQueueLifetime_.requestRelease();
     proxyPhoneSessionGeneration_.store(0, std::memory_order_release);
     clearProxyAdvertisingSchedule();
     stopProxyAdvertisingFromMainLoop();
@@ -210,7 +210,7 @@ bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
     proxyFastAdvertisingUntilMs_ = 0;
     proxyFastStartWindowArmed_ = false;
     proxyAdvertisingFastCadence_ = true;
-    releaseProxyQueues();
+    tryFinalizeProxyQueueRelease();
     return true;
 }
 
@@ -357,9 +357,8 @@ void V1BLEClient::ProxyWriteCallbacks::onWrite(NimBLECharacteristic* pCharacteri
     const uint32_t phoneSessionGeneration = bleClient->phoneSessionForConnection(connInfo.getConnHandle());
     if (!phoneSessionGeneration) return;
     const uint32_t sessionGeneration = bleClient->sessionGeneration_.load(std::memory_order_acquire);
-    const uint32_t queueEpoch = bleClient->proxyQueueEpoch_.load(std::memory_order_acquire);
-    BleProxyEpochObserver::CallbackLease callbackLease(bleClient->proxyEpochObserver_,
-                                                       BleProxyCallbackDirection::ProxyToV1, queueEpoch);
+    const uint32_t queueEpoch = bleClient->proxyQueueLifetime_.currentEpoch();
+    BleProxyQueueLifetime::CallbackLease callbackLease(bleClient->proxyQueueLifetime_);
 
     if (!bleClient->connected_.load(std::memory_order_acquire) ||
         !bleClient->sessionPublicationGate_.accepts(sessionGeneration)) {
@@ -370,12 +369,12 @@ void V1BLEClient::ProxyWriteCallbacks::onWrite(NimBLECharacteristic* pCharacteri
     const uint8_t* rawData = attrValue.data();
     size_t rawLen = attrValue.size();
 
-    if (rawLen == 0 || !rawData || rawLen > 32) {
+    if (rawLen == 0 || !rawData || rawLen > BleProxyQueueLifetime::kMaxPhoneCommandSize) {
         return;
     }
 
     uint16_t sourceChar = shortUuid(pCharacteristic->getUUID());
-    uint8_t cmdBuf[32];
+    uint8_t cmdBuf[BleProxyQueueLifetime::kMaxPhoneCommandSize];
     memcpy(cmdBuf, rawData, rawLen);
 
     bleClient->enqueuePhoneCommandForEpoch(cmdBuf, rawLen, sourceChar, queueEpoch, sessionGeneration,
@@ -383,7 +382,7 @@ void V1BLEClient::ProxyWriteCallbacks::onWrite(NimBLECharacteristic* pCharacteri
 }
 
 bool V1BLEClient::allocateProxyQueues() {
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) && !tryFinalizeProxyQueueRelease()) {
+    if (!tryFinalizeProxyQueueRelease()) {
         return false;
     }
 
@@ -392,13 +391,9 @@ bool V1BLEClient::allocateProxyQueues() {
     }
 
     releaseProxyQueues();
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire)) {
+    if (proxyQueueLifetime_.releasePending()) {
         return false;
     }
-
-    // Keep callback and main-loop queue users out until both buffers and all
-    // indices have been published as one complete allocation.
-    proxyQueueReleasePending_.store(true, std::memory_order_release);
 
     bool proxyQueueAllocatedInPsram = false;
     bool phoneQueueAllocatedInPsram = false;
@@ -440,9 +435,7 @@ bool V1BLEClient::allocateProxyQueues() {
     phone2v1QueueHead_ = 0;
     phone2v1QueueTail_ = 0;
     phone2v1QueueCount_ = 0;
-    const uint32_t queueEpoch = proxyQueueEpoch_.fetch_add(1, std::memory_order_acq_rel) + 1;
-    proxyQueueReleasePending_.store(false, std::memory_order_release);
-    proxyEpochObserver_.open(queueEpoch);
+    proxyQueueLifetime_.open();
 
     Serial.printf("[BLE] Proxy queues allocated (proxy=%s phone=%s)\n",
                   proxyQueueAllocatedInPsram ? "PSRAM" : "INTERNAL", phoneQueueAllocatedInPsram ? "PSRAM" : "INTERNAL");
@@ -452,17 +445,15 @@ bool V1BLEClient::allocateProxyQueues() {
 void V1BLEClient::releaseProxyQueues() {
     // Close admission before acquiring queue ownership. A callback that already
     // passed its first gate rechecks this state after acquiring its queue lock.
-    proxyEpochObserver_.close();
-    proxyQueueReleasePending_.store(true, std::memory_order_release);
-    phoneCmdPendingClear_.store(true, std::memory_order_release);
+    proxyQueueLifetime_.requestRelease();
     tryFinalizeProxyQueueRelease();
 }
 
 bool V1BLEClient::tryFinalizeProxyQueueRelease() {
-    if (!proxyQueueReleasePending_.load(std::memory_order_acquire)) {
+    if (!proxyQueueLifetime_.releasePending()) {
         return true;
     }
-    if (proxyEpochObserver_.hasActiveCallbacks()) {
+    if (proxyQueueLifetime_.hasActiveCallbacks()) {
         return false;
     }
 
@@ -475,7 +466,7 @@ bool V1BLEClient::tryFinalizeProxyQueueRelease() {
         phone2v1QueueHead_ = 0;
         phone2v1QueueTail_ = 0;
         phone2v1QueueCount_ = 0;
-        proxyQueueReleasePending_.store(false, std::memory_order_release);
+        proxyQueueLifetime_.finishRelease();
         return true;
     }
 
@@ -509,7 +500,7 @@ bool V1BLEClient::tryFinalizeProxyQueueRelease() {
     if (phoneQueue) {
         heap_caps_free(phoneQueue);
     }
-    proxyQueueReleasePending_.store(false, std::memory_order_release);
+    proxyQueueLifetime_.finishRelease();
 
     if (notifyLocked) {
         xSemaphoreGive(bleNotifyMutex_);
@@ -617,16 +608,14 @@ void V1BLEClient::startProxyAdvertising() {
 }
 
 void V1BLEClient::forwardToProxy(const uint8_t* data, size_t length, uint16_t sourceCharUUID) {
-    forwardToProxyForEpoch(data, length, sourceCharUUID, proxyQueueEpoch_.load(std::memory_order_acquire),
+    forwardToProxyForEpoch(data, length, sourceCharUUID, proxyQueueLifetime_.currentEpoch(),
                            sessionGeneration_.load(std::memory_order_acquire),
                            proxyPhoneSessionGeneration_.load(std::memory_order_acquire));
 }
 
 void V1BLEClient::forwardToProxyForEpoch(const uint8_t* data, size_t length, uint16_t sourceCharUUID,
                                          uint32_t queueEpoch, uint32_t sessionGeneration, uint32_t phoneSessionGeneration) {
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) || !proxyEpochObserver_.accepts(queueEpoch) ||
-        !proxyClientConnected_ || !sessionPublicationGate_.accepts(sessionGeneration) ||
-        !acceptsPhoneSession(phoneSessionGeneration)) {
+    if (!proxyClientConnected_ || !admitsProxyQueueCopy(queueEpoch, sessionGeneration, phoneSessionGeneration)) {
         return;
     }
 
@@ -638,9 +627,7 @@ void V1BLEClient::forwardToProxyForEpoch(const uint8_t* data, size_t length, uin
     // can wait on the BLE host, so callback admission must never share its mutex.
     const uint32_t receivedMs = static_cast<uint32_t>(millis());
     taskENTER_CRITICAL(&proxyQueueMux_);
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) ||
-        proxyQueueEpoch_.load(std::memory_order_acquire) != queueEpoch || !proxyQueue_ ||
-        !sessionPublicationGate_.accepts(sessionGeneration) || !acceptsPhoneSession(phoneSessionGeneration)) {
+    if (!admitsProxyQueueCopy(queueEpoch, sessionGeneration, phoneSessionGeneration) || !proxyQueue_) {
         taskEXIT_CRITICAL(&proxyQueueMux_);
         return;
     }
@@ -666,7 +653,7 @@ void V1BLEClient::forwardToProxyForEpoch(const uint8_t* data, size_t length, uin
 }
 
 int V1BLEClient::processProxyQueue() {
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) || !proxyEnabled_ || !proxyClientConnected_ ||
+    if (!proxyQueueLifetime_.isOpen() || !proxyEnabled_ || !proxyClientConnected_ ||
         proxyQueueCount_ == 0) {
         return 0;
     }
@@ -677,7 +664,7 @@ int V1BLEClient::processProxyQueue() {
     if (!lock.locked()) {
         return 0; // Skip this cycle, try again next loop (counter incremented in SemaphoreGuard)
     }
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) || !proxyQueue_) {
+    if (!proxyQueueLifetime_.isOpen() || !proxyQueue_) {
         return 0;
     }
 
@@ -688,7 +675,7 @@ int V1BLEClient::processProxyQueue() {
         ProxyPacket pkt;
         uint64_t tailRevision = 0;
         taskENTER_CRITICAL(&proxyQueueMux_);
-        if (proxyQueueReleasePending_.load(std::memory_order_acquire) || proxyQueueCount_ == 0) {
+        if (!proxyQueueLifetime_.isOpen() || proxyQueueCount_ == 0) {
             taskEXIT_CRITICAL(&proxyQueueMux_);
             break;
         }
@@ -710,7 +697,7 @@ int V1BLEClient::processProxyQueue() {
         bool notifyFailed = false;
         bool retainHead = false;
         if (targetChar && !retryExpired && phoneHandle != BLE_HS_CONN_HANDLE_NONE &&
-            sessionPublicationGate_.accepts(pkt.sessionGeneration) && acceptsPhoneSession(pkt.phoneSessionGeneration)) {
+            acceptsProxySessions(pkt.sessionGeneration, pkt.phoneSessionGeneration)) {
             // Target the owning phone: a failed broadcast can follow a successful
             // send to another peer, making a broadcast retry unsafe.
             if (targetChar->notify(pkt.data, pkt.length, phoneHandle)) {
@@ -748,18 +735,17 @@ int V1BLEClient::processProxyQueue() {
 
 bool V1BLEClient::enqueuePhoneCommand(const uint8_t* data, size_t length, uint16_t sourceCharUUID) {
     const uint32_t sessionGeneration = sessionGeneration_.load(std::memory_order_acquire);
-    return enqueuePhoneCommandForEpoch(data, length, sourceCharUUID, proxyQueueEpoch_.load(std::memory_order_acquire),
+    return enqueuePhoneCommandForEpoch(data, length, sourceCharUUID, proxyQueueLifetime_.currentEpoch(),
                                       sessionGeneration, proxyPhoneSessionGeneration_.load(std::memory_order_acquire));
 }
 
 bool V1BLEClient::enqueuePhoneCommandForEpoch(const uint8_t* data, size_t length, uint16_t sourceCharUUID,
                                              uint32_t queueEpoch, uint32_t sessionGeneration, uint32_t phoneSessionGeneration) {
-    if (!data || length == 0 || length > 32) {
+    if (!data || length == 0 || length > BleProxyQueueLifetime::kMaxPhoneCommandSize) {
         return false;
     }
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) || !proxyEpochObserver_.accepts(queueEpoch) ||
-        !connected_.load(std::memory_order_acquire) || !sessionPublicationGate_.accepts(sessionGeneration) ||
-        !acceptsPhoneSession(phoneSessionGeneration)) {
+    if (!connected_.load(std::memory_order_acquire) ||
+        !admitsProxyQueueCopy(queueEpoch, sessionGeneration, phoneSessionGeneration)) {
         return false;
     }
 
@@ -767,13 +753,8 @@ bool V1BLEClient::enqueuePhoneCommandForEpoch(const uint8_t* data, size_t length
     // only the bounded ring work, rather than dropping on a
     // consumer's zero-wait mutex. No transport or allocation occurs here.
     taskENTER_CRITICAL(&phoneQueueMux_);
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) || !proxyEpochObserver_.accepts(queueEpoch) ||
-        !connected_.load(std::memory_order_acquire) || !sessionPublicationGate_.accepts(sessionGeneration) ||
-        !acceptsPhoneSession(phoneSessionGeneration)) {
-        taskEXIT_CRITICAL(&phoneQueueMux_);
-        return false;
-    }
-    if (!phone2v1Queue_) {
+    if (!connected_.load(std::memory_order_acquire) ||
+        !admitsProxyQueueCopy(queueEpoch, sessionGeneration, phoneSessionGeneration) || !phone2v1Queue_) {
         taskEXIT_CRITICAL(&phoneQueueMux_);
         return false;
     }
@@ -819,41 +800,38 @@ uint8_t V1BLEClient::PhoneLongCommandOwner::collectAlertRequest(const ProxyPacke
 
 int V1BLEClient::processPhoneCommandQueue() {
     CommandScope commandScope(*this, V1CommandOwner::PhoneProxy);
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) || !connected_.load(std::memory_order_relaxed)) {
+    if (proxyQueueLifetime_.releasePending() || !connected_.load(std::memory_order_relaxed)) {
         return 0;
     }
 
-    // Retain dequeued commands across pacing/lock deferral.
-    static ProxyPacket pendingPkt;
-    static uint16_t pendingCharUUID = 0;
-    static bool hasPending = false;
-
     // Queue allocation and V1 connection lifetimes are separate. Preserve the
     // callback's V1 generation through retries so neither can cross reconnect.
-    if (phoneCmdPendingClear_.exchange(false, std::memory_order_acq_rel) ||
-        (hasPending && (!sessionPublicationGate_.accepts(pendingPkt.sessionGeneration) ||
-                        !acceptsPhoneSession(pendingPkt.phoneSessionGeneration)))) {
+    auto& pending = proxyQueueLifetime_.pendingPhoneCommand();
+    if (proxyQueueLifetime_.takePhoneCommandReset() ||
+        (pending.length != 0 && !acceptsProxySessions(pending.detectorGeneration, pending.phoneGeneration))) {
         cancelCommand(V1CommandOwner::PhoneProxy);
-        hasPending = false;
-        pendingPkt.length = 0;
+        pending.length = 0;
         phoneLongCommandOwner_ = {};
     }
-    if (!sessionPublicationGate_.accepts(phoneLongCommandOwner_.sessionGeneration) ||
-        !acceptsPhoneSession(phoneLongCommandOwner_.phoneSessionGeneration)) {
+    if (!acceptsProxySessions(phoneLongCommandOwner_.sessionGeneration, phoneLongCommandOwner_.phoneSessionGeneration)) {
         phoneLongCommandOwner_ = {};
+    }
+    // A completed release can still leave a command reset for the main loop.
+    if (!proxyQueueLifetime_.isOpen()) {
+        return 0;
     }
 
     ProxyPacket pktCopy;
     uint16_t charUUID = 0;
     bool hasPacket = false;
 
-    if (hasPending) {
-        configASSERT(pendingPkt.length <= sizeof(pendingPkt.data)); // Belt-and-suspenders: validated at enqueue
-        memcpy(pktCopy.data, pendingPkt.data, pendingPkt.length);
-        pktCopy.length = pendingPkt.length;
-        pktCopy.sessionGeneration = pendingPkt.sessionGeneration;
-        pktCopy.phoneSessionGeneration = pendingPkt.phoneSessionGeneration;
-        charUUID = pendingCharUUID;
+    if (pending.length != 0) {
+        configASSERT(pending.length <= sizeof(pending.data));
+        memcpy(pktCopy.data, pending.data, pending.length);
+        pktCopy.length = pending.length;
+        pktCopy.sessionGeneration = pending.detectorGeneration;
+        pktCopy.phoneSessionGeneration = pending.phoneGeneration;
+        charUUID = pending.charUUID;
         hasPacket = true;
     } else {
         taskENTER_CRITICAL(&phoneQueueMux_);
@@ -863,11 +841,10 @@ int V1BLEClient::processPhoneCommandQueue() {
             ProxyPacket& pkt = phone2v1Queue_[phone2v1QueueTail_];
             phone2v1QueueTail_ = (phone2v1QueueTail_ + 1) % PHONE_CMD_QUEUE_SIZE;
             phone2v1QueueCount_--;
-            if (!sessionPublicationGate_.accepts(pkt.sessionGeneration) ||
-                !acceptsPhoneSession(pkt.phoneSessionGeneration)) {
+            if (!acceptsProxySessions(pkt.sessionGeneration, pkt.phoneSessionGeneration)) {
                 continue;
             }
-            configASSERT(pkt.length <= sizeof(pkt.data)); // Belt-and-suspenders: validated at enqueue
+            configASSERT(pkt.length <= BleProxyQueueLifetime::kMaxPhoneCommandSize);
             memcpy(pktCopy.data, pkt.data, pkt.length);
             pktCopy.length = pkt.length;
             pktCopy.sessionGeneration = pkt.sessionGeneration;
@@ -882,10 +859,8 @@ int V1BLEClient::processPhoneCommandQueue() {
     if (!hasPacket) {
         return 0;
     }
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire) ||
-        !sessionPublicationGate_.accepts(pktCopy.sessionGeneration) ||
-        !acceptsPhoneSession(pktCopy.phoneSessionGeneration)) {
-        hasPending = false;
+    if (!proxyQueueLifetime_.isOpen() || !acceptsProxySessions(pktCopy.sessionGeneration, pktCopy.phoneSessionGeneration)) {
+        pending.length = 0;
         return 0;
     }
 
@@ -964,7 +939,7 @@ int V1BLEClient::processPhoneCommandQueue() {
                 // A malformed/incomplete candidate must not borrow the next
                 // command's destination or request ID.
                 phoneLongCommandOwner_ = {};
-                hasPending = false;
+                pending.length = 0;
                 return 0;
             }
         }
@@ -983,17 +958,11 @@ int V1BLEClient::processPhoneCommandQueue() {
         SemaphoreGuard lock(bleNotifyMutex_, 0);
         if (!lock.locked()) {
             // Retry the pending command next loop; preserve NOT_YET semantics.
-            memcpy(pendingPkt.data, pktCopy.data, pktCopy.length);
-            pendingPkt.length = pktCopy.length;
-            pendingPkt.sessionGeneration = pktCopy.sessionGeneration;
-            pendingPkt.phoneSessionGeneration = pktCopy.phoneSessionGeneration;
-            pendingCharUUID = charUUID;
-            hasPending = true;
+            pending.retain(pktCopy.data, pktCopy.length, charUUID, pktCopy.sessionGeneration, pktCopy.phoneSessionGeneration);
             return 0;
         }
-        if (!sessionPublicationGate_.accepts(pktCopy.sessionGeneration) ||
-            !acceptsPhoneSession(pktCopy.phoneSessionGeneration)) {
-            hasPending = false;
+        if (!acceptsProxySessions(pktCopy.sessionGeneration, pktCopy.phoneSessionGeneration)) {
+            pending.length = 0;
             return 0;
         }
         NimBLERemoteCharacteristic* characteristic =
@@ -1018,22 +987,17 @@ int V1BLEClient::processPhoneCommandQueue() {
             const bool complete = longOwner.sentMask == ((uint16_t{1} << longOwner.count) - 1);
             phoneLongCommandOwner_ = complete ? PhoneLongCommandOwner{} : longOwner;
         }
-        hasPending = false;
+        pending.length = 0;
         return 1;
     }
     case SendResult::IN_FLIGHT:
     case SendResult::NOT_YET:
-        memcpy(pendingPkt.data, pktCopy.data, pktCopy.length);
-        pendingPkt.length = pktCopy.length;
-        pendingPkt.sessionGeneration = pktCopy.sessionGeneration;
-        pendingPkt.phoneSessionGeneration = pktCopy.phoneSessionGeneration;
-        pendingCharUUID = charUUID;
-        hasPending = true;
+        pending.retain(pktCopy.data, pktCopy.length, charUUID, pktCopy.sessionGeneration, pktCopy.phoneSessionGeneration);
         return 0;
     case SendResult::FAILED:
     default:
         if (indexed) phoneLongCommandOwner_ = {};
-        hasPending = false;
+        pending.length = 0;
         return 0;
     }
 }

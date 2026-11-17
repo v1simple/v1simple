@@ -62,6 +62,7 @@ void resetPhoneCommandSendState() {
 
 SemaphoreHandle_t g_releaseNotifyMutex = nullptr;
 V1BLEClient* g_releaseClient = nullptr;
+uint32_t g_releaseEpoch = 0;
 unsigned proxyCriticalDepth = 0;
 bool g_observeProxyQueueFree = false;
 bool g_releaseOwnershipValidDuringEveryFree = true;
@@ -77,13 +78,14 @@ void observeHeapCapsFree(void* ptr) {
             proxyCriticalDepth == 0 &&
             g_releaseClient->proxyQueue_ == nullptr &&
             g_releaseClient->phone2v1Queue_ == nullptr &&
-            !g_releaseClient->proxyEpochObserver_.accepts(g_releaseClient->proxyQueueEpoch_.load());
+            !g_releaseClient->proxyQueueLifetime_.accepts(g_releaseEpoch);
     }
 }
 
 void observeProxyQueueRelease(V1BLEClient& client) {
     g_releaseNotifyMutex = reinterpret_cast<SemaphoreHandle_t>(0xB1E0u);
     g_releaseClient = &client;
+    g_releaseEpoch = client.proxyQueueLifetime_.currentEpoch();
     client.bleNotifyMutex_ = g_releaseNotifyMutex;
     g_observeProxyQueueFree = true;
     g_mock_heap_caps_free_observer = observeHeapCapsFree;
@@ -364,7 +366,7 @@ void test_releaseProxyQueues_defers_when_notify_mutex_is_busy() {
     TEST_ASSERT_EQUAL_PTR(phoneQueue, client.phone2v1Queue_);
     TEST_ASSERT_EQUAL_UINT32(0, g_mock_heap_caps_free_calls);
     TEST_ASSERT_EQUAL_UINT32(2, g_mock_heap_caps_outstanding_allocations);
-    TEST_ASSERT_TRUE(client.proxyQueueReleasePending_.load(std::memory_order_acquire));
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.releasePending());
     TEST_ASSERT_EQUAL_UINT32(1, g_mock_semaphore_state.takeCalls);
     TEST_ASSERT_EQUAL_UINT32(0, g_mock_semaphore_state.giveCalls);
     TEST_ASSERT_EQUAL_PTR(g_releaseNotifyMutex, g_mock_semaphore_state.takeHandles[0]);
@@ -377,13 +379,12 @@ void test_releaseProxyQueues_defers_while_callback_owns_epoch() {
     auto* const proxyQueue = client.proxyQueue_;
     auto* const phoneQueue = client.phone2v1Queue_;
     {
-        BleProxyEpochObserver::CallbackLease lease(client.proxyEpochObserver_,
-            BleProxyCallbackDirection::ProxyToV1, client.proxyQueueEpoch_.load());
+        BleProxyQueueLifetime::CallbackLease lease(client.proxyQueueLifetime_);
         client.releaseProxyQueues();
         TEST_ASSERT_EQUAL_PTR(proxyQueue, client.proxyQueue_);
         TEST_ASSERT_EQUAL_PTR(phoneQueue, client.phone2v1Queue_);
         TEST_ASSERT_EQUAL_UINT32(0, g_mock_heap_caps_free_calls);
-        TEST_ASSERT_TRUE(client.proxyQueueReleasePending_.load());
+        TEST_ASSERT_TRUE(client.proxyQueueLifetime_.releasePending());
         TEST_ASSERT_EQUAL_UINT32(0, g_mock_semaphore_state.takeCalls);
     }
     TEST_ASSERT_TRUE(client.tryFinalizeProxyQueueRelease());
@@ -398,7 +399,7 @@ void test_releaseProxyQueues_retry_frees_after_busy_mutex_clears() {
     mock_queue_semaphore_take_result(pdFALSE);
     client.releaseProxyQueues();
     TEST_ASSERT_EQUAL_UINT32(0, g_mock_heap_caps_free_calls);
-    TEST_ASSERT_TRUE(client.proxyQueueReleasePending_.load(std::memory_order_acquire));
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.releasePending());
 
     mock_queue_semaphore_take_result(pdTRUE);
     TEST_ASSERT_TRUE(client.tryFinalizeProxyQueueRelease());
@@ -407,7 +408,7 @@ void test_releaseProxyQueues_retry_frees_after_busy_mutex_clears() {
     TEST_ASSERT_NULL(client.phone2v1Queue_);
     TEST_ASSERT_EQUAL_UINT32(2, g_mock_heap_caps_free_calls);
     TEST_ASSERT_EQUAL_UINT32(0, g_mock_heap_caps_outstanding_allocations);
-    TEST_ASSERT_FALSE(client.proxyQueueReleasePending_.load(std::memory_order_acquire));
+    TEST_ASSERT_FALSE(client.proxyQueueLifetime_.releasePending());
     TEST_ASSERT_EQUAL_UINT32(2, g_observedProxyQueueFreeCalls);
     TEST_ASSERT_TRUE(g_releaseOwnershipValidDuringEveryFree);
     TEST_ASSERT_FALSE(mock_semaphore_is_held(g_releaseNotifyMutex));
@@ -454,7 +455,7 @@ void test_pending_release_gates_queue_producers_and_consumers() {
 
     mock_queue_semaphore_take_result(pdFALSE);
     client.releaseProxyQueues();
-    TEST_ASSERT_TRUE(client.proxyQueueReleasePending_.load(std::memory_order_acquire));
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.releasePending());
 
     TEST_ASSERT_FALSE(client.enqueuePhoneCommand(command, sizeof(command), 0xB2CE));
     client.forwardToProxy(notify, sizeof(notify), 0xB2CE);
@@ -496,13 +497,13 @@ void test_reallocated_queues_reject_callbacks_from_the_previous_epoch() {
     client.proxyEnabled_ = true;
     client.proxyClientConnected_.store(true, std::memory_order_relaxed);
     admitPhoneCommands(client);
-    const uint32_t staleEpoch = client.proxyQueueEpoch_.load(std::memory_order_acquire);
+    const uint32_t staleEpoch = client.proxyQueueLifetime_.currentEpoch();
     const uint8_t packet[] = {0xAA, 0x55, 0x10};
 
     mock_queue_semaphore_take_result(pdTRUE);
     client.releaseProxyQueues();
     TEST_ASSERT_TRUE(client.allocateProxyQueues());
-    TEST_ASSERT_NOT_EQUAL(staleEpoch, client.proxyQueueEpoch_.load(std::memory_order_acquire));
+    TEST_ASSERT_NOT_EQUAL(staleEpoch, client.proxyQueueLifetime_.currentEpoch());
 
     TEST_ASSERT_FALSE(client.enqueuePhoneCommandForEpoch(packet, sizeof(packet), 0xB2CE, staleEpoch, 1, client.proxyPhoneSessionGeneration_.load()));
     client.forwardToProxyForEpoch(packet, sizeof(packet), 0xB2CE, staleEpoch, 1, client.proxyPhoneSessionGeneration_.load());
@@ -516,15 +517,34 @@ void test_reallocated_queues_reject_callbacks_from_the_previous_epoch() {
 
 }
 
+void test_proxy_reallocation_skips_reserved_and_zero_epochs_at_wrap() {
+    V1BLEClient client;
+    client.proxyQueueLifetime_.lastEpoch_ = UINT32_MAX - 2;
+    TEST_ASSERT_TRUE(client.allocateProxyQueues());
+    const uint32_t oldEpoch = client.proxyQueueLifetime_.currentEpoch();
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX - 1, oldEpoch);
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.accepts(oldEpoch));
+
+    client.releaseProxyQueues();
+    TEST_ASSERT_FALSE(client.proxyQueueLifetime_.accepts(oldEpoch));
+    TEST_ASSERT_TRUE(client.allocateProxyQueues());
+
+    TEST_ASSERT_EQUAL_UINT32(1, client.proxyQueueLifetime_.currentEpoch());
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.accepts(1));
+    TEST_ASSERT_FALSE(client.proxyQueueLifetime_.accepts(0));
+    TEST_ASSERT_FALSE(client.proxyQueueLifetime_.accepts(UINT32_MAX));
+    TEST_ASSERT_FALSE(client.proxyQueueLifetime_.accepts(oldEpoch));
+}
+
 void test_missing_phone_queue_rejects_command() {
     V1BLEClient client;
     TEST_ASSERT_TRUE(client.allocateProxyQueues());
     admitPhoneCommands(client);
     heap_caps_free(client.phone2v1Queue_);
     client.phone2v1Queue_ = nullptr;
-    const uint32_t queueEpoch = client.proxyQueueEpoch_.load(std::memory_order_acquire);
+    const uint32_t queueEpoch = client.proxyQueueLifetime_.currentEpoch();
 
-    TEST_ASSERT_TRUE(client.proxyEpochObserver_.accepts(queueEpoch));
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.accepts(queueEpoch));
 
     const uint8_t packet[] = {0x11};
     TEST_ASSERT_FALSE(client.enqueuePhoneCommandForEpoch(packet, sizeof(packet), 0xB2CE, queueEpoch, 1, client.proxyPhoneSessionGeneration_.load()));
@@ -536,12 +556,12 @@ void test_runtime_disable_closes_epoch_admission_before_queue_release() {
     client.proxyEnabled_ = true;
     client.proxyServerInitialized_ = client.initProxyServer("Proxy");
     TEST_ASSERT_TRUE(client.proxyServerInitialized_);
-    const uint32_t epoch = client.proxyQueueEpoch_.load(std::memory_order_acquire);
-    TEST_ASSERT_TRUE(client.proxyEpochObserver_.accepts(epoch));
+    const uint32_t epoch = client.proxyQueueLifetime_.currentEpoch();
+    TEST_ASSERT_TRUE(client.proxyQueueLifetime_.accepts(epoch));
 
     TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
 
-    TEST_ASSERT_FALSE(client.proxyEpochObserver_.accepts(epoch));
+    TEST_ASSERT_FALSE(client.proxyQueueLifetime_.accepts(epoch));
     TEST_ASSERT_FALSE(client.proxyEnabled_);
 }
 
@@ -1494,7 +1514,7 @@ void test_proxy_release_during_notify_defers_free_and_stops_drain() {
     f.client.pProxyNotifyChar_->setNotifyHook([&] {
         TEST_ASSERT_TRUE(mock_semaphore_is_held(f.client.bleNotifyMutex_));
         f.client.releaseProxyQueues();
-        TEST_ASSERT_TRUE(f.client.proxyQueueReleasePending_.load());
+        TEST_ASSERT_TRUE(f.client.proxyQueueLifetime_.releasePending());
         TEST_ASSERT_NOT_NULL(f.client.proxyQueue_);
     });
     TEST_ASSERT_EQUAL_INT(1, f.client.processProxyQueue());
@@ -1749,6 +1769,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_pending_release_gates_queue_producers_and_consumers);
     RUN_TEST(test_allocateProxyQueues_does_not_overwrite_a_pending_release);
     RUN_TEST(test_reallocated_queues_reject_callbacks_from_the_previous_epoch);
+    RUN_TEST(test_proxy_reallocation_skips_reserved_and_zero_epochs_at_wrap);
     RUN_TEST(test_missing_phone_queue_rejects_command);
     RUN_TEST(test_runtime_disable_closes_epoch_admission_before_queue_release);
     RUN_TEST(test_initProxyServer_full_allocation_failure_disables_proxy_before_server_creation);

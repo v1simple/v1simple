@@ -59,7 +59,9 @@ cannot silently reject an accepted phone write. Transport runs outside that
 section; a busy transport retains the pending command for a later loop. Queue
 overflow still evicts the oldest entry and preserves the newest. Teardown closes
 admission, waits for callback leases, detaches storage and frees outside the
-critical section.
+critical section. The queue lifetime owns the published epoch, retirement and
+retained phone command. Both copy paths recheck the same admission rule under
+their existing locks.
 The phone suite models callback arrival during both consumer copies and long
 header inspection, with delivery deferred until the critical section exits. Its
 strict mutex double rejects an already-owned mutex and gives distinct resources

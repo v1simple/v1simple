@@ -15,7 +15,7 @@
 #include "v1_request_flow_control.h"
 #include "ble_log_rate_limit.h"
 #include "ble_quiesce_policy.h"
-#include "modules/ble/ble_proxy_epoch_observer.h"
+#include "modules/ble/ble_proxy_queue_lifetime.h"
 #include "modules/obd/obd_ble_arbitration.h"
 
 class V1BLEClient;
@@ -610,12 +610,7 @@ class V1BLEClient {
     // Owns bounded ring copies/inspection and detach, never BLE transport.
     portMUX_TYPE phoneQueueMux_ = portMUX_INITIALIZER_UNLOCKED;
     bool proxyQueuesInPsram_ = false;
-    // Closes queue admission before runtime teardown. The main loop retries
-    // release until callback leases and main-loop/command ownership have ended.
-    std::atomic<bool> proxyQueueReleasePending_{false};
-    // Fences callbacks that began before a disable/re-enable allocation cycle.
-    std::atomic<uint32_t> proxyQueueEpoch_{0};
-    BleProxyEpochObserver proxyEpochObserver_{};
+    BleProxyQueueLifetime proxyQueueLifetime_{};
     // The BLE callback retires phone authority before deferring UI/advertising
     // work. Counter and handle are protected by proxyCallbackEventMux_.
     std::atomic<uint32_t> proxyPhoneSessionGeneration_{0};
@@ -623,6 +618,12 @@ class V1BLEClient {
     uint16_t proxyPhoneConnectionHandle_ = BLE_HS_CONN_HANDLE_NONE;
     bool acceptsPhoneSession(uint32_t generation) const {
         return generation != 0 && proxyPhoneSessionGeneration_.load(std::memory_order_acquire) == generation;
+    }
+    bool acceptsProxySessions(uint32_t detectorGeneration, uint32_t phoneGeneration) const {
+        return sessionPublicationGate_.accepts(detectorGeneration) && acceptsPhoneSession(phoneGeneration);
+    }
+    bool admitsProxyQueueCopy(uint32_t epoch, uint32_t detectorGeneration, uint32_t phoneGeneration) const {
+        return proxyQueueLifetime_.accepts(epoch) && acceptsProxySessions(detectorGeneration, phoneGeneration);
     }
     uint32_t phoneSessionForConnection(uint16_t connHandle);
     uint16_t phoneConnectionForSession(uint32_t generation);
@@ -673,7 +674,6 @@ class V1BLEClient {
     char pendingLastV1Name_[33] = {0};                   // BLE advertising name, 32 bytes + null
     std::atomic<bool> pendingScanEndUpdate_{false};      // Deferred scan-end state update from BLE callback
     std::atomic<bool> pendingScanTargetUpdate_{false};   // Deferred target update from BLE scan callback
-    std::atomic<bool> phoneCmdPendingClear_{false};      // Clear stale phone cmd state on reconnect
     static constexpr size_t PROXY_CALLBACK_EVENT_QUEUE_DEPTH = 8;
     std::array<ProxyCallbackEvent, PROXY_CALLBACK_EVENT_QUEUE_DEPTH> proxyCallbackEventQueue_{};
     size_t proxyCallbackEventQueueHead_ = 0;

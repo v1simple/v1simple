@@ -464,7 +464,7 @@ void V1BLEClient::cleanupConnection() {
     }
 
     // 5. Clear stale phone command state (prevents sending commands from previous session)
-    phoneCmdPendingClear_ = true;
+    proxyQueueLifetime_.requestPhoneCommandReset();
 
     connectInProgress_ = false;
     connectedFollowupStep_ = ConnectedFollowupStep::NONE;
@@ -687,10 +687,9 @@ void V1BLEClient::notifyCallback(NimBLERemoteCharacteristic* pChar, uint8_t* pDa
     const uint32_t ingressSequence = instancePtr->noteV1NotificationIngress();
     const uint32_t callbackMillis = static_cast<uint32_t>(millis());
     const uint32_t callbackGeneration = instancePtr->sessionGeneration_.load(std::memory_order_acquire);
-    const uint32_t proxyQueueEpoch = instancePtr->proxyQueueEpoch_.load(std::memory_order_acquire);
+    const uint32_t proxyQueueEpoch = instancePtr->proxyQueueLifetime_.currentEpoch();
     const uint32_t phoneSessionGeneration = instancePtr->proxyPhoneSessionGeneration_.load(std::memory_order_acquire);
-    BleProxyEpochObserver::CallbackLease callbackLease(instancePtr->proxyEpochObserver_,
-                                                       BleProxyCallbackDirection::V1ToProxy, proxyQueueEpoch);
+    BleProxyQueueLifetime::CallbackLease callbackLease(instancePtr->proxyQueueLifetime_);
     if (!instancePtr->acceptClientCallbacks_.load(std::memory_order_acquire) ||
         !instancePtr->sessionPublicationGate_.accepts(callbackGeneration)) {
         return;

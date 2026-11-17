@@ -510,7 +510,6 @@ namespace {
 void preparePhone(CommandFixture& f) {
     TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
     f.client.proxyPhoneSessionGeneration_.store(1);
-    f.client.phoneCmdPendingClear_.store(true);
 }
 std::vector<uint8_t> rawLongCommand() {
     std::vector<uint8_t> frame(21,0);
@@ -561,6 +560,22 @@ void test_phone_epoch_retirement_prevents_pending_worker_write() {
     completePendingTask();
     TEST_ASSERT_EQUAL_UINT32(0,f.commandLong.writeValueCalls());
     TEST_ASSERT_EQUAL(BLEState::QUIESCING,f.client.bleState_);
+}
+
+void test_released_phone_queue_still_cancels_in_flight_command() {
+    CommandFixture f;
+    preparePhone(f);
+    auto frame = rawLongCommand();
+    TEST_ASSERT_TRUE(f.client.enqueuePhoneCommand(frame.data(), frame.size(), V1_SHORT_UUID_COMMAND_LONG));
+    TEST_ASSERT_EQUAL_INT(0, f.client.processPhoneCommandQueue());
+    TEST_ASSERT_TRUE(f.client.commandInFlight(V1CommandOwner::PhoneProxy));
+
+    f.client.releaseProxyQueues();
+    TEST_ASSERT_NULL(f.client.phone2v1Queue_);
+    TEST_ASSERT_EQUAL_INT(0, f.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL(BLEState::QUIESCING, f.client.bleState_);
+    completePendingTask();
+    TEST_ASSERT_EQUAL_UINT32(0, f.commandLong.writeValueCalls());
 }
 
 void test_indexed_phone_chunks_keep_exact_order_on_safe_no_response_path() {
@@ -1286,6 +1301,7 @@ int main() {
     RUN_TEST(test_sweep_capture_uses_worker_boundary_and_survives_ack_harvest);
     RUN_TEST(test_phone_raw_long_frame_waits_without_reorder_or_duplicate);
     RUN_TEST(test_phone_epoch_retirement_prevents_pending_worker_write);
+    RUN_TEST(test_released_phone_queue_still_cancels_in_flight_command);
     RUN_TEST(test_indexed_phone_chunks_keep_exact_order_on_safe_no_response_path);
     return UNITY_END();
 }

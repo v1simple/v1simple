@@ -21,8 +21,8 @@ void V1BLEClient::process(SettingsManager& settings) {
 
 void V1BLEClient::applyDeferredRuntimeEvents(SettingsManager& settings) {
     // Runtime proxy disable is non-blocking. Finish deferred queue teardown as
-    // soon as both short-lived callback locks are available.
-    if (proxyQueueReleasePending_.load(std::memory_order_acquire)) {
+    // soon as the callbacks and transport have relinquished ownership.
+    if (proxyQueueLifetime_.releasePending()) {
         tryFinalizeProxyQueueRelease();
     }
 

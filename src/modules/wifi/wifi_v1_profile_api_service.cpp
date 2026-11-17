@@ -1,6 +1,7 @@
 #include "wifi_v1_profile_api_service.h"
 
 #include <ArduinoJson.h>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -16,6 +17,21 @@
 namespace WifiV1ProfileApiService {
 
 namespace {
+
+bool parseProfileEditRevision(JsonVariantConst value, uint64_t& output) {
+    const JsonString text = value.as<JsonString>();
+    if (!text.c_str() || text.size() != 16) return false;
+    uint64_t parsed = 0;
+    for (size_t index = 0; index < text.size(); ++index) {
+        const char digit = text.c_str()[index];
+        parsed <<= 4;
+        if (digit >= '0' && digit <= '9') parsed |= static_cast<uint64_t>(digit - '0');
+        else if (digit >= 'a' && digit <= 'f') parsed |= static_cast<uint64_t>(digit - 'a' + 10);
+        else return false;
+    }
+    output = parsed;
+    return true;
+}
 
 bool jsonKeyEquals(JsonString key, const char* expected) {
     const size_t length = std::strlen(expected);
@@ -448,7 +464,7 @@ void handleApiProfileSaveBody(WebServer& server, const Runtime& runtime, const u
     }
 
     static constexpr const char* ROOT_KEYS[] = {
-        "schemaVersion", "name", "description", "detector", "settings", "createOnly", "inTheBox",
+        "schemaVersion", "name", "description", "detector", "settings", "createOnly", "inTheBox", "editRevision",
     };
     if (!doc.is<JsonObjectConst>() ||
         !objectHasOnlyKeys(doc.as<JsonObjectConst>(), ROOT_KEYS,
@@ -485,6 +501,13 @@ void handleApiProfileSaveBody(WebServer& server, const Runtime& runtime, const u
         return;
     }
     const bool createOnly = createOnlyValue.as<bool>();
+    const JsonVariantConst editRevision = doc["editRevision"];
+    const bool guardedEdit = !editRevision.isUnbound();
+    uint64_t expectedEditRevision = 0;
+    if (guardedEdit && (createOnly || !parseProfileEditRevision(editRevision, expectedEditRevision))) {
+        server.send(400, "application/json", "{\"error\":\"Invalid profile edit revision\"}");
+        return;
+    }
     const bool hasDescription = !descriptionValue.isUnbound();
     const bool hasDetector = !detectorValue.isUnbound();
     const bool hasInTheBox = !doc["inTheBox"].isUnbound();
@@ -579,13 +602,21 @@ void handleApiProfileSaveBody(WebServer& server, const Runtime& runtime, const u
     }
 
     const ProfileSaveResult saved = runtime.saveProfile(
-        name, description, detector, inTheBox, settingsBytes, createOnly, runtime.saveProfileCtx);
+        name, description, detector, inTheBox, settingsBytes, createOnly,
+        guardedEdit ? &expectedEditRevision : nullptr, runtime.saveProfileCtx);
     if (saved.success) {
         if (runtime.backupToSd) {
             runtime.backupToSd(runtime.backupToSdCtx);
         }
         Serial.println("[V1Profiles] Profile saved successfully");
-        server.send(200, "application/json", "{\"success\":true}");
+        if (saved.editRevision != 0) {
+            char response[sizeof("{\"success\":true,\"editRevision\":\"0000000000000000\"}")];
+            std::snprintf(response, sizeof(response), "{\"success\":true,\"editRevision\":\"%016llx\"}",
+                          static_cast<unsigned long long>(saved.editRevision));
+            server.send(200, "application/json", response);
+        } else {
+            server.send(200, "application/json", "{\"success\":true}");
+        }
     } else {
         Serial.println("[V1Profiles] Failed to save profile");
         // The diagnostic is filesystem/profile-store text and can contain quotes or
@@ -593,7 +624,10 @@ void handleApiProfileSaveBody(WebServer& server, const Runtime& runtime, const u
         // and the UI's res.json() cannot throw on a malformed body.
         WifiJson::Document errorDoc;
         WifiApiResponse::setErrorAndMessage(errorDoc, saved.error.c_str());
+        const bool profileChanged = saved.reason == ProfileFailureReason::ProfileChanged;
+        if (profileChanged) errorDoc["code"] = "profile_changed";
         const bool conflict = saved.status == ProfileStorageStatus::Busy ||
+                              profileChanged ||
                               saved.reason == ProfileFailureReason::AlreadyExists ||
                               saved.reason == ProfileFailureReason::CanonicalCollision ||
                               saved.reason == ProfileFailureReason::CatalogFull;

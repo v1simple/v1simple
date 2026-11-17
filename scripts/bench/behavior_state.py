@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from behavior_browser import canonical_display, normalize_base_url, target_display
+from behavior_browser import canonical_display, normalize_base_url, split_profile_http_document, target_display
 
 ENDPOINTS = {
     "backup": "/api/settings/backup", "display": "/api/display/settings",
@@ -339,6 +339,10 @@ class HttpDevice:
             # response must not authorize an overdue write.
             if time.monotonic() >= deadline:
                 raise Incomplete("Profile readiness response exceeded the read budget")
+            try:
+                value, _ = split_profile_http_document(value)
+            except ValueError as exc:
+                raise Incomplete("Invalid profile readiness response") from exc
             if (type(value.get("schemaVersion")) is not int or value["schemaVersion"] != 4
                     or value.get("name") != name or not isinstance(value.get("description"), str)
                     or not isinstance(value.get("settings"), dict)):

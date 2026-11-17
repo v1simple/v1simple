@@ -291,7 +291,7 @@
         try {
             const res = await fetchWithTimeout(
                 `/api/v1/profile?name=${encodeURIComponent(name)}`,
-                {},
+                { cache: 'no-store' },
                 undefined,
                 async (response) => ({
                     ok: response.ok,
@@ -300,7 +300,10 @@
             );
             if (disposed || loadGeneration !== profileLoadGeneration) return;
             if (res.ok) {
-                authoring.beginEdit(res.body);
+                if (!authoring.beginEdit(res.body)) {
+                    message = { type: 'error', text: 'Could not read the saved profile revision. Open Edit to try again.' };
+                    return;
+                }
                 message = null;
                 void focusEditor();
             } else {
@@ -358,6 +361,7 @@
             if (res.ok) {
                 catalogGeneration += 1;
                 profiles = profiles.filter((profile) => profile.name !== name);
+                authoring.detachDeletedProfile(name);
                 message = { type: 'success', text: 'Profile deleted' };
                 return;
             }
@@ -381,9 +385,12 @@
             if (!await fetchProfiles() || disposed) return;
             const { name, failure } = unresolvedDeletion;
             unresolvedDeletion = null;
-            message = profiles.some((profile) => profile.name === name)
-                ? { type: 'error', text: failure }
-                : { type: 'success', text: `Profile "${name}" is no longer saved` };
+            if (profiles.some((profile) => profile.name === name)) {
+                message = { type: 'error', text: failure };
+            } else {
+                authoring.detachDeletedProfile(name);
+                message = { type: 'success', text: `Profile "${name}" is no longer saved` };
+            }
         } finally {
             checkingDeletion = false;
         }

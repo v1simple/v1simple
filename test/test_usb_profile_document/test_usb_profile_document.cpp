@@ -1293,6 +1293,7 @@ void test_http_profile_metadata_round_trips_storage_usb_and_backup_without_trunc
         JsonDocument usb;
         String error;
         TEST_ASSERT_TRUE_MESSAGE(buildUsbProfileDocument(usb, *manager, *profileManager, error), error.c_str());
+        TEST_ASSERT_TRUE(usb["profiles"][0]["editRevision"].isUnbound());
         stored.description = "Intervening edit";
         TEST_ASSERT_TRUE(profileManager->saveProfile(stored).success);
         TEST_ASSERT_TRUE_MESSAGE(applyUsbProfileDocument(*manager, *profileManager, usb, error).success, error.c_str());
@@ -1303,6 +1304,7 @@ void test_http_profile_metadata_round_trips_storage_usb_and_backup_without_trunc
         const auto built = BackupPayloadBuilder::buildBackupDocument(
             backup, manager->get(), *profileManager, BackupPayloadBuilder::BackupTransport::HttpDownload, 1000);
         TEST_ASSERT_TRUE(built.safeToCommit);
+        TEST_ASSERT_TRUE(backup["profiles"][0]["editRevision"].isUnbound());
         stored.description = "Another edit";
         TEST_ASSERT_TRUE(profileManager->saveProfile(stored).success);
         TEST_ASSERT_TRUE(manager->applyBackupDocument(backup, true).success);

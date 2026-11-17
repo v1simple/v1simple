@@ -5,13 +5,17 @@ import AutoPush from '../autopush/+page.svelte';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import fixtures from '../../test/fixtures/wifi-api.json';
 
+const EDIT_REVISION = '0123456789abcdef';
+const NEXT_REVISION = '0123456789abcde0';
+const savedEdit = () => jsonResponse({ success: true, editRevision: NEXT_REVISION });
+
 function install(overrides = []) {
     return installFixtureFetchMock(['frontend_core_routes', 'v1_profile_routes', 'autopush_routes'], [
         ...overrides,
         { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, maintenanceBootUptimeMs: 9000 }) },
         { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse({ schemaVersion: 4, profiles: [{ name: 'Daily' }] }) },
         { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse({
-            schemaVersion: 4, name: 'Daily', description: 'Original', settings: { bytes: [255,255,255,255,255,255], xBand: true }
+            schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION, settings: { bytes: [255,255,255,255,255,255], xBand: true }
         }) },
         { method: 'GET', match: '/api/autopush/slots', respond: jsonResponse({
             ...fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body, schemaVersion: 4
@@ -50,17 +54,17 @@ describe('mounted authoring session boundaries', () => {
         'retains acknowledged fields on the next description-only save after %s', async (transition) => {
             const save = pending();
             let saves = 0;
-            let stored = { schemaVersion: 4, name: 'Daily', description: 'Original',
+            let stored = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION,
                 settings: { bytes: [255,255,255,255,255,255], xBand: true } };
             const mock = install([
                 { method: 'GET', match: '/api/v1/profile?name=Daily', respond: () => jsonResponse(stored) },
                 { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
-                    stored = JSON.parse(init.body);
+                    stored = { ...JSON.parse(init.body), editRevision: NEXT_REVISION };
                     stored.settings.bytes = [...stored.settings.baseBytes];
                     stored.settings.bytes[0] = stored.settings.xBand
                         ? stored.settings.bytes[0] | 1 : stored.settings.bytes[0] & ~1;
                     delete stored.settings.baseBytes;
-                    return ++saves === 1 ? save.response : jsonResponse({ success: true });
+                    return ++saves === 1 ? save.response : savedEdit();
                 } }
             ]);
             const view = render(Page);
@@ -87,7 +91,7 @@ describe('mounted authoring session boundaries', () => {
                     await fireEvent.click(editor.getByRole('button', { name: 'Edit', exact: true }));
                     await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Later unsent description' } });
                 }
-                save.resolve(jsonResponse({ success: true }));
+                save.resolve(savedEdit());
                 await screen.findByText('Profile "Daily" saved');
                 if (transition.endsWith('after ACK')) {
                     await fireEvent.click(editor.getByRole('button', { name: 'Cancel', exact: true }));
@@ -103,7 +107,8 @@ describe('mounted authoring session boundaries', () => {
                 await fireEvent.click(editor.getByRole('button', { name: 'Save Profile', exact: true }));
                 await waitFor(() => expect(postCalls(mock, '/api/v1/profile')).toHaveLength(2));
                 const second = JSON.parse(postCalls(mock, '/api/v1/profile')[1][1].body);
-                expect(second).toEqual({ ...first, description: 'Only a new description',
+                expect(first.editRevision).toBe(EDIT_REVISION);
+                expect(second).toEqual({ ...first, editRevision: NEXT_REVISION, description: 'Only a new description',
                     settings: { ...first.settings, baseBytes: transition === 'cancel and reopen'
                         ? first.settings.baseBytes : stored.settings.bytes } });
                 expect(mock.mock.calls.filter(([url]) => url.startsWith('/api/v1/profile?'))).toHaveLength(transition === 'cancel and reopen' ? 1 : 2);
@@ -113,7 +118,7 @@ describe('mounted authoring session boundaries', () => {
     );
 
     it.each([false, true])('reloads an uncertain saved profile before a later edit (read fails first: %s)', async (readFails) => {
-        let stored = { schemaVersion: 4, name: 'Daily', description: 'Original',
+        let stored = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION,
             settings: { bytes: [255,255,255,255,255,255], xBand: true } };
         let writes = 0;
         let reads = 0;
@@ -123,13 +128,13 @@ describe('mounted authoring session boundaries', () => {
                 return readFails && reads === 2 ? jsonResponse({ error: 'Temporarily unavailable' }, 503) : jsonResponse(stored);
             } },
             { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
-                stored = JSON.parse(init.body);
+                stored = { ...JSON.parse(init.body), editRevision: NEXT_REVISION };
                 stored.settings.bytes = [...stored.settings.baseBytes];
                 stored.settings.bytes[0] = stored.settings.xBand
                     ? stored.settings.bytes[0] | 1 : stored.settings.bytes[0] & ~1;
                 delete stored.settings.baseBytes;
                 if (++writes === 1) throw new Error('Save reply lost after commit');
-                return jsonResponse({ success: true });
+                return savedEdit();
             } }
         ]);
         const view = render(Page);
@@ -140,7 +145,8 @@ describe('mounted authoring session boundaries', () => {
             const editor = within(document.getElementById('profile-editor'));
             await fireEvent.click(screen.getByLabelText('X Band'));
             await fireEvent.click(editor.getByRole('button', { name: 'Save Profile', exact: true }));
-            await screen.findByText('Connection error');
+            await screen.findByText(/The save result is unknown/);
+            expect(editor.getByRole('button', { name: 'Save Profile', exact: true })).toBeDisabled();
             expect(stored.settings.xBand).toBe(false);
             const first = JSON.parse(postCalls(mock, '/api/v1/profile')[0][1].body);
             await fireEvent.click(editor.getByRole('button', { name: 'Cancel', exact: true }));
@@ -159,11 +165,84 @@ describe('mounted authoring session boundaries', () => {
             await fireEvent.click(editor.getByRole('button', { name: 'Save Profile', exact: true }));
             await screen.findByText('Profile "Daily" saved');
             expect(postCalls(mock, '/api/v1/profile').map(([, init]) => JSON.parse(init.body))).toEqual([
-                first, { ...first, description: 'Only a new description', settings: { ...first.settings, baseBytes: stored.settings.bytes } }
+                first, { ...first, editRevision: NEXT_REVISION, description: 'Only a new description', settings: { ...first.settings, baseBytes: stored.settings.bytes } }
             ]);
             expect(stored.settings.xBand).toBe(false);
             expect(reads).toBe(readFails ? 3 : 2);
             expect(postCalls(mock, '/api/v1/apply')).toHaveLength(0);
+        } finally { view.unmount(); }
+    });
+
+    it('keeps the stale draft through a conflict and a failed reopen, then edits the current profile', async () => {
+        let stored = { schemaVersion: 4, name: 'Daily', description: 'Original',
+            editRevision: EDIT_REVISION, settings: { bytes: [255,255,255,255,255,255], xBand: true } };
+        let failRead = false;
+        const mock = install([
+            { method: 'GET', match: '/api/v1/profile?name=Daily', respond: () =>
+                failRead ? jsonResponse({ error: 'unavailable' }, 503) : jsonResponse(stored) },
+            { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
+                const payload = JSON.parse(init.body);
+                if (payload.editRevision !== stored.editRevision) {
+                    return jsonResponse({ error: 'Profile changed', code: 'profile_changed' }, 409);
+                }
+                stored = { ...payload, editRevision: '0123456789abcde1' };
+                return jsonResponse({ success: true, editRevision: stored.editRevision });
+            } }
+        ]);
+        const view = render(Page);
+        try {
+            const row = (await screen.findByText('Daily', { exact: true })).closest('.surface-panel');
+            await fireEvent.click(within(row).getByRole('button', { name: 'Edit', exact: true }));
+            await screen.findByText('Editing profile: Daily');
+            const editor = within(document.getElementById('profile-editor'));
+            await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Stale draft' } });
+            stored = { ...stored, description: 'Replacement', editRevision: NEXT_REVISION,
+                settings: { bytes: [254,255,255,255,255,255], xBand: false } };
+            const save = editor.getByRole('button', { name: 'Save Profile', exact: true });
+            await fireEvent.click(save);
+            await screen.findByText(/The saved profile changed/);
+            expect(save).toBeDisabled();
+            expect(screen.getByLabelText('Description')).toHaveValue('Stale draft');
+            expect(stored.description).toBe('Replacement');
+            await fireEvent.click(save);
+            expect(postCalls(mock, '/api/v1/profile')).toHaveLength(1);
+            expect(JSON.parse(postCalls(mock, '/api/v1/profile')[0][1].body).editRevision).toBe(EDIT_REVISION);
+
+            const reopen = editor.getByRole('button', { name: 'Reopen saved profile' });
+            failRead = true;
+            await fireEvent.click(reopen);
+            await screen.findByText(/Failed to load:/);
+            expect(save).toBeDisabled();
+            expect(screen.getByLabelText('Description')).toHaveValue('Stale draft');
+            failRead = false;
+            await fireEvent.click(reopen);
+            await waitFor(() => expect(screen.getByLabelText('Description')).toHaveValue('Replacement'));
+            expect(screen.getByLabelText('X Band')).not.toBeChecked();
+            await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Intentional edit' } });
+            await fireEvent.click(save);
+            await screen.findByText('Profile "Daily" saved');
+            const posts = postCalls(mock, '/api/v1/profile');
+            expect(posts).toHaveLength(2);
+            expect(JSON.parse(posts[1][1].body)).toMatchObject({
+                editRevision: NEXT_REVISION, description: 'Intentional edit',
+                settings: { baseBytes: [254,255,255,255,255,255], xBand: false }
+            });
+        } finally { view.unmount(); }
+    });
+
+    it('declines to open Edit when the saved profile has no edit revision', async () => {
+        const mock = install([
+            { method: 'GET', match: '/api/v1/profile?name=Daily', respond: jsonResponse({
+                schemaVersion: 4, name: 'Daily', description: 'Original', settings: { xBand: true }
+            }) }
+        ]);
+        const view = render(Page);
+        try {
+            const row = (await screen.findByText('Daily', { exact: true })).closest('.surface-panel');
+            await fireEvent.click(within(row).getByRole('button', { name: 'Edit', exact: true }));
+            await screen.findByText(/Could not read the saved profile revision/);
+            expect(screen.queryByRole('button', { name: 'Save Profile', exact: true })).not.toBeInTheDocument();
+            expect(postCalls(mock, '/api/v1/profile')).toHaveLength(0);
         } finally { view.unmount(); }
     });
 
@@ -172,7 +251,7 @@ describe('mounted authoring session boundaries', () => {
         const obsoleteRead = pending();
         let saves = 0;
         let dailyReads = 0;
-        const daily = { schemaVersion: 4, name: 'Daily', description: 'Original', settings: { xBand: true } };
+        const daily = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION, settings: { xBand: true } };
         const mock = install([
             { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse({
                 schemaVersion: 4, profiles: [{ name: 'Daily' }, { name: 'Night' }]
@@ -181,7 +260,7 @@ describe('mounted authoring session boundaries', () => {
                 ++dailyReads === 1 ? jsonResponse(daily) : obsoleteRead.response },
             { method: 'GET', match: '/api/v1/profile?name=Night', respond: jsonResponse({ ...daily, name: 'Night' }) },
             { method: 'POST', match: '/api/v1/profile', respond: () =>
-                ++saves === 1 ? save.response : jsonResponse({ success: true }) }
+                ++saves === 1 ? save.response : savedEdit() }
         ]);
         const view = render(Page);
         const select = async (name) => {
@@ -200,7 +279,7 @@ describe('mounted authoring session boundaries', () => {
             await select('Daily');
             await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Reselected intent' } });
             expect(dailyReads).toBe(1);
-            save.resolve(jsonResponse({ success: true }));
+            save.resolve(savedEdit());
             await screen.findByText('Profile "Daily" saved');
             // A pending selection must not start a GET that could arrive after ACK.
             await act(async () => obsoleteRead.resolve(jsonResponse(daily)));
@@ -209,7 +288,7 @@ describe('mounted authoring session boundaries', () => {
             await fireEvent.click(screen.getByRole('button', { name: 'Save Profile', exact: true }));
             await waitFor(() => expect(postCalls(mock, '/api/v1/profile')).toHaveLength(2));
             const payloads = postCalls(mock, '/api/v1/profile').map(([, init]) => JSON.parse(init.body));
-            expect(payloads[1]).toEqual({ ...payloads[0], description: 'Reselected intent' });
+            expect(payloads[1]).toEqual({ ...payloads[0], editRevision: NEXT_REVISION, description: 'Reselected intent' });
             expect(mock.mock.calls.filter(([url]) => url.startsWith('/api/v1/profile?'))).toHaveLength(viaOther ? 2 : 1);
         } finally { view.unmount(); }
     });
@@ -219,7 +298,7 @@ describe('mounted authoring session boundaries', () => {
         const olderRead = pending();
         let saves = 0;
         let reads = 0;
-        const original = { schemaVersion: 4, name: 'Daily', description: 'Original', settings: { xBand: true } };
+        const original = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION, settings: { xBand: true } };
         let stored = original;
         const finishOlderRead = async () => {
             const json = vi.fn(async () => original);
@@ -231,8 +310,8 @@ describe('mounted authoring session boundaries', () => {
             { method: 'GET', match: '/api/v1/profile?name=Daily', respond: () =>
                 ++reads === 2 ? olderRead.response : jsonResponse(stored) },
             { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
-                stored = JSON.parse(init.body);
-                return ++saves === 1 ? save.response : jsonResponse({ success: true });
+                stored = { ...JSON.parse(init.body), editRevision: NEXT_REVISION };
+                return ++saves === 1 ? save.response : savedEdit();
             } }
         ]);
         const view = render(Page);
@@ -248,7 +327,7 @@ describe('mounted authoring session boundaries', () => {
             await fireEvent.click(screen.getByRole('button', { name: 'Save Profile', exact: true }));
             await waitFor(() => expect(postCalls(mock, '/api/v1/profile')).toHaveLength(1));
             if (responseOrder === 'before ACK') await finishOlderRead();
-            save.resolve(jsonResponse({ success: true }));
+            save.resolve(savedEdit());
             await screen.findByText('Profile "Daily" saved');
             if (responseOrder === 'after ACK') await finishOlderRead();
             expect(screen.getByLabelText('X Band')).toBeDisabled();
@@ -260,7 +339,7 @@ describe('mounted authoring session boundaries', () => {
             await waitFor(() => expect(postCalls(mock, '/api/v1/profile')).toHaveLength(2));
             const payloads = postCalls(mock, '/api/v1/profile').map(([, init]) => JSON.parse(init.body));
             expect(payloads[0].settings.xBand).toBe(false);
-            expect(payloads[1]).toEqual({ ...payloads[0], description: 'Only a new description' });
+            expect(payloads[1]).toEqual({ ...payloads[0], editRevision: NEXT_REVISION, description: 'Only a new description' });
             expect(reads).toBe(3);
         } finally { view.unmount(); }
     });

@@ -25,7 +25,8 @@ struct Runtime {
     void* parseSettingsJsonCtx = nullptr;
     ProfileSaveResult (*saveProfile)(const String& name, const String& description,
                                      const V1DetectorConfiguration& detector, const V1InTheBoxSettings& inTheBox,
-                                     const uint8_t inBytes[6], bool createOnly, void* ctx) = nullptr;
+                                     const uint8_t inBytes[6], bool createOnly,
+                                     const uint64_t* expectedEditRevision, void* ctx) = nullptr;
     void* saveProfileCtx = nullptr;
     void (*backupToSd)(void* ctx) = nullptr;
     void* backupToSdCtx = nullptr;
@@ -52,7 +53,8 @@ struct Runtime {
 inline ProfileSaveResult saveProfile(const String& name, const String& description,
                                      const V1DetectorConfiguration& detector,
                                      const V1InTheBoxSettings& inTheBox,
-                                     const uint8_t inBytes[6], bool createOnly, void* ctx) {
+                                     const uint8_t inBytes[6], bool createOnly,
+                                     const uint64_t* expectedEditRevision, void* ctx) {
     V1Profile profile;
     profile.name = name;
     profile.description = description;
@@ -62,7 +64,7 @@ inline ProfileSaveResult saveProfile(const String& name, const String& descripti
     profile.detector = detector;
     profile.inTheBox = inTheBox;
     memcpy(profile.settings.bytes, inBytes, 6);
-    return static_cast<V1ProfileManager*>(ctx)->saveProfile(profile, createOnly);
+    return static_cast<V1ProfileManager*>(ctx)->saveProfile(profile, createOnly, expectedEditRevision);
 }
 
 void handleApiProfilesListQuery(WebServer& server, const Runtime& runtime,

@@ -6,6 +6,7 @@ not a physical device. No production web asset is modified or intercepted.
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
+from hashlib import sha256
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
@@ -23,6 +24,10 @@ from behavior_browser import BrowserDriver, ProfileWriteGuard, profile_storage_d
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = {"x-v1simple-request": "maintenance-ui", "content-type": "application/json"}
+
+
+def profile_revision(document):
+    return sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:16]
 
 
 class ProfileWriteGuardTests(unittest.TestCase):
@@ -105,7 +110,8 @@ def profile_server(mode="normal"):
                 elif name not in state["profiles"]:
                     self.send_json({"error": "Profile not found"}, 404)
                 else:
-                    self.send_json(state["profiles"][name])
+                    document = state["profiles"][name]
+                    self.send_json({**document, "editRevision": profile_revision(document)})
             elif parsed.path == "/api/v1/snapshot":
                 self.send_json(capture)
             elif parsed.path == "/api/status":
@@ -132,6 +138,12 @@ def profile_server(mode="normal"):
                     # WifiApiResponse::setErrorAndMessage supplies both fields.
                     self.send_json({"error": error, "message": error}, 409)
                     return
+                edit_revision = payload.pop("editRevision", None)
+                current = state["profiles"].get(name)
+                if not payload.get("createOnly") and (
+                        current is None or edit_revision != profile_revision(current)):
+                    self.send_json({"error": "Profile changed", "code": "profile_changed"}, 409)
+                    return
                 if mode != "ignored_edit" or payload.get("createOnly"):
                     payload.pop("createOnly", None)
                     payload["settings"].pop("baseBytes", None)
@@ -142,7 +154,7 @@ def profile_server(mode="normal"):
                 if mode == "lost_create" or (mode == "lost_edit" and len(state["posts"]) == 1):
                     self.disconnect()
                 else:
-                    self.send_json({"success": True})
+                    self.send_json({"success": True, "editRevision": profile_revision(state["profiles"][name])})
             elif self.path == "/api/v1/profile/delete":
                 del state["profiles"][json.loads(raw)["name"]]
                 self.send_json({"success": True})
@@ -251,12 +263,14 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
                     page.get_by_label("X Band", exact=True).uncheck()
                     editor.get_by_role("button", name="Save Profile", exact=True).click()
                     if mode == "lost_edit":
-                        expect(page.get_by_text("Connection error", exact=True)).to_be_visible()
+                        expect(page.get_by_text("The save result is unknown.", exact=False)).to_be_visible()
+                        expect(editor.get_by_role("button", name="Save Profile", exact=True)).to_be_disabled()
                         editor.get_by_role("button", name="Cancel", exact=True).click()
                         state["fail_profile_read"] = True
                     else:
                         expect(page.get_by_text('Profile "Original" saved', exact=True)).to_be_visible()
                     self.assertFalse(state["profiles"]["Original"]["settings"]["xBand"])
+                    edit_revision = profile_revision(state["profiles"]["Original"])
                     editor.get_by_role("button", name="Edit", exact=True).click()
                     if mode == "lost_edit":
                         expect(page.get_by_text("Failed to load:", exact=False)).to_be_visible()
@@ -272,7 +286,7 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
                     expect(page.get_by_text('Profile "Original" saved', exact=True)).to_be_visible()
                     payloads = [json.loads(item["body"]) for item in state["posts"]]
                     self.assertEqual(len(payloads), 2)
-                    expected = {**payloads[0], "description": "Description only", "settings": {
+                    expected = {**payloads[0], "description": "Description only", "editRevision": edit_revision, "settings": {
                         **payloads[0]["settings"], "baseBytes": state["profiles"]["Original"]["settings"]["bytes"]}}
                     self.assertEqual(payloads[1], expected)
                     self.assertFalse(state["profiles"]["Original"]["settings"]["xBand"])
@@ -288,6 +302,49 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
             self.assertEqual(result["result"], "FAIL", result)
             self.assertEqual(state["profiles"]["Original"], original)
             self.assertEqual(len(state["posts"]), 1)
+
+    def test_stale_edit_preserves_replacement_until_editor_reopens(self):
+        from playwright.sync_api import expect
+        with self.driver() as (driver, state):
+            context = driver._browser.new_context(service_workers="block")
+            try:
+                page = context.new_page()
+                page.set_default_timeout(driver.timeout_ms)
+                page.goto(driver.base_url + "/profiles", wait_until="domcontentloaded")
+                row = page.locator(".surface-panel").filter(has=page.get_by_text("Original", exact=True)).first
+                row.get_by_role("button", name="Edit", exact=True).click()
+                editor = page.locator("#profile-editor")
+                description = editor.get_by_label("Description", exact=True)
+                expect(description).to_have_value("Preserve this profile")
+                old_revision = profile_revision(state["profiles"]["Original"])
+                replacement = deepcopy(state["profiles"]["Original"])
+                replacement["description"] = "Replacement in another tab"
+                replacement["settings"]["xBand"] = False
+                replacement["settings"]["bytes"][0] &= ~1
+                state["profiles"]["Original"] = replacement
+
+                description.fill("Stale description")
+                save = editor.get_by_role("button", name="Save Profile", exact=True)
+                save.click()
+                expect(page.get_by_text("The saved profile changed.", exact=False)).to_be_visible()
+                expect(save).to_be_disabled()
+                expect(description).to_have_value("Stale description")
+                self.assertEqual(state["profiles"]["Original"], replacement)
+                self.assertEqual(len(state["posts"]), 1)
+                self.assertEqual(json.loads(state["posts"][0]["body"])["editRevision"], old_revision)
+
+                editor.get_by_role("button", name="Reopen saved profile", exact=True).click()
+                expect(description).to_have_value(replacement["description"])
+                description.fill("Reviewed edit")
+                save.click()
+                expect(page.get_by_text('Profile "Original" saved', exact=True)).to_be_visible()
+                self.assertEqual(len(state["posts"]), 2)
+                payload = json.loads(state["posts"][1]["body"])
+                self.assertEqual(payload["editRevision"], profile_revision(replacement))
+                self.assertEqual(payload["settings"]["baseBytes"], replacement["settings"]["bytes"])
+                self.assertEqual(state["profiles"]["Original"], {**replacement, "description": "Reviewed edit"})
+            finally:
+                context.close()
 
     def test_external_profile_change_prevents_delete(self):
         with self.driver() as (driver, state):

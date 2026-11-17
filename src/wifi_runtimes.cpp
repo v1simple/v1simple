@@ -436,8 +436,9 @@ WifiV1ProfileApiService::Runtime WiFiManager::makeV1ProfileRuntime() {
         [](const String& name, String& json, void* ctx) {
             auto& profileManager = static_cast<WiFiManager*>(ctx)->profiles_;
             V1Profile profile;
-            const ProfileOperationResult result = profileManager.loadProfileResult(name, profile, 0);
-            if (result.success() && !profileManager.profileToJson(profile, json)) {
+            uint64_t editRevision = 0;
+            const ProfileOperationResult result = profileManager.loadProfileResult(name, profile, 0, &editRevision);
+            if (result.success() && !profileManager.profileToJson(profile, json, &editRevision)) {
                 return WifiV1ProfileApiService::CatalogStatus::IoError;
             }
             switch (result.status) {

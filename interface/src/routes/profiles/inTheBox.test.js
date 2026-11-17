@@ -11,7 +11,7 @@ function profileWithBoxes() {
     inTheBox.boxes.kaMid.enabled = false;
     inTheBox.boxes.k.lowerMHz = 24060;
     return {
-        schemaVersion: 4, name: 'Boxes', description: 'Existing box choices', inTheBox,
+        schemaVersion: 4, name: 'Boxes', editRevision: '0123456789abcdef', description: 'Existing box choices', inTheBox,
         detector: { userSettings: 'unchanged', customFrequencies: { policy: 'unchanged' } },
         settings: { customFreqs: false }
     };
@@ -127,7 +127,7 @@ describe('In-the-Box profile editor', () => {
         legacy.schemaVersion = 3;
         installPage([{ method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
             saved = JSON.parse(init.body);
-            return jsonResponse({ success: true });
+            return jsonResponse({ success: true, editRevision: '0123456789abcde0' });
         } }], legacy);
         const { unmount } = render(Page);
         await editSaved();
@@ -234,7 +234,7 @@ describe('In-the-Box profile editor', () => {
         await waitFor(() => expect(completeSave).toBeTypeOf('function'));
         await fireEvent.input(screen.getByRole('spinbutton', { name: 'K box lower MHz' }), { target: { value: '23999' } });
         await fireEvent.click(screen.getByRole('checkbox', { name: 'X Out-of-the-Box muting' }));
-        completeSave(jsonResponse({ success: true }));
+        completeSave(jsonResponse({ success: true, editRevision: '0123456789abcde0' }));
         await screen.findByText(`Profile "${name}" saved`);
         expect(saved.inTheBox.boxes.k.lowerMHz).toBe(kind === 'existing' ? 24060 : 24050);
         expect(saved.inTheBox.bands.x.muteOutside).toBe(false);

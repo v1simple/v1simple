@@ -164,16 +164,29 @@ WifiV1ProfileApiService::Runtime realSaveRuntime(SaveApiContext& ctx) {
     runtime.parseSettingsJsonCtx = &ctx;
     runtime.saveProfile = WifiV1ProfileApiService::saveProfile;
     runtime.saveProfileCtx = &ctx.profiles;
+    runtime.loadProfileJsonResult = [](const String& name, String& json, void* arg) {
+        using CatalogStatus = WifiV1ProfileApiService::CatalogStatus;
+        auto& profiles = *static_cast<V1ProfileManager*>(arg);
+        V1Profile profile;
+        uint64_t editRevision = 0;
+        const auto loaded = profiles.loadProfileResult(name, profile, 0, &editRevision);
+        return loaded.success() && profiles.profileToJson(profile, json, &editRevision)
+                   ? CatalogStatus::Success
+                   : CatalogStatus::IoError;
+    };
+    runtime.loadProfileJsonResultCtx = &ctx.profiles;
     runtime.backupToSd = [](void* context) { ++static_cast<SaveApiContext*>(context)->backups; };
     runtime.backupToSdCtx = &ctx;
     return runtime;
 }
 
-void callRealSave(WebServer& server, SaveApiContext& context, const V1Profile& profile, bool createOnly) {
+void callRealSave(WebServer& server, SaveApiContext& context, const V1Profile& profile, bool createOnly,
+                  const char* editRevision = nullptr) {
     JsonDocument doc;
     doc["name"] = profile.name;
     doc["description"] = profile.description;
     doc["createOnly"] = createOnly;
+    if (editRevision) doc["editRevision"] = editRevision;
     appendV1DetectorConfiguration(doc["detector"].to<JsonObject>(), profile.detector);
     appendV1InTheBoxSettings(doc["inTheBox"].to<JsonObject>(), profile.inTheBox);
     JsonArray bytes = doc["settings"]["bytes"].to<JsonArray>();
@@ -184,6 +197,31 @@ void callRealSave(WebServer& server, SaveApiContext& context, const V1Profile& p
         server, realSaveRuntime(context), reinterpret_cast<const uint8_t*>(request.data()), request.size(),
         nullptr, nullptr);
     mockStringCopyAssignmentsBeforeFailure = -1;
+}
+
+String responseEditRevision(const WebServer& server) {
+    JsonDocument body;
+    TEST_ASSERT_FALSE(deserializeJson(body, server.lastBody.c_str(), server.lastBody.length()));
+    const JsonString revision = body["editRevision"].as<JsonString>();
+    TEST_ASSERT_NOT_NULL(revision.c_str());
+    TEST_ASSERT_EQUAL_UINT(16u, revision.size());
+    return String(revision.c_str());
+}
+
+String readProfileEditRevision(SaveApiContext& context) {
+    constexpr char query[] = "name=Road";
+    WebServer server;
+    WifiV1ProfileApiService::handleApiProfileGetQuery(
+        server, realSaveRuntime(context), reinterpret_cast<const uint8_t*>(query), sizeof(query) - 1);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    return responseEditRevision(server);
+}
+
+void assertProfileChanged(const WebServer& server) {
+    TEST_ASSERT_EQUAL_INT(409, server.lastStatusCode);
+    JsonDocument body;
+    TEST_ASSERT_FALSE(deserializeJson(body, server.lastBody.c_str(), server.lastBody.length()));
+    TEST_ASSERT_EQUAL_STRING("profile_changed", body["code"].as<const char*>());
 }
 }
 
@@ -210,7 +248,10 @@ void test_real_save_handler_adapter_store_preserve_create_edit_and_conflicts() {
     WebServer server;
     callRealSave(server, context, original, true);
     TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
-    TEST_ASSERT_EQUAL_STRING("{\"success\":true}", server.lastBody.c_str());
+    TEST_ASSERT_EQUAL_STRING(readProfileEditRevision(context).c_str(), responseEditRevision(server).c_str());
+    JsonDocument success;
+    TEST_ASSERT_FALSE(deserializeJson(success, server.lastBody.c_str(), server.lastBody.length()));
+    TEST_ASSERT_TRUE(success["success"].as<bool>());
     TEST_ASSERT_EQUAL_INT(1, context.backups);
     auto before = filesSnapshot();
     callRealSave(server, context, replacement, true);
@@ -246,6 +287,120 @@ void test_real_save_handler_adapter_store_preserve_create_edit_and_conflicts() {
     TEST_ASSERT_EQUAL_INT(409, server.lastStatusCode);
     TEST_ASSERT_EQUAL_INT(2, context.backups);
     TEST_ASSERT_TRUE(before == filesSnapshot());
+}
+
+void test_guarded_http_edit_preserves_newer_and_recreated_profiles() {
+    fs::FS primary(g_tempRoot / "primary");
+    fs::FS secondary(g_tempRoot / "secondary");
+    std::filesystem::create_directories(g_tempRoot / "primary");
+    std::filesystem::create_directories(g_tempRoot / "secondary");
+    StorageManager storage;
+    storage.setFilesystem(&primary, true);
+    storage.setLittleFS(&secondary);
+    V1ProfileManager manager;
+    TEST_ASSERT_TRUE(manager.begin(storage));
+    SaveApiContext context{manager};
+    WebServer server;
+    const V1Profile original = makeProfile("Road", 10, "original");
+    const V1Profile newer = makeProfile("Road", 20, "newer");
+    const V1Profile staleDraft = makeProfile("Road", 10, "stale description-only draft");
+    const V1Profile recreated = makeProfile("Road", 30, "recreated");
+
+    callRealSave(server, context, original, true);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    const String initialRevision = readProfileEditRevision(context);
+    TEST_ASSERT_EQUAL_STRING(initialRevision.c_str(), responseEditRevision(server).c_str());
+
+    callRealSave(server, context, staleDraft, true, initialRevision.c_str());
+    TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
+    for (const char* invalid : {"0123", "0123456789ABCDEf", "0123456789abcdeg"}) {
+        callRealSave(server, context, staleDraft, false, invalid);
+        TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
+    }
+    TEST_ASSERT_EQUAL_INT(1, context.backups);
+
+    callRealSave(server, context, newer, false, initialRevision.c_str());
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    const String newerRevision = responseEditRevision(server);
+    TEST_ASSERT_TRUE(newerRevision != initialRevision);
+    TEST_ASSERT_EQUAL_STRING(newerRevision.c_str(), readProfileEditRevision(context).c_str());
+    const auto newerFiles = filesSnapshot();
+    callRealSave(server, context, staleDraft, false, initialRevision.c_str());
+    assertProfileChanged(server);
+    TEST_ASSERT_EQUAL_INT(2, context.backups);
+    TEST_ASSERT_TRUE(newerFiles == filesSnapshot());
+
+    mock_preferences::reset();
+    mock_nvs::reset();
+    SettingsManager settings(storage, manager);
+    settings.load();
+    TEST_ASSERT_TRUE(settings.deleteProfileAndReferences("Road").success());
+    const auto deletedFiles = filesSnapshot();
+    callRealSave(server, context, staleDraft, false, newerRevision.c_str());
+    assertProfileChanged(server);
+    TEST_ASSERT_EQUAL_INT(2, context.backups);
+    TEST_ASSERT_TRUE(deletedFiles == filesSnapshot());
+
+    callRealSave(server, context, recreated, true);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    const String recreatedRevision = responseEditRevision(server);
+    TEST_ASSERT_TRUE(recreatedRevision != newerRevision);
+    const auto recreatedFiles = filesSnapshot();
+    callRealSave(server, context, staleDraft, false, newerRevision.c_str());
+    assertProfileChanged(server);
+    TEST_ASSERT_EQUAL_INT(3, context.backups);
+    TEST_ASSERT_TRUE(recreatedFiles == filesSnapshot());
+
+    V1ProfileManager reopened;
+    TEST_ASSERT_TRUE(reopened.begin(storage));
+    SaveApiContext reopenedContext{reopened};
+    V1Profile observed;
+    TEST_ASSERT_TRUE(reopened.loadProfile("Road", observed));
+    TEST_ASSERT_EQUAL_MEMORY(recreated.settings.bytes, observed.settings.bytes, sizeof(observed.settings.bytes));
+    TEST_ASSERT_EQUAL_STRING("recreated", observed.description.c_str());
+    TEST_ASSERT_EQUAL_STRING(recreatedRevision.c_str(), readProfileEditRevision(reopenedContext).c_str());
+
+    observed.description = "fresh edit";
+    callRealSave(server, reopenedContext, observed, false, recreatedRevision.c_str());
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    const String freshRevision = responseEditRevision(server);
+    TEST_ASSERT_TRUE(freshRevision != recreatedRevision);
+    TEST_ASSERT_EQUAL_STRING(freshRevision.c_str(), readProfileEditRevision(reopenedContext).c_str());
+    TEST_ASSERT_EQUAL_INT(1, reopenedContext.backups);
+    TEST_ASSERT_TRUE(reopened.loadProfile("Road", observed));
+    TEST_ASSERT_EQUAL_MEMORY(recreated.settings.bytes, observed.settings.bytes, sizeof(observed.settings.bytes));
+    TEST_ASSERT_EQUAL_STRING("fresh edit", observed.description.c_str());
+    const std::string storedPayload = readFileToString(primary, "/v1profiles/Road.json");
+    TEST_ASSERT_TRUE(storedPayload.find("editRevision") == std::string::npos);
+    mock_preferences::reset();
+    mock_nvs::reset();
+}
+
+void test_guarded_http_edit_rejects_different_payload_at_equal_generation() {
+    std::filesystem::create_directories(g_tempRoot / "original");
+    std::filesystem::create_directories(g_tempRoot / "replacement");
+    fs::FS original(g_tempRoot / "original");
+    fs::FS replacement(g_tempRoot / "replacement");
+    V1ProfileManager originalOwner;
+    V1ProfileManager replacementOwner;
+    TEST_ASSERT_TRUE(originalOwner.begin(&original));
+    TEST_ASSERT_TRUE(replacementOwner.begin(&replacement));
+    SaveApiContext originalContext{originalOwner};
+    SaveApiContext replacementContext{replacementOwner};
+    WebServer server;
+    callRealSave(server, originalContext, makeProfile("Road", 10, "old card"), true);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    const String staleRevision = readProfileEditRevision(originalContext);
+    callRealSave(server, replacementContext, makeProfile("Road", 30, "replacement card"), true);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    const String replacementRevision = readProfileEditRevision(replacementContext);
+    TEST_ASSERT_EQUAL_STRING_LEN(staleRevision.c_str(), replacementRevision.c_str(), 8u);
+    TEST_ASSERT_TRUE(staleRevision != replacementRevision);
+    const auto beforeRejectedEdit = filesSnapshot();
+    callRealSave(server, replacementContext, makeProfile("Road", 10, "stale edit"), false, staleRevision.c_str());
+    assertProfileChanged(server);
+    TEST_ASSERT_EQUAL_INT(1, replacementContext.backups);
+    TEST_ASSERT_TRUE(beforeRejectedEdit == filesSnapshot());
 }
 
 void test_corrupt_catalog_alias_is_not_a_save_conflict_through_real_adapter() {
@@ -3254,6 +3409,8 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_profile_result_constructors_default_to_no_failure_reason);
     RUN_TEST(test_real_save_handler_adapter_store_preserve_create_edit_and_conflicts);
+    RUN_TEST(test_guarded_http_edit_preserves_newer_and_recreated_profiles);
+    RUN_TEST(test_guarded_http_edit_rejects_different_payload_at_equal_generation);
     RUN_TEST(test_corrupt_catalog_alias_is_not_a_save_conflict_through_real_adapter);
     RUN_TEST(test_real_save_adapter_metadata_failure_never_enters_store_or_requests_backup);
     RUN_TEST(test_real_save_adapter_keeps_ordinary_io_failure_separate_from_conflicts);

@@ -237,6 +237,14 @@ this format check; physical media and radio behavior are not exercised.
 
 ## Unknown maintenance settings
 
+Device Settings uses one readiness rule for Save and the device form after
+Restore. A submitted write retires older reads. The form keeps its draft while
+the device response is unavailable or incomplete, and **Retry settings** only
+reads. Save submits changed fields. An AP rename can explicitly keep the
+password, and an entered replacement is sent as a literal value. The settings
+response keeps that value masked. Restore still refreshes saved Wi-Fi identities
+separately because it can replace the catalog.
+
 GPS, OBD and ALP configuration use independent instances of
 `interface/src/lib/features/settings/immediateConfig.svelte.js`. That owner
 controls loading, write admission and post-write readback through one phase per

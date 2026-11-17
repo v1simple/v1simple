@@ -72,6 +72,7 @@ WifiV1ProfileApiService::Runtime makeRuntime(FakeRuntime& rt) {
                              const V1InTheBoxSettings& inTheBox,
                              const uint8_t /*inBytes*/[6],
                              bool createOnly,
+                             const uint64_t* /*expectedEditRevision*/,
                              void* ctx) {
         auto* rtp = static_cast<FakeRuntime*>(ctx);
         rtp->saveCalls++;

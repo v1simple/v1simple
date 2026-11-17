@@ -218,8 +218,13 @@ choose an explicit priority or reorder before adding. Indexed edits and scan
 saves carry the SSID that occupied the slot when opened, so a later replacement
 cannot receive the stale write.
 
+Profile Edit carries the revision of the saved profile opened by the editor.
+The store checks it under the lock used to save. If the profile changed or was
+deleted, the page keeps the draft and requires an explicit review of the saved
+profile before editing it again. A lost Edit reply also requires review.
+
 An uncertain profile Delete refreshes the saved catalog before releasing its
 mutation controls. An unavailable catalog leaves the target's Apply action
 disabled and exposes **Reload saved profiles**, which retries only the read.
-A catalog that confirms absence removes the row and Apply action while keeping
-the editor draft available for an intentional save.
+Confirmed deletion removes the row and Apply action. An open draft can be
+saved through the create-only naming dialog.

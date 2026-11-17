@@ -400,7 +400,7 @@ enum class V1ProfileAllocationFailurePoint : uint8_t {
 };
 #endif
 
-enum class ProfileFailureReason : uint8_t { None = 0, AlreadyExists, CanonicalCollision, CatalogFull };
+enum class ProfileFailureReason : uint8_t { None = 0, AlreadyExists, CanonicalCollision, CatalogFull, ProfileChanged };
 
 struct ProfileOperationResult {
     ProfileStorageStatus status = ProfileStorageStatus::IoError;
@@ -428,6 +428,7 @@ struct ProfileSaveResult {
     ProfileStorageStatus status;
     String error; // Empty if success, detailed message if failed
     ProfileFailureReason reason = ProfileFailureReason::None;
+    uint64_t editRevision = 0; // Set after a committed save.
 
     ProfileSaveResult() : success(false), status(ProfileStorageStatus::IoError), error("") {}
     ProfileSaveResult(bool ok)
@@ -458,8 +459,10 @@ class V1ProfileManager {
     ProfilePageResult listProfilesPageResult(const String& after, size_t limit,
                                              uint32_t timeoutMs = 0) const;
     bool loadProfile(const String& name, V1Profile& profile) const;
-    ProfileOperationResult loadProfileResult(const String& name, V1Profile& profile, uint32_t timeoutMs = 0) const;
-    ProfileSaveResult saveProfile(const V1Profile& profile, bool createOnly = false);
+    ProfileOperationResult loadProfileResult(const String& name, V1Profile& profile, uint32_t timeoutMs = 0,
+                                             uint64_t* editRevision = nullptr) const;
+    ProfileSaveResult saveProfile(const V1Profile& profile, bool createOnly = false,
+                                  const uint64_t* expectedEditRevision = nullptr);
     bool deleteProfile(const String& name);
     ProfileOperationResult deleteProfileResult(const String& name, uint32_t timeoutMs = 250);
     // Transaction rollback only: restore the just-deleted member of a legacy
@@ -477,7 +480,7 @@ class V1ProfileManager {
     const String& getLastError() const { return lastError_; }
 
     // JSON serialization for web API
-    bool profileToJson(const V1Profile& profile, String& output) const;
+    bool profileToJson(const V1Profile& profile, String& output, const uint64_t* editRevision = nullptr) const;
     String profileToJson(const V1Profile& profile) const;
     String settingsToJson(const V1UserSettings& settings) const;
     bool settingsToJson(const V1UserSettings& settings, String& output) const;
@@ -513,10 +516,12 @@ class V1ProfileManager {
     // Startup recovery for interrupted saves
     ProfileOperationResult loadProfileUnlocked(const String& canonicalName, V1Profile& profile,
                                                bool allowTransactionRecovery = true,
-                                               bool verifyCandidateOwnedBySave = false) const;
+                                               bool verifyCandidateOwnedBySave = false,
+                                               uint64_t* editRevision = nullptr) const;
     ProfileListResult listProfilesUnlocked() const;
     ProfileSaveResult saveProfileUnlocked(const V1Profile& profile, const String& canonicalName,
-                                          bool allowGrandfatheredRestore = false, bool createOnly = false);
+                                          bool allowGrandfatheredRestore = false, bool createOnly = false,
+                                          const uint64_t* expectedEditRevision = nullptr);
     ProfileOperationResult deleteProfileUnlocked(const String& canonicalName);
     bool recoverInterruptedSavesUnlocked(fs::FS& filesystem);
     bool recoverSaveIntentsUnlocked(bool requireCleanup = false) const;

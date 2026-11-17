@@ -705,6 +705,7 @@
         {
           "body": {
             "description": "Daily drive",
+            "editRevision": "0123456789abcdef",
             "detector": {
               "bluetoothLed": "unchanged",
               "customFrequencies": {
@@ -756,7 +757,8 @@
       "POST /api/v1/profile": [
         {
           "body": {
-            "success": true
+            "success": true,
+            "editRevision": "0123456789abcde0"
           },
           "contentType": "application/json",
           "status": 200

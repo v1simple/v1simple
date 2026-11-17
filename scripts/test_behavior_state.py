@@ -587,6 +587,10 @@ class ReadinessTests(unittest.TestCase):
                 return self.response({**self.profile, "name": "Other"})
             if action == "wrong_schema":
                 return self.response({**self.profile, "schemaVersion": 3})
+            if action == "revision":
+                return self.response({**self.profile, "editRevision": "0123456789abcdef"})
+            if action == "invalid_revision":
+                return self.response({**self.profile, "editRevision": 1})
             return self.response(self.profile)
         if method == "GET" and path == "/api/autopush/slots":
             return self.response(self.current)
@@ -610,6 +614,14 @@ class ReadinessTests(unittest.TestCase):
                          ["/api/v1/profile", "/api/v1/profile", "/api/autopush/slots",
                           "/api/autopush/slot", "/api/autopush/slots"])
         self.assertEqual(len(self.posts()), 1)
+
+    def test_profile_read_separates_edit_revision_from_semantic_document(self):
+        self.readiness = ["revision"]
+        self.assertEqual(self.device.wait_profile_readable(self.name), self.profile)
+        self.readiness = ["invalid_revision"]
+        with self.assertRaisesRegex(state.Incomplete, "Invalid profile readiness response"):
+            self.device.wait_profile_readable(self.name)
+        self.assertEqual(self.posts(), [])
 
     def test_perpetual_busy_has_fixed_budget_and_never_posts(self):
         self.readiness = ["busy"]

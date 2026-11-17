@@ -7,6 +7,7 @@ import Page from './+page.svelte';
 function savedProfile(name) {
     return {
         schemaVersion: 4,
+        editRevision: '0123456789abcdef',
         name,
         description: `${name} description`,
         detector: { userSettings: 'value', customFrequencies: { policy: 'unchanged' } },
@@ -199,7 +200,7 @@ describe('profile editor selection during a pending load', () => {
             await fireEvent.click(screen.getByText(/Browse saved profiles/));
             await chooseProfile('Beta', 'Edit');
             await waitFor(() => expect(load.readBody).toHaveBeenCalledOnce());
-            await save.finish({ ok: true });
+            await save.finish(jsonResponse({ success: true, editRevision: '0123456789abcde0' }));
             await screen.findByText('Profile "Alpha" saved');
             await load.finish(beta);
             expect(screen.getByText('Editing profile: Beta')).toBeInTheDocument();

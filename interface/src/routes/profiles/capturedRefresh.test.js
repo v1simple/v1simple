@@ -48,7 +48,7 @@ function installProfiles(overrides) {
             schemaVersion: 4, profiles: [{ name: 'No X', description: '' }]
         }) },
         { method: 'GET', match: '/api/v1/profile?name=No%20X', respond: jsonResponse({
-            schemaVersion: 4, name: 'No X', settings: { xBand: false }
+            schemaVersion: 4, name: 'No X', editRevision: '0123456789abcdef', settings: { xBand: false }
         }) }
     ]);
 }

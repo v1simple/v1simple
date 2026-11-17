@@ -79,6 +79,17 @@ def _profile_document(value):
     return deepcopy(value)
 
 
+def split_profile_http_document(value):
+    if not isinstance(value, dict):
+        raise ValueError("Profile readback must be a JSON object")
+    document = dict(value)
+    edit_revision = document.pop("editRevision", None)
+    if "editRevision" in value and (
+            not isinstance(edit_revision, str) or not re.fullmatch(r"[0-9a-f]{16}", edit_revision)):
+        raise ValueError("Invalid profile edit revision")
+    return document, edit_revision
+
+
 def profile_storage_document(name: str, description: str) -> dict:
     """The shipping New defaults, with an independent factory-byte expectation."""
     if not isinstance(description, str) or description != description.strip():
@@ -98,7 +109,7 @@ console.log(JSON.stringify({settings:toApiSettings(createDefaultProfileSettings(
     return _profile_document({"schemaVersion": 4, "name": name, "description": description, **defaults})
 
 
-def _profile_payload(document: dict, *, creating: bool) -> dict:
+def _profile_payload(document: dict, *, creating: bool, edit_revision=None) -> dict:
     payload = _profile_document(document)
     raw = payload["settings"].pop("bytes")
     if creating:
@@ -107,6 +118,8 @@ def _profile_payload(document: dict, *, creating: bool) -> dict:
         # Loading a saved profile supplies fromApiSettings.baseBytes so an
         # intentional edit preserves bits which this UI does not expose.
         payload["settings"]["baseBytes"] = raw
+        if edit_revision is not None:
+            payload["editRevision"] = edit_revision
     return payload
 
 
@@ -192,8 +205,7 @@ class _ProfilePage:
             return
         item = {"path": path, "method": response.request.method, "status": response.status}
         self.responses.append(item)
-        # A successful save need not consume its response body. Record its
-        # authoritative status without waiting for an unused browser body.
+        # Successful write confirmation is checked by the browser action.
         if response.request.method == "POST" and path in ("/api/v1/profile", "/api/v1/profile/delete") and response.status == 200:
             return
         # Never make nested synchronous Playwright calls from event callbacks,
@@ -265,16 +277,21 @@ class _ProfilePage:
 
     def edit(self, document):
         from playwright.sync_api import expect
+        first_response = len(self.responses)
         self.row(document["name"]).get_by_role("button", name="Edit", exact=True).click()
         editor = self.page.locator("#profile-editor")
         expect(editor.get_by_text("Editing profile: " + document["name"], exact=True)).to_be_visible()
         self.drain_responses()
-        if not any(x["path"] == "/api/v1/profile" and x["status"] == 200 and
-                   _same_json(x.get("body"), document) for x in self.responses):
+        reads = [item for item in self.responses[first_response:] if item["method"] == "GET"
+                 and item["path"] == "/api/v1/profile" and item["status"] == 200]
+        if len(reads) != 1:
+            raise ValueError("Expected one saved profile read from the editor")
+        loaded, edit_revision = split_profile_http_document(reads[0].get("body"))
+        if not _same_json(_profile_document(loaded), document):
             raise ValueError("Loaded profile differs from complete expected document")
         expect(editor.get_by_label("Description", exact=True)).to_have_value(document["description"])
         self.require_clean()
-        return editor
+        return editor, edit_revision
 
     def draft(self, document):
         from playwright.sync_api import expect
@@ -303,7 +320,8 @@ class _ProfilePage:
                     continue
                 if reply.status != 200 or absent:
                     raise ValueError("Profile readback status differs")
-                return _profile_document(value)
+                document, _ = split_profile_http_document(value)
+                return _profile_document(document)
             finally:
                 reply.dispose()
         raise TimeoutError("Profile readback deadline")
@@ -560,10 +578,11 @@ class BrowserDriver:
         def action(session, result):
             from playwright.sync_api import expect
             session.open()
-            editor = session.edit(before)
+            editor, edit_revision = session.edit(before)
             editor.get_by_label("Description", exact=True).fill(after["description"])
             response = session.send(editor.get_by_role("button", name="Save Profile", exact=True),
-                                    "/api/v1/profile", _profile_payload(after, creating=False))
+                                    "/api/v1/profile",
+                                    _profile_payload(after, creating=False, edit_revision=edit_revision))
             if response.status != 200:
                 result.update(result="FAIL", reason="profile_edit_rejected")
                 return
@@ -617,7 +636,7 @@ class BrowserDriver:
 
         def action(session, result):
             session.open()
-            editor = session.edit(document)
+            editor, _ = session.edit(document)
             editor.get_by_role("button", name="Cancel", exact=True).click()
             if not _same_json(session.read_profile(document["name"]), document):
                 raise ValueError("Owned profile changed before delete")

@@ -13,6 +13,7 @@
 #include <ArduinoJson.h>
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -322,6 +323,10 @@ struct ProfileSyncState {
     bool deleted = false;
     Status status = Status::Absent;
 };
+
+uint64_t profileEditRevision(uint32_t version, uint32_t payloadCrc) {
+    return (static_cast<uint64_t>(version) << 32) | payloadCrc;
+}
 
 constexpr const char* PROFILE_SYNC_META_TYPE = "v1simple_profile_sync";
 constexpr int PROFILE_SYNC_META_VERSION = 1;
@@ -2074,7 +2079,8 @@ std::vector<String> V1ProfileManager::listProfiles() const {
 
 ProfileOperationResult V1ProfileManager::loadProfileUnlocked(const String& name, V1Profile& profile,
                                                               bool allowTransactionRecovery,
-                                                              bool verifyCandidateOwnedBySave) const {
+                                                              bool verifyCandidateOwnedBySave,
+                                                              uint64_t* editRevision) const {
     if (!ready_ || !fs_) {
         return profileResult(ProfileStorageStatus::IoError, "Profile filesystem not ready");
     }
@@ -2346,12 +2352,15 @@ ProfileOperationResult V1ProfileManager::loadProfileUnlocked(const String& name,
     }
 
     profile = std::move(*parsedProfile);
+    if (editRevision) {
+        *editRevision = profileEditRevision(syncState.version, computeCrc32(fileContent.data(), fileSize));
+    }
     Serial.printf("[V1Profiles] LOAD success name='%s' path='%s'\n", name.c_str(), path.c_str());
     return profileResult(ProfileStorageStatus::Success);
 }
 
 ProfileOperationResult V1ProfileManager::loadProfileResult(const String& rawName, V1Profile& profile,
-                                                           uint32_t timeoutMs) const {
+                                                           uint32_t timeoutMs, uint64_t* editRevision) const {
     String canonical;
     const ProfileNameStatus nameStatus = canonicalizeProfileName(rawName, canonical);
     if (nameStatus != ProfileNameStatus::Valid) {
@@ -2363,7 +2372,7 @@ ProfileOperationResult V1ProfileManager::loadProfileResult(const String& rawName
         Serial.printf("[V1Profiles] BUSY name='%s' path='%s'\n", canonical.c_str(), profilePath(canonical).c_str());
         return profileResult(ProfileStorageStatus::Busy, lastError_);
     }
-    return loadProfileUnlocked(canonical, profile);
+    return loadProfileUnlocked(canonical, profile, true, false, editRevision);
 }
 
 bool V1ProfileManager::loadProfile(const String& name, V1Profile& profile) const {
@@ -2371,7 +2380,8 @@ bool V1ProfileManager::loadProfile(const String& name, V1Profile& profile) const
 }
 
 ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile, const String& canonicalName,
-                                                        bool allowGrandfatheredRestore, bool createOnly) {
+                                                        bool allowGrandfatheredRestore, bool createOnly,
+                                                        const uint64_t* expectedEditRevision) {
     if (!ready_ || !fs_) {
         lastError_ = "Filesystem not ready";
         Serial.printf("[V1Profiles] Save failed: %s\n", lastError_.c_str());
@@ -2425,6 +2435,10 @@ ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile
         return ProfileSaveResult(ProfileStorageStatus::InvalidName, lastError_,
                                  ProfileFailureReason::AlreadyExists);
     }
+    if (expectedEditRevision && !updatingExisting) {
+        return ProfileSaveResult(ProfileStorageStatus::NotFound, "Profile changed or was deleted",
+                                 ProfileFailureReason::ProfileChanged);
+    }
     if (!updatingExisting && catalogSize >= V1_PROFILE_CATALOG_MAX_COUNT &&
         !allowGrandfatheredRestore) {
         lastError_ = V1_PROFILE_CATALOG_LIMIT_ERROR;
@@ -2445,6 +2459,28 @@ ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile
     }
     if (!recoverProfileSave(*fs_, secondaryFs_, path, true)) {
         return ProfileSaveResult(ProfileStorageStatus::IoError, "Profile save recovery unavailable");
+    }
+    if (expectedEditRevision) {
+        // Compare the same checked payload and generation the editor read,
+        // after recovery and while the save still owns the storage guard.
+        const ProfileSyncState state = readSyncState(*fs_, path);
+        if (state.status == ProfileSyncState::Status::Unavailable) {
+            return ProfileSaveResult(ProfileStorageStatus::IoError, "Profile reconciliation metadata unavailable");
+        }
+        if (state.status == ProfileSyncState::Status::Corrupt) {
+            return ProfileSaveResult(ProfileStorageStatus::Corrupt, "Corrupt profile reconciliation metadata");
+        }
+        bool exists = false;
+        uint32_t payloadCrc = 0;
+        const bool generationMatches = !state.deleted &&
+                                       state.version == static_cast<uint32_t>(*expectedEditRevision >> 32);
+        if (generationMatches && !profilePayloadCrc(*fs_, path, exists, payloadCrc)) {
+            return ProfileSaveResult(ProfileStorageStatus::IoError, "Profile payload availability unknown");
+        }
+        if (!exists || profileEditRevision(state.version, payloadCrc) != *expectedEditRevision) {
+            return ProfileSaveResult(ProfileStorageStatus::InvalidName, "Profile changed or was deleted",
+                                     ProfileFailureReason::ProfileChanged);
+        }
     }
     if (!prepareProfilePayloadReplacement(*fs_, path, canonicalName, true)) {
         return ProfileSaveResult(ProfileStorageStatus::IoError, "Profile rollback preparation unavailable");
@@ -2731,10 +2767,13 @@ ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile
     Serial.printf("[V1Profiles] SAVE success name='%s' path='%s' bytes=%u crc=%08lX\n", canonicalName.c_str(),
                   path.c_str(), written, static_cast<unsigned long>(crc));
     bumpCatalogRevision();
-    return ProfileSaveResult(ProfileStorageStatus::Success);
+    ProfileSaveResult result(ProfileStorageStatus::Success);
+    result.editRevision = profileEditRevision(committedState.version, stagedCrc);
+    return result;
 }
 
-ProfileSaveResult V1ProfileManager::saveProfile(const V1Profile& profile, bool createOnly) {
+ProfileSaveResult V1ProfileManager::saveProfile(const V1Profile& profile, bool createOnly,
+                                                const uint64_t* expectedEditRevision) {
     String canonical;
     if (std::strlen(profile.name.c_str()) != profile.name.length() ||
         !validV1Utf8(profile.name.c_str(), profile.name.length())) {
@@ -2753,7 +2792,7 @@ ProfileSaveResult V1ProfileManager::saveProfile(const V1Profile& profile, bool c
         Serial.printf("[V1Profiles] BUSY name='%s' path='%s'\n", canonical.c_str(), profilePath(canonical).c_str());
         return ProfileSaveResult(ProfileStorageStatus::Busy, lastError_);
     }
-    return saveProfileUnlocked(profile, canonical, false, createOnly);
+    return saveProfileUnlocked(profile, canonical, false, createOnly, expectedEditRevision);
 }
 
 ProfileOperationResult V1ProfileManager::deleteProfileUnlocked(const String& name) {
@@ -2957,12 +2996,17 @@ bool V1ProfileManager::settingsToJson(const V1UserSettings& s, String& output) c
     return true;
 }
 
-bool V1ProfileManager::profileToJson(const V1Profile& profile, String& output) const {
+bool V1ProfileManager::profileToJson(const V1Profile& profile, String& output, const uint64_t* editRevision) const {
     output = "";
     PsramJson::Document doc;
     doc["schemaVersion"] = profile.schemaVersion;
     doc["name"] = profile.name;
     doc["description"] = profile.description;
+    char revision[17];
+    if (editRevision) {
+        std::snprintf(revision, sizeof(revision), "%016llx", static_cast<unsigned long long>(*editRevision));
+        doc["editRevision"] = revision;
+    }
     if (profile.schemaVersion == V1_PROFILE_SCHEMA_VERSION) {
         appendV1DetectorConfiguration(doc["detector"].to<JsonObject>(), profile.detector);
         appendV1InTheBoxSettings(doc["inTheBox"].to<JsonObject>(), profile.inTheBox);

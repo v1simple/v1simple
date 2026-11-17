@@ -18,6 +18,11 @@ import {
     inTheBoxSettingsError
 } from '#lib/features/profiles/inTheBoxSettings.js';
 const PROFILE_DESCRIPTION_MAX_BYTES = 4096;
+
+function validEditRevision(value) {
+    return typeof value === 'string' && value.length === 16 && /^[0-9a-f]+$/.test(value);
+}
+
 function descriptionForSave(value) {
     const description = (value || '').trim();
     return new TextEncoder().encode(description).length <= PROFILE_DESCRIPTION_MAX_BYTES
@@ -87,10 +92,10 @@ export function customFrequencyError(settings, detector) {
     return null;
 }
 
-async function postProfileSave(name, prepared, { createOnly = false, parseErrorJson = false } = {}) {
+async function postProfileSave(name, prepared, { createOnly, editRevision }) {
     const payload = {
         name,
-        ...(createOnly ? { createOnly: true } : {}),
+        ...(createOnly ? { createOnly: true } : { editRevision }),
         description: prepared.description,
         schemaVersion: 4,
         detector: toApiDetectorConfiguration(prepared.savedDetector),
@@ -102,12 +107,25 @@ async function postProfileSave(name, prepared, { createOnly = false, parseErrorJ
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
     }, undefined, async (response) => {
-        if (response.ok) return { ok: true, error: null };
-        const body = await response.text();
-        // Preserve each save path's existing error presentation.
-        if (parseErrorJson) {
+        if (response.ok) {
+            let editRevision = null;
             try {
-                return { ok: false, error: JSON.parse(body).error || body };
+                const body = await response.json();
+                if (body?.success === true && validEditRevision(body.editRevision)) {
+                    editRevision = body.editRevision;
+                }
+            } catch {
+                // A create-only result cannot authorize an overwrite without a revision.
+            }
+            if (!createOnly && !editRevision) throw new Error('Invalid profile save acknowledgement');
+            return { ok: true, editRevision };
+        }
+        const body = await response.text();
+        if (createOnly || response.status === 409) {
+            try {
+                const rejected = JSON.parse(body);
+                if (!createOnly && rejected?.code === 'profile_changed') return { ok: false, changed: true };
+                if (createOnly) return { ok: false, error: rejected?.error || body };
             } catch {
                 // Non-JSON errors are displayed as received.
             }
@@ -204,6 +222,11 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         return true;
     }
 
+    function retireEditRevision(source, text) {
+        if (acceptedProfile === source) source.editRevision = null;
+        publish({ type: 'error', text });
+    }
+
     async function save(intent, profiles, blocked) {
         if (submitted || blocked || disposed) return;
         const creating = intent === 'create';
@@ -221,6 +244,8 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             }
         } else if (!editor || !source?.name) {
             return publish({ type: 'error', text: 'No profile loaded to save' });
+        } else if (!validEditRevision(source.editRevision)) {
+            return;
         }
         const description = descriptionForSave(creating ? dialog.description : editor.description);
         const settings = editor?.settings || source?.settings;
@@ -253,14 +278,19 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         if (!creating) publish({ type: 'info', text: `Saving ${name}...` });
         try {
             const response = await postProfileSave(name, prepared, {
-                createOnly: creating, parseErrorJson: creating
+                createOnly: creating, editRevision: source?.editRevision
             });
             if (disposed) return;
             if (!response.ok) {
-                publish({ type: 'error', text: `Failed to save: ${response.error}` });
+                if (response.changed) {
+                    retireEditRevision(source, 'The saved profile changed. Reopen it to review the current settings.');
+                } else {
+                    publish({ type: 'error', text: `Failed to save: ${response.error}` });
+                }
                 return;
             }
             const { payload } = response;
+            submission.profile.editRevision = response.editRevision;
             onSaved(name, payload.description, true);
             const sameSource = acceptedProfile === source;
             const sameEditor = sameSource && draft?.id === submission.editorId;
@@ -268,7 +298,10 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             // was canceled or reset. A newly selected source owns its own state.
             if (sameSource && (!creating || sameEditor)) {
                 acceptedProfile = submission.profile;
-                if (draft?.source === source) draft.source = acceptedProfile;
+                if (draft?.source === source) {
+                    draft.source = acceptedProfile;
+                    if (creating) draft.kind = 'edit';
+                }
             }
             if (sameEditor) {
                 const dialogUnchanged = !creating || (namingDialog?.id === submission.dialogId &&
@@ -286,7 +319,11 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             }
             publish({ type: 'success', text: `Profile "${name}" saved` });
         } catch {
-            publish({ type: 'error', text: 'Connection error' });
+            if (!disposed && !creating) {
+                retireEditRevision(source, 'The save result is unknown. Reopen the saved profile to review the current settings.');
+            } else {
+                publish({ type: 'error', text: 'Connection error' });
+            }
         } finally {
             if (submitted === submission) submitted = null;
         }
@@ -295,6 +332,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
     return {
         get acceptedProfile() { return acceptedProfile; },
         get draft() { return draft; },
+        get editNeedsReview() { return draft?.kind === 'edit' && !validEditRevision(draft.source.editRevision); },
         get namingDialog() { return namingDialog; },
         get savingProfile() { return submitted?.name || null; },
         beginNew() { begin({ available: true, draft: true, name: '', description: '', ...defaults() }, 'new'); },
@@ -305,10 +343,15 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 inTheBox: createDefaultInTheBoxSettings() }, 'captured');
         },
         beginCopy(data, profiles, sourceName = data.name) {
-            begin({ ...decodedProfile(data), draft: true, name: '' }, 'copy', copyNameSuggestion(sourceName, profiles));
+            begin({ ...decodedProfile(data), editRevision: null, draft: true, name: '' },
+                'copy', copyNameSuggestion(sourceName, profiles));
             openNamingDialog();
         },
-        beginEdit(data) { begin(decodedProfile(data), 'edit'); },
+        beginEdit(data) {
+            if (!validEditRevision(data?.editRevision)) return false;
+            begin(decodedProfile(data), 'edit');
+            return true;
+        },
         reedit() {
             if (!acceptedProfile?.settings) return;
             // Reopening a pending Edit starts from what was sent, without
@@ -316,6 +359,13 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             if (!reeditPending(acceptedProfile.name)) begin(acceptedProfile, 'edit');
         },
         reeditPending,
+        detachDeletedProfile(name) {
+            if (acceptedProfile?.name !== name || draft?.kind !== 'edit') return;
+            acceptedProfile = { ...acceptedProfile, name: '', editRevision: null, draft: true };
+            draft.source = acceptedProfile;
+            draft.kind = 'copy';
+            draft.suggestedName = name;
+        },
         resetEditableDomains() {
             if (draft) draft = { ...draft, id: ++nextIdentity, ...defaults() };
         },

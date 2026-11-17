@@ -50,7 +50,12 @@
                 {#if authoring.draft}
                     <button class="btn btn-ghost btn-sm" onclick={oncancelEditing}>Cancel</button>
                     {#if authoring.acceptedProfile?.name}
-                        <button class="btn btn-primary btn-sm" onclick={onsaveEditedProfile} disabled={mutationBusy || !!authoring.savingProfile}>
+                        {#if authoring.editNeedsReview}
+                            <button class="btn btn-secondary btn-sm" onclick={onstartEditing} disabled={mutationBusy}>
+                                Reopen saved profile
+                            </button>
+                        {/if}
+                        <button class="btn btn-primary btn-sm" onclick={onsaveEditedProfile} disabled={mutationBusy || authoring.editNeedsReview}>
                             {authoring.savingProfile ? `Saving ${authoring.savingProfile}...` : 'Save Profile'}
                         </button>
                     {:else}
@@ -66,6 +71,9 @@
                     <button class="btn btn-outline btn-sm" disabled={applyDisabled} onclick={onapply}>Apply saved profile to V1</button>
                 {/if}
             </div>
+            {#if authoring.editNeedsReview}
+                <p class="copy-caption">Reopening replaces this draft once the saved profile loads.</p>
+            {/if}
             <p class="copy-caption">
                 {#if canApply}
                     Save stores your edits. Apply uses the saved profile and briefly restarts V1Simple to connect to your captured detector.

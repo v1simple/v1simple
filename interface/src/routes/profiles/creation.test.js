@@ -14,6 +14,7 @@ function installPage(overrides = []) {
         { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse(catalog()) },
         { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse({
             schemaVersion: 4, name: existingName, description: 'Original description',
+            editRevision: '0123456789abcdef',
             detector: { userSettings: 'value', customFrequencies: { policy: 'unchanged' } },
             inTheBox: createDefaultInTheBoxSettings(), settings: { xBand: true, customFreqs: false }
         }) }
@@ -205,6 +206,7 @@ describe('profile creation never replaces a saved profile', () => {
                 await submitName('Separate Profile');
                 await screen.findByText('Profile "Separate Profile" saved');
                 expect(saved).toMatchObject({ name: 'Separate Profile', createOnly: true });
+                expect(saved.editRevision).toBeUndefined();
                 expect(screen.getByText(existingName, { exact: true })).toBeInTheDocument();
                 expect(screen.getByText('Separate Profile', { exact: true })).toBeInTheDocument();
                 expect(mutations(fetchMock).map(([url]) => url)).toEqual(['/api/v1/profile']);

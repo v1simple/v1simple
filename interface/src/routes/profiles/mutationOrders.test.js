@@ -15,6 +15,7 @@ function deferred() {
 function installCatalog({ commitDelete = true, readCatalog = (data) => json(data) } = {}) {
     let durable = {
         name: 'Daily', description: 'original', schemaVersion: 4,
+        editRevision: '0123456789abcdef',
         settings: { xBand: true, kBand: true, kaBand: true, laser: true },
         detector: { userSettings: 'value', mode: { policy: 'unchanged' }, display: 'unchanged',
             volume: { policy: 'unchanged' }, customFrequencies: { policy: 'unchanged' } },
@@ -34,7 +35,7 @@ function installCatalog({ commitDelete = true, readCatalog = (data) => json(data
             const response = deferred();
             const payload = JSON.parse(init.body);
             // Persistence order is independent of response arrival, as on the device.
-            if (!url.endsWith('/delete')) durable = payload;
+            if (!url.endsWith('/delete')) durable = { ...payload, editRevision: '0123456789abcde0' };
             else if (commitDelete) durable = null;
             pending.push({ url, payload, ...response });
             return response.promise;
@@ -89,7 +90,7 @@ describe('profile mutation ordering', () => {
         await fireEvent.click(deleting);
         expect(state.pending).toHaveLength(1);
         await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'later unsent edit' } });
-        state.pending[0].resolve(json({ success: true }));
+        state.pending[0].resolve(json({ success: true, editRevision: '0123456789abcde0' }));
         await screen.findByText(`Profile "${savedName}" saved`);
         expect(screen.getByLabelText('Description')).toHaveValue('later unsent edit');
         expect(browseDelete(savedName)).toBeEnabled();
@@ -107,15 +108,25 @@ describe('profile mutation ordering', () => {
         await editDaily();
         await fireEvent.click(browseDelete());
         await waitFor(() => expect(state.pending).toHaveLength(1));
-        const save = await saveControl(path);
+        let save = await saveControl(path);
         expect(save).toBeDisabled();
         await fireEvent.click(save);
         expect(state.pending).toHaveLength(1);
         state.pending[0].resolve(json({ success: true }));
         await screen.findByText('Profile deleted');
+        if (path === 'editor') {
+            expect(screen.getByLabelText('Description')).toHaveValue('updated');
+            expect(screen.queryByRole('button', { name: 'Save Profile' })).not.toBeInTheDocument();
+            await fireEvent.click(screen.getByRole('button', { name: 'Save as Profile' }));
+            const dialog = screen.getByRole('dialog');
+            expect(within(dialog).getByLabelText('Profile Name')).toHaveValue('Daily');
+            save = within(dialog).getByRole('button', { name: 'Save', exact: true });
+        }
         expect(save).toBeEnabled();
         await fireEvent.click(save);
         await waitFor(() => expect(state.pending).toHaveLength(2));
+        expect(state.pending[1].payload.createOnly).toBe(true);
+        expect(state.pending[1].payload.editRevision).toBeUndefined();
         state.pending[1].resolve(json({ success: true }));
         await screen.findByText('Profile "Daily" saved');
         expect(state.durable().name).toBe('Daily');
@@ -153,8 +164,10 @@ describe('profile mutation ordering', () => {
         await fireEvent.click(operation === 'save' ? await saveControl('editor') : browseDelete());
         await waitFor(() => expect(state.pending).toHaveLength(1));
         state.pending[0].reject(new Error('Connection lost'));
-        await screen.findByText(operation === 'save' ? 'Connection error' : 'Failed to delete');
-        expect(screen.getByRole('button', { name: 'Save Profile' })).toBeEnabled();
+        await screen.findByText(operation === 'save' ? /The save result is unknown/ : 'Failed to delete');
+        const save = screen.getByRole('button', { name: 'Save Profile' });
+        if (operation === 'save') expect(save).toBeDisabled();
+        else expect(save).toBeEnabled();
         expect(browseDelete()).toBeEnabled();
         expect(screen.getByLabelText('Description')).toHaveValue('updated');
     });
@@ -181,7 +194,7 @@ describe('profile mutation ordering', () => {
         expect(screen.queryByText('Daily', { selector: '.font-medium' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Apply saved profile to V1' })).not.toBeInTheDocument();
         expect(screen.getByLabelText('Description')).toHaveValue('updated');
-        expect(screen.getByRole('button', { name: 'Save Profile' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Save as Profile' })).toBeEnabled();
         expect(state.pending).toHaveLength(1);
         expect(fetch.mock.calls.filter(([url]) => url === '/api/v1/profiles')).toHaveLength(2);
     });

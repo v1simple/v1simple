@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProfileAuthoring } from './profileAuthoring.svelte.js';
 
+const EDIT_REVISION = '0123456789abcdef';
+const NEXT_REVISION = '0123456789abcde0';
+const acknowledged = () => ({ ok: true, json: async () => ({ success: true, editRevision: NEXT_REVISION }) });
+
 const document = {
-    schemaVersion: 4, name: 'Daily', description: 'Original',
+    schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION,
     settings: { bytes: [255, 255, 255, 255, 255, 255], xBand: true },
     detector: { userSettings: 'value', display: 'off', mode: { policy: 'value', value: 2 },
         volume: { policy: 'temporary', main: 7, muted: 2, feedback: 'always', disconnect: 'keep_current' },
@@ -52,8 +56,9 @@ describe('profile authoring submitted contents and completion policies', () => {
             const transmitted = JSON.parse(fetch.mock.calls[0][1].body);
             expect(transmitted.settings.baseBytes).toEqual([255, 255, 255, 255, 255, 255]);
             expect(transmitted.createOnly).toBe(creating ? true : undefined);
+            expect(transmitted.editRevision).toBe(creating ? undefined : EDIT_REVISION);
             mutate(state.owner.draft.settings);
-            state.resolve({ ok: true });
+            state.resolve(acknowledged());
             await promise;
             expect(state.owner.draft === null).toBe(creating ? createCloses : editCloses);
             expect(state.owner.acceptedProfile.settings.baseBytes).toEqual([255, 255, 255, 255, 255, 255]);
@@ -72,7 +77,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         if (action === 'reset') state.owner.resetEditableDomains();
         if (action === 'cancel') state.owner.cancel();
         const live = { source: state.owner.acceptedProfile, draft: state.owner.draft, dialog: state.owner.namingDialog };
-        state.resolve({ ok: true });
+        state.resolve(acknowledged());
         await promise;
         expect(state.onSaved).toHaveBeenCalledExactlyOnceWith('Unique', 'Original', true);
         expect(state.owner.acceptedProfile).toBe(live.source);
@@ -87,7 +92,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         state.owner.openNamingDialog();
         state.owner.namingDialog.name = 'Unique';
         const dialog = state.owner.namingDialog;
-        state.resolve({ ok: true });
+        state.resolve(acknowledged());
         await promise;
         expect(state.owner.namingDialog).toBe(dialog);
         expect(state.owner.draft).not.toBeNull();
@@ -140,10 +145,11 @@ describe('profile authoring submitted contents and completion policies', () => {
             inTheBox: JSON.stringify(draft.inTheBox), description: draft.description };
         expect(owner.acceptedProfile).toBe(source);
         expect(owner.acceptedProfile.settings.x).toBe(true);
-        state.resolve({ ok: true });
+        state.resolve(acknowledged());
         await promise;
         expect(owner.draft).toBe(draft);
         expect(owner.draft.source).toBe(owner.acceptedProfile);
+        expect(owner.draft.source.editRevision).toBe(NEXT_REVISION);
         expect(owner.acceptedProfile.settings.x).toBe(false);
         expect(owner.acceptedProfile.settings.baseBytes).toEqual(transmitted.settings.baseBytes);
         expect(owner.acceptedProfile.detector.display).toBe('on');
@@ -165,7 +171,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         if (selection === 'copy') state.owner.beginCopy(document, []);
         if (selection === 'other profile') state.owner.beginEdit({ ...document, name: 'Other' });
         const live = { source: state.owner.acceptedProfile, draft: state.owner.draft, dialog: state.owner.namingDialog };
-        state.resolve({ ok: true });
+        state.resolve(acknowledged());
         await promise;
         expect(state.owner.acceptedProfile).toBe(live.source);
         expect(state.owner.draft).toBe(live.draft);
@@ -173,7 +179,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         expect(state.onSaved).toHaveBeenCalledExactlyOnceWith('Daily', 'Original', true);
     });
 
-    it.each(['rejected', 'lost response'])('keeps a reopened Edit retryable without accepting the submission on %s', async (failure) => {
+    it.each(['rejected', 'lost response'])('keeps a reopened Edit draft without accepting the submission on %s', async (failure) => {
         const state = pendingSave();
         const source = state.owner.acceptedProfile;
         state.owner.draft.settings.x = false;
@@ -188,6 +194,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         expect(state.owner.acceptedProfile.settings.x).toBe(true);
         expect(state.owner.draft.settings.x).toBe(false);
         expect(state.owner.draft.description).toBe('Later unsent description');
+        expect(state.owner.editNeedsReview).toBe(failure === 'lost response');
         expect(state.owner.savingProfile).toBeNull();
         expect(state.onSaved).not.toHaveBeenCalled();
         expect(fetch).toHaveBeenCalledOnce();
@@ -209,15 +216,18 @@ describe('profile authoring submitted contents and completion policies', () => {
         expect(state.onSaved).not.toHaveBeenCalled();
     });
 
-    it('accepts successful headers without depending on an optional success body', async () => {
+    it('retires the Edit revision when successful headers have an unreadable acknowledgement', async () => {
         const state = pendingSave();
         const promise = submit(state, false);
-        const json = vi.fn(async () => { throw new Error('unreadable optional body'); });
+        const json = vi.fn(async () => { throw new Error('unreadable acknowledgement'); });
         state.resolve({ ok: true, json });
         await promise;
-        expect(json).not.toHaveBeenCalled();
-        expect(state.owner.draft).toBeNull();
-        expect(state.onSaved).toHaveBeenCalledOnce();
+        expect(json).toHaveBeenCalledOnce();
+        expect(state.owner.draft).not.toBeNull();
+        expect(state.owner.editNeedsReview).toBe(true);
+        await state.owner.saveEdit();
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(state.onSaved).not.toHaveBeenCalled();
     });
 
     it('retires publication on disposal without resending an outstanding save', async () => {
@@ -225,7 +235,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         const promise = submit(state, false);
         state.owner.dispose();
         const messages = state.onMessage.mock.calls.length;
-        state.resolve({ ok: true });
+        state.resolve(acknowledged());
         await promise;
         expect(state.onSaved).not.toHaveBeenCalled();
         expect(state.onMessage).toHaveBeenCalledTimes(messages);

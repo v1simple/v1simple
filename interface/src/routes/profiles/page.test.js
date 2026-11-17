@@ -10,6 +10,9 @@ import {
 import Page from './+page.svelte';
 import wifiApiFixtures from '../../test/fixtures/wifi-api.json';
 
+const EDIT_REVISION = '0123456789abcdef';
+const NEXT_REVISION = '0123456789abcde0';
+
 function installDefaultFetch(overrides = []) {
     return installFixtureFetchMock(['frontend_core_routes', 'v1_profile_routes'], [
         ...overrides,
@@ -99,6 +102,7 @@ describe('profiles route page', () => {
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
                 respond: jsonResponse({
+                    editRevision: EDIT_REVISION,
                     schemaVersion: 3, name: 'Daily Drive', description: 'Existing metadata',
                     detector: {
                         userSettings: 'value', mode: { policy: 'value', value: 2 },
@@ -158,6 +162,7 @@ describe('profiles route page', () => {
                 method: 'GET',
                 match: '/api/v1/profile?name=Daily%20Drive',
                 respond: jsonResponse({
+                    editRevision: EDIT_REVISION,
                     schemaVersion: 3,
                     name: 'Daily Drive',
                     description: 'Existing metadata',
@@ -183,7 +188,7 @@ describe('profiles route page', () => {
                 match: '/api/v1/profile',
                 respond: ({ init }) => {
                     savedPayload = JSON.parse(init.body);
-                    return jsonResponse({ success: true });
+                    return jsonResponse({ success: true, editRevision: NEXT_REVISION });
                 }
             }
         ]);
@@ -196,6 +201,7 @@ describe('profiles route page', () => {
 
         await screen.findByText('Profile "Daily Drive" saved');
         expect(savedPayload.createOnly).toBeUndefined();
+        expect(savedPayload.editRevision).toBe(EDIT_REVISION);
         expect(savedPayload.description).toBe('Existing metadata');
         expect(savedPayload.schemaVersion).toBe(4);
         expect(savedPayload.detector).toEqual({
@@ -231,6 +237,7 @@ describe('profiles route page', () => {
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
                 respond: jsonResponse({
+                    editRevision: EDIT_REVISION,
                     schemaVersion: 3, name: 'Daily Drive', description: 'Night drive',
                     detector: {
                         userSettings: 'unchanged', mode: { policy: 'value', value: 2 },
@@ -245,7 +252,7 @@ describe('profiles route page', () => {
                 method: 'POST', match: '/api/v1/profile',
                 respond: ({ init }) => {
                     savedPayload = JSON.parse(init.body);
-                    return jsonResponse({ success: true });
+                    return jsonResponse({ success: true, editRevision: NEXT_REVISION });
                 }
             }
         ]);
@@ -272,6 +279,7 @@ describe('profiles route page', () => {
             method: 'GET',
             match: '/api/v1/profile?name=Daily%20Drive',
             respond: jsonResponse({
+                editRevision: EDIT_REVISION,
                 schemaVersion: 3,
                 name: 'Daily Drive',
                 detector: { customFrequencies: { policy: 'unchanged' } },
@@ -316,7 +324,7 @@ describe('profiles route page', () => {
         'keeps newer edits to %s when a previous save completes',
         async (nextEditor) => {
             const profiles = ['Alpha', 'Beta'].map((name) => ({
-                name, description: `${name} original`, displayOn: true,
+                name, description: `${name} original`, displayOn: true, editRevision: EDIT_REVISION,
                 settings: { xBand: true }
             }));
             let finishSave;
@@ -357,7 +365,7 @@ describe('profiles route page', () => {
                 await fireEvent.input(screen.getByLabelText('Description'), {
                     target: { value: 'New unsaved description' }
                 });
-                finishSave(jsonResponse({ success: true }));
+                finishSave(jsonResponse({ success: true, editRevision: NEXT_REVISION }));
 
                 await screen.findByText('Profile "Alpha" saved');
                 expect(savedPayload).toMatchObject({
@@ -388,7 +396,7 @@ describe('profiles route page', () => {
         installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({ name: 'Daily Drive', settings: { xBand: true } })
+                respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
             },
             {
                 method: 'POST', match: '/api/v1/profile',
@@ -420,7 +428,7 @@ describe('profiles route page', () => {
             expect(screen.getByLabelText('Description')).toBeEnabled();
             expect(screen.getByLabelText('X Band')).toBeEnabled();
 
-            pending[0](jsonResponse({ success: true }));
+            pending[0](jsonResponse({ success: true, editRevision: NEXT_REVISION }));
             await screen.findByText('Profile "Daily Drive" saved');
             expect(screen.getByLabelText('Description')).toHaveValue('Latest save');
             expect(screen.getByLabelText('X Band')).not.toBeChecked();
@@ -431,14 +439,14 @@ describe('profiles route page', () => {
             expect(submitted[1]).toMatchObject({
                 name: 'Daily Drive', description: 'Latest save', settings: { xBand: false }
             });
-            pending[1](jsonResponse({ success: true }));
+            pending[1](jsonResponse({ success: true, editRevision: NEXT_REVISION }));
             await waitFor(() => {
                 expect(screen.getByText('Daily Drive').closest('.surface-panel'))
                     .toHaveTextContent('Latest save');
                 expect(screen.queryByText('Editing profile: Daily Drive')).toBeNull();
             });
         } finally {
-            for (const resolve of pending) resolve(jsonResponse({ success: true }));
+            for (const resolve of pending) resolve(jsonResponse({ success: true, editRevision: NEXT_REVISION }));
             unmount();
         }
     });
@@ -450,6 +458,7 @@ describe('profiles route page', () => {
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
                 respond: jsonResponse({
+                    editRevision: EDIT_REVISION,
                     name: 'Daily Drive',
                     description: 'Detector draft',
                     detector: {
@@ -506,7 +515,7 @@ describe('profiles route page', () => {
                 }
             });
 
-            pending[0](jsonResponse({ success: true }));
+            pending[0](jsonResponse({ success: true, editRevision: NEXT_REVISION }));
             await screen.findByText('Profile "Daily Drive" saved');
             expect(screen.getByText('Editing profile: Daily Drive')).toBeInTheDocument();
             expect(screen.getByLabelText('Detector volume')).toHaveValue('saved');
@@ -524,12 +533,12 @@ describe('profiles route page', () => {
                     ]
                 }
             });
-            pending[1](jsonResponse({ success: true }));
+            pending[1](jsonResponse({ success: true, editRevision: NEXT_REVISION }));
             await waitFor(() => {
                 expect(screen.queryByText('Editing profile: Daily Drive')).toBeNull();
             });
         } finally {
-            for (const resolve of pending) resolve(jsonResponse({ success: true }));
+            for (const resolve of pending) resolve(jsonResponse({ success: true, editRevision: NEXT_REVISION }));
             unmount();
         }
     });
@@ -539,7 +548,7 @@ describe('profiles route page', () => {
         let body;
         installDefaultFetch([{
             method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-            respond: jsonResponse({ name: 'Daily Drive', settings: { xBand: true } })
+            respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
         }, {
             method: 'POST', match: '/api/v1/profile',
             respond: ({ init }) => {
@@ -579,8 +588,14 @@ describe('profiles route page', () => {
             await vi.advanceTimersByTimeAsync(5000);
             expect(signal.aborted).toBe(true);
             await waitFor(() => {
-                expect(screen.getByText('Connection error')).toBeInTheDocument();
-                expect(save).toBeEnabled();
+                if (entry === 'editor') {
+                    expect(screen.getByText(/The save result is unknown/)).toBeInTheDocument();
+                    expect(save).toBeDisabled();
+                    expect(screen.getByRole('button', { name: 'Reopen saved profile' })).toBeEnabled();
+                } else {
+                    expect(screen.getByText('Connection error')).toBeInTheDocument();
+                    expect(save).toBeEnabled();
+                }
             });
         } finally {
             body?.error(new Error('Test finished'));
@@ -709,7 +724,7 @@ describe('profiles route page', () => {
             await fireEvent.click(screen.getByLabelText('X Band'));
             await fireEvent.change(screen.getByLabelText('Detector lights'), { target: { value: 'dark' } });
             await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Still editing' } });
-            pending[0](jsonResponse({ success: true }));
+            pending[0](jsonResponse({ success: true, editRevision: NEXT_REVISION }));
 
             await screen.findByText('Profile "New Trip" saved');
             expect(screen.getByText('Editing profile: New Trip')).toBeInTheDocument();
@@ -718,13 +733,15 @@ describe('profiles route page', () => {
             expect(screen.getByLabelText('Description')).toHaveValue('Still editing');
             expect(submitted[0].settings.xBand).toBe(true);
             expect(submitted[0].detector.display).toBe('unchanged');
+            expect(submitted[0].editRevision).toBeUndefined();
             await fireEvent.click(screen.getByRole('button', { name: /^save profile$/i }));
             await waitFor(() => expect(pending).toHaveLength(2));
             expect(submitted[1]).toMatchObject({
-                name: 'New Trip', description: 'Still editing', settings: { xBand: false },
+                name: 'New Trip', description: 'Still editing', editRevision: NEXT_REVISION,
+                settings: { xBand: false },
                 detector: { display: 'off', bluetoothLed: 'off' }
             });
-            pending[1](jsonResponse({ success: true }));
+            pending[1](jsonResponse({ success: true, editRevision: '0123456789abcde1' }));
         } finally {
             for (const resolve of pending) resolve(jsonResponse({ success: true }));
             unmount();
@@ -738,7 +755,7 @@ describe('profiles route page', () => {
             respond: () => new Promise((resolve) => { finishSave = resolve; })
         }, {
             method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-            respond: jsonResponse({ name: 'Daily Drive', settings: { xBand: true } })
+            respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
         }]);
         const { unmount } = render(Page);
         try {
@@ -1097,6 +1114,7 @@ describe('profiles route page', () => {
         const fetchMock = installDefaultFetch([{
             method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
             respond: jsonResponse({
+                editRevision: EDIT_REVISION,
                 name: 'Daily Drive', settings: { xBand: true, customFreqs: true },
                 detector: {
                     userSettings: 'unchanged', display: 'unchanged', bluetoothLed: 'unchanged',
@@ -1210,7 +1228,7 @@ describe('profiles route page', () => {
         const fetchMock = installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({ name: 'Daily Drive', settings: { xBand: true } })
+                respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
             },
             {
                 method: 'POST', match: '/api/v1/apply', respond: ({ init }) => {
@@ -1250,7 +1268,7 @@ describe('profiles route page', () => {
             },
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({ name: 'Daily Drive', settings: { xBand: true } })
+                respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
             },
             {
                 method: 'POST', match: '/api/v1/apply',
@@ -1506,6 +1524,7 @@ describe('profiles route page', () => {
         installDefaultFetch([
             { method: 'POST', match: '/api/v1/profile', respond: jsonResponse({ error: 'Profile busy' }, 409) },
             { method: 'GET', match: '/api/v1/profile?name=Daily%20Drive', respond: jsonResponse({
+                editRevision: EDIT_REVISION,
                 name: 'Daily Drive', settings: { kBand: true }
             }) }
         ]);

@@ -871,6 +871,8 @@ void test_recovery_marker_read_or_type_error_defers_recovery_and_snapshots() {
     for (const int error : {-1, ESP_ERR_NVS_TYPE_MISMATCH}) {
         setUp();
         seedCompleteRecovery();
+        // The key-read fault is reachable only in an existing flash namespace.
+        mock_preferences::ensureNamespace(kBondRecoveryNamespace);
         mock_nvs::set_uint32_probe_result(kBondRecoveryNamespace, kBondRecoveryKey, error);
         initializeBleBondRecovery();
         restoreOrBackupBleBondsAtBoot(storage, 1);

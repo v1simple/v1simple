@@ -72,7 +72,8 @@ String sanitizeObdSavedNameValue(const String& raw) {
     return value;
 }
 
-static void migrateLegacyWifiStaSlotNvs(const String& activeNs, const WifiStaSlot& slot0, bool legacySsidKeyPresent) {
+static void migrateLegacyWifiStaSlotNvs(const String& activeNs, const V1Settings& settings, bool legacySsidKeyPresent) {
+    const auto& slot0 = settings.wifiStaSlots[0];
     if (activeNs.length() == 0 || slot0.ssid.length() == 0) {
         return;
     }
@@ -98,6 +99,8 @@ static void migrateLegacyWifiStaSlotNvs(const String& activeNs, const WifiStaSlo
         }
     }
 
+    // A shared SSID cannot identify which older slot owned a global password.
+    if (otherWifiSlotUsesSsid(settings.wifiStaSlots, 0, slot0.ssid)) return;
     Preferences wifiPrefs;
     if (!wifiPrefs.begin(WIFI_CLIENT_NS, false)) {
         return;
@@ -552,7 +555,7 @@ void SettingsManager::load() {
     backupDueRevision_ = backupDueRevision;
     nvsLoadPending_ = false;
     nvsLoadRetryAtMs_ = 0;
-    migrateLegacyWifiStaSlotNvs(activeNs, settings_.wifiStaSlots[0], wifiClientSsidKeyPresent);
+    migrateLegacyWifiStaSlotNvs(activeNs, settings_, wifiClientSsidKeyPresent);
 
     backupCompletedRevision_ = readBackupRevisionCompleted();
     backupRevisionCounter_ = settings_backup_revision::resumeCounter(backupDueRevision_, backupCompletedRevision_);

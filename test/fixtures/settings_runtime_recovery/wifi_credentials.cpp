@@ -385,10 +385,181 @@ void test_reorder_requires_every_current_slot_and_its_prior_order() {
     TEST_ASSERT_EQUAL_STRING("two", rebooted.getWifiStaSlotPassword(1).c_str());
 }
 
+void test_offline_label_edit_keeps_card_owned_password_and_disabled_choice() {
+    fs::FS card(g_tempRoot / "card"), internal(g_tempRoot / "internal");
+    storage.setFilesystem(&card, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    WiFiManager wifi(manager);
+    TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "Road", "card-password", "Road", 0));
+    TEST_ASSERT_TRUE(manager.get().wifiClientEnabled); // first saved network enables joining
+    TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(1, "Other", "other-password", "Other", 1));
+    TEST_ASSERT_TRUE(manager.setWifiClientEnabled(false).success);
+    Preferences credentials;
+    TEST_ASSERT_TRUE(credentials.begin(WIFI_CLIENT_NS, false));
+    TEST_ASSERT_TRUE(credentials.remove(kNvsWifiStaSlotPassword[0]));
+    credentials.end();
+    const auto cardBefore = readFileToString(card, WIFI_CLIENT_SD_SECRET_PATH);
+    storage.setFilesystem(&internal, false);
+
+    WebServer edit;
+    postSavedNetwork(edit, wifi, WifiClientApiService::handleApiNetworksSave,
+                     R"({"index":0,"expectedSsid":"Road","ssid":"Road","label":"Renamed"})");
+    TEST_ASSERT_EQUAL_INT(200, edit.lastStatusCode);
+    TEST_ASSERT_FALSE(manager.get().wifiClientEnabled);
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(WIFI_CLIENT_NS, kNvsWifiStaSlotPassword[0]));
+    TEST_ASSERT_TRUE(manager.clearWifiStaSlot(1));
+    TEST_ASSERT_FALSE(manager.get().wifiClientEnabled);
+
+    WebServer rename;
+    postSavedNetwork(rename, wifi, WifiClientApiService::handleApiNetworksSave,
+                     R"({"index":0,"expectedSsid":"Road","ssid":"New","label":"Renamed"})");
+    TEST_ASSERT_TRUE(rename.lastStatusCode >= 400);
+    TEST_ASSERT_EQUAL_STRING("Road", manager.get().wifiStaSlots[0].ssid.c_str());
+
+    storage.setFilesystem(&card, true);
+    SettingsManager reboot(storage, profiles);
+    reboot.begin();
+    TEST_ASSERT_FALSE(reboot.get().wifiClientEnabled);
+    TEST_ASSERT_EQUAL_STRING("Renamed", reboot.get().wifiStaSlots[0].label.c_str());
+    TEST_ASSERT_EQUAL_STRING(cardBefore.c_str(), readFileToString(card, WIFI_CLIENT_SD_SECRET_PATH).c_str());
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(WIFI_CLIENT_NS, kNvsWifiStaSlotPassword[0]));
+    bool unavailable = true;
+    TEST_ASSERT_EQUAL_STRING("card-password", reboot.getWifiStaSlotPassword(0, &unavailable).c_str());
+    TEST_ASSERT_FALSE(unavailable);
+}
+
+void test_duplicate_saved_slot_rejected_and_older_duplicate_cannot_use_sibling_secret() {
+    fs::FS card(g_tempRoot);
+    storage.setFilesystem(&card, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    WiFiManager wifi(manager);
+    TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "Road", "first-fixture", "First", 0));
+    TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(1, "Other", "second-fixture", "Other", 1));
+    const auto prior = readFileToString(card, WIFI_CLIENT_SD_SECRET_PATH);
+    WebServer edit;
+    postSavedNetwork(edit, wifi, WifiClientApiService::handleApiNetworksSave,
+                     R"({"index":1,"expectedSsid":"Other","ssid":"Road","password":"second-fixture"})");
+    TEST_ASSERT_EQUAL_INT(409, edit.lastStatusCode);
+    TEST_ASSERT_FALSE(manager.setWifiStaSlotCredentials(1, "Road", "replace", "Other", 1));
+    TEST_ASSERT_EQUAL_STRING("Other", manager.get().wifiStaSlots[1].ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING(prior.c_str(), readFileToString(card, WIFI_CLIENT_SD_SECRET_PATH).c_str());
+
+    // Older firmware could store two names identically and leave only the
+    // second slot's entry on SD. Slot 0 must never authenticate with that entry.
+    manager.mutableSettings().wifiStaSlots[1].ssid = "Road";
+    TEST_ASSERT_TRUE(manager.save());
+    TEST_ASSERT_TRUE(removeWifiClientSecretFromSD(storage, 0, "Road"));
+    TEST_ASSERT_TRUE(saveWifiClientSecretToSD(storage, 1, "Road", encodeObfuscatedForStorage("second-fixture")));
+    Preferences credentials;
+    TEST_ASSERT_TRUE(credentials.begin(WIFI_CLIENT_NS, false));
+    TEST_ASSERT_TRUE(credentials.remove(kNvsWifiStaSlotPassword[0]));
+    TEST_ASSERT_GREATER_THAN(0, credentials.putString(kNvsWifiPassword, encodeObfuscatedForStorage("ambiguous-legacy")));
+    credentials.end();
+    SettingsManager reboot(storage, profiles);
+    reboot.begin();
+    bool unavailable = false;
+    TEST_ASSERT_EQUAL_STRING("", reboot.getWifiStaSlotPassword(0, &unavailable).c_str());
+    TEST_ASSERT_TRUE(unavailable);
+    TEST_ASSERT_EQUAL_STRING("second-fixture", reboot.getWifiStaSlotPassword(1).c_str());
+    TEST_ASSERT_TRUE(reboot.clearWifiStaSlot(0));
+    TEST_ASSERT_EQUAL_STRING("second-fixture",
+        decodeObfuscatedFromStorage(loadWifiClientSecretFromSD(storage, "Road", 1)).c_str());
+}
+
+void test_upgrade_or_label_change_preserves_passwords_found_only_in_legacy_backup() {
+    for (bool upgrade : {false, true}) {
+        fs::FS card(g_tempRoot / (upgrade ? "upgrade" : "label"));
+        resetRuntimeState();
+        storage.setFilesystem(&card, true);
+        TEST_ASSERT_TRUE(profiles.begin(storage));
+        SettingsManager manager(storage, profiles);
+        TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "First", "first-fixture", "First", 0));
+        TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(1, "Other", "second-fixture", "Other", 1));
+        TEST_ASSERT_TRUE(clearWifiClientSecretFromSD(storage));
+        Preferences credentials;
+        TEST_ASSERT_TRUE(credentials.begin(WIFI_CLIENT_NS, false));
+        TEST_ASSERT_TRUE(credentials.remove(kNvsWifiStaSlotPassword[0]));
+        TEST_ASSERT_TRUE(credentials.remove(kNvsWifiStaSlotPassword[1]));
+        credentials.end();
+        JsonDocument old;
+        old["brightness"] = manager.get().brightness;
+        old["wifiClientSSID"] = "First";
+        JsonArray slots = old["wifiStaSlots"].to<JsonArray>();
+        for (size_t i = 0; i < 2; ++i) {
+            JsonObject slot = slots.add<JsonObject>();
+            slot["index"] = i;
+            slot["ssid"] = i ? "Other" : "First";
+            slot["passwordObf"] = encodeObfuscatedForStorage(i ? "second-fixture" : "first-fixture");
+        }
+        String encoded;
+        serializeJson(old, encoded);
+        writeFileFromString(card, SETTINGS_BACKUP_PATH, encoded);
+        card.remove(SETTINGS_BACKUP_PREV_PATH);
+        if (upgrade) {
+            SettingsManager boot(storage, profiles);
+            boot.begin();
+        } else {
+            WiFiManager wifi(manager);
+            WebServer edit;
+            postSavedNetwork(edit, wifi, WifiClientApiService::handleApiNetworksSave,
+                             R"({"index":0,"expectedSsid":"First","ssid":"First","label":"Changed"})");
+            TEST_ASSERT_EQUAL_INT(200, edit.lastStatusCode);
+        }
+        TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(WIFI_CLIENT_NS, kNvsWifiStaSlotPassword[0]));
+        TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(WIFI_CLIENT_NS, kNvsWifiStaSlotPassword[1]));
+        TEST_ASSERT_TRUE(card.exists(WIFI_CLIENT_SD_SECRET_PATH));
+        TEST_ASSERT_EQUAL_STRING("first-fixture",
+            decodeObfuscatedFromStorage(loadWifiClientSecretFromSD(storage, "First", 0)).c_str());
+        TEST_ASSERT_EQUAL_STRING("second-fixture",
+            decodeObfuscatedFromStorage(loadWifiClientSecretFromSD(storage, "Other", 1)).c_str());
+    }
+}
+
+void test_stale_card_refresh_compares_all_serialized_settings_and_skips_matching_copy() {
+    fs::FS cardA(g_tempRoot / "cardA"), cardB(g_tempRoot / "cardB");
+    storage.setFilesystem(&cardA, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager original(storage, profiles);
+    makeCurrentV21Source(original.mutableSettings());
+    original.mutableSettings().autoPowerOffMinutes = 12;
+    TEST_ASSERT_TRUE(original.save());
+    std::filesystem::copy(g_tempRoot / "cardA", g_tempRoot / "cardB",
+                          std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing);
+    storage.setFilesystem(&cardB, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    DeviceSettingsUpdate update;
+    update.hasAutoPowerOffMinutes = true;
+    update.autoPowerOffMinutes = 19;
+    TEST_ASSERT_TRUE(original.applyDeviceSettingsUpdate(update).success);
+
+    storage.setFilesystem(&cardA, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager reboot(storage, profiles);
+    reboot.begin();
+    TEST_ASSERT_EQUAL_INT(19, reboot.get().autoPowerOffMinutes);
+    JsonDocument written;
+    TEST_ASSERT_TRUE(loadJsonFile(cardA, SETTINGS_BACKUP_PATH, written));
+    TEST_ASSERT_EQUAL_INT(19, written["autoPowerOffMinutes"].as<int>());
+    auto before = readFileToString(cardA, SETTINGS_BACKUP_PATH);
+    const auto priorRenames = fs::g_mock_fs_rename_state.renameCalls;
+    mockMillis += 10000;
+    reboot.checkAndRestoreFromSD();
+    TEST_ASSERT_EQUAL(priorRenames, fs::g_mock_fs_rename_state.renameCalls);
+    TEST_ASSERT_EQUAL_STRING(before.c_str(), readFileToString(cardA, SETTINGS_BACKUP_PATH).c_str());
+    TEST_ASSERT_TRUE(reboot.restoreFromSD());
+    TEST_ASSERT_EQUAL_INT(19, reboot.get().autoPowerOffMinutes);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     editorSlotPath = argv[1];
     UNITY_BEGIN();
+    RUN_TEST(test_offline_label_edit_keeps_card_owned_password_and_disabled_choice);
+    RUN_TEST(test_duplicate_saved_slot_rejected_and_older_duplicate_cannot_use_sibling_secret);
+    RUN_TEST(test_upgrade_or_label_change_preserves_passwords_found_only_in_legacy_backup);
+    RUN_TEST(test_stale_card_refresh_compares_all_serialized_settings_and_skips_matching_copy);
     RUN_TEST(test_maintenance_ap_waits_for_checked_settings_and_recovers_owner_credentials);
     RUN_TEST(test_maintenance_ap_preserves_confirmed_first_setup_across_cardless_reboots);
     RUN_TEST(test_maintenance_ap_defers_existing_provisional_flash_until_authoritative_card_is_mounted);

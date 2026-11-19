@@ -147,6 +147,7 @@ WifiClientApiService::SlotActionStatus WiFiManager::upsertSavedNetwork(
     if (request.hasIndex ? request.expectedSsid != currentSlot.ssid : currentSlot.isConfigured()) {
         return SlotActionStatus::Conflict;
     }
+    if (otherWifiSlotUsesSsid(settings.wifiStaSlots, index, ssid)) return SlotActionStatus::Conflict;
     uint8_t priority = currentSlot.priority;
     if (request.hasPriority) {
         priority = request.priority;
@@ -160,13 +161,8 @@ WifiClientApiService::SlotActionStatus WiFiManager::upsertSavedNetwork(
         }
     }
     const auto mutation = station_.savedNetworkMutation(index);
-    bool nvsReadFailed = false;
-    String savedPassword;
-    if (!request.hasPassword) savedPassword = settings_.getWifiStaSlotPassword(index, &nvsReadFailed);
-    if (nvsReadFailed) return SlotActionStatus::Failed;
-    const String& password = request.hasPassword ? request.password : savedPassword;
     const String& label = request.hasLabel ? request.label : currentSlot.label;
-    if (!settings_.setWifiStaSlotCredentials(index, ssid, password, label, priority)) {
+    if (!settings_.setWifiStaSlotCredentials(index, ssid, request.password, label, priority, !request.hasPassword)) {
         return SlotActionStatus::Failed;
     }
     station_.savedNetworkMutationCommitted(stationEnvironment(), index, mutation, "slot_upsert");

@@ -65,7 +65,7 @@ class SettingsManager {
         return passwordUnavailable ? "" : "password";
     }
     String getWifiClientPassword() const { stationEffects.push_back("password:legacy"); return "password"; }
-    bool setWifiStaSlotCredentials(size_t index, const String& ssid, const String&, const String&, uint8_t) {
+    bool setWifiStaSlotCredentials(size_t index, const String& ssid, const String&, const String&, uint8_t, bool = false) {
         stationEffects.push_back("slot:" + std::to_string(index));
         ++credentialWrites;
         if (credentialWriteSucceeds) value.wifiStaSlots[index].ssid = ssid;

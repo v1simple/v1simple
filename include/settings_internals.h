@@ -57,7 +57,8 @@ bool parseBoolVariant(const JsonVariantConst& value, bool& out);
 
 // Read only: use the same NVS/SD/legacy precedence as credential transactions.
 // An absent key with offline SD remains absent; an explicit empty key is present.
-bool readRecoverableWifiPassword(StorageManager& storage, size_t index, const String& ssid,
+bool preserveLegacyWifiBackupSecrets(StorageManager& storage, const V1Settings& settings);
+bool readRecoverableWifiPassword(StorageManager& storage, size_t index, const V1Settings& settings,
                                  String& encoded, bool& present);
 
 struct SerializedSettingsBackupPayload {

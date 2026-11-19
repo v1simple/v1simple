@@ -569,11 +569,13 @@ bool readWifiPasswordNvsSnapshot(size_t slotIndex, WifiPasswordNvsSnapshot& snap
 // mutation replaces either store. A missing NVS key does not mean an empty
 // password: the SD sidecar (or legacy settings backup) can still own it.
 bool readWifiPasswordForTransaction(StorageManager& storage, size_t index,
-                                    const String& ssid, const WifiPasswordNvsSnapshot& nvs,
+                                    const V1Settings& settings, const WifiPasswordNvsSnapshot& nvs,
                                     String& encoded, bool& unknown, bool* present = nullptr) {
+    const String& ssid = settings.wifiStaSlots[index].ssid;
+    const bool sharedSsid = otherWifiSlotUsesSsid(settings.wifiStaSlots, index, ssid);
     unknown = false;
     if (present) *present = false;
-    if (nvs.slotPresent || (index == 0 && nvs.legacyPresent)) {
+    if (nvs.slotPresent || (index == 0 && nvs.legacyPresent && !sharedSsid)) {
         if (present) *present = true;
         return copyStringExact(nvs.slotPresent ? nvs.slotValue : nvs.legacyValue, encoded);
     }
@@ -596,9 +598,14 @@ bool readWifiPasswordForTransaction(StorageManager& storage, size_t index,
     if (status == WifiClientSdSecretLoadStatus::Success) {
         WifiClientSdSecretEntry entries[kWifiStaSlotCount];
         if (!readWifiClientSdSecretEntries(doc, entries)) return false;
-        if (entries[index].used && entries[index].ssid == ssid) {
+        const bool indexed = doc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>();
+        if (entries[index].used && entries[index].ssid == ssid && (indexed || !sharedSsid)) {
             if (present) *present = true;
             return copyStringExact(entries[index].encodedPassword, encoded);
+        }
+        if (sharedSsid || indexed) {
+            unknown = sharedSsid;
+            return true;
         }
         for (const auto& entry : entries) {
             if (entry.used && entry.ssid == ssid) {
@@ -609,6 +616,10 @@ bool readWifiPasswordForTransaction(StorageManager& storage, size_t index,
         return true; // A valid sidecar explicitly has no credential for this SSID.
     }
     if (status != WifiClientSdSecretLoadStatus::NotFound) return false;
+    if (sharedSsid) {
+        unknown = true;
+        return true;
+    }
 
     BackupDocumentLoadStatus backupStatus;
     if (!loadBestBackupDocument(fs, doc, nullptr, false, &backupStatus)) {
@@ -978,12 +989,42 @@ bool writeWifiSecretStateFromSettings(StorageManager& storage, const V1Settings&
 
 } // namespace
 
-bool readRecoverableWifiPassword(StorageManager& storage, size_t index, const String& ssid,
+// Older SD settings documents may contain the only station passwords. Before
+// replacing one, migrate its still-used secrets together into the indexed SD
+// file. Publishing slots one at a time would hide the remaining legacy entries.
+bool preserveLegacyWifiBackupSecrets(StorageManager& storage, const V1Settings& settings) {
+    if (!settings.hasConfiguredWifiStaSlot() || !storage.isReady() || !storage.isSDCard()) return true;
+    {
+        StorageManager::SDLockTimed lock(storage.getSDMutex(), 250);
+        if (!lock || !storage.getFilesystem()) return false;
+        PsramJson::Document sidecar;
+        const auto status = loadWifiClientSdSecretDocumentStatus(storage.getFilesystem(), sidecar);
+        if (status == WifiClientSdSecretLoadStatus::Success) return true;
+        if (status != WifiClientSdSecretLoadStatus::NotFound) return false;
+    }
+
+    String encoded[kWifiStaSlotCount];
+    bool migrate = false;
+    for (size_t index = 0; index < kWifiStaSlotCount; ++index) {
+        if (!settings.wifiStaSlots[index].isConfigured()) continue;
+        WifiPasswordNvsSnapshot nvs;
+        bool unknown = false, present = false;
+        if (!readWifiPasswordNvsSnapshot(index, nvs) ||
+            !readWifiPasswordForTransaction(storage, index, settings, nvs, encoded[index], unknown, &present) ||
+            unknown) return false;
+        migrate |= present && !nvs.slotPresent && !nvs.legacyPresent;
+    }
+    return !migrate || writeWifiSecretStateFromSettings(storage, settings, encoded);
+}
+
+bool readRecoverableWifiPassword(StorageManager& storage, size_t index, const V1Settings& settings,
                                  String& encoded, bool& present) {
     WifiPasswordNvsSnapshot nvs;
     bool unknown = false;
+    const String& ssid = settings.wifiStaSlots[index].ssid;
     return readWifiPasswordNvsSnapshot(index, nvs) &&
-           readWifiPasswordForTransaction(storage, index, ssid, nvs, encoded, unknown, &present);
+           readWifiPasswordForTransaction(storage, index, settings, nvs, encoded, unknown, &present) &&
+           !(unknown && otherWifiSlotUsesSsid(settings.wifiStaSlots, index, ssid));
 }
 
 WifiClientSecretReadStatus readWifiClientSecretDocument(fs::FS* fs, JsonDocument& doc, String& loadedPath) {
@@ -1144,7 +1185,9 @@ bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const S
         if (!entries[i].used) {
             continue;
         }
-        if (i == slotIndex || (sanitizedSsid.length() > 0 && entries[i].ssid == sanitizedSsid)) {
+        const bool legacyMatch = !existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>() &&
+                                 sanitizedSsid.length() > 0 && entries[i].ssid == sanitizedSsid;
+        if (i == slotIndex || legacyMatch) {
             entries[i] = WifiClientSdSecretEntry();
         }
     }
@@ -1191,6 +1234,7 @@ String loadWifiClientSecretFromSD(StorageManager& storage, const String& expecte
         entries[expectedSlotIndex].ssid == expectedSsid) {
         return std::move(entries[expectedSlotIndex].encodedPassword);
     }
+    if (validWifiStaSlotIndex(expectedSlotIndex) && doc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>()) return "";
     for (size_t index = 0; index < kWifiStaSlotCount; ++index) {
         if (entries[index].used && entries[index].ssid == expectedSsid) {
             return std::move(entries[index].encodedPassword);
@@ -1232,7 +1276,9 @@ bool removeWifiClientSecretFromSD(StorageManager& storage, size_t slotIndex, con
         if (!entries[i].used) {
             continue;
         }
-        if (i == slotIndex || (sanitizedSsid.length() > 0 && entries[i].ssid == sanitizedSsid)) {
+        const bool legacyMatch = !existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>() &&
+                                 sanitizedSsid.length() > 0 && entries[i].ssid == sanitizedSsid;
+        if (i == slotIndex || legacyMatch) {
             entries[i] = WifiClientSdSecretEntry();
             changed = true;
         }
@@ -2132,6 +2178,8 @@ String SettingsManager::getWifiStaSlotPassword(size_t index, bool* nvsReadFailed
         return "";
     }
 
+    const String& expectedSsid = settings_.wifiStaSlots[index].ssid;
+    const bool sharedSsid = otherWifiSlotUsesSsid(settings_.wifiStaSlots, index, expectedSsid);
     bool hasNvsKey = false;
     String storedPwd;
     {
@@ -2146,7 +2194,7 @@ String SettingsManager::getWifiStaSlotPassword(size_t index, bool* nvsReadFailed
             if (!prefs.good()) return unavailable();
             hasNvsKey = prefs.isKey(passwordKey);
             if (!prefs.good()) return unavailable();
-            if (!hasNvsKey && index == 0) {
+            if (!hasNvsKey && index == 0 && !sharedSsid) {
                 passwordKey = kNvsWifiPassword;
                 hasNvsKey = prefs.isKey(passwordKey);
                 if (!prefs.good()) return unavailable();
@@ -2174,7 +2222,12 @@ String SettingsManager::getWifiStaSlotPassword(size_t index, bool* nvsReadFailed
     }
 
     // Fallback: recover password from SD-backed secret store if available.
-    const String& expectedSsid = settings_.wifiStaSlots[index].ssid;
+    if (sharedSsid) {
+        // Older images permitted duplicate SSIDs and discarded one SD entry.
+        // Without slot-local flash provenance no shared-name recovery is safe.
+        if (nvsReadFailed) *nvsReadFailed = true;
+        return "";
+    }
     String sdEncoded = loadWifiClientSecretFromSD(*storage_, expectedSsid, index);
     if (sdEncoded.length() == 0) {
         return "";
@@ -2216,7 +2269,7 @@ SettingsPersistResult SettingsManager::setWifiClientEnabled(bool enabled) {
 }
 
 bool SettingsManager::setWifiStaSlotCredentials(size_t index, const String& ssid, const String& password,
-                                                const String& label, uint8_t priority) {
+                                                const String& label, uint8_t priority, bool preservePassword) {
     if (!validWifiStaSlotIndex(index)) {
         Serial.println("[Settings] WARN: Invalid WiFi credential slot index");
         return false;
@@ -2244,6 +2297,7 @@ bool SettingsManager::setWifiStaSlotCredentials(size_t index, const String& ssid
         Serial.println("[Settings] WARN: Invalid or unavailable WiFi SSID");
         return false;
     }
+    if (otherWifiSlotUsesSsid(before.wifiStaSlots, index, preparedSsid)) return false;
     if (!copyBoundedSemanticString(label, MAX_WIFI_STA_LABEL_LEN, preparedLabel)) {
         Serial.println("[Settings] WARN: Invalid or unavailable WiFi slot label");
         return false;
@@ -2273,15 +2327,33 @@ bool SettingsManager::setWifiStaSlotCredentials(size_t index, const String& ssid
         slot.label = "";
         slot.lastConnectedAtSec = 0;
     }
-    candidate.wifiClientEnabled = candidate.hasConfiguredWifiStaSlot();
+    candidate.wifiClientEnabled = candidate.hasConfiguredWifiStaSlot() &&
+                                  (before.wifiClientEnabled || !before.hasConfiguredWifiStaSlot());
     if (!candidate.refreshWifiClientAliasFromSlots()) {
         Serial.println("[Settings] WARN: WiFi credential alias staging unavailable");
         return false;
     }
 
-    if (slot.ssid.length() == 0) preparedPassword = "";
+    const WifiStaSlot& previousSlot = before.wifiStaSlots[index];
+    if (preservePassword && previousSlot.isConfigured() && previousSlot.ssid == slot.ssid) {
+        // Label and priority live in settings. The unchanged credential may
+        // exist only on detached media or may be an explicitly open network.
+        if (!passwordBefore.slotPresent && !passwordBefore.legacyPresent &&
+            !preserveLegacyWifiBackupSecrets(*storage_, before)) return false;
+        settings_ = std::move(candidate);
+        if (save()) return true;
+        settings_ = std::move(before);
+        return false;
+    }
     String encodedPassword;
-    if (!encodeObfuscatedForStorage(preparedPassword, encodedPassword)) {
+    if (preservePassword && previousSlot.isConfigured()) {
+        // Renaming moves the SD lookup key. Preserve a known flash password
+        // exactly or require an explicit replacement before touching either store.
+        if (!passwordBefore.slotPresent &&
+            (!passwordBefore.legacyPresent || otherWifiSlotUsesSsid(before.wifiStaSlots, index, previousSlot.ssid))) return false;
+        if (!copyStringExact(passwordBefore.slotPresent ? passwordBefore.slotValue : passwordBefore.legacyValue,
+                             encodedPassword)) return false;
+    } else if (slot.isConfigured() && !encodeObfuscatedForStorage(preparedPassword, encodedPassword)) {
         Serial.println("[Settings] WARN: WiFi credential encoding unavailable");
         return false;
     }
@@ -2289,7 +2361,7 @@ bool SettingsManager::setWifiStaSlotCredentials(size_t index, const String& ssid
 
     String oldEncodedPassword;
     bool oldPasswordUnknown = false;
-    if (!readWifiPasswordForTransaction(*storage_, index, before.wifiStaSlots[index].ssid,
+    if (!readWifiPasswordForTransaction(*storage_, index, before,
                                         passwordBefore, oldEncodedPassword, oldPasswordUnknown)) return false;
     WifiCredentialJournal journal;
     journal.oldPasswordUnknown = oldPasswordUnknown;
@@ -2415,10 +2487,10 @@ bool SettingsManager::clearWifiStaSlot(size_t index) {
     }
     String oldEncodedPassword;
     bool oldPasswordUnknown = false;
-    if (!readWifiPasswordForTransaction(*storage_, index, before.wifiStaSlots[index].ssid,
+    if (!readWifiPasswordForTransaction(*storage_, index, before,
                                         passwordBefore, oldEncodedPassword, oldPasswordUnknown)) return false;
     candidate.wifiStaSlots[index] = WifiStaSlot();
-    candidate.wifiClientEnabled = candidate.hasConfiguredWifiStaSlot();
+    candidate.wifiClientEnabled = before.wifiClientEnabled && candidate.hasConfiguredWifiStaSlot();
     if (!candidate.refreshWifiClientAliasFromSlots()) return false;
 
     const bool sdRequired = storage_->isReady() && storage_->isSDCard();
@@ -2488,7 +2560,7 @@ bool SettingsManager::clearWifiClientCredentials() {
         bool unknown = false;
         if (!readWifiPasswordNvsSnapshot(i, passwordBefore[i]) ||
             !copyStringExact(settings_.wifiStaSlots[i].ssid, journal.oldSsid[i]) ||
-            !readWifiPasswordForTransaction(*storage_, i, journal.oldSsid[i], passwordBefore[i],
+            !readWifiPasswordForTransaction(*storage_, i, before, passwordBefore[i],
                                             journal.oldEncodedPassword[i], unknown)) return false;
         if (unknown) journal.unknownPasswords |= 1u << i;
     }

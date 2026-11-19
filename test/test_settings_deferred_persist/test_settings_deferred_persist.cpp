@@ -86,6 +86,8 @@ void resetRuntimeState() {
     mockStringCopyConstructorFailures = 0;
     mock_preferences::reset();
     mock_nvs::reset();
+    // Device-deletion fixtures enter after boot created the runtime intent namespace.
+    mock_preferences::ensureNamespace(kSettingsV1RuntimeNamespace);
     mock_reset_heap_caps();
     mock_reset_queue_create_state();
     mock_reset_task_create_state();
@@ -478,6 +480,7 @@ void test_device_delete_intent_converges_fallback_and_both_catalog_copies() {
 }
 
 void test_absent_runtime_namespace_is_initialized_before_delete_recovery() {
+    mock_preferences::store().erase(kSettingsV1RuntimeNamespace);
     mock_preferences::set_require_existing_namespace_for_read(true);
     Preferences absent;
     TEST_ASSERT_FALSE(absent.begin(kSettingsV1RuntimeNamespace, true));

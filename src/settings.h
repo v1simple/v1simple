@@ -164,7 +164,7 @@ class SettingsManager {
     SettingsPersistResult setWifiClientEnabled(bool enabled);
     bool setWifiClientCredentials(const String& ssid, const String& password);
     bool setWifiStaSlotCredentials(size_t index, const String& ssid, const String& password, const String& label,
-                                   uint8_t priority);
+                                   uint8_t priority, bool preservePassword = false);
     bool markWifiStaSlotConnected(size_t index);
     bool clearWifiStaSlot(size_t index);
     bool clearWifiClientCredentials();

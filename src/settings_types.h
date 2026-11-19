@@ -101,6 +101,14 @@ struct WifiStaSlot {
     bool isConfigured() const { return ssid.length() > 0; }
 };
 
+inline bool otherWifiSlotUsesSsid(const WifiStaSlot (&slots)[kWifiStaSlotCount], size_t index, const String& ssid) {
+    if (ssid.length() == 0) return false;
+    for (size_t i = 0; i < kWifiStaSlotCount; ++i) {
+        if (i != index && slots[i].ssid == ssid) return true;
+    }
+    return false;
+}
+
 struct WifiStaPriorityUpdate {
     size_t index = 0;
     uint8_t priority = 0;

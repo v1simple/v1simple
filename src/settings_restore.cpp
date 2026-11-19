@@ -215,13 +215,8 @@ void SettingsManager::synchronizeSdBackup(bool hasSdBackup, const char* backupPa
         return;
     }
     const int version = backupDocumentVersion(backupDoc);
-    const bool missingCoreFields = backupDoc["brightness"].isNull();
-    const bool outOfSync = !backupAppearsInSyncWithNvs(backupDoc, settings_);
-    bool profilesOutOfSync = false;
-    if (version >= SD_BACKUP_VERSION && !missingCoreFields && !outOfSync) {
-        // Journal rollback can repair profile content without changing NVS or
-        // slot names. Compare the complete bounded catalog, so a backup made
-        // by an older firmware during that transaction cannot remain stale.
+    bool matches = false;
+    if (version == SD_BACKUP_VERSION) {
         PsramJson::Document current;
         const auto built = BackupPayloadBuilder::buildBackupDocument(
             current, settings_, *profiles_, BackupPayloadBuilder::BackupTransport::SdBackup, millis());
@@ -229,13 +224,33 @@ void SettingsManager::synchronizeSdBackup(bool hasSdBackup, const char* backupPa
             requestDeferredBackupFromCurrentState();
             return;
         }
-        profilesOutOfSync = backupDoc["profiles"] != current["profiles"];
+        // Compare every field emitted for SD, including the AP credential and
+        // full profile/slot documents. The timestamp aliases and their checksum
+        // identify the write itself. Legacy input-only keys do not belong to
+        // the current schema and follow the existing upgrade path.
+        matches = true;
+        for (JsonPairConst field : current.as<JsonObjectConst>()) {
+            const char* key = field.key().c_str();
+            if (!std::strcmp(key, "_timestamp") || !std::strcmp(key, "timestamp") || !std::strcmp(key, "_crc32")) continue;
+            if (backupDoc[key] != field.value()) {
+                matches = false;
+                break;
+            }
+        }
     }
-    if (version < SD_BACKUP_VERSION || missingCoreFields || outOfSync || profilesOutOfSync) {
-        Serial.printf("[Settings] Refreshing SD backup schema (path=%s version=%d)\n",
+    if (!matches) {
+        Serial.printf("[Settings] Refreshing SD backup (path=%s version=%d)\n",
                       backupPath ? backupPath : "(unknown)", version);
-        if (outOfSync) Serial.println("[Settings] SD backup differs from healthy NVS; refreshing backup content");
-        if (profilesOutOfSync) Serial.println("[Settings] SD backup differs from recovered profile catalog");
+        // A schema upgrade may remove legacy station-password fields. Preserve
+        // their SD authority before retiring the old backup.
+        bool legacyStationPasswords = !backupDoc["wifiClientPasswordObf"].isUnbound();
+        for (JsonObjectConst slot : backupDoc["wifiStaSlots"].as<JsonArrayConst>()) {
+            legacyStationPasswords |= !slot["passwordObf"].isUnbound();
+        }
+        if (legacyStationPasswords && !preserveLegacyWifiBackupSecrets(*storage_, settings_)) {
+            profileReferenceRecoveryPending_ = true;
+            return;
+        }
         if (!backupToSD()) requestDeferredBackupFromCurrentState();
     }
 }

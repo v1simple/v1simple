@@ -70,8 +70,3 @@ bool applyBackupWifiClientHealingAtomically(const JsonDocument& doc, V1Settings&
 // Full transaction preflight used by both direct restore and the boot-time
 // critical-recovery fallback. It performs no mutation.
 bool backupDocumentCanApply(const JsonDocument& doc, const V1Settings& current, V1ProfileManager& profiles);
-
-bool backupFieldMatchesBool(const JsonDocument& doc, const char* key, bool expected);
-bool backupFieldMatchesInt(const JsonDocument& doc, const char* key, int expected);
-bool backupFieldMatchesString(const JsonDocument& doc, const char* key, const String& expected);
-bool backupAppearsInSyncWithNvs(const JsonDocument& doc, const V1Settings& current);

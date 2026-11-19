@@ -286,6 +286,9 @@ bool prepareNetworkFields(const JsonDocument& doc, BackupRestoreScope scope, Pre
             target.present = true;
             if (!exactBackupString(source["ssid"], target.slot.ssid, MAX_WIFI_SSID_LEN)) return false;
             target.configured = target.slot.ssid.length() > 0;
+            for (const auto& other : prepared.slots) {
+                if (&other != &target && other.configured && other.slot.ssid == target.slot.ssid) return false;
+            }
 
             if (!source["label"].isUnbound() && !source["label"].isNull()) {
                 if (!exactBackupString(source["label"], target.slot.label, MAX_WIFI_STA_LABEL_LEN) ||
@@ -404,7 +407,7 @@ bool snapshotWifiStaSlotPasswords(const V1Settings& settings, StorageManager& st
         if (!exactStringCopy(settings.wifiStaSlots[i].ssid, snapshot[i].ssid)) return false;
         if (snapshot[i].ssid.length() == 0) continue;
         String decoded;
-        if (!readRecoverableWifiPassword(storage, i, snapshot[i].ssid, snapshot[i].passwordObf,
+        if (!readRecoverableWifiPassword(storage, i, settings, snapshot[i].passwordObf,
                                         snapshot[i].present) ||
             (snapshot[i].present && !decodeStoredObfuscatedChecked(snapshot[i].passwordObf, decoded))) return false;
     }
@@ -444,12 +447,17 @@ bool applyPreparedWifiStaSlots(PreparedNetworkFields& prepared, V1Settings& sett
             finalPasswords[index] = &incoming.passwordObf;
             continue;
         }
+        // Keep slot identity on an older duplicate. Moving a name is safe only
+        // when exactly one old slot supplied that network.
+        if (storedPasswords[index].ssid == incoming.slot.ssid) {
+            if (storedPasswords[index].present) finalPasswords[index] = &storedPasswords[index].passwordObf;
+            continue;
+        }
         for (size_t oldIndex = 0; oldIndex < kWifiStaSlotCount; ++oldIndex) {
-            if (storedPasswords[oldIndex].present &&
-                storedPasswords[oldIndex].ssid == incoming.slot.ssid) {
-                finalPasswords[index] = &storedPasswords[oldIndex].passwordObf;
-                break;
-            }
+            if (storedPasswords[oldIndex].ssid != incoming.slot.ssid) continue;
+            if (otherWifiSlotUsesSsid(settings.wifiStaSlots, oldIndex, incoming.slot.ssid)) return false;
+            if (storedPasswords[oldIndex].present) finalPasswords[index] = &storedPasswords[oldIndex].passwordObf;
+            break;
         }
     }
 
@@ -2533,7 +2541,7 @@ bool captureRestoreCredentialSnapshot(StorageManager& storage, RestoreCredential
             if (!settings->wifiStaSlots[index].isConfigured() || snapshot.passwordPresent[index] ||
                 (index == 0 && snapshot.legacyPasswordPresent)) continue;
             String decoded;
-            if (!readRecoverableWifiPassword(storage, index, settings->wifiStaSlots[index].ssid,
+            if (!readRecoverableWifiPassword(storage, index, *settings,
                                             snapshot.passwordValues[index], snapshot.passwordPresent[index]) ||
                 (snapshot.passwordPresent[index] &&
                  !decodeStoredObfuscatedChecked(snapshot.passwordValues[index], decoded))) return false;
@@ -3379,47 +3387,6 @@ bool SettingsManager::migrateAutoPushProfilesToV2() {
     Serial.printf("[Settings] Migrated Auto-Push detector ownership to %d profile(s)\n",
                   result.profilesRestored);
     return true;
-}
-
-bool backupFieldMatchesBool(const JsonDocument& doc, const char* key, bool expected) {
-    bool parsed = false;
-    return parseBoolVariant(doc[key], parsed) && parsed == expected;
-}
-
-bool backupFieldMatchesInt(const JsonDocument& doc, const char* key, int expected) {
-    return doc[key].is<int>() && doc[key].as<int>() == expected;
-}
-
-bool backupFieldMatchesString(const JsonDocument& doc, const char* key, const String& expected) {
-    if (!doc[key].is<const char*>()) return false;
-    const JsonString actual = doc[key].as<JsonString>();
-    return actual.c_str() && actual.size() == expected.length() &&
-           (actual.size() == 0 || std::memcmp(actual.c_str(), expected.c_str(), actual.size()) == 0);
-}
-
-bool backupAppearsInSyncWithNvs(const JsonDocument& doc, const V1Settings& current) {
-    // Core fields that should track one-for-one between healthy NVS and SD backup.
-    return backupFieldMatchesBool(doc, "wifiClientEnabled", current.wifiClientEnabled) &&
-           backupFieldMatchesString(doc, "wifiClientSSID", current.wifiClientSSID) &&
-           backupFieldMatchesBool(doc, "proxyBLE", current.proxyBLE) &&
-           backupFieldMatchesString(doc, "proxyName", current.proxyName) &&
-           backupFieldMatchesInt(doc, "brightness", current.brightness) &&
-           backupFieldMatchesBool(doc, "autoPushEnabled", current.autoPushEnabled) &&
-           backupFieldMatchesInt(doc, "autoPushProfileSchemaVersion",
-                                 current.autoPushProfileSchemaVersion) &&
-           backupFieldMatchesInt(doc, "activeSlot", current.activeSlot) &&
-           backupFieldMatchesString(doc, "slot0ProfileName", current.slot0_default.profileName) &&
-           backupFieldMatchesInt(doc, "slot0Mode", current.slot0_default.mode) &&
-           backupFieldMatchesString(doc, "slot1ProfileName", current.slot1_highway.profileName) &&
-           backupFieldMatchesInt(doc, "slot1Mode", current.slot1_highway.mode) &&
-           backupFieldMatchesString(doc, "slot2ProfileName", current.slot2_comfort.profileName) &&
-           backupFieldMatchesInt(doc, "slot2Mode", current.slot2_comfort.mode) &&
-           backupFieldMatchesInt(doc, "obdScanWindowMs", static_cast<int>(current.obdScanWindowMs)) &&
-           backupFieldMatchesInt(doc, "obdRetryIntervalMs", static_cast<int>(current.obdRetryIntervalMs)) &&
-           backupFieldMatchesInt(doc, "proxyOpenWindowMs", static_cast<int>(current.proxyOpenWindowMs)) &&
-           backupFieldMatchesInt(doc, "v1SettleQuietMs", static_cast<int>(current.v1SettleQuietMs)) &&
-           backupFieldMatchesInt(doc, "v1SettleFallbackMs", static_cast<int>(current.v1SettleFallbackMs)) &&
-           backupFieldMatchesInt(doc, "cycleTeardownAckTimeoutMs", static_cast<int>(current.cycleTeardownAckTimeoutMs));
 }
 
 WifiClientKeyPresence readWifiClientKeyPresence(const char* settingsNamespace) {

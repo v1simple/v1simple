@@ -34,6 +34,7 @@ void PacketParser::resetAlertState() {
     ++clearedAlert_.revision;
     // InfDisplayData is session-scoped too. Do not let a laser snapshot from
     // the closed link become live again before the new session sends data.
+    displayRadarActive_ = false;
     displayState_.activeBands = BAND_NONE;
     displayState_.arrows = DIR_NONE;
     displayState_.signalBars = 0;
@@ -46,12 +47,20 @@ void PacketParser::resetAlertState() {
     alertTableObserved_ = false;
 }
 
-void PacketParser::retainAlertPresentation(bool hadAlerts, uint32_t nowMs) {
-    if (hasAlerts()) {
-        if (!hadAlerts) lastRenderableAlert_ = AlertData{};
-        AlertData priority;
-        if (getRenderablePriorityAlert(priority)) lastRenderableAlert_ = priority;
-    } else if (hadAlerts) {
+void PacketParser::retainAlertPresentation(uint32_t nowMs) {
+    AlertData priority;
+    const bool hasDetails = (canPresentRadarTable() && alertCount_) || hasDisplayLaserAlert();
+    if (hasDetails && getRenderablePriorityAlert(priority)) {
+        lastRenderableAlert_ = priority;
+    } else if (displayRadarActive_) {
+        // Invalidate the former identity even if this display and the
+        // following clear reach the renderer in the same queue drain.
+        if (lastRenderableAlert_.isValid || clearedAlert_.alert.isValid) {
+            lastRenderableAlert_ = AlertData{};
+            clearedAlert_.alert = AlertData{};
+            ++clearedAlert_.revision;
+        }
+    } else if (!hasDetails && lastRenderableAlert_.isValid) {
         clearedAlert_.alert = lastRenderableAlert_;
         clearedAlert_.clearedAtMs = nowMs;
         ++clearedAlert_.revision;
@@ -135,6 +144,7 @@ void PacketParser::notifyAlertTableObserver(uint32_t nowMs) {
 }
 
 void PacketParser::clearPublishedAlerts() {
+    radarTableContradicted_ = false;
     alerts_.fill(AlertData{});
     alertCount_ = 0;
     displayState_.priorityArrow = DIR_NONE;
@@ -142,6 +152,24 @@ void PacketParser::clearPublishedAlerts() {
     displayState_.hasJunkAlert = false;
     displayState_.hasPhotoAlert = false;
     displayState_.hasKuAlert = false;
+}
+
+bool PacketParser::displayExcludesPriorityBand() const {
+    if (!displayRadarActive_ || !alertCount_) return false;
+    const Band rowBand = alerts_[displayState_.v1PriorityIndex].band;
+    // Ku shares the K lamp. Multiple lit lamps, rear vs front and signal
+    // strength cannot identify a particular emitter or prove a row obsolete.
+    const Band physicalBand = rowBand == BAND_KU ? BAND_K : rowBand;
+    return !(displayState_.activeBands & physicalBand);
+}
+
+void PacketParser::observeRadarDisplay(uint32_t nowMs) {
+    displayRadarActive_ = displayState_.systemStatus && !hasDisplayLaserAlert() &&
+                          (displayState_.activeBands & (BAND_KA | BAND_K | BAND_X));
+    if (!displayRadarActive_) return;
+    radarDisplayAtMs_ = nowMs;
+    if (static_cast<int32_t>(nowMs - alertTableObservedAtMs_) >= 0 && displayExcludesPriorityBand())
+        radarTableContradicted_ = true;
 }
 
 void PacketParser::retireStoppedAllBogeysAlerts(const uint8_t* payload, uint32_t nowMs) {
@@ -306,6 +334,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         if (!hasDisplayLaserAlert()) {
             displayState_.arrows = DIR_NONE;
         }
+        displayRadarActive_ = false;
         resetAlertStateAt(nowMs);
         positiveAlertObserved_ = false;
         alertTableObserved_ = true;
@@ -561,6 +590,10 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     // relabel the shared physical K cell. Cleared above on count=0 tables.
     displayState_.hasKuAlert = anyKu;
 
+    // New detail can lead the next display packet. A long table assembled
+    // after a newer conflicting display still carries its original receipt time.
+    radarTableContradicted_ = displayExcludesPriorityBand() &&
+                              static_cast<int32_t>(radarDisplayAtMs_ - tableTimestampMs) > 0;
     notifyAlertTableObserver(tableTimestampMs);
 
     // A complete table supersedes every earlier partial candidate, including

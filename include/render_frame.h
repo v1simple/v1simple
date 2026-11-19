@@ -24,6 +24,7 @@ enum class RenderFramePrimaryKind : uint8_t {
     V1_PERSISTED,
     ALP_LIVE,
     ALP_PERSISTED,
+    V1_DISPLAY_RADAR, // Live physical indications without a supported detailed identity.
 };
 
 struct RenderFrameCard {

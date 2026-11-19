@@ -136,6 +136,15 @@ public:
         return laser;
     }
 
+    bool hasDisplayRadar() const {
+        return state.systemStatus && !(state.activeBands & BAND_LASER) &&
+               (state.activeBands & (BAND_K | BAND_KA | BAND_X));
+    }
+    bool canPresentRadarTable() const { return true; }
+    bool hasLiveAlertPresentation() const {
+        AlertData priority;
+        return hasDisplayRadar() || (hasAlerts() && getRenderablePriorityAlert(priority));
+    }
     bool getRenderablePriorityAlert(AlertData& out) const {
         auto isRenderable = [](const AlertData& a) -> bool {
             if (!a.isValid || a.band == BAND_NONE) return false;

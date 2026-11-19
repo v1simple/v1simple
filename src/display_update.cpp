@@ -103,6 +103,11 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
         }
         break;
 
+    case RenderFramePrimaryKind::V1_DISPLAY_RADAR:
+        // No row can support a numeric frequency, Photo/Ku identity, or card.
+        update(paint, nullptr, nullptr, 0, frame.primaryState);
+        break;
+
     case RenderFramePrimaryKind::V1_LIVE: {
         // Restore the priority row for card continuity/grace matching; omitting it
         // can turn frequency jitter into a ghost-card handoff. Keep the list non-null:
@@ -117,7 +122,7 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
             }
             liveAlerts[liveCount++] = card.v1Alert;
         }
-        update(paint, frame.v1Priority, liveAlerts.data(), liveCount, frame.primaryState);
+        update(paint, &frame.v1Priority, liveAlerts.data(), liveCount, frame.primaryState);
         break;
     }
 
@@ -132,7 +137,7 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
         std::array<AlertData, RenderFrame::MAX_CARDS> cardAlerts{};
         const int cardCount = buildV1AlertArrayFromCards(frame, cardAlerts, cardCountLimit);
         const AlertData syntheticAlert = alpEventToSyntheticAlert(frame.alpPrimary);
-        update(paint, syntheticAlert, cardAlerts.data(), cardCount, frame.primaryState);
+        update(paint, &syntheticAlert, cardAlerts.data(), cardCount, frame.primaryState);
         break;
     }
     }
@@ -339,8 +344,6 @@ void V1Display::drawStatusStrip(const ResolvedPaintStatus& paint, const DisplayS
 
 void V1Display::update(const ResolvedPaintStatus& paint, const DisplayState& state) {
     persistedMode_ = false;
-    const uint32_t nowMs = paint.context.nowMs;
-
     const bool needsFullRedraw = currentScreen_ != ScreenMode::Resting || dirty_.resetTracking;
 
     // Scanning owns the display until its mode transition completes.
@@ -484,11 +487,12 @@ void V1Display::updatePersisted(const ResolvedPaintStatus& paint, const AlertDat
     currentScreen_ = ScreenMode::Persisted;
 }
 
-void V1Display::update(const ResolvedPaintStatus& paint, const AlertData& priority, const AlertData* allAlerts, int alertCount,
+void V1Display::update(const ResolvedPaintStatus& paint, const AlertData* detail, const AlertData* allAlerts, int alertCount,
                        const DisplayState& state) {
     persistedMode_ = false;
 
-    if (!priority.isValid || priority.band == BAND_NONE) {
+    const AlertData priority = detail ? *detail : AlertData{};
+    if (detail && (!priority.isValid || priority.band == BAND_NONE)) {
         // Leave external paint pending for the next valid frame to flush.
         return;
     }
@@ -498,14 +502,13 @@ void V1Display::update(const ResolvedPaintStatus& paint, const AlertData& priori
     const bool hadPendingExternalDraws = !drawnRegion_.empty();
     drawnRegion_.reset();
 
-    const V1Settings& s = paint.context.style.settings;
     const bool needsFullRedraw = currentScreen_ != ScreenMode::Live || dirty_.resetTracking;
 
     dirty_.multiAlert = true;
 
     // Priority-only hides directions the V1 is lighting; require explicit slot opt-in.
     Direction arrowsToShow;
-    if (paint.context.style.priorityArrowOnly) {
+    if (detail && paint.context.style.priorityArrowOnly) {
         arrowsToShow = static_cast<Direction>(state.priorityArrow & state.arrows);
     } else {
         arrowsToShow = state.arrows;

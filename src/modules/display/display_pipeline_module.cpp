@@ -28,7 +28,8 @@ bool isAlpPrimaryKind(RenderFramePrimaryKind kind) {
 }
 
 bool isLivePrimaryKind(RenderFramePrimaryKind kind) {
-    return kind == RenderFramePrimaryKind::V1_LIVE || kind == RenderFramePrimaryKind::ALP_LIVE;
+    return kind == RenderFramePrimaryKind::V1_LIVE || kind == RenderFramePrimaryKind::V1_DISPLAY_RADAR ||
+           kind == RenderFramePrimaryKind::ALP_LIVE;
 }
 
 bool isNormalAlpListeningHeartbeat(AlpState state, uint8_t heartbeatByte1) {
@@ -197,7 +198,9 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
         return buildDisconnectedFrame(nowMs);
     }
     DisplayState state = parser_->getDisplayState();
-    const bool hasAlerts = parser_->hasAlerts();
+    const bool showTable = parser_->canPresentRadarTable();
+    const bool hasAlerts = (showTable && parser_->hasAlerts()) || (state.activeBands & BAND_LASER);
+    const bool displayRadar = parser_->hasDisplayRadar();
 
     AlertData priority{};
     const bool hasRenderablePriority = hasAlerts && parser_->getRenderablePriorityAlert(priority);
@@ -232,8 +235,10 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
     // Duplicate laser suppression belongs to composition, not this source latch.
     if (hasRenderablePriority) {
         alertPersistence_->setPersistedAlert(priority);
+    } else if (displayRadar) {
+        alertPersistence_->clearPersistence();
+        v1PersistRefreshDeadlineMs_ = 0;
     }
-
     AlertData persistedAlert = alertPersistence_->getPersistedAlert();
     bool showPersistedAlert = false;
     if (!hasAlerts) {
@@ -268,10 +273,11 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
 
     V1Snapshot v1;
     v1.state = state;
-    v1.alerts = hasAlerts ? parser_->getAllAlerts().data() : nullptr;
-    v1.alertCount = hasAlerts ? static_cast<int>(parser_->getAlertCount()) : 0;
+    v1.alerts = showTable && hasAlerts ? parser_->getAllAlerts().data() : nullptr;
+    v1.alertCount = showTable && hasAlerts ? static_cast<int>(parser_->getAlertCount()) : 0;
     v1.priority = priority;
     v1.hasRenderablePriority = hasRenderablePriority;
+    v1.hasDisplayRadar = displayRadar;
     v1.hasPersistedAlert = showPersistedAlert;
     v1.persistedAlert = showPersistedAlert ? persistedAlert : AlertData{};
 
@@ -327,8 +333,7 @@ void DisplayPipelineModule::renderComposedFrame(uint32_t nowMs, const RenderFram
     }
     scanningPresented_ = false;
 
-    const bool livePrimary = frame.primaryKind == RenderFramePrimaryKind::V1_LIVE ||
-                             frame.primaryKind == RenderFramePrimaryKind::ALP_LIVE ||
+    const bool livePrimary = isLivePrimaryKind(frame.primaryKind) ||
                              frame.primaryKind == RenderFramePrimaryKind::ALP_PERSISTED;
     *displayMode_ = livePrimary ? DisplayMode::LIVE : DisplayMode::IDLE;
 
@@ -408,7 +413,7 @@ bool DisplayPipelineModule::allowsObdPairGesture(uint32_t nowMs) const {
         return false;
     }
 
-    if (parser_->hasAlerts()) {
+    if (parser_->hasAlerts() || parser_->hasDisplayRadar()) {
         return false;
     }
 

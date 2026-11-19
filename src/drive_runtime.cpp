@@ -199,7 +199,7 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
 
 bool DriveRuntime::usbMaintenanceAllowed() const {
     return active_ && state_.bootReady && !usbTailBusy_ && !power_.ownsDisplayPresentation() &&
-           !parser_.hasAlerts() && !alp_.isAlertActive() && !state_.alpSignalActive &&
+           !parser_.hasAlerts() && !parser_.hasDisplayRadar() && !alp_.isAlertActive() && !state_.alpSignalActive &&
            !bleQueue_.isBackpressured();
 }
 
@@ -507,7 +507,7 @@ bool DriveRuntime::preemptSettingsForLiveAlert() {
 
 void DriveRuntime::processTapGesture(uint32_t nowMs) {
     const bool alpLiveAlert = alp_.ownsLaserDisplay() && alp_.currentEvent().active;
-    tapGesture_.process(nowMs, !alpLiveAlert);
+    tapGesture_.process(nowMs, !alpLiveAlert && !parser_.hasDisplayRadar());
 }
 
 void DriveRuntime::openBootReadyGate(uint32_t nowMs) {
@@ -652,8 +652,7 @@ void DriveRuntime::processSpeedAlert(uint32_t nowMs) {
 }
 
 bool DriveRuntime::hasLiveAlertPresentation() const {
-    AlertData v1Priority;
-    const bool v1LiveAlert = parser_.hasAlerts() && parser_.getRenderablePriorityAlert(v1Priority);
+    const bool v1LiveAlert = parser_.hasLiveAlertPresentation();
     const bool alpLiveAlert = alp_.ownsLaserDisplay() && alp_.currentEvent().active;
     return v1LiveAlert || alpLiveAlert;
 }

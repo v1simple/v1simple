@@ -158,11 +158,27 @@ void test_render_frame_composer_alp_primary_renders_full_urgency() {
     TEST_ASSERT_EQUAL(0, frame.primaryState.bandFlashBits);
 }
 
+void test_display_radar_with_no_rows_yields_to_live_alp_and_preempts_a_held_alp() {
+    auto v1 = makeV1(nullptr);
+    v1.hasDisplayRadar = true;
+    v1.state.activeBands = BAND_K;
+    v1.state.arrows = DIR_REAR;
+    const auto live = compose(v1, makeAlp(true, true, false));
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, live.primaryKind);
+    TEST_ASSERT_EQUAL_INT(0, live.cardCount);
+    const auto held = compose(v1, makeAlp(true, false, true));
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_DISPLAY_RADAR, held.primaryKind);
+    TEST_ASSERT_EQUAL(BAND_K, held.primaryState.activeBands);
+    TEST_ASSERT_EQUAL(DIR_REAR, held.primaryState.arrows);
+    TEST_ASSERT_FALSE(held.v1Priority.isValid);
+}
+
 void setUp() {}
 void tearDown() {}
 
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_display_radar_with_no_rows_yields_to_live_alp_and_preempts_a_held_alp);
     RUN_TEST(test_render_frame_composer_v1_laser_survives_silent_alp);
     RUN_TEST(test_render_frame_composer_v1_laser_renders_without_alp);
     RUN_TEST(test_render_frame_composer_alp_live_outranks_v1_laser);

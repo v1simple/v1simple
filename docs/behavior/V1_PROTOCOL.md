@@ -246,6 +246,25 @@ require exactly seven data bytes, V1 origin, framing and the applicable checksum
    A live ALP primary can instead carry V1 radar in cards. Successful parsing
    alone does not prove these final pixels were transferred to a physical panel.
 
+### Radar before the detailed row
+
+A canonical searching display packet with a lit Ka, K or X lamp can take the
+screen immediately, including Quiet Screen. The live painter follows the
+transmitted bands, arrows, strength, counter, mute and blink images. With no
+supported row it paints `--.---` and clears secondary cards. All transmitted
+arrows remain visible when the priority direction is unknown. Live ALP and V1
+laser retain their existing precedence. A display-only radar indication supplies
+no frequency for voice, no alert-table publication, and no authority to mute.
+
+A newer positive display whose lamps exclude the detailed priority's band
+withdraws the table from presentation, including its frequency and display
+hold. K and Ku share the same lamp. Direction, elapsed time, and a compatible
+band alone cannot establish an emitter change. After a contradiction a blank
+image or a return to the earlier band cannot reinstate the old numbers. The
+next complete detailed publication supplies identity again. A count-zero table
+clears the preceding radar indication. The next affirmative display can take
+the screen again even while the phone pauses detailed updates.
+
 ### Completed encounters between presentation passes
 
 The parser retains the last renderable priority of the aggregate V1 encounter,

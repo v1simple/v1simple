@@ -1239,6 +1239,53 @@ void test_changed_spec_priority_swaps_primary_and_card_without_stale_geometry() 
     TEST_ASSERT_EQUAL_INT16(arrowCenterY + 5, cardArrow.y2);
 }
 
+void test_display_radar_without_detail_paints_in_both_screen_modes_and_restores_frequency() {
+    for (bool quietScreen : {false, true}) {
+        setUp();
+        CounterBlinkRuntime runtime;
+        settings.settings.stealthEnabled = quietScreen;
+        settings.slotPriorityArrowOnly[0] = true;
+        runtime.displayFrame(0x77, 0x77, 0, 0, 0, 9900);
+        TEST_ASSERT_EQUAL(quietScreen, display.isStealthScreen());
+
+        // The startup lamp pattern has no searching status.
+        runtime.feed(PACKET_ID_DISPLAY_DATA, {0x7F, 0x7F, 0xFF, 0xEF, 0xEF, 0x08, 0, 0x62}, 9950);
+        presentParsedFrame(runtime.pipeline, 9950);
+        TEST_ASSERT_EQUAL(DisplayMode::IDLE, runtime.mode);
+
+        runtime.displayFrame(0x06, 0x06, 0x07, 0x22, 0x22);
+        TEST_ASSERT_EQUAL(DisplayMode::LIVE, runtime.mode);
+        TEST_ASSERT_FALSE(display.isStealthScreen());
+        TEST_ASSERT_EQUAL_INT(BAND_KA, display.ut_elementCaches().bands.lastMask);
+        TEST_ASSERT_TRUE(display.ut_elementCaches().arrow.showFront);
+        TEST_ASSERT_EQUAL_UINT8(3, display.ut_elementCaches().bars.lastStrength);
+        TEST_ASSERT_EQUAL_UINT32(0, lastFrequencyMHz);
+        TEST_ASSERT_EQUAL_UINT8(0, lastFrequencyPhotoType);
+        TEST_ASSERT_EQUAL_INT(0, display.ut_elementCaches().cards.lastDrawnCount);
+        TEST_ASSERT_FALSE(runtime.parser.hasAlerts());
+
+        // Multiple lamps give no row identity. Preserve both, including the
+        // detector's flash phase, even with no packets on the next blink tick.
+        runtime.displayFrame(0x5B, 0x5B, 0x07, 0xA6, 0x82, 10100);
+        TEST_ASSERT_TRUE(display.ut_elementCaches().arrow.showRear);
+        TEST_ASSERT_TRUE(display.ut_elementCaches().arrow.showFront);
+        const bool frontWasOff = display.ut_elementCaches().arrow.blinkOffFront;
+        TEST_ASSERT_TRUE(runtime.refresh(10200));
+        TEST_ASSERT_EQUAL(!frontWasOff, display.ut_elementCaches().arrow.blinkOffFront);
+        TEST_ASSERT_EQUAL_INT(BAND_KA | (frontWasOff ? BAND_K : BAND_NONE),
+                              display.ut_elementCaches().bands.lastMask);
+        TEST_ASSERT_FALSE(display.ut_elementCaches().arrow.blinkOffRear);
+
+        runtime.feed(PACKET_ID_ALERT_DATA, {0x11, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80}, 10300);
+        presentParsedFrame(runtime.pipeline, 10300);
+        TEST_ASSERT_EQUAL_UINT32(34700, lastFrequencyMHz);
+        runtime.feed(PACKET_ID_ALERT_DATA, {0, 0, 0, 0, 0, 0, 0}, 10400);
+        presentParsedFrame(runtime.pipeline, 10400);
+        TEST_ASSERT_EQUAL(DisplayMode::IDLE, runtime.mode);
+        TEST_ASSERT_EQUAL(quietScreen, display.isStealthScreen());
+    }
+}
+
 void test_spec_image_pair_blinks_k_band_and_front_arrow_through_full_pipeline() {
     CounterBlinkRuntime runtime;
     runtime.feed(PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0xA0, 0x00, 0x24, 0x80});
@@ -1481,6 +1528,7 @@ void test_connect_settle_suppression_evolves_actual_cards_then_reveals_and_clear
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_display_radar_without_detail_paints_in_both_screen_modes_and_restores_frequency);
     RUN_TEST(test_connect_settle_suppression_evolves_actual_cards_then_reveals_and_clears);
     RUN_TEST(test_event0007_new_x_with_unchanged_ka_primary_paints_and_full_flushes);
     RUN_TEST(test_event0010_new_x_with_unchanged_k_primary_paints_and_full_flushes);

@@ -118,6 +118,7 @@ struct StreamFixture {
   RuntimePresentationSource presentation{settings};
   DisplayMode mode = DisplayMode::IDLE;
   DisplayPipelineModule pipeline;
+  SpeedSourceSelector speed;
   ConnectionStateModule connection;
   bool detailedStream = false;
   bool writesSucceed = true;
@@ -147,6 +148,7 @@ struct StreamFixture {
     dependencies.settings = &settings;
     dependencies.ble = &client;
     dependencies.alertPersistence = &persistence;
+    dependencies.speedSelector = &speed;
     pipeline.begin(dependencies);
     connection.handleSessionOpened(1);
     connection.handleConnected(mockMillis, 1);
@@ -985,8 +987,47 @@ void test_rejected_indexed_start_during_write_keeps_the_prior_stop() {
   }
 }
 
+void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency() {
+  for (bool quietScreen : {false, true}) {
+    StreamFixture f;
+    f.settings.settings.stealthEnabled = quietScreen;
+    f.settings.slotAlertPersistSec[0] = 3;
+    f.version();
+    f.alert();
+    f.phoneStop();
+    mockMillis += 10000;
+    f.deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x07, 0x82, 0x82, 0x8C, 0x04, 0x62});
+    TEST_ASSERT_EQUAL_UINT32(34700, f.display.lastRenderFrame.v1Priority.frequency);
+    f.deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x07, 0x84, 0x84, 0x8C, 0x04, 0x62});
+    const auto& frame = f.display.lastRenderFrame;
+    TEST_ASSERT_TRUE(f.client.phoneOwnsStoppedAlertStream());
+    TEST_ASSERT_FALSE(f.parser.hasFreshAlertTable(mockMillis));
+    TEST_ASSERT_FALSE(frame.stealthMode);
+    TEST_ASSERT_EQUAL(DisplayMode::LIVE, f.mode);
+    TEST_ASSERT_EQUAL_UINT32(0, frame.v1Priority.frequency);
+    TEST_ASSERT_EQUAL_INT(0, frame.cardCount);
+    TEST_ASSERT_EQUAL_INT(BAND_K, frame.primaryState.activeBands);
+    TEST_ASSERT_EQUAL_INT(DIR_REAR, frame.primaryState.arrows);
+    TEST_ASSERT_EQUAL_UINT8(3, frame.primaryState.signalBars);
+    // Returning lamps alone cannot establish the discarded frequency again.
+    f.deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x07, 0x22, 0x22, 0x8C, 0x04, 0x62});
+    TEST_ASSERT_EQUAL_UINT32(0, frame.v1Priority.frequency);
+    f.idle();
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, frame.primaryKind);
+    TEST_ASSERT_EQUAL(quietScreen, frame.stealthMode);
+    f.deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x07, 0x84, 0x84, 0x8C, 0x04, 0x62});
+    f.deliver(PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0, 0xAC, 0x84, 0x80});
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
+    TEST_ASSERT_EQUAL_UINT32(24150, frame.v1Priority.frequency);
+    f.deliver(PACKET_ID_ALERT_DATA, {0, 0, 0, 0, 0, 0, 0});
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_PERSISTED, frame.primaryKind);
+    TEST_ASSERT_EQUAL_UINT32(24150, frame.v1Priority.frequency);
+  }
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency);
   RUN_TEST(test_rejected_phone_stop_keeps_alert_and_allows_restart);
   RUN_TEST(test_stop_rejection_during_actual_write_does_not_publish_ownership);
   RUN_TEST(test_rejected_duplicate_phone_stop_preserves_the_prior_stop);

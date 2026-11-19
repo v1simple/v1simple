@@ -8,6 +8,7 @@ struct V1Snapshot {
     int alertCount = 0;
     AlertData priority{};
     bool hasRenderablePriority = false;
+    bool hasDisplayRadar = false;
     bool hasPersistedAlert = false;
     AlertData persistedAlert{};
 };

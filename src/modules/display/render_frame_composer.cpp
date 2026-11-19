@@ -134,6 +134,13 @@ RenderFrame RenderFrameComposer::compose(const V1Snapshot& v1, const AlpSnapshot
         return frame;
     }
 
+    if (v1.hasDisplayRadar) {
+        frame.primaryKind = RenderFramePrimaryKind::V1_DISPLAY_RADAR;
+        frame.primaryState = v1.state;
+        frame.primaryState.priorityArrow = DIR_NONE;
+        return frame;
+    }
+
     if (hasAlpPersisted) {
         frame.primaryKind = RenderFramePrimaryKind::ALP_PERSISTED;
         frame.alpPrimary = alp.latchedEvent;

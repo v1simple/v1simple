@@ -78,6 +78,15 @@ class PacketParser {
     // InfDisplayData even when the table has zero rows.
     bool hasAlerts() const { return alertCount_ > 0 || hasDisplayLaserAlert(); }
 
+    // Visual evidence has no authority to mute, write to the V1, or publish rows.
+    bool hasDisplayRadar() const { return displayRadarActive_; }
+    bool canPresentRadarTable() const { return !radarTableContradicted_; }
+    bool hasLiveAlertPresentation() const {
+        AlertData priority;
+        return hasDisplayRadar() || hasDisplayLaserAlert() ||
+               (canPresentRadarTable() && getRenderablePriorityAlert(priority));
+    }
+
     // Changes on aggregate alert start/end and session reset, including when
     // multiple publications occur before a consumer next observes the parser.
     uint32_t alertLifetime() const { return alertLifetime_; }
@@ -134,6 +143,9 @@ class PacketParser {
     uint32_t alertLifetime_ = 0;
     AlertData lastRenderableAlert_;
     ClearedV1Alert clearedAlert_;
+    bool displayRadarActive_ = false;
+    bool radarTableContradicted_ = false;
+    uint32_t radarDisplayAtMs_ = 0;
     bool alertTableObserved_ = false;
     uint32_t alertTableObservedAtMs_ = 0;
     bool positiveAlertObserved_ = false;
@@ -164,6 +176,8 @@ class PacketParser {
 
     bool parseInternal(const uint8_t* data, size_t length, bool hasNowMs, uint32_t nowMs,
                        uint32_t ingressSequence, bool receivedAfterPhoneStop = false);
+    void observeRadarDisplay(uint32_t nowMs);
+    bool displayExcludesPriorityBand() const;
     void retireStoppedAllBogeysAlerts(const uint8_t* payload, uint32_t nowMs);
     bool parseDisplayData(const uint8_t* payload, size_t length);
     bool parseAlertData(const uint8_t* payload, size_t length, uint32_t nowMs);
@@ -173,7 +187,7 @@ class PacketParser {
     void clearPublishedAlerts();
     void resetAlertStateAt(uint32_t nowMs);
     void notifyAlertTableObserver(uint32_t nowMs);
-    void retainAlertPresentation(bool hadAlerts, uint32_t nowMs);
+    void retainAlertPresentation(uint32_t nowMs);
 
     Band decodeBand(uint8_t bandArrow) const;
     Direction decodeDirection(uint8_t bandArrow) const;

@@ -193,8 +193,53 @@ void test_batched_display_laser_clear_retains_laser_without_radar_rows() {
     TEST_ASSERT_EQUAL(BAND_LASER, runtime.display.lastRenderFrame.v1Priority.band);
 }
 
+void test_conflicting_display_clears_both_rows_and_hold_but_later_laser_can_persist() {
+    DisplayRuntime runtime;
+    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.alert(10000, 34700, true);
+    runtime.present(10000);
+    const auto& frame = runtime.display.lastRenderFrame;
+    TEST_ASSERT_EQUAL_INT(1, frame.cardCount);
+    // The K lamp is compatible with the old secondary, but it does not
+    // establish that row's identity as the new primary.
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x84, 0x84, 0x0C, 4, 0x62}, 12000);
+    runtime.present(12000);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_DISPLAY_RADAR, frame.primaryKind);
+    TEST_ASSERT_EQUAL_INT(0, frame.cardCount);
+    TEST_ASSERT_FALSE(frame.v1Priority.isValid);
+    TEST_ASSERT_EQUAL_INT(2, runtime.parser.getAlertCount());
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x77, 0x77, 0, 0, 0, 0x0C, 4, 0x62}, 12100);
+    runtime.present(12100);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, frame.primaryKind);
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x81, 0x81, 0x0C, 4, 0x62}, 12200);
+    runtime.present(12200);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
+    TEST_ASSERT_EQUAL(BAND_LASER, frame.v1Priority.band);
+    TEST_ASSERT_EQUAL_INT(0, frame.cardCount);
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x77, 0x77, 0, 0, 0, 0x0C, 4, 0x62}, 12300);
+    runtime.present(12300);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_PERSISTED, frame.primaryKind);
+    TEST_ASSERT_EQUAL(BAND_LASER, frame.v1Priority.band);
+    runtime.admit(15300);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, frame.primaryKind);
+}
+
+void test_coalesced_disjoint_display_and_table_clear_discard_old_hold() {
+    DisplayRuntime runtime;
+    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.alert(10000);
+    runtime.present(10000);
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x84, 0x84, 0x0C, 4, 0x62}, 12000);
+    runtime.clear(12100);
+    runtime.present(12200);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, runtime.display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_FALSE(runtime.persistence.getPersistedAlert().isValid);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_conflicting_display_clears_both_rows_and_hold_but_later_laser_can_persist);
+    RUN_TEST(test_coalesced_disjoint_display_and_table_clear_discard_old_hold);
     RUN_TEST(test_batched_completed_encounter_retains_priority_until_original_expiry);
     RUN_TEST(test_delayed_completed_encounter_cannot_renew_expired_persistence);
     RUN_TEST(test_completed_encounter_timestamp_wrap_and_zero_keep_original_expiry);

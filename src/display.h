@@ -107,7 +107,7 @@ class V1Display {
     void setAlpLaserEvent(const AlpLaserEvent& event);
     void update(const ResolvedPaintStatus& paint, const DisplayState& state);
     // Multi-alert display: shows the priority alert and eligible secondary-alert cards.
-    void update(const ResolvedPaintStatus& paint, const AlertData& priority, const AlertData* allAlerts, int alertCount, const DisplayState& state);
+    void update(const ResolvedPaintStatus& paint, const AlertData* detail, const AlertData* allAlerts, int alertCount, const DisplayState& state);
 
     // Persisted alert display (shows last alert in dark grey after V1 clears it)
     void updatePersisted(const ResolvedPaintStatus& paint, const AlertData& alert, const DisplayState& state);

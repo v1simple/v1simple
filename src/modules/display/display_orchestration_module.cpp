@@ -103,12 +103,6 @@ bool DisplayOrchestrationModule::processLightweightRefresh(const DisplayOrchestr
         return false;
     }
 
-    // The counter may blink without an alert row (for example J / blank after
-    // junk-out). Band/arrow refresh still requires a renderable live priority.
-    const bool loopHasAlerts = parser_->hasAlerts();
-    AlertData loopPriority;
-    const bool loopHasRenderablePriority = loopHasAlerts && parser_->getRenderablePriorityAlert(loopPriority);
-
     // A lightweight owner refresh advances blinks and clears expired primary
     // or secondary holds even when no new detector packet arrives.
     if (!ctx.pipelineRanThisLoop && !ctx.bootSplashHoldActive && !ctx.overloadLateThisLoop && !preview_->isRunning()) {
@@ -129,7 +123,7 @@ bool DisplayOrchestrationModule::processLightweightRefresh(const DisplayOrchestr
                                   (liveState.bogeyCounterByte != liveState.bogeyCounterByte2 ||
                                    liveState.bogeyCounterDot != liveState.bogeyCounterDot2);
         const bool flashActive = counterBlink ||
-                                 (loopHasRenderablePriority &&
+                                 (parser_->hasLiveAlertPresentation() &&
                                   ((liveState.flashBits != 0) || (liveState.bandFlashBits != 0) ||
                                    (parser_->getAlertCount() > 1 && liveState.priorityArrow != DIR_NONE)));
         if (flashActive) {

@@ -48,13 +48,15 @@ void sendSettingsUnavailable(WebServer& server) {
 
 } // namespace
 
-void handleApiDeviceSettingsGet(WebServer& server, const Runtime& runtime) {
-    if (!runtime.getSettings) {
-        sendSettingsUnavailable(server);
-        return;
-    }
+bool admitSettingsReadback(WebServer& server, const SettingsManager& settings) {
+    if (!settings.recoveryPending()) return true;
+    server.send(503, "application/json", R"({"error":"Settings recovery in progress","retryable":true})");
+    return false;
+}
 
-    const V1Settings& settings = runtime.getSettings(runtime.ctx);
+void handleApiDeviceSettingsGet(WebServer& server, const SettingsManager& manager) {
+    if (!admitSettingsReadback(server, manager)) return;
+    const V1Settings& settings = manager.get();
 
     WifiJson::Document doc;
     doc["ap_ssid"] = settings.apSSID;
@@ -69,8 +71,8 @@ void handleApiDeviceSettingsGet(WebServer& server, const Runtime& runtime) {
     doc["alpDisableV1LaserOnPush"] = settings.alpDisableV1LaserOnPush;
 
     // Current flash readback, separate from the in-memory settings above.
-    if (runtime.getNvsDiagnostic) {
-        SettingsManager::NvsDiagnostic diag = runtime.getNvsDiagnostic(runtime.ctx);
+    const auto diag = manager.getNvsDiagnostic();
+    if (diag.available) {
         JsonObject nvs = doc["nvsDiag"].to<JsonObject>();
         nvs["ns"] = diag.activeNamespace;
         nvs["valid"] = diag.nvsValidMarker;

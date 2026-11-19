@@ -4324,6 +4324,43 @@ void test_priority_http_preserves_live_and_durable_order_when_primary_alias_allo
     TEST_ASSERT_EQUAL_STRING("LongPrimaryNetwork", retryReload.get().wifiClientSSID.c_str());
 }
 
+void test_device_settings_get_withholds_provisional_timer_until_recovered() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    SettingsManager first(storage, profiles);
+    DeviceSettingsUpdate update;
+    update.hasAutoPowerOffMinutes = true;
+    update.autoPowerOffMinutes = 19;
+    TEST_ASSERT_TRUE(first.applyDeviceSettingsUpdate(update).success);
+    const String ns = activeNamespaceOrEmpty();
+    mock_preferences::set_scalar_read_fault(ns.c_str(), kNvsAutoPowerOff, PT_U8, ESP_FAIL, 1);
+    SettingsManager boot(storage, profiles);
+    boot.load();
+    TEST_ASSERT_TRUE(boot.recoveryPending());
+    WebServer response;
+    WifiSettingsApiService::handleApiDeviceSettingsGet(response, boot);
+    TEST_ASSERT_EQUAL_INT(503, response.lastStatusCode);
+    TEST_ASSERT_NULL(std::strstr(response.lastBody.c_str(), "autoPowerOffMinutes"));
+    TEST_ASSERT_NULL(std::strstr(response.lastBody.c_str(), "nvsDiag"));
+    boot.serviceDeferredPersist(10000);
+    WebServer recovered;
+    WifiSettingsApiService::handleApiDeviceSettingsGet(recovered, boot);
+    TEST_ASSERT_EQUAL_INT(200, recovered.lastStatusCode);
+    JsonDocument result;
+    TEST_ASSERT_FALSE(deserializeJson(result, recovered.lastBody));
+    TEST_ASSERT_EQUAL_INT(19, result["autoPowerOffMinutes"].as<int>());
+    TEST_ASSERT_TRUE(result["nvsDiag"]["healthy"].as<bool>());
+    // A later diagnostic read can fail independently of the recovered configuration.
+    mock_preferences::set_scalar_read_fault(ns.c_str(), kNvsAutoPush, PT_U8, ESP_FAIL, 1);
+    WebServer unavailableDiagnostic;
+    WifiSettingsApiService::handleApiDeviceSettingsGet(unavailableDiagnostic, boot);
+    TEST_ASSERT_EQUAL_INT(200, unavailableDiagnostic.lastStatusCode);
+    TEST_ASSERT_FALSE(deserializeJson(result, unavailableDiagnostic.lastBody));
+    TEST_ASSERT_EQUAL_INT(19, result["autoPowerOffMinutes"].as<int>());
+    TEST_ASSERT_TRUE(result["nvsDiag"].isUnbound());
+}
+
 void test_device_settings_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state() {
     fs::FS fs(g_tempRoot);
     storage.setFilesystem(&fs, true);
@@ -4387,7 +4424,7 @@ void test_device_settings_http_preserves_and_explicitly_replaces_password_throug
     TEST_ASSERT_EQUAL_STRING("original-ap-secret", afterTimer.get().apPassword.c_str());
     runtime.ctx = &afterTimer;
     WebServer readback(80);
-    WifiSettingsApiService::handleApiDeviceSettingsGet(readback, runtime);
+    WifiSettingsApiService::handleApiDeviceSettingsGet(readback, manager);
     TEST_ASSERT_EQUAL_INT(200, readback.lastStatusCode);
     JsonDocument deviceReply;
     TEST_ASSERT_FALSE(deserializeJson(deviceReply, readback.lastBody));
@@ -8889,6 +8926,7 @@ int main() {
     RUN_TEST(test_restore_feeds_watchdog_between_mirrored_profile_transactions);
     RUN_TEST(test_priority_http_uses_one_actual_settings_transaction_and_rolls_back_on_failure);
     RUN_TEST(test_priority_http_preserves_live_and_durable_order_when_primary_alias_allocation_fails);
+    RUN_TEST(test_device_settings_get_withholds_provisional_timer_until_recovered);
     RUN_TEST(test_device_settings_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state);
     RUN_TEST(test_device_settings_http_preserves_and_explicitly_replaces_password_through_reload);
     RUN_TEST(test_audio_and_quiet_http_reject_actual_nvs_failures_and_roll_back_ram);

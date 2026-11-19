@@ -13,6 +13,9 @@
 #include "../../src/modules/wifi/wifi_settings_api_service.cpp"
 #include "../../src/modules/wifi/wifi_display_colors_api_service.cpp"
 
+// The settings-persistence suite exercises actual flash diagnostics.
+SettingsManager::NvsDiagnostic SettingsManager::getNvsDiagnostic() const { return {}; }
+
 #ifndef ARDUINO
 SerialClass Serial;
 unsigned long mockMillis = 0;

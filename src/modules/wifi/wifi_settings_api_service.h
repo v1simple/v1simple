@@ -13,11 +13,11 @@ struct Runtime {
     const V1Settings& (*getSettings)(void* ctx) = nullptr;
     SettingsPersistResult (*applySettingsUpdate)(const DeviceSettingsUpdate&, void* ctx) = nullptr;
     bool (*checkRateLimit)(void* ctx) = nullptr;
-    SettingsManager::NvsDiagnostic (*getNvsDiagnostic)(void* ctx) = nullptr;
     void* ctx = nullptr;
 };
 
-void handleApiDeviceSettingsGet(WebServer& server, const Runtime& runtime);
+bool admitSettingsReadback(WebServer& server, const SettingsManager& settings);
+void handleApiDeviceSettingsGet(WebServer& server, const SettingsManager& settings);
 
 void handleApiDeviceSettingsSaveBody(WebServer& server, const Runtime& runtime,
                                      const uint8_t* body, size_t bodySize,

@@ -329,7 +329,6 @@ WifiSettingsApiService::Runtime WiFiManager::makeSettingsRuntime() {
         return result;
     };
     r.checkRateLimit = [](void* ctx) { return static_cast<WiFiManager*>(ctx)->checkRateLimit(); };
-    r.getNvsDiagnostic = [](void* ctx) { return static_cast<WiFiManager*>(ctx)->settings_.getNvsDiagnostic(); };
     return r;
 }
 

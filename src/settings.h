@@ -191,6 +191,7 @@ class SettingsManager {
     bool canOpenProfileStorage();
 
     struct NvsDiagnostic {
+        bool available = false;
         String activeNamespace;
         int nvsValidMarker = 0;
         int settingsVersion = 0;

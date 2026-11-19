@@ -141,6 +141,12 @@ bool WiFiManager::setupWebServer() {
         return true;
     }
 
+    const auto settingsGet = [this](const char* path, auto handle) {
+        server_.on(path, HTTP_GET, [this, handle]() {
+            if (WifiSettingsApiService::admitSettingsReadback(server_, settings_)) handle();
+        });
+    };
+
     // Serve the firmware's UI assets from the _app directory.
     server_.on("/_app/env.js", HTTP_GET, [this]() {
         if (!serveLittleFSFile("/_app/env.js", "application/javascript")) {
@@ -199,7 +205,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     // Device API routes.
-    server_.on("/api/status", HTTP_GET, [this]() {
+    settingsGet("/api/status", [this]() {
         WifiStatusApiService::handleApiStatus(
             server_, makeStatusRuntime(), cachedStatusJson_, lastStatusJsonTime_, STATUS_CACHE_TTL_MS,
             [](void* /*ctx*/) -> unsigned long { return millis(); }, nullptr,
@@ -207,7 +213,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     server_.on("/api/device/settings", HTTP_GET,
-               [this]() { WifiSettingsApiService::handleApiDeviceSettingsGet(server_, makeSettingsRuntime()); });
+               [this]() { WifiSettingsApiService::handleApiDeviceSettingsGet(server_, settings_); });
     registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::DeviceSettings>([this](const uint8_t* body, size_t bodySize,
                                                   const char* boundary, size_t boundarySize) {
         if (!requireMaintenanceWriteRequestShape()) return;
@@ -323,7 +329,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     // Auto-Push routes
-    server_.on("/api/autopush/slots", HTTP_GET,
+    settingsGet("/api/autopush/slots",
                [this]() { WifiAutoPushApiService::handleApiSlots(server_, makeAutoPushRuntime()); });
     registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::AutopushSlot>([this](const uint8_t* body, size_t bodySize,
                                                   const char* boundary, size_t boundarySize) {
@@ -353,7 +359,7 @@ bool WiFiManager::setupWebServer() {
                    server_, makeAutoPushRuntime(), server_.exactQueryData(), server_.exactQuerySize()); });
 
     // Display settings routes
-    server_.on("/api/display/settings", HTTP_GET,
+    settingsGet("/api/display/settings",
                [this]() { WifiDisplayColorsApiService::handleApiGet(server_, makeDisplayColorsRuntime()); });
     registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::DisplaySettings>([this]() {
         if (!requireMaintenanceWriteRequestShape())
@@ -385,7 +391,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     // Audio settings routes
-    server_.on("/api/audio/settings", HTTP_GET,
+    settingsGet("/api/audio/settings",
                [this]() { WifiAudioApiService::handleApiGet(server_, makeAudioRuntime()); });
     registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::AudioSettings>([this]() {
         if (!requireMaintenanceWriteRequestShape())
@@ -394,7 +400,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     // Quiet-driving settings routes
-    server_.on("/api/quiet/settings", HTTP_GET,
+    settingsGet("/api/quiet/settings",
                [this]() { WifiQuietApiService::handleApiGet(server_, makeAudioRuntime()); });
     registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::QuietSettings>([this]() {
         if (!requireMaintenanceWriteRequestShape())
@@ -407,7 +413,7 @@ bool WiFiManager::setupWebServer() {
         markUiActivity();
         BackupApiService::handleApiRecoveryStatus(server_, makeBackupRuntime());
     });
-    server_.on("/api/settings/backup", HTTP_GET, [this]() {
+    settingsGet("/api/settings/backup", [this]() {
         BackupApiService::handleApiBackup(
             server_, cachedBackupSnapshot_, makeBackupRuntime(),
             [](void* ctx) { static_cast<WiFiManager*>(ctx)->markUiActivity(); }, this,
@@ -460,7 +466,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     // WiFi client (STA) API routes - connect to external network
-    server_.on("/api/wifi/status", HTTP_GET, [this]() {
+    settingsGet("/api/wifi/status", [this]() {
         WifiClientApiService::handleApiStatus(
             server_, makeWifiClientRuntime(), [](void* ctx) { static_cast<WiFiManager*>(ctx)->markUiActivity(); },
             this);
@@ -502,7 +508,7 @@ bool WiFiManager::setupWebServer() {
             [](void* ctx) { return static_cast<WiFiManager*>(ctx)->checkRateLimit(); }, this,
             [](void* ctx) { static_cast<WiFiManager*>(ctx)->markUiActivity(); }, this);
     });
-    server_.on("/api/wifi/networks", HTTP_GET, [this]() {
+    settingsGet("/api/wifi/networks", [this]() {
         WifiClientApiService::handleApiNetworks(
             server_, makeWifiClientRuntime(), [](void* ctx) { static_cast<WiFiManager*>(ctx)->markUiActivity(); },
             this);
@@ -544,10 +550,10 @@ bool WiFiManager::setupWebServer() {
         markUiActivity();
         WifiSplitBootApiResponse::sendUnavailable(server_, WifiSplitBootApiResponse::Operation::OBD_RUNTIME);
     });
-    server_.on("/api/obd/devices", HTTP_GET, [this]() {
+    settingsGet("/api/obd/devices", [this]() {
         ObdApiService::handleApiDevicesList(server_, obdRuntime_, settings_, makeObdRuntime());
     });
-    server_.on("/api/obd/config", HTTP_GET,
+    settingsGet("/api/obd/config",
                [this]() { ObdApiService::handleApiConfigGet(server_, settings_, makeObdRuntime()); });
     registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::ObdDevicesName>([this]() {
         if (!requireMaintenanceWriteRequestShape())
@@ -580,7 +586,7 @@ bool WiFiManager::setupWebServer() {
     });
 
     // GPS API routes — config + status
-    server_.on("/api/gps/config", HTTP_GET, [this]() {
+    settingsGet("/api/gps/config", [this]() {
         GpsApiService::Runtime r;
         r.ctx = this;
         r.markUiActivity = [](void* ctx) { static_cast<WiFiManager*>(ctx)->markUiActivity(); };

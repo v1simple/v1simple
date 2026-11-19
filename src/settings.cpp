@@ -689,16 +689,15 @@ SettingsManager::NvsDiagnostic SettingsManager::getNvsDiagnostic() const {
     NvsDiagnostic diag;
     diag.activeNamespace = const_cast<SettingsManager*>(this)->getActiveNamespace();
 
-    Preferences prefs;
-    if (prefs.begin(diag.activeNamespace.c_str(), true)) {
-        diag.nvsValidMarker = prefs.getInt(kNvsValid, 0);
-        diag.settingsVersion = prefs.getInt(kNvsSettingsVer, 0);
-        diag.nvsBrightness = prefs.getUChar(kNvsBrightness, 0);
-        diag.nvsProxyBle = prefs.getBool(kNvsProxyBle, false);
-        diag.nvsAutoPush = prefs.getBool(kNvsAutoPush, kDefaultAutoPushEnabled);
-        prefs.end();
-        diag.healthy = (diag.nvsValidMarker == SETTINGS_VERSION);
-    }
+    if (diag.activeNamespace.length() == 0) return diag;
+    SettingsNvsReader reader(diag.activeNamespace.c_str());
+    diag.nvsValidMarker = reader.getInt(kNvsValid, 0);
+    diag.settingsVersion = reader.getInt(kNvsSettingsVer, 0);
+    diag.nvsBrightness = reader.getUChar(kNvsBrightness, 0);
+    diag.nvsProxyBle = reader.getBool(kNvsProxyBle, false);
+    diag.nvsAutoPush = reader.getBool(kNvsAutoPush, kDefaultAutoPushEnabled);
+    diag.available = reader.good();
+    diag.healthy = diag.available && diag.nvsValidMarker == SETTINGS_VERSION;
 
     return diag;
 }

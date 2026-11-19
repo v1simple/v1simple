@@ -287,6 +287,31 @@ describe('settings route page', () => {
         vi.unstubAllGlobals();
     });
 
+    it('rejects a manual SSID exceeding 32 UTF-8 bytes and enables saving when corrected', async () => {
+        const fetchMock = installDefaultFetch();
+        render(Page);
+        await openManualEditor();
+        const ssid = screen.getByLabelText('SSID');
+        const saveButton = screen.getByRole('button', { name: 'Save' });
+        await fireEvent.input(ssid, { target: { value: 'a'.repeat(31) + 'é' } });
+        expect(screen.getByText('The network name can be at most 32 bytes.')).toBeInTheDocument();
+        expect(saveButton).toBeDisabled();
+        await fireEvent.click(saveButton);
+        expect(jsonBodies(fetchMock, '/api/wifi/networks')).toEqual([]);
+        await fireEvent.input(ssid, { target: { value: 'a'.repeat(30) + 'é' } });
+        expect(saveButton).toBeEnabled();
+        expect(screen.queryByText('The network name can be at most 32 bytes.')).not.toBeInTheDocument();
+    });
+
+    it('uses a generic connecting message when status has not identified the pending network', async () => {
+        installDefaultFetch([], { wifiStatus: { enabled: true, state: 'connecting', savedSSID: 'HomeWifi' } });
+        const { unmount } = render(Page);
+        await screen.findByText('Connecting to WiFi...');
+        expect(screen.queryByText('Connecting to HomeWifi...')).not.toBeInTheDocument();
+        expect(screen.queryByText('Connecting')).not.toBeInTheDocument();
+        unmount();
+    });
+
     it('loads settings, wifi status, and saved network slots', async () => {
         const fetchMock = installDefaultFetch();
         const { unmount } = render(Page);
@@ -1489,7 +1514,7 @@ describe('settings route page', () => {
                 if (!testedSsid) return jsonResponse({ enabled: true, state: 'disconnected' });
                 testStatusReads += 1;
                 return jsonResponse(testStatusReads === 1
-                    ? { enabled: true, state: 'connecting', savedSSID: testedSsid }
+                    ? { enabled: true, state: 'connecting', savedSSID: 'PrimaryNetwork', pendingSSID: testedSsid, pendingSlotIndex: 0 }
                     : { enabled: true, state: 'connected', connectedSSID: testedSsid, connectedSlotIndex: 0 });
             } }
         ]);
@@ -1532,7 +1557,7 @@ describe('settings route page', () => {
             if (url === '/api/wifi/status' && state.committed) {
                 state.statusReads += 1;
                 return Promise.resolve(jsonResponse(state.statusReads === 3
-                    ? { enabled: true, state: 'connecting', savedSSID: 'PhoneHotspot' }
+                    ? { enabled: true, state: 'connecting', savedSSID: 'HomeWifi', pendingSSID: 'PhoneHotspot', pendingSlotIndex: 1 }
                     : { enabled: true, state: 'connected', connectedSSID: 'PhoneHotspot', connectedSlotIndex: 1 }));
             }
             return defaultFetch(url, init);
@@ -2179,7 +2204,7 @@ describe('settings route page', () => {
                           jsonResponse({
                               enabled: true,
                               state: 'connecting',
-                              savedSSID: 'PhoneHotspot'
+                              savedSSID: 'HomeWifi', pendingSSID: 'PhoneHotspot', pendingSlotIndex: 1
                           })
                         : jsonResponse({
                               enabled: true,

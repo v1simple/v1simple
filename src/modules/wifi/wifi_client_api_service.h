@@ -13,6 +13,8 @@ struct StatusPayload {
     String savedSsid;
     const char* state = "unknown";
     bool scanRunning = false;
+    String pendingSsid;
+    int pendingSlotIndex = -1;
     bool includeConnectedFields = false;
     String connectedSsid;
     int connectedSlotIndex = -1;
@@ -128,6 +130,10 @@ struct Runtime {
     void* updateSavedNetworkPrioritiesCtx = nullptr;
     SlotActionStatus (*testSavedNetwork)(const SavedNetworkSlotRequest& request, void* ctx) = nullptr;
     void* testSavedNetworkCtx = nullptr;
+    bool (*takeScanFailure)(void* ctx) = nullptr;
+    void* takeScanFailureCtx = nullptr;
+    void (*getPendingNetwork)(String& ssid, int& slot, void* ctx) = nullptr;
+    void* getPendingNetworkCtx = nullptr;
 };
 
 void handleApiStatus(WebServer& server, const Runtime& runtime, void (*markUiActivity)(void* ctx), void* uiActivityCtx);

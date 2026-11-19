@@ -99,6 +99,7 @@ class WifiScanResultOwner {
     bool isRunning() const { return running_; }
     bool isPending(WifiScanConsumer consumer) const;
     bool hasSnapshot(WifiScanConsumer consumer) const;
+    bool takeFailure(WifiScanConsumer consumer);
     uint32_t generation() const { return generation_; }
     uint32_t snapshotGeneration(WifiScanConsumer consumer) const;
     std::vector<ScannedNetwork> copySnapshot(WifiScanConsumer consumer) const;
@@ -110,7 +111,7 @@ class WifiScanResultOwner {
 
     static size_t consumerIndex(WifiScanConsumer consumer);
     bool hasPendingConsumer() const;
-    void clearPendingGeneration(uint32_t generation);
+    void failPendingGeneration(uint32_t generation);
     uint8_t pendingConsumerMask() const;
     uint8_t snapshotConsumerMask() const;
     void publishObservation(const Driver& driver, WifiScanObservationEvent event, WifiScanConsumer consumer,
@@ -123,6 +124,7 @@ class WifiScanResultOwner {
     bool pending_[CONSUMER_COUNT] = {};
     uint32_t pendingGeneration_[CONSUMER_COUNT] = {};
     bool snapshotValid_[CONSUMER_COUNT] = {};
+    uint32_t failedGeneration_[CONSUMER_COUNT] = {};
     uint32_t snapshotGeneration_[CONSUMER_COUNT] = {};
     std::vector<ScannedNetwork> snapshots_[CONSUMER_COUNT];
 };

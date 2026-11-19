@@ -373,6 +373,8 @@ void restoreDuringSavedAttempt(bool radioStarted, bool retainOtherLink, bool aut
         require(manager.testSavedNetwork({1, "Test target"}) == WifiClientApiService::SlotActionStatus::Success,
                 "saved-network test admission");
     }
+    require(manager.station_.pendingSlot() == 1 && manager.station_.pendingSsid() == "Test target",
+            "pending identity must name the secondary target for manual Test and automatic selection");
     if (radioStarted) {
         manager.station_.processWifiClientConnectPhase(manager.stationEnvironment());
         mockMillis = 1010;

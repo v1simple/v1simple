@@ -38,6 +38,7 @@ class WifiStationLifecycle {
     WifiClientState clientState() const { return state_.client; }
     int connectedSlot() const { return state_.connectedSlot; }
     int connectedSlotForSsid(const String& ssid) const;
+    const String& pendingSsid() const { return state_.pending.ssid; }
     int pendingSlot() const { return state_.pending.slot; }
     unsigned long retryAt() const { return state_.candidates.retryAt; }
     bool isReconnectGaveUp() const { return state_.reconnectFailures >= WIFI_MAX_RECONNECT_FAILURES; }

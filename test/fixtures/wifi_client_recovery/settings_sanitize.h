@@ -1,4 +1,4 @@
 #pragma once
 #include "Arduino.h"
-// Credential-owner fixture uses the production SSID truncation contract.
-inline String sanitizeWifiClientSsidValue(const String& value) { return value.substring(0, 32); }
+inline constexpr size_t MAX_WIFI_SSID_LEN = 32;
+inline String sanitizeWifiClientSsidValue(const String& value) { return value.substring(0, MAX_WIFI_SSID_LEN); }

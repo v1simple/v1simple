@@ -14,6 +14,7 @@
     import * as settingsLazyComponents from '#lib/features/settings/settingsLazyComponents.js';
     import {
         applyWifiScanResponse,
+        wifiSsidError,
         beginWifiScan,
         buildWifiEditorRequest,
         closeWifiEditorState,
@@ -48,6 +49,8 @@
         enabled: false,
         savedSSID: '',
         state: 'disabled',
+        pendingSSID: '',
+        pendingSlotIndex: null,
         connectedSSID: '',
         connectedSlotIndex: null,
         ip: '',
@@ -112,6 +115,8 @@
     // SSID, address, or signal. Other fields still merge because invalid optional
     // values are intentionally ignored.
     const WIFI_CONNECTION_FIELD_DEFAULTS = {
+        pendingSSID: '',
+        pendingSlotIndex: null,
         connectedSSID: '',
         connectedSlotIndex: null,
         ip: '',
@@ -811,6 +816,8 @@
         }
     }
 
+    const wifiEditorSsidError = $derived(wifiSsidError(wifiEditor.ssid));
+
     function enterWifiSsid(ssid) {
         if (ssid !== wifiEditor.ssid) wifiEditorEnteredSlotIndex = wifiSlotIndexForSsid(ssid);
         wifiEditor.ssid = ssid;
@@ -1313,7 +1320,7 @@
                         <StatusAlert
                             message={{
                                 type: 'info',
-                                text: `Connecting to ${wifiStatus.savedSSID}...`
+                                text: wifiStatus.pendingSSID ? `Connecting to ${wifiStatus.pendingSSID}...` : 'Connecting to WiFi...'
                             }}
                             busy
                         />
@@ -1369,7 +1376,7 @@
                                                         <span class="badge badge-outline badge-sm"
                                                             >{wifiStatus.rssi} dBm</span
                                                         >
-                                                    {:else if wifiStatus.state === 'connecting' && (wifiStatus.savedSSID === slot.ssid || wifiStatus.connectedSSID === slot.ssid)}
+                                                    {:else if wifiStatus.state === 'connecting' && (wifiStatus.pendingSlotIndex === slot.index && wifiStatus.pendingSSID === slot.ssid)}
                                                         <span class="badge badge-sm badge-info"
                                                             >Connecting</span
                                                         >
@@ -1553,7 +1560,12 @@
                                 class="input w-full"
                                 bind:value={() => wifiEditor.ssid, enterWifiSsid}
                                 placeholder="Network name"
+                                aria-invalid={wifiEditorSsidError ? true : undefined}
+                                aria-describedby={wifiEditorSsidError ? 'wifi-editor-ssid-error' : undefined}
                             />
+                            {#if wifiEditorSsidError}
+                                <p id="wifi-editor-ssid-error" class="text-error" role="status">{wifiEditorSsidError}</p>
+                            {/if}
                         </div>
 
                         <div class="field-control">
@@ -1626,7 +1638,7 @@
                             onclick={saveWifiEditor}
                             disabled={wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorAppendUnavailable ||
                                 wifiSlotChangePending(wifiEditorTargetIndex) ||
-                                wifiNetworkActionInFlight || (wifiOrdering && wifiEditor.priority !== null) || !wifiEditor.ssid}
+                                wifiNetworkActionInFlight || (wifiOrdering && wifiEditor.priority !== null) || !wifiEditor.ssid || Boolean(wifiEditorSsidError)}
                         >
                             {#if wifiNetworkActionInFlight}
                                 <span class="loading loading-sm loading-spinner"></span>

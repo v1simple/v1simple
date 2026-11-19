@@ -178,7 +178,8 @@ void startSecondCandidate(WiFiManager& manager, wl_status_t firstFailure) {
     mockMillis = 2000;
     WiFi.failure("Missing", firstFailure);
     manager.runOwnerPass();
-    require(manager.station_.pendingSlot() == 1, "fresh first failure must queue the next candidate");
+    require(manager.station_.pendingSlot() == 1 && manager.station_.pendingSsid() == "Working",
+            "fresh first failure must expose the second candidate as the pending network");
     mockMillis = 2010;
     manager.runOwnerPass();
     mockMillis = 2020;

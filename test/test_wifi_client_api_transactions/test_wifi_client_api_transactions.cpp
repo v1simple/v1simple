@@ -435,6 +435,68 @@ void test_mutating_json_route_reports_dom_allocation_failure_without_callback() 
     TEST_ASSERT_EQUAL_INT(0, probe.disableCalls);
 }
 
+void test_saved_ssids_are_rejected_before_mutation_at_the_octet_limit() {
+    for (const std::string& name : {std::string(32, 'a'), std::string(33, 'a'),
+                                    std::string(30, 'a') + "é", std::string(31, 'a') + "é"}) {
+        WebServer server(80);
+        Probe probe;
+        server.setArg("plain", String("{\"ssid\":\"") + name.c_str() + "\"}");
+        WifiClientApiService::handleApiNetworksSave(server, makeRuntime(probe), allow, nullptr, nullptr, nullptr);
+        const bool valid = name.size() <= 32;
+        TEST_ASSERT_EQUAL_INT(valid ? 200 : 400, server.lastStatusCode);
+        TEST_ASSERT_EQUAL_INT(valid ? 1 : 0, probe.upsertCalls);
+        if (valid) TEST_ASSERT_EQUAL_STRING(name.c_str(), probe.upsertRequest.ssid.c_str());
+    }
+}
+
+void test_poll_reports_a_latched_scan_failure_separately_from_empty_or_idle() {
+    Probe probe;
+    auto runtime = makeRuntime(probe);
+    bool failed = true;
+    runtime.isScanRunning = [](void*) { return false; };
+    runtime.isScanInProgress = [](void*) { return false; };
+    runtime.hasCompletedScanResults = [](void*) { return false; };
+    runtime.getScannedNetworks = [](void*) { return std::vector<WifiClientApiService::ScannedNetworkPayload>{}; };
+    runtime.takeScanFailure = [](void* ctx) {
+        auto& pending = *static_cast<bool*>(ctx);
+        const bool result = pending;
+        pending = false;
+        return result;
+    };
+    runtime.takeScanFailureCtx = &failed;
+    WebServer server(80);
+    WifiClientApiService::handleApiScanStatus(server, runtime, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_INT(503, server.lastStatusCode);
+    TEST_ASSERT_TRUE(contains(server.lastBody, "scan_failed"));
+    WifiClientApiService::handleApiScanStatus(server, runtime, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    runtime.hasCompletedScanResults = [](void*) { return true; };
+    WifiClientApiService::handleApiScanStatus(server, runtime, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    TEST_ASSERT_TRUE(contains(server.lastBody, "\"networks\":[]"));
+}
+
+void test_status_keeps_the_pending_secondary_network_distinct_from_primary_and_connected() {
+    Probe probe;
+    auto runtime = makeRuntime(probe);
+    runtime.isEnabled = [](void*) { return true; };
+    runtime.getSavedSsid = [](void*) { return String("Primary"); };
+    runtime.getStateName = [](void*) { return "connecting"; };
+    runtime.isScanRunning = [](void*) { return false; };
+    runtime.isConnected = [](void*) { return false; };
+    runtime.getPendingNetwork = [](String& ssid, int& slot, void*) { ssid = "Secondary"; slot = 1; };
+    WebServer server(80);
+    WifiClientApiService::handleApiStatus(server, runtime, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    TEST_ASSERT_TRUE(contains(server.lastBody, "\"savedSSID\":\"Primary\""));
+    TEST_ASSERT_TRUE(contains(server.lastBody, "\"pendingSSID\":\"Secondary\""));
+    TEST_ASSERT_TRUE(contains(server.lastBody, "\"pendingSlotIndex\":1"));
+    TEST_ASSERT_FALSE(contains(server.lastBody, "connectedSSID"));
+    runtime.getPendingNetwork = nullptr;
+    WifiClientApiService::handleApiStatus(server, runtime, nullptr, nullptr);
+    TEST_ASSERT_FALSE(contains(server.lastBody, "pendingSSID"));
+}
+
 void test_saved_network_response_names_logical_order_and_preserves_legacy_key() {
     WebServer server(80);
     Probe probe;
@@ -475,6 +537,9 @@ int main() {
     RUN_TEST(test_priority_batch_success_returns_200_after_one_callback);
     RUN_TEST(test_mutating_json_routes_require_exact_roots_and_accept_valid_requests);
     RUN_TEST(test_mutating_json_route_reports_dom_allocation_failure_without_callback);
+    RUN_TEST(test_saved_ssids_are_rejected_before_mutation_at_the_octet_limit);
+    RUN_TEST(test_poll_reports_a_latched_scan_failure_separately_from_empty_or_idle);
+    RUN_TEST(test_status_keeps_the_pending_secondary_network_distinct_from_primary_and_connected);
     RUN_TEST(test_saved_network_response_names_logical_order_and_preserves_legacy_key);
     return UNITY_END();
 }

@@ -402,6 +402,16 @@ WifiClientApiService::Runtime WiFiManager::makeWifiClientRuntime() {
             return static_cast<WiFiManager*>(ctx)->testSavedNetwork(request);
         },
         this,
+        [](void* ctx) { return static_cast<WiFiManager*>(ctx)->wifiScanOwner_.takeFailure(WifiScanConsumer::UI); },
+        this,
+        [](String& ssid, int& slot, void* ctx) {
+            const auto& station = static_cast<WiFiManager*>(ctx)->station_;
+            if (station.clientState() == WIFI_CLIENT_CONNECTING) {
+                ssid = station.pendingSsid();
+                slot = station.pendingSlot();
+            }
+        },
+        this,
     };
 }
 

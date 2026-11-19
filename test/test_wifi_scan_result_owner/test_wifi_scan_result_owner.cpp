@@ -339,6 +339,7 @@ void test_failed_scan_aborts_hardware_and_allows_fresh_request() {
     const auto driver = makeDriver(fake);
 
     owner.request(WifiScanConsumer::UI, driver);
+    owner.request(WifiScanConsumer::MAINTENANCE, driver);
     fake.fail();
 
     TEST_ASSERT_EQUAL(WifiScanResultOwner::HarvestResult::FAILED, owner.harvest(driver));
@@ -349,7 +350,14 @@ void test_failed_scan_aborts_hardware_and_allows_fresh_request() {
     TEST_ASSERT_EQUAL_INT(1, fake.abortCalls);
 
     TEST_ASSERT_EQUAL(WifiScanResultOwner::RequestResult::STARTED, owner.request(WifiScanConsumer::UI, driver));
+    TEST_ASSERT_TRUE(owner.takeFailure(WifiScanConsumer::MAINTENANCE));
+    TEST_ASSERT_FALSE(owner.takeFailure(WifiScanConsumer::MAINTENANCE));
+    TEST_ASSERT_FALSE(owner.takeFailure(WifiScanConsumer::UI));
     TEST_ASSERT_EQUAL_INT(2, fake.startCalls);
+    fake.complete({});
+    TEST_ASSERT_EQUAL(WifiScanResultOwner::HarvestResult::COMPLETED, owner.harvest(driver));
+    TEST_ASSERT_TRUE(owner.hasSnapshot(WifiScanConsumer::UI));
+    TEST_ASSERT_TRUE(owner.copySnapshot(WifiScanConsumer::UI).empty());
 }
 
 void test_start_failure_aborts_stale_hardware_before_retry() {

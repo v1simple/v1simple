@@ -57,6 +57,10 @@ static void sendStatus(WebServer& server, const StatusPayload& payload) {
     WifiJson::Document doc;
     doc["enabled"] = payload.enabled;
     doc["savedSSID"] = payload.savedSsid;
+    if (payload.pendingSsid.length() != 0) {
+        doc["pendingSSID"] = payload.pendingSsid;
+        if (payload.pendingSlotIndex >= 0) doc["pendingSlotIndex"] = payload.pendingSlotIndex;
+    }
     doc["state"] = payload.state;
 
     if (payload.includeConnectedFields) {
@@ -191,17 +195,18 @@ static bool parseIndexValue(JsonVariantConst value, size_t& indexOut) {
     return true;
 }
 
-static JsonRequestStatus parseExpectedSsid(JsonVariantConst field, bool allowEmpty, String& ssid,
-                                          const char*& errorMessageOut) {
+static JsonRequestStatus parseSsid(JsonVariantConst field, bool allowEmpty, String& ssid,
+                                   const char*& errorMessageOut,
+                                   const char* invalidMessage = "Invalid expected slot SSID") {
     const JsonString value = field.as<JsonString>();
     if (value.isNull() || (!allowEmpty && value.size() == 0) || value.size() > MAX_WIFI_SSID_LEN ||
         std::strlen(value.c_str()) != value.size()) {
-        errorMessageOut = "Invalid expected slot SSID";
+        errorMessageOut = invalidMessage;
         return JsonRequestStatus::Invalid;
     }
     ssid = value.c_str();
     if (ssid.length() != value.size()) {
-        errorMessageOut = "Expected slot SSID memory unavailable";
+        errorMessageOut = "WiFi SSID memory unavailable";
         return JsonRequestStatus::MemoryUnavailable;
     }
     return JsonRequestStatus::Ok;
@@ -227,7 +232,7 @@ static JsonRequestStatus parseNetworksSaveRequest(WebServer& server, SavedNetwor
 
     const JsonVariantConst expectedSsid = doc["expectedSsid"];
     if (request.hasIndex) {
-        const JsonRequestStatus identity = parseExpectedSsid(expectedSsid, true, request.expectedSsid, errorMessageOut);
+        const JsonRequestStatus identity = parseSsid(expectedSsid, true, request.expectedSsid, errorMessageOut);
         if (identity != JsonRequestStatus::Ok) return identity;
         request.hasExpectedSsid = true;
     } else if (!expectedSsid.isUnbound()) {
@@ -235,11 +240,9 @@ static JsonRequestStatus parseNetworksSaveRequest(WebServer& server, SavedNetwor
         return JsonRequestStatus::Invalid;
     }
 
-    request.ssid = doc["ssid"] | "";
-    if (request.ssid.length() == 0) {
-        errorMessageOut = "SSID required";
-        return JsonRequestStatus::Invalid;
-    }
+    const JsonRequestStatus name = parseSsid(doc["ssid"], false, request.ssid, errorMessageOut,
+                                             "SSID must contain 1 to 32 bytes and no null characters");
+    if (name != JsonRequestStatus::Ok) return name;
 
     if (doc["password"].is<const char*>()) {
         const JsonString password = doc["password"].as<JsonString>();
@@ -285,7 +288,7 @@ static JsonRequestStatus parseSlotActionRequest(WebServer& server, SavedNetworkS
         errorMessageOut = "Invalid slot index";
         return JsonRequestStatus::Invalid;
     }
-    return parseExpectedSsid(doc["expectedSsid"], false, request.expectedSsid, errorMessageOut);
+    return parseSsid(doc["expectedSsid"], false, request.expectedSsid, errorMessageOut);
 }
 
 static JsonRequestStatus parsePriorityUpdatesRequest(WebServer& server,
@@ -329,7 +332,7 @@ static JsonRequestStatus parsePriorityUpdatesRequest(WebServer& server,
             errorMessageOut = "Invalid or duplicate priority update";
             return JsonRequestStatus::Invalid;
         }
-        const JsonRequestStatus identity = parseExpectedSsid(item["expectedSsid"], false, update.expectedSsid,
+        const JsonRequestStatus identity = parseSsid(item["expectedSsid"], false, update.expectedSsid,
                                                             errorMessageOut);
         if (identity != JsonRequestStatus::Ok) return identity;
         update.expectedPriority = item["expectedPriority"].as<uint8_t>();
@@ -437,6 +440,9 @@ static void handleStatusImpl(WebServer& server, const Runtime& runtime) {
     payload.enabled = runtime.isEnabled(runtime.isEnabledCtx);
     payload.savedSsid = runtime.getSavedSsid(runtime.getSavedSsidCtx);
     payload.state = runtime.getStateName(runtime.getStateNameCtx);
+    if (runtime.getPendingNetwork) {
+        runtime.getPendingNetwork(payload.pendingSsid, payload.pendingSlotIndex, runtime.getPendingNetworkCtx);
+    }
     payload.scanRunning = runtime.isScanRunning(runtime.isScanRunningCtx);
 
     if (runtime.isConnected(runtime.isConnectedCtx) && runtime.getConnectedNetwork) {
@@ -486,6 +492,10 @@ static void handleScanImpl(WebServer& server, const Runtime& runtime, bool start
         return;
     }
 
+    if (runtime.takeScanFailure && runtime.takeScanFailure(runtime.takeScanFailureCtx)) {
+        server.send(503, "application/json", "{\"success\":false,\"error\":\"scan_failed\"}");
+        return;
+    }
     sendScanIdle(server);
 }
 

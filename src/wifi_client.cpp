@@ -120,8 +120,8 @@ int WiFiManager::selectSlotForNetworkConnect(const String& ssid) const {
 WifiClientApiService::SlotActionStatus WiFiManager::upsertSavedNetwork(
     const WifiClientApiService::SavedNetworkUpsertPayload& request, size_t& indexOut) {
     using WifiClientApiService::SlotActionStatus;
-    const String ssid = sanitizeWifiClientSsidValue(request.ssid);
-    if (ssid.length() == 0 || request.hasIndex != request.hasExpectedSsid) {
+    const String& ssid = request.ssid;
+    if (ssid.length() == 0 || ssid.length() > MAX_WIFI_SSID_LEN || request.hasIndex != request.hasExpectedSsid) {
         return SlotActionStatus::Failed;
     }
 

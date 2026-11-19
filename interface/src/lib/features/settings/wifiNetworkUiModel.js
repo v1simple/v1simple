@@ -104,10 +104,15 @@ export function closeWifiEditorState(state, { force = false, actionInFlight = fa
     return { state: createWifiEditorState(), closed: true };
 }
 
+export function wifiSsidError(ssid) {
+    if (ssid.includes('\0')) return 'The network name cannot contain a null character.';
+    return new TextEncoder().encode(ssid).length > 32 ? 'The network name can be at most 32 bytes.' : '';
+}
+
 export function buildWifiEditorRequest(state, expectedSsid) {
     // Spaces are part of a network's identity, including during label-only edits.
     const ssid = state.ssid;
-    if (!ssid) return null;
+    if (!ssid || wifiSsidError(ssid)) return null;
 
     const body = {
         ssid,

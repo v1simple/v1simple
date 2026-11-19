@@ -36,9 +36,10 @@ bool WifiScanResultOwner::hasPendingConsumer() const {
     return false;
 }
 
-void WifiScanResultOwner::clearPendingGeneration(uint32_t generation) {
+void WifiScanResultOwner::failPendingGeneration(uint32_t generation) {
     for (size_t index = 0; index < CONSUMER_COUNT; ++index) {
         if (pending_[index] && pendingGeneration_[index] == generation) {
+            failedGeneration_[index] = generation;
             pending_[index] = false;
             pendingGeneration_[index] = 0;
         }
@@ -135,7 +136,7 @@ WifiScanResultOwner::HarvestResult WifiScanResultOwner::harvest(const Driver& dr
         const ScanTermination termination = abortActiveScan(driver);
         running_ = false;
         activeGeneration_ = 0;
-        clearPendingGeneration(failedGeneration);
+        failPendingGeneration(failedGeneration);
         publishObservation(driver, WifiScanObservationEvent::HARVEST_FAILED, WifiScanConsumer::NONE, failedGeneration,
                            -1, termination.released, termination.aborted);
         return HarvestResult::FAILED;
@@ -152,7 +153,7 @@ WifiScanResultOwner::HarvestResult WifiScanResultOwner::harvest(const Driver& dr
 
     if (resultCount < 0 || !driver.ssidAt || !driver.rssiAt || !driver.encryptionAt) {
         const ScanTermination termination = abortActiveScan(driver);
-        clearPendingGeneration(completedGeneration);
+        failPendingGeneration(completedGeneration);
         publishObservation(driver, WifiScanObservationEvent::HARVEST_FAILED, WifiScanConsumer::NONE,
                            completedGeneration, -1, termination.released, termination.aborted);
         return HarvestResult::FAILED;
@@ -203,8 +204,9 @@ WifiScanResultOwner::HarvestResult WifiScanResultOwner::harvest(const Driver& dr
 
 bool WifiScanResultOwner::cancel(WifiScanConsumer consumer, const Driver& driver) {
     const size_t index = consumerIndex(consumer);
-    const bool affected = pending_[index] || snapshotValid_[index];
-    const uint32_t affectedGeneration = pending_[index] ? pendingGeneration_[index] : snapshotGeneration_[index];
+    const bool affected = pending_[index] || snapshotValid_[index] || failedGeneration_[index] != 0;
+    const uint32_t affectedGeneration = pending_[index] ? pendingGeneration_[index] :
+                                        snapshotValid_[index] ? snapshotGeneration_[index] : failedGeneration_[index];
     pending_[index] = false;
     pendingGeneration_[index] = 0;
     clearSnapshot(consumer);
@@ -235,6 +237,7 @@ void WifiScanResultOwner::reset(const Driver& driver) {
     for (size_t index = 0; index < CONSUMER_COUNT; ++index) {
         pending_[index] = false;
         pendingGeneration_[index] = 0;
+        failedGeneration_[index] = 0;
         snapshotValid_[index] = false;
         snapshotGeneration_[index] = 0;
         snapshots_[index].clear();
@@ -245,6 +248,13 @@ void WifiScanResultOwner::reset(const Driver& driver) {
 
 bool WifiScanResultOwner::isPending(WifiScanConsumer consumer) const {
     return pending_[consumerIndex(consumer)];
+}
+
+bool WifiScanResultOwner::takeFailure(WifiScanConsumer consumer) {
+    uint32_t& failed = failedGeneration_[consumerIndex(consumer)];
+    const bool pendingFailure = failed != 0;
+    failed = 0;
+    return pendingFailure;
 }
 
 bool WifiScanResultOwner::hasSnapshot(WifiScanConsumer consumer) const {
@@ -276,6 +286,7 @@ std::vector<ScannedNetwork> WifiScanResultOwner::copySnapshot(WifiScanConsumer c
 void WifiScanResultOwner::clearSnapshot(WifiScanConsumer consumer) {
     const size_t index = consumerIndex(consumer);
     snapshots_[index].clear();
+    failedGeneration_[index] = 0;
     snapshotValid_[index] = false;
     snapshotGeneration_[index] = 0;
 }

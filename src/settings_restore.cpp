@@ -393,7 +393,12 @@ bool SettingsManager::checkAndRestoreFromSD() {
         }
     }
     if (!needsRestore && configuredProfilesResolved && storage_->isReady() && storage_->isSDCard()) {
-        synchronizeSdBackup(hasSdBackup, bestBackupPath, bestBackupDoc);
+        if (primaryBackupStatus == BackupDocumentLoadStatus::NewerSchema ||
+            previousBackupStatus == BackupDocumentLoadStatus::NewerSchema) {
+            Serial.println("[Settings] Newer SD backup schema; preserving both recovery files");
+        } else {
+            synchronizeSdBackup(hasSdBackup, bestBackupPath, bestBackupDoc);
+        }
     } else if (!needsRestore && !configuredProfilesResolved) {
         Serial.println("[Settings] Preserving SD backup until configured profile recovery can complete");
     }

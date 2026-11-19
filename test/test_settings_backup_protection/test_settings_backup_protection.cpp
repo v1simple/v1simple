@@ -649,6 +649,31 @@ void test_parse_rejects_present_wrong_type_integrity_markers() {
     }
 }
 
+void test_forward_version_backup_remains_untouched_in_either_rotation_slot() {
+    fs::FS filesystem(g_tempRoot);
+    JsonDocument supported;
+    buildValidBackupDoc(supported);
+    JsonDocument future;
+    future["_type"] = "v1simple_sd_backup";
+    future["_version"] = SD_BACKUP_VERSION + 1;
+    future["futureDeviceSettings"] = "new representation";
+    const auto oldBytes = serializeDoc(supported);
+    const auto futureBytes = serializeDoc(future);
+    for (bool futureIsPrimary : {true, false}) {
+        const auto* futureName = futureIsPrimary ? SETTINGS_BACKUP_PATH : SETTINGS_BACKUP_PREV_PATH;
+        const auto* supportedName = futureIsPrimary ? SETTINGS_BACKUP_PREV_PATH : SETTINGS_BACKUP_PATH;
+        writeFileContent(filesystem, futureName, futureBytes);
+        writeFileContent(filesystem, supportedName, oldBytes);
+        const char* selected = nullptr;
+        PsramJson::Document resolved;
+        TEST_ASSERT_TRUE(loadBestBackupDocument(&filesystem, resolved, &selected));
+        TEST_ASSERT_EQUAL_STRING(supportedName, selected);
+        TEST_ASSERT_FALSE(writeBackupAtomicallyFromDoc(&filesystem, supported));
+        TEST_ASSERT_EQUAL_STRING(futureBytes.c_str(), readFileContent(filesystem, futureName).c_str());
+        TEST_ASSERT_EQUAL_STRING(oldBytes.c_str(), readFileContent(filesystem, supportedName).c_str());
+    }
+}
+
 void test_invalid_newer_marker_candidate_cannot_suppress_valid_previous_backup() {
     fs::FS fs(g_tempRoot);
     JsonDocument future;
@@ -1277,6 +1302,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_parse_rejects_missing_signature);
     RUN_TEST(test_parse_rejects_present_wrong_type_integrity_markers);
     RUN_TEST(test_invalid_newer_marker_candidate_cannot_suppress_valid_previous_backup);
+    RUN_TEST(test_forward_version_backup_remains_untouched_in_either_rotation_slot);
     RUN_TEST(test_invalid_current_schema_candidate_cannot_suppress_valid_previous_backup);
     RUN_TEST(test_intrinsically_invalid_current_candidate_selects_valid_previous_backup);
     RUN_TEST(test_current_backup_requires_every_writer_field_with_only_transport_exceptions);

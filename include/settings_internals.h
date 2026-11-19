@@ -39,6 +39,7 @@ enum class BackupDocumentLoadStatus : uint8_t {
     Success,
     NotFound,
     Invalid,
+    NewerSchema,
     MemoryUnavailable,
     IoError,
 };
@@ -52,7 +53,8 @@ int backupDocumentVersion(const JsonDocument& doc);
 int backupCriticalFieldScore(const JsonDocument& doc);
 int backupCandidateScore(const JsonDocument& doc);
 bool loadBestBackupDocument(fs::FS* fs, JsonDocument& outDoc, const char** outPath = nullptr,
-                            bool verboseErrors = false, BackupDocumentLoadStatus* outStatus = nullptr);
+                            bool verboseErrors = false, BackupDocumentLoadStatus* outStatus = nullptr,
+                            bool protectNewerRotationFiles = false);
 bool parseBoolVariant(const JsonVariantConst& value, bool& out);
 
 // Read only: use the same NVS/SD/legacy precedence as credential transactions.

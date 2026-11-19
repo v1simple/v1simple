@@ -283,14 +283,15 @@ bool writeSerializedBackupAtomically(fs::FS* fs, const char* data, size_t length
     PsramJson::Document existing;
     const char* selectedPath = nullptr;
     BackupDocumentLoadStatus selectedStatus;
-    if (loadBestBackupDocument(fs, existing, &selectedPath, false, &selectedStatus)) {
+    if (loadBestBackupDocument(fs, existing, &selectedPath, false, &selectedStatus, true)) {
         if (std::strcmp(selectedPath, SETTINGS_BACKUP_PATH) != 0 &&
             (!storageRemoveFileIfPresent(*fs, SETTINGS_BACKUP_PATH) ||
              !fs->rename(selectedPath, SETTINGS_BACKUP_PATH))) {
             fs->remove(SETTINGS_BACKUP_TMP_PATH);
             return false;
         }
-    } else if (selectedStatus == BackupDocumentLoadStatus::IoError ||
+    } else if (selectedStatus == BackupDocumentLoadStatus::NewerSchema ||
+               selectedStatus == BackupDocumentLoadStatus::IoError ||
                selectedStatus == BackupDocumentLoadStatus::MemoryUnavailable) {
         fs->remove(SETTINGS_BACKUP_TMP_PATH);
         return false;
@@ -468,6 +469,16 @@ bool parseBackupFile(fs::FS* fs, const char* path, JsonDocument& doc, bool verbo
         if (verboseErrors) {
             Serial.printf("[Settings] Unsupported backup type in %s\n", path);
         }
+        return false;
+    }
+    // A future writer can change both its signature fields and checksum. Its
+    // version is enough to protect the file from rotation, never to restore it.
+    const auto isNewer = [](JsonVariantConst marker) {
+        return marker.is<uint64_t>() && marker.as<uint64_t>() > SD_BACKUP_VERSION;
+    };
+    if ((!doc["_type"].isUnbound() || hasBackupSignature(doc)) &&
+        (isNewer(doc["_version"]) || isNewer(doc["version"]))) {
+        if (outStatus) *outStatus = BackupDocumentLoadStatus::NewerSchema;
         return false;
     }
     if (!hasBackupSignature(doc)) {

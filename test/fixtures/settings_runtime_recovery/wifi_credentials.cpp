@@ -468,6 +468,51 @@ void test_duplicate_saved_slot_rejected_and_older_duplicate_cannot_use_sibling_s
         decodeObfuscatedFromStorage(loadWifiClientSecretFromSD(storage, "Road", 1)).c_str());
 }
 
+void test_metadata_save_fault_preserves_credential_and_reports_flash_commit() {
+    fs::FS card(g_tempRoot);
+    storage.setFilesystem(&card, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    makeCurrentV21Source(manager.mutableSettings());
+    TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "Road", "card-fixture", "Old", 0));
+    Preferences credentials;
+    TEST_ASSERT_TRUE(credentials.begin(WIFI_CLIENT_NS, false));
+    TEST_ASSERT_TRUE(credentials.remove(kNvsWifiStaSlotPassword[0]));
+    credentials.end();
+    const auto cardBefore = readFileToString(card, WIFI_CLIENT_SD_SECRET_PATH);
+    const auto oldBackup = readFileToString(card, SETTINGS_BACKUP_PATH);
+    TEST_ASSERT_FALSE(oldBackup.empty());
+    WiFiManager wifi(manager);
+    const char* edit = R"({"index":0,"expectedSsid":"Road","ssid":"Road","label":"Changed"})";
+
+    mock_preferences::set_fail_writes_for_key(kNvsWifiStaSlotLabel[0]);
+    WebServer rejected;
+    postSavedNetwork(rejected, wifi, WifiClientApiService::handleApiNetworksSave, edit);
+    TEST_ASSERT_TRUE(rejected.lastStatusCode >= 400);
+    TEST_ASSERT_EQUAL_STRING("Old", manager.get().wifiStaSlots[0].label.c_str());
+    mock_preferences::set_fail_writes_for_key(nullptr);
+    SettingsManager reread(storage, profiles);
+    reread.load();
+    TEST_ASSERT_EQUAL_STRING("Old", reread.get().wifiStaSlots[0].label.c_str());
+    TEST_ASSERT_EQUAL_STRING(oldBackup.c_str(), readFileToString(card, SETTINGS_BACKUP_PATH).c_str());
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(WIFI_CLIENT_NS, kNvsWifiStaSlotPassword[0]));
+
+    fs::mock_set_fs_write_budget(0);
+    WebServer saved;
+    postSavedNetwork(saved, wifi, WifiClientApiService::handleApiNetworksSave, edit);
+    TEST_ASSERT_EQUAL_INT(200, saved.lastStatusCode);
+    TEST_ASSERT_TRUE(manager.deferredBackupPending());
+    fs::mock_reset_fs_write_budget();
+    SettingsManager reboot(storage, profiles);
+    reboot.begin();
+    TEST_ASSERT_EQUAL_STRING("Changed", reboot.get().wifiStaSlots[0].label.c_str());
+    TEST_ASSERT_EQUAL_STRING(cardBefore.c_str(), readFileToString(card, WIFI_CLIENT_SD_SECRET_PATH).c_str());
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(WIFI_CLIENT_NS, kNvsWifiStaSlotPassword[0]));
+    JsonDocument repaired;
+    TEST_ASSERT_TRUE(loadJsonFile(card, SETTINGS_BACKUP_PATH, repaired));
+    TEST_ASSERT_EQUAL_STRING("Changed", repaired["wifiStaSlots"][0]["label"].as<const char*>());
+}
+
 void test_upgrade_or_label_change_preserves_passwords_found_only_in_legacy_backup() {
     for (bool upgrade : {false, true}) {
         fs::FS card(g_tempRoot / (upgrade ? "upgrade" : "label"));
@@ -558,6 +603,7 @@ int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_offline_label_edit_keeps_card_owned_password_and_disabled_choice);
     RUN_TEST(test_duplicate_saved_slot_rejected_and_older_duplicate_cannot_use_sibling_secret);
+    RUN_TEST(test_metadata_save_fault_preserves_credential_and_reports_flash_commit);
     RUN_TEST(test_upgrade_or_label_change_preserves_passwords_found_only_in_legacy_backup);
     RUN_TEST(test_stale_card_refresh_compares_all_serialized_settings_and_skips_matching_copy);
     RUN_TEST(test_maintenance_ap_waits_for_checked_settings_and_recovers_owner_credentials);

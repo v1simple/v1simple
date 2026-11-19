@@ -52,7 +52,7 @@ bool restoreCredentialSnapshot(StorageManager& storage, const RestoreCredentialS
 } // namespace
 
 bool loadBestBackupDocument(fs::FS* fs, JsonDocument& outDoc, const char** outPath, bool verboseErrors,
-                            BackupDocumentLoadStatus* outStatus) {
+                            BackupDocumentLoadStatus* outStatus, bool protectNewerRotationFiles) {
     outDoc.clear();
     if (outStatus) *outStatus = BackupDocumentLoadStatus::NotFound;
     if (outPath) {
@@ -76,7 +76,10 @@ bool loadBestBackupDocument(fs::FS* fs, JsonDocument& outDoc, const char** outPa
             candidateDoc.clear();
             BackupDocumentLoadStatus candidateStatus = BackupDocumentLoadStatus::Invalid;
             if (!parseBackupFile(fs, candidate, candidateDoc, verboseErrors, &candidateStatus)) {
-                if (candidateStatus == BackupDocumentLoadStatus::MemoryUnavailable ||
+                const bool newerRotationFile = protectNewerRotationFiles &&
+                    candidateStatus == BackupDocumentLoadStatus::NewerSchema &&
+                    (!std::strcmp(candidate, SETTINGS_BACKUP_PATH) || !std::strcmp(candidate, SETTINGS_BACKUP_PREV_PATH));
+                if (newerRotationFile || candidateStatus == BackupDocumentLoadStatus::MemoryUnavailable ||
                     candidateStatus == BackupDocumentLoadStatus::IoError) {
                     outDoc.clear();
                     if (outStatus) *outStatus = candidateStatus;

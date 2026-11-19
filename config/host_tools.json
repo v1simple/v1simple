@@ -10,7 +10,7 @@
     "pioarduino": "==6.2.0",
     "esptool": "==5.4.0",
     "esp-idf-size": "==2.2.1",
-    "Pillow": ">=10.4,<13",
+    "Pillow": ">=13,<14",
     "littlefs-python": "==0.18.0",
     "ruff": "==0.16.0",
     "cryptography": ">=41",

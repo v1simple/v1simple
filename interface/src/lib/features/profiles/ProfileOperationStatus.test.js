@@ -101,6 +101,18 @@ describe('ProfileOperationStatus', () => {
         unmount();
     });
 
+    it('shows uncertain delivery when a factory reset acknowledgement was lost', () => {
+        const status = operationStatus({
+            kind: 'factory_reset', state: 'failed', result: 'failed', reason: 'factory_reset_scope_unverified'
+        }, { factoryReset: { requested: true, outcome: 'write_failed', reason: 'factory_default_unverified' } });
+        expect(validDetectorOperationStatus(status, 42)).toBe(true);
+        const { unmount } = render(ProfileOperationStatus, { operationStatus: status });
+        expect(screen.getByText('V1Simple could not confirm whether the reset command reached the detector.'))
+            .toBeInTheDocument();
+        expect(screen.getByText('Sent: Unknown · Verified: No')).toBeInTheDocument();
+        unmount();
+    });
+
     it('does not imply settings changed when an interrupted operation has no confirmed commands', () => {
         const status = operationStatus({ state: 'partial', result: 'partial', reason: 'interrupted' });
         expect(validDetectorOperationStatus(status, 42)).toBe(true);

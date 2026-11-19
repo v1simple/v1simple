@@ -153,8 +153,6 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
         settingsRecaptureStarted_ = false;
         settingsFreshObservationGate_.reset();
         factoryResetSendLatch_.reset();
-        factoryResetSummaryPersistedThisBoot_ = false;
-        factoryResetSentComponents_ = {};
         settingsWrongDetectorDisconnectPending_ = false;
         settingsReturnRetry_.clear();
     } else if (initial.state != observedSettingsOperationState_) {
@@ -176,6 +174,18 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
         return;
     }
 
+    // The transport has acknowledged this operation. Its receipt belongs to this
+    // boot regardless of connection state or how long storage takes to recover.
+    if (initial.kind == V1SettingsOperationStore::Kind::FactoryReset &&
+        initial.state == V1SettingsOperationStore::State::Running && factoryResetSendLatch_.sent()) {
+        if (settingsOperationNextActionMs_ == 0 ||
+            static_cast<int32_t>(nowMs - settingsOperationNextActionMs_) >= 0) {
+            settingsOperationNextActionMs_ = nowMs + 50u;
+            persistFactoryResetSend(initial);
+        }
+        return;
+    }
+
     constexpr uint32_t kDetectorWaitTimeoutMs = 60000u;
     constexpr uint32_t kOperationTimeoutMs = 90000u;
     if ((initial.state == V1SettingsOperationStore::State::WaitingForDetector ||
@@ -188,6 +198,12 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
     }
     if (static_cast<uint32_t>(nowMs - settingsOperationStartedMs_) >= kOperationTimeoutMs) {
         ble_.cancelCommand(V1CommandOwner::FactoryReset);
+        if (initial.kind == V1SettingsOperationStore::Kind::FactoryReset &&
+            initial.state == V1SettingsOperationStore::State::Running && factoryResetSendLatch_.admitted()) {
+            (void)settingsOperations_.finish(V1SettingsOperationStore::State::Failed,
+                                             V1SettingsOperationStore::Reason::FactoryResetScopeUnverified);
+            return;
+        }
         bool detectorWritesSent = false;
         if (initial.state == V1SettingsOperationStore::State::Running &&
             initial.kind != V1SettingsOperationStore::Kind::FactoryReset) {
@@ -350,15 +366,6 @@ void SettingsOperationCoordinator::queueSettingsApply(const V1SettingsOperationS
 
 void SettingsOperationCoordinator::attemptFactoryReset(const V1SettingsOperationStore::Snapshot& operation) {
     if (operation.kind != V1SettingsOperationStore::Kind::FactoryReset || !ble_.isConnected()) return;
-    if (factoryResetSendLatch_.sent()) {
-        if (!factoryResetSummaryPersistedThisBoot_) {
-            if (!settingsOperations_.updateComponents(factoryResetSentComponents_, 0)) return;
-            factoryResetSummaryPersistedThisBoot_ = true;
-        }
-        (void)settingsOperations_.markRecapturing(
-            V1SettingsOperationStore::Reason::FactoryResetScopeUnverified);
-        return;
-    }
     auto components = operation.components;
     V1BLEClient::CommandScope commandScope(ble_, V1CommandOwner::FactoryReset);
     const uint32_t session = ble_.sessionGeneration();
@@ -390,22 +397,25 @@ void SettingsOperationCoordinator::attemptFactoryReset(const V1SettingsOperation
                           : V1SettingsOperationStore::Reason::FactoryResetSendFailed);
         return;
     }
-    for (size_t index = 0; index < V1SettingsOperationStore::kComponentCount; ++index) {
-        components[index].sent = true;
-        components[index].verified = false;
-        components[index].outcome = V1SettingsOperationStore::ComponentOutcome::Sent;
-        components[index].reason = index == static_cast<size_t>(V1SettingsOperationStore::Component::FactoryReset)
-            ? V1SettingsOperationStore::ComponentReason::None
-            : V1SettingsOperationStore::ComponentReason::FactoryDefaultUnverified;
-    }
-    // Latch before either persistence write. A returned SENT must never lead
-    // to a second destructive frame merely because NVS later failed.
     factoryResetSendLatch_.noteSent();
-    factoryResetSentComponents_ = components;
-    if (!settingsOperations_.updateComponents(components, 0)) return;
-    factoryResetSummaryPersistedThisBoot_ = true;
-    (void)settingsOperations_.markRecapturing(
-        V1SettingsOperationStore::Reason::FactoryResetScopeUnverified);
+    persistFactoryResetSend(operation);
+}
+
+void SettingsOperationCoordinator::persistFactoryResetSend(const V1SettingsOperationStore::Snapshot& operation) {
+    if (!V1SettingsOperationStore::hasDurableFactoryResetSend(operation)) {
+        auto components = operation.components;
+        for (size_t index = 0; index < components.size(); ++index) {
+            auto& component = components[index];
+            component.sent = true;
+            component.verified = false;
+            component.outcome = V1SettingsOperationStore::ComponentOutcome::Sent;
+            component.reason = index == static_cast<size_t>(V1SettingsOperationStore::Component::FactoryReset)
+                ? V1SettingsOperationStore::ComponentReason::None
+                : V1SettingsOperationStore::ComponentReason::FactoryDefaultUnverified;
+        }
+        if (!settingsOperations_.updateComponents(components, 0)) return;
+    }
+    (void)settingsOperations_.markRecapturing(V1SettingsOperationStore::Reason::FactoryResetScopeUnverified);
 }
 
 bool SettingsOperationCoordinator::allowsOrdinaryAutoPush() const {

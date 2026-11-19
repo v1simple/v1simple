@@ -342,6 +342,30 @@ void test_factory_reset_delayed_ack_does_not_latch_or_publish_sent_early() {
     TEST_ASSERT_EQUAL_UINT32(2, ble.resetCalls); // One admission, one completion poll.
 }
 
+void test_acknowledged_reset_receipt_recovers_without_reconnection_even_after_deadline() {
+    for (uint32_t recoveryTime : {200u, 90200u}) {
+        setUp();
+        OperationFixture outer;
+        stageFactoryReset(outer);
+        mock_preferences::set_fail_writes(true);
+        ble.nextResetResult = SendResult::SENT;
+        outer.tick(100);
+        ble.setConnected(false);
+        outer.tick(150);
+        mock_preferences::set_fail_writes(false);
+        outer.tick(recoveryTime);
+        TEST_ASSERT_EQUAL_INT(Store::State::Recapturing, outer.settingsOperations_.snapshot().state);
+        outer.tick(90300);
+        Store restored;
+        TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, restored.begin());
+        const auto result = restored.snapshot();
+        TEST_ASSERT_TRUE(Store::hasDurableFactoryResetSend(result));
+        TEST_ASSERT_EQUAL_INT(Store::State::Partial, result.state);
+        TEST_ASSERT_EQUAL_INT(Store::Reason::RecaptureTimedOut, result.reason);
+        TEST_ASSERT_EQUAL_UINT32(1, ble.resetCalls);
+    }
+}
+
 void test_factory_reset_operation_timeout_cancels_unacknowledged_send() {
     OperationFixture outer;
     stageFactoryReset(outer);
@@ -354,6 +378,7 @@ void test_factory_reset_operation_timeout_cancels_unacknowledged_send() {
                           static_cast<int>(ble.lastCancelledCommandOwner));
     TEST_ASSERT_FALSE(Store::hasDurableFactoryResetSend(outer.settingsOperations_.snapshot()));
     TEST_ASSERT_EQUAL_INT(Store::State::Failed, outer.settingsOperations_.snapshot().state);
+    TEST_ASSERT_EQUAL_INT(Store::Reason::FactoryResetScopeUnverified, outer.settingsOperations_.snapshot().reason);
     outer.tick(90200);
     TEST_ASSERT_EQUAL_UINT32(1, ble.resetCalls);
 }
@@ -692,6 +717,7 @@ int main() {
     RUN_TEST(test_known_empty_job_still_allows_connection_autopush);
     RUN_TEST(test_factory_reset_lost_ack_cannot_replay_after_reconnect_or_persistence_failure);
     RUN_TEST(test_factory_reset_delayed_ack_does_not_latch_or_publish_sent_early);
+    RUN_TEST(test_acknowledged_reset_receipt_recovers_without_reconnection_even_after_deadline);
     RUN_TEST(test_factory_reset_operation_timeout_cancels_unacknowledged_send);
     RUN_TEST(test_overdue_modal_cancels_before_any_detector_write);
     RUN_TEST(test_modal_services_apply_and_completes_verification);

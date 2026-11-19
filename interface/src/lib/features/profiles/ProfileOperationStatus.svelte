@@ -114,7 +114,13 @@
         return states[status.state] || 'Detector operation status unavailable';
     }
 
+    const resetDeliveryUnknown = $derived(operationStatus.kind === 'factory_reset' &&
+        operationStatus.reason === 'factory_reset_scope_unverified' &&
+        !operationStatus.components?.factoryReset?.sent);
+
     function reasonText(reason) {
+        if (reason === 'factory_reset_scope_unverified' && resetDeliveryUnknown)
+            return 'V1Simple could not confirm whether the reset command reached the detector.';
         return !reason || reason === 'none' ? null :
             REASON_TEXT[reason] || 'This result could not be confirmed. Check the operation details.';
     }
@@ -150,7 +156,7 @@
                                 <p class="copy-caption">{reasonText(component.reason)}</p>
                             {/if}
                             <div class="copy-caption">
-                                Sent: {component.sent ? 'Yes' : 'No'} · Verified: {component.verified ? 'Yes' : 'No'}
+                                Sent: {component.sent ? 'Yes' : resetDeliveryUnknown ? 'Unknown' : 'No'} · Verified: {component.verified ? 'Yes' : 'No'}
                             </div>
                         </div>
                     {/if}

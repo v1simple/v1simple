@@ -39,6 +39,7 @@ class SettingsOperationCoordinator {
     void queueSettingsApply(const V1SettingsOperationStore::Snapshot& operation,
                             const V1DetectorSnapshot& preApply);
     void attemptFactoryReset(const V1SettingsOperationStore::Snapshot& operation);
+    void persistFactoryResetSend(const V1SettingsOperationStore::Snapshot& operation);
     void finishSettingsRecapture(const V1SettingsOperationStore::Snapshot& operation,
                                  uint32_t nowMs);
 
@@ -59,9 +60,5 @@ class SettingsOperationCoordinator {
     bool settingsRecaptureStarted_ = false;
     V1FreshObservationGate settingsFreshObservationGate_;
     V1DestructiveSendLatch factoryResetSendLatch_;
-    bool factoryResetSummaryPersistedThisBoot_ = false;
     bool settingsWrongDetectorDisconnectPending_ = false;
-    std::array<V1SettingsOperationStore::ComponentSummary,
-               V1SettingsOperationStore::kComponentCount> factoryResetSentComponents_{};
-
 };

@@ -552,6 +552,89 @@ void test_v4_explicit_disabled_overrides_replace_recipient_values() {
     checkBundleDisablesRecipientOverrides(4);
 }
 
+void test_address_only_backup_preserves_exported_settings_and_profile_modifiers_after_reload() {
+    seed();
+    setSlotModifiers(0, 6, 2, false);
+    setSlotModifiers(2, 0, 0, false);
+    const String originalProfiles = snapshot();
+    JsonDocument expected;
+    const auto buildExport = [&](JsonDocument& doc) {
+        TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
+            doc, manager->get(), *profileManager,
+            BackupPayloadBuilder::BackupTransport::HttpDownload, 1000).safeToCommit);
+    };
+    buildExport(expected);
+    TEST_ASSERT_FALSE(expected["wifiClientEnabled"].as<bool>());
+    TEST_ASSERT_TRUE(manager->get().hasConfiguredWifiStaSlot());
+    expected["lastV1Address"] = "02:00:00:00:00:A2";
+
+    JsonDocument request;
+    request["_type"] = "v1simple_backup";
+    request["lastV1Address"] = expected["lastV1Address"];
+    TEST_ASSERT_TRUE(manager->applyBackupDocument(request, true).success);
+    const auto checkReadback = [&]() {
+        TEST_ASSERT_EQUAL_STRING("02:00:00:00:00:A2", manager->get().lastV1Address.c_str());
+        assertSlotModifiers(0, true, 6, 2, true, false);
+        assertSlotModifiers(2, true, 0, 0, true, false);
+        TEST_ASSERT_FALSE(manager->get().wifiClientEnabled);
+        TEST_ASSERT_TRUE(originalProfiles == snapshot());
+        JsonDocument actual;
+        buildExport(actual);
+        TEST_ASSERT_TRUE(expected.as<JsonVariantConst>() == actual.as<JsonVariantConst>());
+    };
+    checkReadback();
+    manager = std::make_unique<SettingsManager>(storage, *profileManager);
+    manager->load();
+    checkReadback();
+}
+
+void test_legacy_backup_applies_only_represented_slot_modifier_groups() {
+    seed();
+    setSlotModifiers(0, 6, 2, false);
+    setSlotModifiers(1, 7, 1, true);
+    setSlotModifiers(2, 0, 0, true);
+
+    JsonDocument partial;
+    partial["version"] = 20;
+    partial["slot0DarkMode"] = false;
+    partial["slot1Volume"] = 255;
+    partial["slot1MuteVolume"] = 255;
+    TEST_ASSERT_TRUE(manager->applyBackupDocument(partial, true).success);
+    manager = std::make_unique<SettingsManager>(storage, *profileManager);
+    manager->load();
+    assertSlotModifiers(0, true, 6, 2, false, false);
+    assertSlotModifiers(1, false, 255, 255, true, true);
+    assertSlotModifiers(2, true, 0, 0, true, true);
+    assertFullBackupAvailable();
+}
+
+void test_complete_v21_backup_replaces_recipient_slot_overrides_with_legacy_defaults() {
+    seed();
+    JsonDocument legacy;
+    TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
+        legacy, manager->get(), *profileManager,
+        BackupPayloadBuilder::BackupTransport::HttpDownload, 1000).safeToCommit);
+    legacy["_version"] = 21;
+    legacy["autoPushProfileSchemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
+    for (JsonObject profile : legacy["profiles"].as<JsonArray>()) {
+        profile["schemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
+        profile.remove("inTheBox");
+    }
+    for (int index = 0; index < 3; ++index) {
+        const String prefix = String("slot") + String(index);
+        legacy.remove(prefix + "VolumeOverride");
+        legacy.remove(prefix + "DarkModeOverride");
+        setSlotModifiers(index, 6, 2, true);
+    }
+    TEST_ASSERT_TRUE(manager->applyBackupDocument(legacy, true).success);
+    manager = std::make_unique<SettingsManager>(storage, *profileManager);
+    manager->load();
+    for (int index = 0; index < 3; ++index) {
+        assertSlotModifiers(index, false, 255, 255, false, false);
+    }
+    assertFullBackupAvailable();
+}
+
 void test_usb_modifiers_require_explicit_profiles_only_scope() {
     seed();
     setSlotModifiers(1, 6, 2, true);
@@ -1830,6 +1913,9 @@ int main() {
     RUN_TEST(test_v2_bundle_does_not_inherit_recipient_overrides);
     RUN_TEST(test_v3_bundle_does_not_inherit_recipient_overrides);
     RUN_TEST(test_v4_explicit_disabled_overrides_replace_recipient_values);
+    RUN_TEST(test_address_only_backup_preserves_exported_settings_and_profile_modifiers_after_reload);
+    RUN_TEST(test_legacy_backup_applies_only_represented_slot_modifier_groups);
+    RUN_TEST(test_complete_v21_backup_replaces_recipient_slot_overrides_with_legacy_defaults);
     RUN_TEST(test_usb_modifiers_require_explicit_profiles_only_scope);
     RUN_TEST(test_exact_legacy_profile_and_shared_slots_migrate_without_command_drift);
     RUN_TEST(test_multibyte_legacy_migration_names_preserve_suffixes_on_utf8_boundaries);

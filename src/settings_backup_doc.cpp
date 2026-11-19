@@ -577,8 +577,6 @@ bool applyPreparedNetworkFields(const JsonDocument& doc, PreparedNetworkFields& 
     }
     if (prepared.hasSlotDocument &&
         !applyPreparedWifiStaSlots(prepared, settings, storage, synchronizeSdSecrets)) return false;
-    if (!settings.wifiClientEnabled && settings.hasConfiguredWifiStaSlot() && !prepared.hasWifiClientEnabled)
-        settings.wifiClientEnabled = true;
     if (!settings.refreshWifiClientAliasFromSlots()) return false;
 
     if (scope == BackupRestoreScope::Full) {
@@ -664,7 +662,8 @@ struct PreparedProfileSlotFields {
 };
 
 void applyBackupProfileSlotFields(const JsonDocument& doc, V1Settings& settings, BackupRestoreScope scope,
-                                  PreparedProfileSlotFields& prepared) {
+                                  PreparedProfileSlotFields& prepared,
+                                  SettingsBackupScope documentScope = SettingsBackupScope::Full) {
     restoreBackupBool(doc, "autoPushEnabled", settings.autoPushEnabled);
     if (doc["autoPushProfileSchemaVersion"].is<int>()) {
         const int version = doc["autoPushProfileSchemaVersion"].as<int>();
@@ -672,11 +671,19 @@ void applyBackupProfileSlotFields(const JsonDocument& doc, V1Settings& settings,
             isVersionedV1ProfileSchema(version)
                 ? V1_PROFILE_SCHEMA_VERSION
                 : 0;
-    } else if (doc["profiles"].is<JsonArrayConst>() || !doc["slot0Mode"].isUnbound() ||
-               !doc["slot0DarkMode"].isUnbound() || !doc["slot0Volume"].isUnbound()) {
-        // A pre-v2 document carries detector commands in slot fields. Never
-        // inherit a destination device's v2 marker across that restore.
-        settings.autoPushProfileSchemaVersion = 0;
+    } else {
+        // Partial imports may clear an individual modifier on current slots.
+        // Only legacy commands or a full legacy slot record require migration.
+        const JsonVariantConst mode = doc["slot0Mode"];
+        const JsonVariantConst volume = doc["slot0Volume"];
+        bool dark = false;
+        const bool hasDark = parseBoolVariant(doc["slot0DarkMode"], dark);
+        if (doc["profiles"].is<JsonArrayConst>() ||
+            (mode.is<int>() && volume.is<int>() && hasDark) ||
+            (mode.is<int>() && normalizeV1ModeValue(mode) != V1_MODE_UNKNOWN) ||
+            (volume.is<int>() && clampSlotVolumeValue(volume) != 0xFF) || dark) {
+            settings.autoPushProfileSchemaVersion = 0;
+        }
     }
     if (doc["activeSlot"].is<int>()) settings.activeSlot = std::max(0, std::min(doc["activeSlot"].as<int>(), 2));
     for (int i = 0; i < 3; ++i) {
@@ -687,6 +694,10 @@ void applyBackupProfileSlotFields(const JsonDocument& doc, V1Settings& settings,
         if (doc[modeKey].is<int>()) slot.config.mode = normalizeV1ModeValue(doc[modeKey]);
     }
     if (scope != BackupRestoreScope::Full) return;
+    // Legacy backups owned the volume pair and dark-mode value, but had no
+    // override flags. A partial import only replaces the fields it contains.
+    const bool explicitModifiers =
+        documentScope == SettingsBackupScope::ProfilesOnly || backupDocumentVersion(doc) >= 22;
     static constexpr uint16_t colorDefaults[] = {0x400A, 0x07E0, 0x8410};
     for (int i = 0; i < 3; ++i) {
         auto slot = settings.autoPushSlotView(i);
@@ -694,11 +705,23 @@ void applyBackupProfileSlotFields(const JsonDocument& doc, V1Settings& settings,
         std::snprintf(key, sizeof(key), "slot%dName", i);
         if (prepared.hasDisplayName[i]) slot.name = std::move(prepared.displayNames[i]);
         std::snprintf(key, sizeof(key), "slot%dColor", i); if (doc[key].is<int>()) slot.color = sanitizeRgb565Color(doc[key], colorDefaults[i]);
-        std::snprintf(key, sizeof(key), "slot%dVolume", i); if (doc[key].is<int>()) slot.volume = clampSlotVolumeValue(doc[key]);
-        std::snprintf(key, sizeof(key), "slot%dMuteVolume", i); if (doc[key].is<int>()) slot.muteVolume = clampSlotVolumeValue(doc[key]);
-        std::snprintf(key, sizeof(key), "slot%dDarkMode", i); restoreBackupBool(doc, key, slot.darkMode);
-        std::snprintf(key, sizeof(key), "slot%dVolumeOverride", i); restoreBackupBool(doc, key, slot.volumeOverride);
-        std::snprintf(key, sizeof(key), "slot%dDarkModeOverride", i); restoreBackupBool(doc, key, slot.darkModeOverride);
+        std::snprintf(key, sizeof(key), "slot%dVolume", i);
+        const JsonVariantConst volume = doc[key];
+        std::snprintf(key, sizeof(key), "slot%dMuteVolume", i);
+        const JsonVariantConst muted = doc[key];
+        if (volume.is<int>()) slot.volume = clampSlotVolumeValue(volume);
+        if (muted.is<int>()) slot.muteVolume = clampSlotVolumeValue(muted);
+        std::snprintf(key, sizeof(key), "slot%dDarkMode", i);
+        const bool hasDarkMode = parseBoolVariant(doc[key], slot.darkMode);
+        if (explicitModifiers) {
+            std::snprintf(key, sizeof(key), "slot%dVolumeOverride", i);
+            restoreBackupBool(doc, key, slot.volumeOverride);
+            std::snprintf(key, sizeof(key), "slot%dDarkModeOverride", i);
+            restoreBackupBool(doc, key, slot.darkModeOverride);
+        } else {
+            if (volume.is<int>() || muted.is<int>()) slot.volumeOverride = false;
+            if (hasDarkMode) slot.darkModeOverride = false;
+        }
         std::snprintf(key, sizeof(key), "slot%dMuteToZero", i); restoreBackupBool(doc, key, slot.muteToZero);
         std::snprintf(key, sizeof(key), "slot%dAlertPersist", i); if (doc[key].is<int>()) slot.alertPersist = clampU8(doc[key], 0, 5);
         std::snprintf(key, sizeof(key), "slot%dPriorityArrow", i); restoreBackupBool(doc, key, slot.priorityArrow);
@@ -2961,11 +2984,7 @@ SettingsBackupApplyResult SettingsManager::applyBackupDocument(const JsonDocumen
         applyBackupDisplayFields(doc, settings_, BackupRestoreScope::Full);
         applyBackupAudioFields(doc, settings_, BackupRestoreScope::Full);
     }
-    applyBackupProfileSlotFields(doc, settings_, BackupRestoreScope::Full, preparedSlots);
-    if (!profilesOnly && (!doc["_version"].is<int>() || doc["_version"].as<int>() < 22)) {
-        settings_.slot0VolumeOverride = settings_.slot1VolumeOverride = settings_.slot2VolumeOverride = false;
-        settings_.slot0DarkModeOverride = settings_.slot1DarkModeOverride = settings_.slot2DarkModeOverride = false;
-    }
+    applyBackupProfileSlotFields(doc, settings_, BackupRestoreScope::Full, preparedSlots, scope);
     if (!profilesOnly) {
         applyPreparedObdFields(doc, settings_, BackupRestoreScope::Full, preparedObd);
         applyBackupAlpAndGpsFields(doc, settings_);

@@ -49,7 +49,7 @@ class HostToolsTests(unittest.TestCase):
         ast.parse((self.root / "scripts/host_tools.py").read_text(), feature_version=(3, 8))
         result = self.cli("workflow", "linux")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "python=3.12\nnode=22.23.3\n")
+        self.assertEqual(result.stdout, "python=3.12\nnode=22.23.5\n")
         self.assertEqual(self.cli("workflow", "macos").stdout,
                          "macos_developer_dir=/Applications/Xcode_16.4.app/Contents/Developer\n")
         self.assertEqual(self.cli("packages", "release").stdout.splitlines(),
@@ -96,7 +96,7 @@ class HostToolsTests(unittest.TestCase):
         self.assertIn("pip install 'pioarduino==6.3.1'", result.stderr)
         self.assertIn(".artifacts/pio-core-6.3.1/bin/pio", result.stderr)
         errors = environment.validate_snapshot(valid_snapshot(), host_tools.load(self.manifest))
-        self.assertIn("node_version is 22.23.3; required 22.24.7", errors)
+        self.assertIn("node_version is 22.23.5; required 22.24.7", errors)
         self.assertIn("pioarduino_version is 6.2.0; required 6.3.1", errors)
 
     def test_changed_npm_requirement_rejects_independent_executable_probe(self) -> None:
@@ -191,7 +191,7 @@ elif name == 'sha256sum':
 
     def test_wrong_observed_python_or_node_fails_before_install(self) -> None:
         for python_version, node_version, diagnostic in (("3.11", "22.23.3", "Python 3.12"),
-                                                         ("3.12", "22.24.0", "Node.js 22.23.3")):
+                                                         ("3.12", "22.24.0", "Node.js 22.23.5")):
             with self.subTest(diagnostic=diagnostic):
                 result, calls = self.bootstrap("ci", python_version, node_version)
                 self.assertNotEqual(result.returncode, 0)

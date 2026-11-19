@@ -19,7 +19,7 @@ def valid_snapshot(profile: str = "ci", **changes: object) -> checker.Environmen
         "os_version": "24.04",
         "architecture": "x86_64",
         "python_version": "3.12.12",
-        "node_version": '22.23.3',
+        "node_version": '22.23.5',
         "npm_version": '10.9.9',
         "pioarduino_version": '6.2.0',
         "esptool_version": '5.4.0',

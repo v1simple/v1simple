@@ -185,7 +185,7 @@ class WebBundleTests(unittest.TestCase):
         path.write_text(json.dumps(tools, indent=4, sort_keys=True))
         bundle.validate(self.root)
         self.assertEqual(json.loads(bundle.inputs(self.root)['config/host_tools.json']),
-                         {'python': '3.12', 'node': '22.23.3', 'npm': '10.9.9'})
+                         {'python': '3.12', 'node': '22.23.5', 'npm': '10.9.9'})
 
     def test_missing_invalid_or_symlink_host_declaration_fails_closed(self):
         self.stamp()

@@ -1,4 +1,4 @@
-"""Patch NimBLE-Arduino 2.5.1's raw connection-handle array indexing.
+"""Patch NimBLE-Arduino 2.5.2's raw connection-handle array indexing.
 
 HCI handles are not bounded by the configured simultaneous-connection count.
 Keep connect-delivery state on the connection object and bounds-check the
@@ -173,7 +173,7 @@ for filename, (marker, replacements) in PATCHES.items():
 
     for upstream, _ in replacements:
         if text.count(upstream) != 1:
-            fail(f"{filename} does not match pinned NimBLE-Arduino 2.5.1")
+            fail(f"{filename} does not match pinned NimBLE-Arduino 2.5.2")
     for upstream, patched in replacements:
         text = text.replace(upstream, patched, 1)
     updates[source] = text

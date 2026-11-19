@@ -62,7 +62,7 @@ def patch_text(text: str) -> str:
     if actual == PATCHED_SHA256:
         return text
     if actual != UPSTREAM_SHA256:
-        raise RuntimeError("NimBLE bond bootstrap source does not match pinned 2.5.1")
+        raise RuntimeError("NimBLE bond bootstrap source does not match pinned 2.5.2")
     for upstream, repaired in REPLACEMENTS:
         if text.count(upstream) != 1:
             raise RuntimeError("NimBLE bond bootstrap patch site is not unique")

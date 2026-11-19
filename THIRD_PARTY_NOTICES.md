@@ -57,7 +57,7 @@ SOFTWARE.
 Versions below come from `platformio.ini`:
 
 - ArduinoJson 7.4.3 — MIT — `licenses/ArduinoJson-LICENSE.txt`
-- NimBLE-Arduino 2.5.1 — Apache-2.0 —
+- NimBLE-Arduino 2.5.2 — Apache-2.0 —
   `licenses/NimBLE-Arduino-LICENSE.txt` and
   `licenses/NimBLE-Arduino-NOTICE.txt`
 - GFX Library for Arduino 1.6.9 — BSD —
@@ -87,10 +87,10 @@ The lockfile resolves these direct build inputs:
 - @fontsource-variable/geist 5.3.0 — SIL Open Font License 1.1. The
   maintenance web bundle embeds its Latin variable WOFF2. See
   `licenses/Geist-OFL-1.1.txt`.
-- Svelte 5.57.2 — MIT — `licenses/Svelte-LICENSE.md`
-- SvelteKit 3.0.1 — MIT — `licenses/SvelteKit-LICENSE.txt`
-- daisyUI 5.7.50 — MIT — `licenses/daisyUI-LICENSE.txt`
-- Tailwind CSS 4.3.3 — MIT — `licenses/Tailwind-CSS-LICENSE.txt`
+- Svelte 5.58.0 — MIT — `licenses/Svelte-LICENSE.md`
+- SvelteKit 3.4.0 — MIT — `licenses/SvelteKit-LICENSE.txt`
+- daisyUI 5.8.1 — MIT — `licenses/daisyUI-LICENSE.txt`
+- Tailwind CSS 4.3.5 — MIT — `licenses/Tailwind-CSS-LICENSE.txt`
 
 Those entries do not establish the complete contents of generated web chunks
 or enumerate build-only packages.

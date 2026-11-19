@@ -1,6 +1,6 @@
 """Implement Print's write-availability contract in pinned NimBLE-Arduino.
 
-NimBLE-Arduino 2.5.1 adds a const ``availableForWrite`` query whose signature
+NimBLE-Arduino 2.5.2 retains a const ``availableForWrite`` query whose signature
 hides the non-const virtual declared by Arduino ``Print``.  Keep the const API
 and add a forwarding override so calls through either type report the same TX
 buffer capacity.  Whole-file fingerprints make the mutation fail closed when

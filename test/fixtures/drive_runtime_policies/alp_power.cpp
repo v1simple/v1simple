@@ -265,6 +265,28 @@ void test_adjacent_alp_encounters_log_distinct_ids_and_ordered_boundaries() {
     TEST_ASSERT_EQUAL_UINT32(5251, edges[2].ms);
 }
 
+void test_two_alp_ends_in_one_drain_both_reach_the_writer() {
+    DriveRuntime runtime;
+    observeUart(runtime, 100, {0xB0, 3, 0, 0x33});
+    observeUart(runtime, 200, {0x98, 0, 0xE3, 0x7B, 0xC8, 0, 0xD5, 0x1D, 0xD0, 0, 0xFD, 0x4D});
+    for (uint32_t ms = 1000; ms <= 5000; ms += 1000)
+        observeUart(runtime, ms, {0xB0, 3, 0, 0x33});
+    const auto first = runtime.alp_.currentEvent().sessionGeneration;
+    // Teardown expiry closes the identified first session. These eight bytes
+    // then open and close the next eligible session before the poll returns.
+    observeUart(runtime, 5251, {0x98, 0, 0xE3, 0x7B, 0xD0, 0, 0xFD, 0x4D});
+    TEST_ASSERT_NOT_EQUAL(first, runtime.alp_.endedEvent().sessionGeneration);
+    const auto edges = encounterEdges(runtime);
+    TEST_ASSERT_EQUAL_UINT(4, edges.size());
+    TEST_ASSERT_EQUAL(ProductEventKind::BEGIN, edges[0].kind);
+    TEST_ASSERT_EQUAL(ProductEventKind::END, edges[1].kind);
+    TEST_ASSERT_EQUAL(ProductEventKind::BEGIN, edges[2].kind);
+    TEST_ASSERT_EQUAL(ProductEventKind::END, edges[3].kind);
+    TEST_ASSERT_EQUAL_UINT32(edges[0].id, edges[1].id);
+    TEST_ASSERT_EQUAL_UINT32(edges[2].id, edges[3].id);
+    TEST_ASSERT_NOT_EQUAL(edges[0].id, edges[2].id);
+}
+
 void test_short_eligible_alp_event_logs_once_and_warmup_stays_silent() {
     DriveRuntime runtime;
     observeUart(runtime, 100, {0x98, 2, 0, 0x1A, 0xD0, 0, 0xFD, 0x4D});
@@ -288,6 +310,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_adjacent_alp_encounters_log_distinct_ids_and_ordered_boundaries);
     RUN_TEST(test_short_eligible_alp_event_logs_once_and_warmup_stays_silent);
+    RUN_TEST(test_two_alp_ends_in_one_drain_both_reach_the_writer);
     RUN_TEST(test_normal_heartbeat_and_silence_reconcile_power);
     RUN_TEST(test_slider_heartbeat_and_silence_reconcile_power);
     RUN_TEST(test_normal_heartbeat_at_expiry_cancels_before_shutdown);

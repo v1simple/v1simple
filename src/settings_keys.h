@@ -234,5 +234,7 @@ inline constexpr const char* kNvsV1DeleteAddress = "delAddr";
 inline constexpr const char* kNvsV1DeleteToken = "delToken";
 inline constexpr const char* kNvsV1DeletePhase = "delPhase";
 inline constexpr const char* kNvsBootId = "bootId";
+inline constexpr const char* kNvsAbortedBoot = "abortedBoot";
+inline constexpr const char* kNvsLastCleanBoot = "lastCleanBoot";
 inline constexpr const char* kNvsCleanShutdn =
-    "cleanShutdn"; // set true at end of prepareForShutdown(); read+reset at boot
+    "cleanShutdn"; // Retired boolean used only to disarm an older firmware rollback.

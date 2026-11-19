@@ -1,5 +1,6 @@
 #include "health_journal.h"
 
+#include <algorithm>
 #include <Arduino.h>
 #include <FS.h>
 #include <cctype>
@@ -29,9 +30,10 @@ void copyToken(char* out, size_t capacity, const char* value) {
 } // namespace
 
 bool HealthJournal::begin(StorageManager& storage, uint32_t bootId, const char* imageId, const char* resetReason,
-                          bool previousClean, bool panicEvidencePresent) {
+                          ShutdownEvidence previousShutdown, bool panicEvidencePresent) {
     storage_ = &storage;
     bootId_ = bootId;
+    previousShutdown_ = previousShutdown;
     enabled_ = false;
     readyWritten_ = false;
     endWritten_ = false;
@@ -72,6 +74,30 @@ bool HealthJournal::begin(StorageManager& storage, uint32_t bootId, const char* 
                 return false;
             }
         }
+        // A returned power-off may have been unable to revoke either flash
+        // receipt. The last durable RESUME on this card also cancels that END.
+        if (previousShutdown_ == ShutdownEvidence::Clean && size > 0) {
+            char suffix[257]{}; // Large enough for one complete END or RESUME record.
+            const size_t bytes = std::min<size_t>(size, sizeof(suffix) - 1);
+            if (tail != '\n' || !existing.seek(static_cast<uint32_t>(size - bytes)) ||
+                existing.read(reinterpret_cast<uint8_t*>(suffix), bytes) != bytes) {
+                previousShutdown_ = ShutdownEvidence::Unknown;
+            } else {
+                suffix[bytes - 1] = '\0';
+                const char* line = std::strrchr(suffix, '\n');
+                line = line ? line + 1 : suffix;
+                char resume[48];
+                std::snprintf(resume, sizeof(resume), "RESUME,boot=%lu,", static_cast<unsigned long>(bootId - 1));
+                if (std::strncmp(line, resume, std::strlen(resume)) == 0) {
+                    previousShutdown_ = ShutdownEvidence::Unclean;
+                } else {
+                    char end[48];
+                    std::snprintf(end, sizeof(end), "END,boot=%lu,", static_cast<unsigned long>(bootId - 1));
+                    if (std::strncmp(line, end, std::strlen(end)) == 0 && std::strstr(line, ",result=UNKNOWN,"))
+                        previousShutdown_ = ShutdownEvidence::Unknown;
+                }
+            }
+        }
         existing.close();
         if (tail != '\n' || size >= kMaxBytes) {
             if (!storageRemoveFileIfPresent(fs, kPreviousPath)) {
@@ -102,7 +128,7 @@ bool HealthJournal::begin(StorageManager& storage, uint32_t bootId, const char* 
     const int length = std::snprintf(line, sizeof(line),
                                      "BOOT,boot=%lu,image=%s,reset=%s,previous=%s,panic=%s\n",
                                      static_cast<unsigned long>(bootId), image, reset,
-                                     previousClean ? "CLEAN" : "UNCLEAN",
+                                     shutdownEvidenceName(previousShutdown_),
                                      panicEvidencePresent ? "PRESENT" : "NONE");
     if (length <= 0 || static_cast<size_t>(length) >= sizeof(line) ||
         file.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(length)) !=
@@ -131,17 +157,17 @@ void HealthJournal::ready(uint32_t nowMs) {
     readyWritten_ = true;
 }
 
-void HealthJournal::end(uint32_t nowMs) {
+void HealthJournal::end(uint32_t nowMs, ShutdownEvidence result) {
     if (!enabled_ || endWritten_) {
         return;
     }
     char line[256];
     const int length =
         std::snprintf(line, sizeof(line),
-                      "END,boot=%lu,ms=%lu,result=CLEAN,input_drop=%lu,event_drop=%lu,"
+                      "END,boot=%lu,ms=%lu,result=%s,input_drop=%lu,event_drop=%lu,"
                       "event_shutdown_fail=%lu,event_retention_full=%lu\n",
                       static_cast<unsigned long>(bootId_), static_cast<unsigned long>(nowMs),
-                      static_cast<unsigned long>(HealthCounters::inputDrops()),
+                      shutdownEvidenceName(result), static_cast<unsigned long>(HealthCounters::inputDrops()),
                       static_cast<unsigned long>(HealthCounters::eventDrops()),
                       static_cast<unsigned long>(HealthCounters::eventShutdownFailures()),
                       static_cast<unsigned long>(HealthCounters::eventRetentionExhaustions()));

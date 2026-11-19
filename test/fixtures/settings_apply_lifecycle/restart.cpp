@@ -26,14 +26,14 @@ bool readAndClearMaintenanceBootRequest() {
     bootFlag = false;
     return true;
 }
-bool completeLoggingForControlledRestart(int&, int&) {
+bool stopEventWriterForRestart(int&) {
     restartEvents.push_back("logging");
     // A terminal return must be durably consumed before this phase. An active
     // operation's intent must survive this same USB/touch restart path.
     if (restartStore->isTerminal()) TEST_ASSERT_FALSE(restartStore->snapshot().returnToMaintenance);
     return loggingSafe;
 }
-void markCleanShutdown() { restartEvents.push_back("clean"); }
+void finishCleanShutdown(int&) { restartEvents.push_back("clean"); }
 void recordRestartDelay(unsigned long duration) {
     TEST_ASSERT_EQUAL_UINT32(50, duration);
     restartEvents.push_back("delay-50");

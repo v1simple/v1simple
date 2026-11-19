@@ -22,12 +22,7 @@ struct ShutdownEvents {
 };
 struct ShutdownHealth {
     unsigned ends = 0;
-    bool failDeviceWrites = false;
-    void end(uint32_t) {
-        ++ends;
-        if (failDeviceWrites)
-            fs::mock_set_fs_write_budget(0);
-    }
+    void end(uint32_t) { ++ends; }
 };
 void feedLoopTaskWatchdogDuringShutdown() {}
 void shutdownBleBondBackupWriter(uint32_t) {}
@@ -37,7 +32,13 @@ class DriveRuntime : public PowerLifecycle {
   public:
     SettingsManager &settings_;
     StorageManager &storage_ = storage;
-    V1DeviceStore devices_;
+    struct FaultableDeviceStore : V1DeviceStore {
+        bool failWrites = false;
+        bool flushPendingSave() {
+            if (failWrites) fs::mock_set_fs_write_budget(0);
+            return V1DeviceStore::flushPendingSave();
+        }
+    } devices_;
     ShutdownEvents events_;
     ShutdownHealth health_;
     bool clean = false;
@@ -53,7 +54,7 @@ class DriveRuntime : public PowerLifecycle {
     void disconnectDriveObdForShutdown() { ++transportStops; }
     void stopDriveBleScanForShutdown() { ++transportStops; }
     void settleDriveShutdownTransport() {}
-    void writeCleanShutdownMarker() { clean = true; }
+    void writeCleanShutdownMarker() { clean = true; health_.end(millis()); }
 };
 #include "shutdown_drive.inc"
 
@@ -86,7 +87,7 @@ void exercise_shutdown(bool sd, bool released, bool lockAvailable,
     runtime.events_.released = released;
     if (!lockAvailable)
         StorageManager::mockSdLockState.failNextTryLockCount = 1;
-    runtime.health_.failDeviceWrites = !writeSucceeds;
+    runtime.devices_.failWrites = !writeSucceeds;
     BatteryManager battery;
     battery.setBatteryPercent(90);
     V1Display display;
@@ -102,6 +103,7 @@ void exercise_shutdown(bool sd, bool released, bool lockAvailable,
         battery.powerOffCalls); // Flush failure cannot veto physical shutdown.
     const bool committed = released && lockAvailable && writeSucceeds;
     TEST_ASSERT_EQUAL(committed, runtime.clean);
+    TEST_ASSERT_EQUAL_UINT(committed ? 1 : 0, runtime.health_.ends);
     TEST_ASSERT_EQUAL(!committed, runtime.devices_.hasPendingSave());
     V1DeviceStore reboot;
     TEST_ASSERT_TRUE(reboot.begin(&filesystem));

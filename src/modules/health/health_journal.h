@@ -1,5 +1,7 @@
 #pragma once
 
+#include "boot_shutdown_evidence.h"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -52,14 +54,15 @@ class HealthJournal {
     static constexpr uint32_t kMaxBytes = 64U * 1024U;
 
     bool begin(StorageManager& storage, uint32_t bootId, const char* imageId, const char* resetReason,
-               bool previousClean, bool panicEvidencePresent);
+               ShutdownEvidence previousShutdown, bool panicEvidencePresent);
     void ready(uint32_t nowMs);
-    void end(uint32_t nowMs);
+    void end(uint32_t nowMs, ShutdownEvidence result = ShutdownEvidence::Clean);
     // Cancel the preceding END after a shutdown abort; retain this boot's counters.
     void resumeAfterAbortedShutdown(uint32_t nowMs);
 
     bool enabled() const { return enabled_; }
     uint32_t bootId() const { return bootId_; }
+    ShutdownEvidence previousShutdown() const { return previousShutdown_; }
 
 #ifdef UNIT_TEST
     void resetForTest() {
@@ -77,6 +80,7 @@ class HealthJournal {
 
     StorageManager* storage_ = nullptr;
     uint32_t bootId_ = 0;
+    ShutdownEvidence previousShutdown_ = ShutdownEvidence::Unknown;
     bool enabled_ = false;
     bool readyWritten_ = false;
     bool endWritten_ = false;

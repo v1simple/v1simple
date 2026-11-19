@@ -9,6 +9,9 @@
 #include "../mocks/storage_manager.h"
 #include "../../src/modules/event_log/product_event_csv.cpp"
 #include "../../src/modules/event_log/product_event_log.cpp"
+#include "../../src/modules/health/health_journal.cpp"
+#include "../mocks/WebServer.h"
+#include "../../src/modules/wifi/wifi_system_api_service.cpp"
 
 unsigned long mockMillis = 0;
 unsigned long mockMicros = 0;
@@ -712,8 +715,60 @@ void test_resume_read_open_failure_cannot_truncate_existing_event_file() {
     TEST_ASSERT_NOT_EQUAL(std::string::npos, after.find("200,V1,END"));
 }
 
+void test_failed_maintenance_exit_keeps_health_open_and_resumes_writing_before_retry() {
+    fs::FS filesystem(root);
+    StorageManager storage = makeStorage(filesystem);
+    struct Exit {
+        ProductEventLog log;
+        HealthJournal health;
+        bool saved = false;
+        unsigned restarts = 0;
+    } exit;
+    TEST_ASSERT_TRUE(exit.log.begin(41, storage));
+    TEST_ASSERT_TRUE(exit.health.begin(storage, 41, "img", "SW", ShutdownEvidence::Unknown, false));
+    WifiSystemApiService::RebootRuntime runtime;
+    runtime.maintenanceBootActive = true;
+    runtime.ctx = &exit;
+    runtime.prepareCleanRestart = [](void* ctx) {
+        auto& log = static_cast<Exit*>(ctx)->log;
+        // Execute the real stopped-writer handoff deterministically on the host.
+        log.requestStopForTest(100);
+        log.runWriterTaskForTest();
+        return log.stopAndFlush(100, 0);
+    };
+    runtime.persistSettings = [](void* ctx) {
+        auto& state = *static_cast<Exit*>(ctx);
+        if (state.saved) state.health.end(200);
+        return state.saved;
+    };
+    runtime.resumeAfterFailedSave = [](void* ctx) {
+        return static_cast<Exit*>(ctx)->log.resumeAfterAbortedShutdown(0);
+    };
+    runtime.restart = [](void* ctx) { ++static_cast<Exit*>(ctx)->restarts; };
+    WebServer server(80);
+    WifiSystemApiService::handleApiRebootNormal(server, runtime);
+    TEST_ASSERT_EQUAL_INT(500, server.lastStatusCode);
+    TEST_ASSERT_TRUE(exit.log.accepting());
+    std::ifstream first(root / "health.log");
+    const std::string before((std::istreambuf_iterator<char>(first)), std::istreambuf_iterator<char>());
+    TEST_ASSERT_EQUAL(std::string::npos, before.find("END,"));
+    const auto activity = AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700);
+    exit.log.observeV1Table(&activity, 1, 0, 150);
+    exit.saved = true;
+    WifiSystemApiService::handleApiRebootNormal(server, runtime);
+    TEST_ASSERT_EQUAL_INT(202, server.lastStatusCode);
+    TEST_ASSERT_EQUAL_UINT(1, exit.restarts);
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, readEventFile(41).find("150,V1,BEGIN"));
+    std::ifstream second(root / "health.log");
+    const std::string after((std::istreambuf_iterator<char>(second)), std::istreambuf_iterator<char>());
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, after.find("END,boot=41,ms=200,result=CLEAN"));
+    TEST_ASSERT_EQUAL(after.find("END,"), after.rfind("END,"));
+    exit.log.resetForTest();
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_failed_maintenance_exit_keeps_health_open_and_resumes_writing_before_retry);
     RUN_TEST(test_child_open_failure_cannot_hide_retained_bytes);
     RUN_TEST(test_incomplete_retention_scan_closes_admission_then_next_boot_recovers);
     RUN_TEST(test_directory_open_failure_cannot_be_treated_as_no_retained_files);

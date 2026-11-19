@@ -534,8 +534,8 @@ void WiFiManager::process() {
         static_cast<int32_t>(static_cast<uint32_t>(millis()) - operationRestartAtMs_) >= 0) {
         operationRestartPending_ = false;
         const bool persistenceSafe = productEvents_ && health_ &&
-            completeLoggingForControlledRestart(*productEvents_, *health_);
-        if (persistenceSafe && settings_.save()) markCleanShutdown();
+            stopEventWriterForRestart(*productEvents_);
+        if (persistenceSafe && settings_.save()) finishCleanShutdown(*health_);
         delay(20);
         ESP.restart();
         return;

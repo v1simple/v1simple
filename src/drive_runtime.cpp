@@ -182,10 +182,10 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
         return false;
     }
     Serial.println("[MaintBoot] rebooting into maintenance mode");
-    const bool persistenceSafe = completeLoggingForControlledRestart(events_, health_);
+    const bool persistenceSafe = stopEventWriterForRestart(events_);
     if (persistenceSafe) {
         if (settings_.save()) {
-            markCleanShutdown();
+            finishCleanShutdown(health_);
         } else {
             Serial.println("[MaintBoot] WARN: settings save failed; restart continuing unclean");
         }
@@ -368,14 +368,13 @@ void DriveRuntime::start(uint32_t setupStartMs, uint32_t stageStartedMs, esp_res
     settingsOperationCoordinator_.beginNormalBoot();
     initializeStorageAndProfiles();
 
-    const bool previousShutdownClean = readAndResetCleanShutdownMarker();
-    Serial.println(previousShutdownClean ? "[Boot] Previous shutdown was clean"
-                                         : "[Boot] Previous shutdown was UNCLEAN (no clean-shutdown marker)");
     const uint32_t bootId = nextBootId();
+    const auto previousShutdown = previousShutdownEvidence();
     bootId_ = bootId;
     HealthCounters::reset();
     (void)health_.begin(storage_, bootId, getRuntimeImageId(), resetReasonToString(resetReason),
-                        previousShutdownClean, preservedPanicEvidencePresent(resetReason));
+                        previousShutdown, preservedPanicEvidencePresent(resetReason));
+    Serial.printf("[Boot] Previous shutdown: %s\n", shutdownEvidenceName(health_.previousShutdown()));
     (void)events_.begin(bootId, storage_);
     logBootStage("storage", setupStartMs, stageStartedMs);
 
@@ -858,7 +857,7 @@ bool DriveRuntime::preparePersistenceForShutdownPhase() {
     // Wait for competing writers to release storage before the final snapshot
     // write. Physical shutdown remains non-vetoing; failures withhold only the
     // clean marker and leave pending state available if the hardware tail aborts.
-    if (!preparePersistenceForShutdown(events_, health_, settings_)) return false;
+    if (!preparePersistenceForShutdown(events_, settings_)) return false;
     if (!devices_.hasPendingSave()) return true;
     bool devicesCommitted = false;
     if (storage_.isSDCard()) {
@@ -897,7 +896,7 @@ void DriveRuntime::settleDriveShutdownTransport() {
 
 void DriveRuntime::writeCleanShutdownMarker() {
     Serial.println("[Battery] Writing clean-shutdown marker...");
-    markCleanShutdown();
+    finishCleanShutdown(health_);
 }
 
 void DriveRuntime::resumePersistenceAfterAbortedShutdownPhase() {

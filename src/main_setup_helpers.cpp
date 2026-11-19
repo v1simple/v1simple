@@ -25,7 +25,7 @@ void feedLoopTaskWatchdogDuringShutdown() {
 }
 } // namespace
 
-bool preparePersistenceForShutdown(ProductEventLog& events, HealthJournal& health, SettingsManager& settings) {
+bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& settings) {
     feedLoopTaskWatchdogDuringShutdown();
     const bool eventWriterReleased = events.stopAndFlush(millis(), 750);
     if (!eventWriterReleased) {
@@ -48,20 +48,21 @@ bool preparePersistenceForShutdown(ProductEventLog& events, HealthJournal& healt
 
     shutdownDeferredSettingsBackupWriter(1500);
     feedLoopTaskWatchdogDuringShutdown();
-    if (eventWriterReleased) {
-        health.end(millis());
-        feedLoopTaskWatchdogDuringShutdown();
-    }
     return eventWriterReleased && settingsCommitted;
 }
 
-bool completeLoggingForControlledRestart(ProductEventLog& events, HealthJournal& health) {
+bool stopEventWriterForRestart(ProductEventLog& events) {
     if (!events.stopAndFlush(millis(), 750)) {
         Serial.println("[ProductEvents] WARN: cleanup timed out; restart continuing without competing SD writes");
         return false;
     }
-    health.end(millis());
     return true;
+}
+
+void finishCleanShutdown(HealthJournal& health) {
+    const bool recorded = markCleanShutdown();
+    if (!recorded) Serial.println("[Boot] Final shutdown marker unavailable");
+    health.end(millis(), recorded ? ShutdownEvidence::Clean : ShutdownEvidence::Unknown);
 }
 
 void resumePersistenceAfterAbortedShutdown(ProductEventLog& events, HealthJournal& health) {

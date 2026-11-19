@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "littlefs_mount.h"
 #include "storage_manager.h"
+#include "modules/event_log/product_event_log.h"
 #include "modules/wifi/backup_api_service.h"
 #include "modules/wifi/wifi_system_api_service.h"
 #include "modules/wifi/wifi_quiet_api_service.h"
@@ -449,14 +450,18 @@ bool WiFiManager::setupWebServer() {
         runtime.prepareCleanRestart = [](void* ctx) {
             auto& self = *static_cast<WiFiManager*>(ctx);
             return self.productEvents_ && self.health_ &&
-                   completeLoggingForControlledRestart(*self.productEvents_, *self.health_);
+                   stopEventWriterForRestart(*self.productEvents_);
         };
         runtime.persistSettings = [](void* ctx) {
             if (!static_cast<WiFiManager*>(ctx)->settings_.save()) {
                 return false;
             }
-            ::markCleanShutdown();
+            finishCleanShutdown(*static_cast<WiFiManager*>(ctx)->health_);
             return true;
+        };
+        runtime.resumeAfterFailedSave = [](void* ctx) {
+            auto* events = static_cast<WiFiManager*>(ctx)->productEvents_;
+            return events && (!events->enabled() || events->resumeAfterAbortedShutdown(750));
         };
         runtime.delayBeforeRestart = [](uint32_t delayMs, void*) { delay(delayMs); };
         runtime.restart = [](void*) { ESP.restart(); };

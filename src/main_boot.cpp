@@ -3,6 +3,7 @@
 #include "runtime_presentation_source.h"
 #include "display.h"
 #include "settings_keys.h"
+#include "boot_metadata.h"
 #include "littlefs_mount.h"
 #include "esp_heap_caps.h"
 #include "esp_core_dump.h"
@@ -148,51 +149,38 @@ void nvsHealthCheck() {
 }
 
 
+namespace {
+uint32_t currentBootId = 0;
+}
+
 uint32_t nextBootId() {
-    Preferences prefs;
-    if (!prefs.begin("v1boot", false)) {
-        return 0;
+    if (currentBootId) return currentBootId;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        currentBootId = BootMetadata::reserveBootId();
+        if (currentBootId) return currentBootId;
+        if (attempt != 2) delay(10);
     }
-    uint32_t bootId = prefs.getUInt(kNvsBootId, 0) + 1;
-    const bool stored = prefs.putUInt(kNvsBootId, bootId) > 0;
-    prefs.end();
-    return stored ? bootId : 0;
+    if (!BootMetadata::recordUnidentifiedBoot())
+        Serial.println("[Boot] WARN: could not record the gap in boot identities");
+    Serial.println("[Boot] Boot ID unavailable; skipping per-boot logs");
+    return 0;
 }
 
-// Reading clears the marker so an unexpected power loss defaults to unclean.
-// Graceful portable shutdown sets it; car-power loss normally leaves it clear.
-
-bool readAndResetCleanShutdownMarker() {
-    Preferences prefs;
-    if (!prefs.begin("v1boot", false)) {
-        return false; // assume unclean if NVS is unreachable
-    }
-    const bool prev = prefs.getBool(kNvsCleanShutdn, false);
-    prefs.putBool(kNvsCleanShutdn, false);
-    prefs.end();
-    return prev;
+ShutdownEvidence previousShutdownEvidence() {
+    return BootMetadata::previousShutdown(currentBootId);
 }
 
-void markCleanShutdown() {
-    Preferences prefs;
-    if (!prefs.begin("v1boot", false)) {
-        return;
-    }
-    prefs.putBool(kNvsCleanShutdn, true);
-    prefs.end();
+bool markCleanShutdown() {
+    return BootMetadata::writeShutdownEvidence(currentBootId, true);
 }
 
-void markUncleanShutdown() {
-    Preferences prefs;
-    if (!prefs.begin("v1boot", false)) {
-        Serial.println("[Battery] WARN: Failed to open clean-shutdown marker for abort recovery");
-        return;
+bool markUncleanShutdown() {
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (BootMetadata::writeShutdownEvidence(currentBootId, false)) return true;
+        if (attempt != 2) delay(10);
     }
-    const bool persisted = prefs.putBool(kNvsCleanShutdn, false) > 0;
-    prefs.end();
-    if (!persisted) {
-        Serial.println("[Battery] WARN: Failed to rewrite clean-shutdown marker after abort");
-    }
+    Serial.println("[Battery] WARN: shutdown marker unavailable after abort");
+    return false;
 }
 
 // Maintenance is a one-shot boot path: late WiFi startup after normal
@@ -209,16 +197,17 @@ bool requestMaintenanceBoot() {
 }
 
 bool readAndClearMaintenanceBootRequest() {
-    Preferences prefs;
-    if (!prefs.begin("v1boot", false)) {
-        return false;
+    // Retry before the runtime chooses BLE or maintenance Wi-Fi. After that
+    // boundary a pending request belongs to the next boot.
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        const auto result = BootMetadata::consumeMaintenanceRequest();
+        if (result != BootMetadata::BootRequest::Unavailable)
+            return result == BootMetadata::BootRequest::Maintenance;
+        if (attempt != 2) delay(10);
     }
-    const bool requested = prefs.getBool(kNvsMaintenanceBootReq, false);
-    const bool cleared = prefs.putBool(kNvsMaintenanceBootReq, false) > 0;
-    prefs.end();
-    return requested && cleared;
+    Serial.println("[Boot] Maintenance request unavailable; preserving stored intent");
+    return false;
 }
-
 
 void fatalBootError(V1Display& display, RuntimePresentationSource& presentation, const char* message, bool displayAvailable) {
     Serial.printf("FATAL: %s\n", message);

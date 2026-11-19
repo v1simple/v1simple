@@ -350,7 +350,7 @@ void test_boot_long_press_and_timeout_exits_cannot_be_vetoed_by_logging() {
     TEST_ASSERT_NOT_EQUAL(std::string::npos, loopBody.find("restartNormal(\"BOOT long-press exit\")"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, loopBody.find("if (session.shouldReboot)"));
     TEST_ASSERT_EQUAL(std::string::npos, restartBody.find("restart cancelled"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, restartBody.find("completeLoggingForControlledRestart("));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, restartBody.find("stopEventWriterForRestart("));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, restartBody.find("ESP.restart();"));
 }
 
@@ -360,7 +360,7 @@ void test_maintenance_entry_flushes_pending_detector_state_before_boot_request()
     const size_t pending = entryBody.find("devices_.hasPendingSave()");
     const size_t flush = entryBody.find("devices_.flushPendingSave()");
     const size_t request = entryBody.find("requestMaintenanceBoot()");
-    const size_t cleanup = entryBody.find("completeLoggingForControlledRestart(");
+    const size_t cleanup = entryBody.find("stopEventWriterForRestart(");
     const size_t restart = entryBody.find("ESP.restart();");
 
     TEST_ASSERT_NOT_EQUAL(std::string::npos, pending);
@@ -385,7 +385,7 @@ void test_maintenance_entry_rolls_back_boot_request_when_return_ack_fails() {
     const size_t request = entryBody.find("requestMaintenanceBoot()");
     const size_t acknowledge = entryBody.find("settingsOperationCoordinator_.acknowledgePendingMaintenanceReturn()");
     const size_t rollback = entryBody.find("readAndClearMaintenanceBootRequest()", acknowledge);
-    const size_t cleanup = entryBody.find("completeLoggingForControlledRestart(");
+    const size_t cleanup = entryBody.find("stopEventWriterForRestart(");
 
     TEST_ASSERT_NOT_EQUAL(std::string::npos, request);
     TEST_ASSERT_NOT_EQUAL(std::string::npos, acknowledge);
@@ -412,7 +412,7 @@ void test_controlled_restarts_mark_clean_only_after_settings_save_succeeds() {
     const std::string* bodies[] = {&drive, &maintenance};
     for (const std::string* body : bodies) {
         const std::string saveSuccess = extractFunctionBody(*body, "if (settings_.save())");
-        TEST_ASSERT_NOT_EQUAL(std::string::npos, saveSuccess.find("markCleanShutdown();"));
+        TEST_ASSERT_NOT_EQUAL(std::string::npos, saveSuccess.find("finishCleanShutdown(health_);"));
         TEST_ASSERT_EQUAL(std::string::npos, saveSuccess.find("ESP.restart();"));
         TEST_ASSERT_NOT_EQUAL(std::string::npos, body->find("settings save failed"));
         TEST_ASSERT_NOT_EQUAL(std::string::npos, body->find("ESP.restart();"));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "boot_shutdown_evidence.h"
 #include "esp_system.h" // esp_reset_reason_t
 
 class HealthJournal;
@@ -28,14 +29,10 @@ void nvsHealthCheck();
 // Increments the persistent counter.
 uint32_t nextBootId();
 
-// Returns the previous clean-shutdown marker and clears it for this boot.
-bool readAndResetCleanShutdownMarker();
-
-// Called after shutdown preparation completes.
-void markCleanShutdown();
-
-// Clears the marker when hardware shutdown aborts and the runtime remains active.
-void markUncleanShutdown();
+ShutdownEvidence previousShutdownEvidence();
+bool markCleanShutdown();
+bool markUncleanShutdown();
+void finishCleanShutdown(HealthJournal& health);
 
 /// Request that the next boot enter maintenance mode. Returns false if the
 /// request could not be persisted to NVS.
@@ -49,11 +46,11 @@ void fatalBootError(V1Display& display, RuntimePresentationSource& presentation,
 
 /// Stop and flush shared persistence services before a runtime tears down its
 /// own transports. Returns true when final writes and the clean marker remain safe.
-bool preparePersistenceForShutdown(ProductEventLog& events, HealthJournal& health, SettingsManager& settings);
+bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& settings);
 
-/// Bounded event drain plus lifecycle END for controlled reboot paths. Returns
+/// Bounded event drain before the final settings save for a controlled reboot. Returns
 /// false only while a timed-out writer still owns storage; restart still wins.
-bool completeLoggingForControlledRestart(ProductEventLog& events, HealthJournal& health);
+bool stopEventWriterForRestart(ProductEventLog& events);
 
 /// Restore shared persistence admission and the unclean marker after the
 /// hardware shutdown tail returns without powering down or entering deep sleep.

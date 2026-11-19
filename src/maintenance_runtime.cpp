@@ -170,14 +170,13 @@ void MaintenanceRuntime::start(uint32_t setupStartMs, esp_reset_reason_t resetRe
 
     initializeStorageAndProfiles();
 
-    const bool previousShutdownClean = readAndResetCleanShutdownMarker();
-    Serial.println(previousShutdownClean ? "[Boot] Previous shutdown was clean"
-                                         : "[Boot] Previous shutdown was UNCLEAN (no clean-shutdown marker)");
     const uint32_t bootId = nextBootId();
+    const auto previousShutdown = previousShutdownEvidence();
     bootId_ = bootId;
     HealthCounters::reset();
     (void)health_.begin(storage_, bootId, getRuntimeImageId(), resetReasonToString(resetReason),
-                        previousShutdownClean, preservedPanicEvidencePresent(resetReason));
+                        previousShutdown, preservedPanicEvidencePresent(resetReason));
+    Serial.printf("[Boot] Previous shutdown: %s\n", shutdownEvidenceName(health_.previousShutdown()));
     logBootIdentity(bootId, resetReason);
     Serial.println("[MaintBoot] request consumed; entering maintenance boot");
     logBootStage("storage");
@@ -255,10 +254,10 @@ void MaintenanceRuntime::restartNormal(const char* reason) {
         return;
     }
     Serial.printf("[MaintBoot] %s -> rebooting normal runtime\n", reason);
-    const bool persistenceSafe = completeLoggingForControlledRestart(events_, health_);
+    const bool persistenceSafe = stopEventWriterForRestart(events_);
     if (persistenceSafe) {
         if (settings_.save()) {
-            markCleanShutdown();
+            finishCleanShutdown(health_);
         } else {
             Serial.println("[MaintBoot] WARN: settings save failed; restart continuing unclean");
         }
@@ -425,7 +424,7 @@ void MaintenanceRuntime::stop() {
 }
 
 bool MaintenanceRuntime::preparePersistenceForShutdownPhase() {
-    return preparePersistenceForShutdown(events_, health_, settings_);
+    return preparePersistenceForShutdown(events_, settings_);
 }
 
 void MaintenanceRuntime::stopMaintenanceWifiForShutdown() {
@@ -436,7 +435,7 @@ void MaintenanceRuntime::stopMaintenanceWifiForShutdown() {
 
 void MaintenanceRuntime::writeCleanShutdownMarker() {
     Serial.println("[Battery] Writing clean-shutdown marker...");
-    markCleanShutdown();
+    finishCleanShutdown(health_);
 }
 
 void MaintenanceRuntime::resumePersistenceAfterAbortedShutdownPhase() {

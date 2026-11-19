@@ -108,8 +108,7 @@ TwoWire tca9554Wire(1); // Use I2C port 1
 SemaphoreHandle_t tca9554WireMutex = nullptr;
 
 BatteryManager::BatteryManager()
-    : initialized_(false), buttonPressStart_(0),
-      buttonWasPressed_(false), buttonSeenReleasedSinceBoot_(false), cachedVoltage_(0), cachedPercent_(0),
+    : initialized_(false), buttonSeenReleasedSinceBoot_(false), cachedVoltage_(0), cachedPercent_(0),
       lastUpdateMs_(0), hasVoltageReading_(false) {}
 
 bool BatteryManager::begin() {
@@ -645,9 +644,5 @@ bool BatteryManager::processPowerButton() {
         return false;
 
     const uint32_t nowMs = static_cast<uint32_t>(millis());
-    PwrButtonState state{buttonWasPressed_, buttonPressStart_};
-    const bool result = processPowerButtonState(physicalPinLow, nowMs, state);
-    buttonWasPressed_ = state.buttonWasPressed;
-    buttonPressStart_ = state.buttonPressStart;
-    return result;
+    return processPowerButtonState(physicalPinLow, nowMs, buttonState_);
 }

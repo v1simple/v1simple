@@ -61,7 +61,31 @@ static void shutdownTriesLatchThenReleasedWakeFallback() {
     assert(!battery.powerOff()); // Both asserted: no immediate-wake sleep loop.
     assert(latchWrites == 1);
 }
+static void oneShutdownRequestPerPhysicalHold() {
+    resetBatteryIo();
+    BatteryManager battery;
+    assert(battery.begin());
+    pwrLow = false;
+    assert(!battery.processPowerButton());
+    pwrLow = true;
+    mockMillis = 300;
+    assert(!battery.processPowerButton());
+    mockMillis = 2300;
+    assert(battery.processPowerButton());
+    latchWriteOk = false;
+    bootLow = true;
+    assert(!battery.powerOff());
+    mockMillis = 5000;
+    assert(!battery.processPowerButton());
+    pwrLow = false;
+    assert(!battery.processPowerButton());
+    pwrLow = true;
+    assert(!battery.processPowerButton());
+    mockMillis = 7000;
+    assert(battery.processPowerButton());
+}
 int main() {
+    oneShutdownRequestPerPhysicalHold();
     bootHeldDoesNotBecomeUsb(); puts("PASS boot-held PWR retains protection, release then separate 2s hold works");
     inputDoesNotChangeVoltagePresenceOrProtection(); puts("PASS both supplies, no-cell/critical/normal ADC and hold/release preserve voltage policy");
     failedAdcStillPermitsReleasedThenHeldButton(); puts("PASS failed ADC preserves button, including clock rollover");

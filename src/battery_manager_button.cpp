@@ -10,11 +10,12 @@ bool processPowerButtonState(bool pinLow, uint32_t nowMs, BatteryManager::PwrBut
         state.buttonPressStart = nowMs;
         state.buttonWasPressed = true;
     } else if (pinLow && state.buttonWasPressed) {
-        if (nowMs - state.buttonPressStart >= 2000) {
+        if (!state.holdConsumed && nowMs - state.buttonPressStart >= 2000) {
+            state.holdConsumed = true;
             return true;
         }
     } else if (!pinLow && state.buttonWasPressed) {
-        state.buttonWasPressed = false;
+        state = {};
     }
     return false;
 }

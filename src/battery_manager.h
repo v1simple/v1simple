@@ -87,12 +87,12 @@ class BatteryManager {
     struct PwrButtonState {
         bool buttonWasPressed = false;
         uint32_t buttonPressStart = 0;
+        bool holdConsumed = false;
     };
 
   private:
     bool initialized_;
-    uint32_t buttonPressStart_;
-    bool buttonWasPressed_;
+    PwrButtonState buttonState_;
     // True once the button has been seen HIGH (released) since boot.
     // Prevents a button held at power-on from triggering an immediate shutdown.
     bool buttonSeenReleasedSinceBoot_;

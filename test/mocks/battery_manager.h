@@ -22,6 +22,7 @@ public:
     struct PwrButtonState {
         bool buttonWasPressed = false;
         uint32_t buttonPressStart = 0;
+        bool holdConsumed = false;
     };
 
     battery_source_policy::Source powerSource() const {

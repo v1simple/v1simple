@@ -241,13 +241,12 @@ void SettingsManager::synchronizeSdBackup(bool hasSdBackup, const char* backupPa
 }
 
 bool SettingsManager::checkAndRestoreFromSD() {
-    if (maintenanceApSource_ == MaintenanceApSource::Unread) load();
     if (!ensureSettingsLoaded()) {
-        maintenanceApSource_ = MaintenanceApSource::Pending;
+        maintenanceApSourceConfirmed_ = false;
         profileReferenceRecoveryPending_ = true;
         return false;
     }
-    maintenanceApSource_ = MaintenanceApSource::Pending;
+    maintenanceApSourceConfirmed_ = false;
     profileReferenceRecoveryPending_ = false;
     if (!resolveWifiCredentialTransaction() || !resolveRestoreTransaction()) {
         profileReferenceRecoveryPending_ = true;
@@ -272,7 +271,7 @@ bool SettingsManager::checkAndRestoreFromSD() {
     }
     // Healthy flash owns the AP settings even if an unrelated profile or station
     // backup later needs repair. A requested restore must resolve its source first.
-    if (!needsRestore) maintenanceApSource_ = MaintenanceApSource::Confirmed;
+    if (!needsRestore) maintenanceApSourceConfirmed_ = true;
     fs::FS* fs = nullptr;
     bool hasSdBackup = false;
     PsramJson::Document bestBackupDoc;
@@ -314,7 +313,7 @@ bool SettingsManager::checkAndRestoreFromSD() {
     if (needsRestore) {
         Serial.println("[Settings] Checking for SD backup restore...");
         if (restoreFromSD()) {
-            maintenanceApSource_ = MaintenanceApSource::Confirmed;
+            maintenanceApSourceConfirmed_ = true;
             profileReferenceRecoveryPending_ = false;
             Serial.println("[Settings] Restored settings_ from SD backup!");
             // Immediately re-emit backup in current schema after a successful restore.
@@ -330,7 +329,7 @@ bool SettingsManager::checkAndRestoreFromSD() {
         // An unreadable, invalid, or uncommitted backup can still own the password.
         if (localApBaselineKnown && storage_->isReady() && !profileReferenceRecoveryPending_ &&
             bestBackupStatus == BackupDocumentLoadStatus::NotFound) {
-            maintenanceApSource_ = MaintenanceApSource::Confirmed;
+            maintenanceApSourceConfirmed_ = true;
         }
     } else if (hasSdBackup) {
         // Keep user/NVS state authoritative unless corruption is detected.
@@ -447,7 +446,6 @@ bool SettingsManager::checkNeedsRestore(bool& unavailable, bool& localApBaseline
     int nvsMarker = checkPrefs.getInt(kNvsValid, 0);
     int settingsVer = checkPrefs.getInt(kNvsSettingsVer, 0);
     const bool persistedRestorePending = checkPrefs.getBool(kNvsRestorePending, false);
-    const bool confirmedAp = checkPrefs.getBool(kNvsConfirmedLocalAp, false);
     bool missingCriticalKey = false;
     static constexpr const char* kCriticalKeys[] = {kNvsProxyBle, kNvsProxyName, kNvsBrightness, kNvsAutoPush};
     for (const char* key : kCriticalKeys) {
@@ -465,7 +463,7 @@ bool SettingsManager::checkNeedsRestore(bool& unavailable, bool& localApBaseline
         // A provisional generation written while the backup was missing can be
         // complete and have valid-looking factory values. Only a previously
         // confirmed local AP can continue on subsequent cardless boots.
-        localApBaselineKnown = confirmedAp && nvsMarker != 0 && !missingCriticalKey;
+        localApBaselineKnown = apFlashSnapshot_ == ApFlashSnapshot::ConfirmedLocal && nvsMarker != 0 && !missingCriticalKey;
         markRestorePending("restore-pending marker set");
         return true;
     }

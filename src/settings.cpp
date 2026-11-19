@@ -290,7 +290,7 @@ static String loadedApPassword(SettingsNvsReader& reader, String stored, int ver
 bool SettingsManager::maintenanceApSettingsReady() const {
     const auto& ssid = settings_.apSSID;
     const auto& password = settings_.apPassword;
-    return maintenanceApSource_ == MaintenanceApSource::Confirmed && !nvsLoadPending_ &&
+    return maintenanceApSourceConfirmed_ && apFlashSnapshot_ != ApFlashSnapshot::Unread && !nvsLoadPending_ &&
            ssid.length() > 0 && ssid.length() <= MAX_WIFI_SSID_LEN &&
            password.length() >= MIN_AP_PASSWORD_LEN && password.length() <= MAX_AP_PASSWORD_LEN &&
            std::strlen(ssid.c_str()) == ssid.length() && std::strlen(password.c_str()) == password.length();
@@ -299,7 +299,7 @@ bool SettingsManager::maintenanceApSettingsReady() const {
 static void loadSignalBarColors(SettingsNvsReader& reader, V1Settings& loaded);
 
 void SettingsManager::load() {
-    maintenanceApSource_ = MaintenanceApSource::Pending;
+    maintenanceApSourceConfirmed_ = false;
     nvsLoadPending_ = true;
     bool namespacePresent = false;
     const String activeNs = getActiveNamespace(nullptr, &namespacePresent);
@@ -309,6 +309,7 @@ void SettingsManager::load() {
     }
     if (!namespacePresent) {
         // Proven empty NVS is an ordinary first boot, not an access failure.
+        apFlashSnapshot_ = ApFlashSnapshot::Checked;
         nvsLoadPending_ = false;
         return;
     }
@@ -323,6 +324,7 @@ void SettingsManager::load() {
     V1Settings& loaded = *snapshot;
     int storedVersion = reader.getInt(kNvsSettingsVer, 1);
     const bool restorePending = reader.getBool(kNvsRestorePending, false);
+    const bool confirmedLocalAp = reader.getBool(kNvsConfirmedLocalAp, false);
     const int64_t storedRestoreWatermark = reader.getLong64(kNvsRestoreCommitWatermark, 0);
     const int64_t storedDeleteWatermark = reader.getLong64(kNvsProfileDeleteCommitWatermark, 0);
     const uint32_t wifiCredentialCommitGeneration = reader.getUInt(kNvsWifiCredentialCommitGeneration, 0);
@@ -543,6 +545,7 @@ void SettingsManager::load() {
     // mixture of saved values and defaults produced by an I/O failure.
     settings_ = std::move(loaded);
     restorePending_ = restorePending;
+    apFlashSnapshot_ = confirmedLocalAp ? ApFlashSnapshot::ConfirmedLocal : ApFlashSnapshot::Checked;
     restoreCommitWatermark_ = storedRestoreWatermark > 0 ? static_cast<uint64_t>(storedRestoreWatermark) : 0;
     profileDeleteCommitWatermark_ = storedDeleteWatermark > 0 ? static_cast<uint64_t>(storedDeleteWatermark) : 0;
     wifiCredentialCommitGeneration_ = wifiCredentialCommitGeneration;

@@ -389,9 +389,16 @@ void checkMaintenanceApAdmission() {
             !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "setupv1simple"),
             "confirmed fresh installation lost setup");
     fresh.apInterfaceEnabled_ = false;
-    WiFi.apStartSucceeds = false;
+    WiFi.radioMode = WIFI_STA;
+    stationEffects.clear();
+    require(fresh.startSetupMode(false), "authorized AP re-enable failed");
+    const std::vector<std::string> expected{"http:stop", "mode:2", "ap:configure", "ap:resetStations", "http:begin"};
+    require(stationEffects == expected, "listener must stay closed until previous AP associations are gone");
+
+    fresh.apInterfaceEnabled_ = false;
+    WiFi.resetApStationsSucceeds = false;
     require(!fresh.startSetupMode(false) && !fresh.server_.listening && WiFi.radioMode == WIFI_OFF,
-            "failed AP configuration left a listener on the retired interface");
+            "failed AP session reset left a listener on the retired interface");
 }
 
 void loadedSettingsStartOnlyOneScan() {

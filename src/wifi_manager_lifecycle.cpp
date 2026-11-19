@@ -119,6 +119,9 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
                           static_cast<unsigned long>(lowDmaCooldownRemainingMs()));
             return false;
         }
+        // The STA-only session still owns a listener. Close it before the driver
+        // enables the retired AP interface with its previous configuration.
+        server_.stop();
         if (apStaMode) {
             if (WiFi.getMode() != WIFI_AP_STA) {
                 WiFi.mode(WIFI_AP_STA);
@@ -135,6 +138,7 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
             Serial.println("[SetupMode] ABORT: AP re-enable failed");
             return false;
         }
+        server_.begin();
         apInterfaceEnabled_ = true;
         lastClientSeenMs_ = millis();
         lastAnyClientSeenMs_ = lastClientSeenMs_;
@@ -444,6 +448,12 @@ bool WiFiManager::setupAP() {
 
     if (!WiFi.softAP(settings.apSSID.c_str(), settings.apPassword.c_str())) {
         Serial.println("[SetupMode] ERROR: softAP start failed");
+        return false;
+    }
+    // The Arduino driver enables its AP before applying softAP's new credentials.
+    // Retire associations from that interval before the management listener opens.
+    if (esp_wifi_deauth_sta(0) != ESP_OK) {
+        Serial.println("[SetupMode] ERROR: AP session reset failed");
         return false;
     }
     apRecoveryRevision_ = settings_.recoveryRevision();

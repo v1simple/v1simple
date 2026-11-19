@@ -75,9 +75,11 @@ class WiFiClass {
     int apConfigs = 0, apStarts = 0;
     wifi_config_t activeAp{};
     bool apStartSucceeds = true;
+    bool resetApStationsSucceeds = true;
     bool softAPConfig(IPAddress, IPAddress, IPAddress) { ++apConfigs; return true; }
     bool softAP(const char* ssid, const char* password) {
         ++apStarts;
+        stationEffects.emplace_back("ap:configure");
         activeAp = {};
         activeAp.ap.ssid_len = std::strlen(ssid);
         assert(activeAp.ap.ssid_len <= sizeof(activeAp.ap.ssid));
@@ -175,6 +177,11 @@ class WiFiClass {
 };
 
 extern WiFiClass WiFi;
+inline int esp_wifi_deauth_sta(uint16_t aid) {
+    assert(aid == 0);
+    stationEffects.emplace_back("ap:resetStations");
+    return WiFi.resetApStationsSucceeds ? ESP_OK : -1;
+}
 inline int esp_wifi_get_config(int, wifi_config_t* config) {
     *config = WiFi.activeAp;
     return ESP_OK;

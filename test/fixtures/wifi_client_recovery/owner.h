@@ -43,7 +43,8 @@ class WiFiManager {
         void collectHeaders(const char**, size_t) {}
         int starts = 0;
         bool listening = false;
-        void begin() { ++starts; listening = true; }
+        void begin() { ++starts; listening = true; stationEffects.emplace_back("http:begin"); }
+        void stop() { listening = false; stationEffects.emplace_back("http:stop"); }
     } server_;
     void checkAutoTimeout() {}
     struct FakeBle { bool isConnected() const { return false; } };

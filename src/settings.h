@@ -220,8 +220,9 @@ class SettingsManager {
     String pendingLastV1AddressFallback_;
     bool lastV1AddressFallbackPending_ = false;
     uint32_t lastV1AddressFallbackNextAttemptAtMs_ = 0;
-    enum class MaintenanceApSource { Unread, Pending, Confirmed };
-    MaintenanceApSource maintenanceApSource_ = MaintenanceApSource::Unread;
+    enum class ApFlashSnapshot { Unread, Checked, ConfirmedLocal };
+    ApFlashSnapshot apFlashSnapshot_ = ApFlashSnapshot::Unread;
+    bool maintenanceApSourceConfirmed_ = false;
     bool restorePending_ = false;
     // Defaults/previous RAM remain provisional when the newest NVS generation
     // could not be determined. No persistence may use them until load succeeds.

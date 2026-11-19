@@ -1711,7 +1711,8 @@ uint32_t seedLegacyNamespaceGeneration(const String& active, const SettingsNames
     return generation;
 }
 
-String SettingsManager::getActiveNamespace(uint32_t* activeGeneration, bool* namespacePresent) {
+String SettingsManager::getActiveNamespace(uint32_t* activeGeneration, bool* namespacePresent, bool* allSettingsAbsent) {
+    if (allSettingsAbsent) *allSettingsAbsent = false;
     if (namespacePresent) *namespacePresent = false;
     if (activeGeneration) {
         *activeGeneration = 0;
@@ -1828,6 +1829,12 @@ String SettingsManager::getActiveNamespace(uint32_t* activeGeneration, bool* nam
             Serial.printf("[Settings] Recovered active namespace to %s\n", recovered.c_str());
         }
     }
+    if (allSettingsAbsent) {
+        // An interrupted first write can leave an uncommitted A/B namespace
+        // while selection returns the absent legacy name. It is not a new unit.
+        *allSettingsAbsent = selectorAvailable && active.length() == 0 && stateA.health < 0 &&
+                             stateB.health < 0 && stateLegacy.available && stateLegacy.health < 0;
+    }
     if (namespacePresent) {
         *namespacePresent = (recovered == SETTINGS_NS_A ? stateA.health :
                              recovered == SETTINGS_NS_B ? stateB.health : stateLegacy.health) >= 0;
@@ -1898,6 +1905,7 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
     written += prefs.putInt(kNvsSettingsVer, SETTINGS_VERSION);
     if (restorePending_) {
         written += prefs.putBool(kNvsRestorePending, true);
+        if (maintenanceApSettingsReady()) written += prefs.putBool(kNvsConfirmedLocalAp, true);
     }
     // Transaction watermarks are part of every complete A/B payload. Ordinary
     // settings saves preserve them so a stale filesystem journal can never be

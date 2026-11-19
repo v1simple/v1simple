@@ -294,7 +294,7 @@ void recoverSettingsAfterApOnlyBoot(bool enabled, bool hasSlot, bool manualDisco
     manager.settings_.value.wifiClientSSID = "";
     manager.settings_.pendingRecovery = true;
     mockMillis = 100;
-    require(manager.startSetupMode(false), "AP-only startup must succeed with provisional defaults");
+    require(manager.startSetupMode(false), "confirmed AP must remain available during station-only recovery");
     require(manager.station_.clientState() == WIFI_CLIENT_DISABLED, "provisional client must be disabled");
     if (manualDisconnect) manager.disconnectFromNetwork();
     manager.settings_.value.wifiClientEnabled = enabled;
@@ -336,6 +336,62 @@ void recoverSettingsAfterApOnlyBoot(bool enabled, bool hasSlot, bool manualDisco
     manager.runOwnerPass();
     require(WiFi.begins == 1 && WiFi.scans == 1 && WiFi.disconnects == 0,
             "later recovered snapshot must preserve the working connection");
+}
+
+void checkMaintenanceApAdmission() {
+    WiFiManager manager{};
+    WiFi = WiFiClass{};
+    WiFi.radioMode = WIFI_OFF;
+    WiFi.lost();
+    manager.settings_.apSettingsReady = false;
+    stationEffects.clear();
+    for (int attempt = 0; attempt < 3; ++attempt)
+        require(!manager.startSetupMode(false), "unconfirmed settings started setup");
+    require(stationEffects.empty() && WiFi.apConfigs == 0 && WiFi.apStarts == 0 &&
+            manager.server_.starts == 0, "startup touched the radio or listener before settings recovered");
+
+    auto& settings = manager.settings_.value;
+    settings.apSSID = "Owner";
+    settings.apPassword = "fixture-owner";
+    manager.settings_.apSettingsReady = true;
+    ++manager.settings_.recoveredRevision;
+    require(manager.startSetupMode(false) && manager.server_.listening, "recovery did not start setup");
+    require(WiFi.apStarts == 1 && manager.server_.starts == 1 &&
+            !std::memcmp(WiFi.activeAp.ap.ssid, "Owner", 5) &&
+            !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "fixture-owner"),
+            "recovery configured the wrong credentials");
+
+    ++manager.settings_.recoveredRevision;
+    require(manager.startSetupMode(false) && WiFi.apStarts == 1, "unchanged authority interrupted service");
+    settings.apPassword = "recovered-owner";
+    ++manager.settings_.recoveredRevision;
+    manager.runOwnerPass();
+    require(!manager.server_.listening && WiFi.radioMode == WIFI_OFF, "active listener retained replaced credentials");
+    require(manager.startSetupMode(false) && WiFi.apStarts == 2 && manager.server_.starts == 2 &&
+            !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "recovered-owner"),
+            "active setup did not adopt recovered credentials");
+
+    manager.settings_.apSettingsReady = false;
+    require(!manager.startSetupMode(false) && !manager.server_.listening && WiFi.radioMode == WIFI_OFF,
+            "active service remained reachable after losing authority");
+    manager.setupModeState_ = WiFiManager::SETUP_MODE_STOPPING;
+    require(!manager.startSetupMode(false) && WiFi.apStarts == 2, "pending stop restarted without credentials");
+
+    manager.setupModeState_ = WiFiManager::SETUP_MODE_AP_ON;
+    manager.apInterfaceEnabled_ = false;
+    manager.server_.listening = true;
+    require(!manager.startSetupMode(false) && !manager.server_.listening && WiFi.apStarts == 2,
+            "retired interface restarted without credentials");
+
+    WiFiManager fresh{};
+    WiFi = WiFiClass{};
+    require(fresh.startSetupMode(false) && fresh.server_.starts == 1 && WiFi.apStarts == 1 &&
+            !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "setupv1simple"),
+            "confirmed fresh installation lost setup");
+    fresh.apInterfaceEnabled_ = false;
+    WiFi.apStartSucceeds = false;
+    require(!fresh.startSetupMode(false) && !fresh.server_.listening && WiFi.radioMode == WIFI_OFF,
+            "failed AP configuration left a listener on the retired interface");
 }
 
 void loadedSettingsStartOnlyOneScan() {
@@ -493,6 +549,7 @@ int main() {
     run("recovered_empty_networks", []() { recoverSettingsAfterApOnlyBoot(true, false, false); });
     run("recovered_manual_disconnect", []() { recoverSettingsAfterApOnlyBoot(true, true, true); });
     run("sd_only_healed_network_autojoins", []() { recoverSettingsAfterApOnlyBoot(true, true, false, false); });
+    run("maintenance_ap_admission_and_recovery", checkMaintenanceApAdmission);
     run("loaded_settings_start_once", loadedSettingsStartOnlyOneScan);
     run("manual_old_link_sta_start_failure", []() { switchFromExistingLink(false, false, 0); });
     run("manual_old_link_connect_failure", []() { switchFromExistingLink(false, false, 1); });

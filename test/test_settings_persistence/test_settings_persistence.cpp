@@ -410,6 +410,109 @@ void test_fresh_nvs_load_matches_authoritative_constructor_defaults() {
     TEST_ASSERT_EQUAL_UINT(0u, mock_preferences::missingStringReadCount(kNvsLastConnectedV1Address));
 }
 
+void test_maintenance_ap_waits_for_checked_settings_and_recovers_owner_credentials() {
+    fs::FS internal(g_tempRoot);
+    storage.setFilesystem(&internal, false);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager source(storage, profiles);
+    source.mutableSettings().apSSID = "Owner";
+    source.mutableSettings().apPassword = "owner-fixture";
+    TEST_ASSERT_TRUE(source.save());
+    const String active = activeNamespaceOrEmpty();
+
+    SettingsManager boot(storage, profiles);
+    TEST_ASSERT_FALSE(boot.maintenanceApSettingsReady());
+    mock_nvs::set_read_result(active.c_str(), kNvsApPassword, ESP_FAIL, mock_nvs::ReadStage::StringValue);
+    boot.begin();
+    TEST_ASSERT_FALSE(boot.maintenanceApSettingsReady());
+    boot.serviceDeferredPersist(2000);
+    TEST_ASSERT_FALSE(boot.maintenanceApSettingsReady());
+    mock_nvs::set_read_result(active.c_str(), kNvsApPassword, ESP_OK, mock_nvs::ReadStage::StringValue);
+    boot.serviceDeferredPersist(5000);
+    TEST_ASSERT_TRUE(boot.maintenanceApSettingsReady());
+    TEST_ASSERT_EQUAL_STRING("Owner", boot.get().apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("owner-fixture", boot.get().apPassword.c_str());
+}
+
+void test_maintenance_ap_preserves_confirmed_first_setup_across_cardless_reboots() {
+    fs::FS internal(g_tempRoot);
+    storage.setFilesystem(&internal, false);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager fresh(storage, profiles);
+    fresh.begin();
+    TEST_ASSERT_TRUE(fresh.maintenanceApSettingsReady());
+    TEST_ASSERT_EQUAL_STRING("V1-Simple", fresh.get().apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("setupv1simple", fresh.get().apPassword.c_str());
+    TEST_ASSERT_TRUE(fresh.save());
+
+    SettingsManager reboot(storage, profiles);
+    reboot.begin();
+    TEST_ASSERT_TRUE(reboot.maintenanceApSettingsReady());
+    TEST_ASSERT_TRUE(reboot.recoveryStatus().restorePending);
+}
+
+void test_maintenance_ap_defers_existing_provisional_flash_until_authoritative_card_is_mounted() {
+    fs::FS card(g_tempRoot / "card");
+    fs::FS internal(g_tempRoot / "internal");
+    storage.setFilesystem(&card, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager source(storage, profiles);
+    makeCurrentV21Source(source.mutableSettings());
+    source.mutableSettings().apSSID = "Owner";
+    source.mutableSettings().apPassword = "restored-fixture";
+    TEST_ASSERT_TRUE(source.save());
+    mock_preferences::reset();
+    storage.reset();
+    profiles = V1ProfileManager();
+
+    SettingsManager placeholder(storage, profiles);
+    placeholder.begin();
+    TEST_ASSERT_FALSE(placeholder.maintenanceApSettingsReady());
+    TEST_ASSERT_TRUE(placeholder.save());
+
+    storage.setFilesystem(&internal, false);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager boot(storage, profiles);
+    boot.begin();
+    TEST_ASSERT_FALSE(boot.maintenanceApSettingsReady());
+    storage.setFilesystem(&card, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    const auto backup = g_tempRoot / "card" / (SETTINGS_BACKUP_PATH + 1);
+    fs::mock_fail_read_opens_for_full_path(backup.c_str());
+    TEST_ASSERT_FALSE(boot.checkAndRestoreFromSD());
+    TEST_ASSERT_FALSE(boot.maintenanceApSettingsReady());
+    fs::mock_reset_fs_open_state();
+    boot.serviceDeferredPersist(5000);
+    TEST_ASSERT_TRUE(boot.maintenanceApSettingsReady());
+    TEST_ASSERT_EQUAL_STRING("Owner", boot.get().apSSID.c_str());
+    TEST_ASSERT_EQUAL_STRING("restored-fixture", boot.get().apPassword.c_str());
+}
+
+void test_maintenance_ap_rejects_corrupt_or_missing_installed_credentials_and_reads_legacy() {
+    fs::FS internal(g_tempRoot);
+    storage.setFilesystem(&internal, false);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    writeHealthySettingsCopy(SETTINGS_NS_LEGACY, 78, 1);
+    Preferences writer;
+    TEST_ASSERT_TRUE(writer.begin(SETTINGS_NS_LEGACY, false));
+    TEST_ASSERT_GREATER_THAN(0, writer.putString(kNvsApSsid, "Legacy"));
+    for (const char* stored : {"", "short", "legacy-plaintext", "hex:19fg", "hex:01", "hex:"}) {
+        const bool legacyPlaintext = std::strcmp(stored, "legacy-plaintext") == 0;
+        if (*stored) writer.putString(kNvsApPassword, stored);
+        writer.putInt(kNvsSettingsVer, legacyPlaintext ? 1 : 2);
+        SettingsManager boot(storage, profiles);
+        boot.begin();
+        TEST_ASSERT_EQUAL(legacyPlaintext, boot.maintenanceApSettingsReady());
+        if (legacyPlaintext) TEST_ASSERT_EQUAL_STRING(stored, boot.get().apPassword.c_str());
+    }
+    writer.putString(kNvsApPassword, xorObfuscate("legacy-raw"));
+    SettingsManager legacy(storage, profiles);
+    legacy.begin();
+    TEST_ASSERT_TRUE(legacy.maintenanceApSettingsReady());
+    TEST_ASSERT_EQUAL_STRING("legacy-raw", legacy.get().apPassword.c_str());
+    writer.end();
+}
+
 void test_settings_discovery_quietly_skips_not_found_candidates_without_changing_selection() {
     writeHealthySettingsCopy(SETTINGS_NS_A, 73, SETTINGS_VERSION);
     Preferences meta;
@@ -8652,6 +8755,11 @@ int main() {
     RUN_TEST(test_restore_sd_secret_removal_failure_preserves_old_pair);
     RUN_TEST(test_credential_rollback_reports_failed_secret_sidecar_cleanup);
     RUN_TEST(test_fresh_nvs_load_matches_authoritative_constructor_defaults);
+    RUN_TEST(test_maintenance_ap_waits_for_checked_settings_and_recovers_owner_credentials);
+    RUN_TEST(test_maintenance_ap_preserves_confirmed_first_setup_across_cardless_reboots);
+    RUN_TEST(test_maintenance_ap_defers_existing_provisional_flash_until_authoritative_card_is_mounted);
+    RUN_TEST(test_maintenance_ap_rejects_corrupt_or_missing_installed_credentials_and_reads_legacy);
+
     RUN_TEST(test_settings_discovery_quietly_skips_not_found_candidates_without_changing_selection);
     RUN_TEST(test_settings_discovery_quietly_skips_not_found_optional_proxy_name);
     RUN_TEST(test_settings_discovery_quietly_skips_not_found_meta_selector);

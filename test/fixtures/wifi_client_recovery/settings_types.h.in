@@ -7,6 +7,7 @@
 // Storage is already ready and one ordinary saved network is configured. These
 // boundaries do not simulate persistence; the tests exercise connection ownership.
 struct V1Settings {
+    String apSSID = "V1-Simple", apPassword = "setupv1simple";
     bool wifiClientEnabled = true;
     String wifiClientSSID = "Saved";
     WifiStaSlot wifiStaSlots[kWifiStaSlotCount];
@@ -48,6 +49,8 @@ class SettingsManager {
     }
     uint32_t recoveredRevision = 0;
     uint32_t recoveryRevision() const { return recoveredRevision; }
+    bool apSettingsReady = true;
+    bool maintenanceApSettingsReady() const { return apSettingsReady; }
     bool pendingRecovery = false;
     bool passwordUnavailable = false;
     bool recoveryPending() const { return pendingRecovery; }

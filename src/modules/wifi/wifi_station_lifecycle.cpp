@@ -590,8 +590,7 @@ void WifiStationLifecycle::checkWifiClientStatus(const Environment& environment)
         state_.recoveryRevision = recoveredRevision;
         if (startupRecoveryCompleted) state_.recoveryPending = false;
         const V1Settings& recovered = settings_.get();
-        // AP-only boot may have used provisional defaults while NVS was
-        // unavailable, or WiFi keys healed during a deferred SD-only recovery.
+        // The AP may already be serving while unrelated station keys heal.
         // Admit the recovered saved networks through the normal
         // retry path, preserving explicit disconnects and any active attempt.
         if (state_.client == WIFI_CLIENT_DISABLED && !state_.manualDisconnect &&

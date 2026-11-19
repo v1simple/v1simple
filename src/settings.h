@@ -71,6 +71,8 @@ class SettingsManager {
     // A delayed boot recovery can replace settings after runtime consumers
     // initialized. They must reapply cached configuration when this changes.
     uint32_t recoveryRevision() const { return recoveryRevision_; }
+    // A maintenance listener may start only after boot has resolved the AP credential source.
+    bool maintenanceApSettingsReady() const;
     bool recoveryPending() const {
         return nvsLoadPending_ || nvsRecoveryPending_ || profileReferenceRecoveryPending_;
     }
@@ -218,6 +220,8 @@ class SettingsManager {
     String pendingLastV1AddressFallback_;
     bool lastV1AddressFallbackPending_ = false;
     uint32_t lastV1AddressFallbackNextAttemptAtMs_ = 0;
+    enum class MaintenanceApSource { Unread, Pending, Confirmed };
+    MaintenanceApSource maintenanceApSource_ = MaintenanceApSource::Unread;
     bool restorePending_ = false;
     // Defaults/previous RAM remain provisional when the newest NVS generation
     // could not be determined. No persistence may use them until load succeeds.
@@ -279,9 +283,10 @@ class SettingsManager {
     bool writeSettingsToNamespace(const char* ns, uint32_t generation);
     bool persistLastV1AddressFallbackNow(const String& addr);
     void serviceLastV1AddressFallbackPersist(uint32_t nowMs);
-    String getActiveNamespace(uint32_t* activeGeneration = nullptr, bool* namespacePresent = nullptr);
+    String getActiveNamespace(uint32_t* activeGeneration = nullptr, bool* namespacePresent = nullptr,
+                              bool* allSettingsAbsent = nullptr);
     String getStagingNamespace(const String& activeNamespace);
-    bool checkNeedsRestore(bool& unavailable); // Returns true if NVS appears to be default/empty
+    bool checkNeedsRestore(bool& unavailable, bool& localApBaselineKnown); // Returns true if NVS appears to be default/empty
     void cleanupNamespacesIfNeeded(bool hasSdBackup);
 };
 

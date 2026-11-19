@@ -12,6 +12,7 @@ inline constexpr const char* kNvsCommittedGeneration = "commitGen";
 // consulted.  While present, SD backup restore remains authoritative even if
 // later boot/shutdown paths persist factory defaults into NVS.
 inline constexpr const char* kNvsRestorePending = "restorePend";
+inline constexpr const char* kNvsConfirmedLocalAp = "apConfirmed";
 inline constexpr const char* kNvsBackupDueRevision = "backupDueRev";
 inline constexpr const char* kNvsBackupCompletedRevision = "backupDoneRev";
 // Monotonic sequence used to allocate filesystem restore transaction IDs.

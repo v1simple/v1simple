@@ -322,7 +322,9 @@ class WiFiManager {
     V1SettingsOperationPolicy::ReturnToMaintenanceRetry settingsReturnRetry_;
 
     // Setup functions
+    uint32_t apRecoveryRevision_ = 0;
     bool setupAP();
+    bool activeApSettingsCurrent();
     bool setupWebServer();
     void checkAutoTimeout();
     std::vector<WifiClientApiService::SavedNetworkSlotPayload> getSavedNetworkSlots() const;

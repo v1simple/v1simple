@@ -84,6 +84,13 @@ bool WiFiManager::canStartSetupMode(uint32_t* freeInternal, uint32_t* largestInt
 // (called on every HTTP request via checkRateLimit/markUiActivity)
 
 bool WiFiManager::startSetupMode(const bool autoStarted) {
+    if (!settings_.maintenanceApSettingsReady()) {
+        if (setupModeState_ != SETUP_MODE_OFF) stopSetupMode(false, "ap_settings_unavailable");
+        return false;
+    }
+    if (setupModeState_ == SETUP_MODE_AP_ON && !activeApSettingsCurrent()) {
+        stopSetupMode(false, "ap_settings_unavailable");
+    }
     const V1Settings& settings = settings_.get();
     const bool apStaMode = shouldUseApSta(settings);
     const bool restartingFromStopping = (setupModeState_ == SETUP_MODE_STOPPING);
@@ -124,7 +131,7 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
         resetReconnectFailures();
         WiFi.setTxPower(WIFI_POWER_5dBm);
         if (!setupAP()) {
-            apInterfaceEnabled_ = false;
+            stopSetupMode(false, "ap_settings_unavailable");
             Serial.println("[SetupMode] ABORT: AP re-enable failed");
             return false;
         }
@@ -423,10 +430,7 @@ bool WiFiManager::stopSetupMode(bool manual, const char* reason) {
 }
 
 bool WiFiManager::setupAP() {
-    // Use saved SSID/password when available; fall back to defaults if missing/too short
     const V1Settings& settings = settings_.get();
-    String apSSID = settings.apSSID.length() ? settings.apSSID : "V1-Simple";
-    String apPass = (settings.apPassword.length() >= 8) ? settings.apPassword : "setupv1simple"; // WPA2 requires 8+
 
     // Configure AP IP
     IPAddress apIP(192, 168, 35, 5);
@@ -438,10 +442,30 @@ bool WiFiManager::setupAP() {
         return false;
     }
 
-    if (!WiFi.softAP(apSSID.c_str(), apPass.c_str())) {
+    if (!WiFi.softAP(settings.apSSID.c_str(), settings.apPassword.c_str())) {
         Serial.println("[SetupMode] ERROR: softAP start failed");
         return false;
     }
+    apRecoveryRevision_ = settings_.recoveryRevision();
+    return true;
+}
+
+bool WiFiManager::activeApSettingsCurrent() {
+    if (!settings_.maintenanceApSettingsReady()) return false;
+    const uint32_t revision = settings_.recoveryRevision();
+    if (!apInterfaceEnabled_ || revision == apRecoveryRevision_) return true;
+
+    // Reconciliation can complete between service passes. Preserve an existing
+    // connection if only station settings changed. Never serve a replaced AP.
+    wifi_config_t config{};
+    const auto& settings = settings_.get();
+    if (esp_wifi_get_config(WIFI_IF_AP, &config) != ESP_OK ||
+        config.ap.ssid_len != settings.apSSID.length() ||
+        std::memcmp(config.ap.ssid, settings.apSSID.c_str(), settings.apSSID.length()) != 0 ||
+        config.ap.authmode == WIFI_AUTH_OPEN ||
+        std::strncmp(reinterpret_cast<const char*>(config.ap.password), settings.apPassword.c_str(),
+                     sizeof(config.ap.password)) != 0) return false;
+    apRecoveryRevision_ = revision;
     return true;
 }
 
@@ -509,6 +533,11 @@ void WiFiManager::process() {
     if (setupModeState_ != SETUP_MODE_AP_ON && setupModeState_ != SETUP_MODE_STOPPING) {
         lowDmaSinceMs_ = 0;
         return; // No WiFi processing when Setup Mode is off
+    }
+
+    if (setupModeState_ == SETUP_MODE_AP_ON && !activeApSettingsCurrent()) {
+        stopSetupMode(false, "ap_settings_unavailable");
+        return;
     }
 
     // Graceful shutdown runs as a staged sequence to avoid long stop-time stalls.

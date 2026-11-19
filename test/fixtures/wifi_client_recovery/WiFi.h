@@ -26,6 +26,17 @@ struct arduino_event_info_t {
 };
 inline std::function<void(arduino_event_id_t, arduino_event_info_t)> staEventListener;
 
+struct IPAddress {
+    IPAddress(uint8_t, uint8_t, uint8_t, uint8_t) {}
+};
+struct wifi_config_t {
+    struct {
+        uint8_t ssid[32]{}, password[64]{}, ssid_len = 0;
+        int authmode = WIFI_AUTH_OPEN;
+    } ap;
+};
+constexpr int WIFI_IF_AP = 1;
+constexpr int ESP_OK = 0;
 struct FakeIP {
     uint32_t value;
     operator uint32_t() const { return value; }
@@ -61,6 +72,21 @@ class WiFiClass {
     bool startedScanConnected = false;
     std::function<void()> beforeScan;
 
+    int apConfigs = 0, apStarts = 0;
+    wifi_config_t activeAp{};
+    bool apStartSucceeds = true;
+    bool softAPConfig(IPAddress, IPAddress, IPAddress) { ++apConfigs; return true; }
+    bool softAP(const char* ssid, const char* password) {
+        ++apStarts;
+        activeAp = {};
+        activeAp.ap.ssid_len = std::strlen(ssid);
+        assert(activeAp.ap.ssid_len <= sizeof(activeAp.ap.ssid));
+        assert(std::strlen(password) < sizeof(activeAp.ap.password));
+        std::memcpy(activeAp.ap.ssid, ssid, activeAp.ap.ssid_len);
+        std::memcpy(activeAp.ap.password, password, std::strlen(password));
+        activeAp.ap.authmode = password[0] ? 1 : WIFI_AUTH_OPEN;
+        return apStartSucceeds;
+    }
     wl_status_t status() const { return cachedStatus; }
     bool setTxPower(int) { return true; }
     wifi_mode_t getMode() const { return radioMode; }
@@ -149,6 +175,10 @@ class WiFiClass {
 };
 
 extern WiFiClass WiFi;
+inline int esp_wifi_get_config(int, wifi_config_t* config) {
+    *config = WiFi.activeAp;
+    return ESP_OK;
+}
 inline bool WiFiClass::StaInterface::begin() { return WiFi.staBeginSucceeds; }
 inline bool WiFiClass::StaInterface::connect(const char* ssid, const char* password) {
     WiFi.begin(ssid, password);

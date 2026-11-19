@@ -279,21 +279,27 @@ static String loadedApPassword(SettingsNvsReader& reader, String stored, int ver
                 validEncoding &= std::isxdigit(static_cast<unsigned char>(stored[i])) != 0;
             }
         }
+        if (!validEncoding) return {};
         String decoded = decodeObfuscatedFromStorage(stored);
-        if (validEncoding) reader.requireExactString(decoded.length() == expected);
+        reader.requireExactString(decoded.length() == expected);
         stored = std::move(decoded);
     }
-    stored = loadedText(reader, std::move(stored), MAX_AP_PASSWORD_LEN);
-    if (stored.length() < MIN_AP_PASSWORD_LEN) {
-        stored = "setupv1simple";
-        reader.requireExactString(stored == "setupv1simple");
-    }
     return stored;
+}
+
+bool SettingsManager::maintenanceApSettingsReady() const {
+    const auto& ssid = settings_.apSSID;
+    const auto& password = settings_.apPassword;
+    return maintenanceApSource_ == MaintenanceApSource::Confirmed && !nvsLoadPending_ &&
+           ssid.length() > 0 && ssid.length() <= MAX_WIFI_SSID_LEN &&
+           password.length() >= MIN_AP_PASSWORD_LEN && password.length() <= MAX_AP_PASSWORD_LEN &&
+           std::strlen(ssid.c_str()) == ssid.length() && std::strlen(password.c_str()) == password.length();
 }
 
 static void loadSignalBarColors(SettingsNvsReader& reader, V1Settings& loaded);
 
 void SettingsManager::load() {
+    maintenanceApSource_ = MaintenanceApSource::Pending;
     nvsLoadPending_ = true;
     bool namespacePresent = false;
     const String activeNs = getActiveNamespace(nullptr, &namespacePresent);
@@ -326,8 +332,7 @@ void SettingsManager::load() {
 
     loaded.apPassword = loadedApPassword(reader, reader.getString(kNvsApPassword, ""), storedVersion);
     if (storedVersion < 2) Serial.println("[Settings] Migrating from v1 to v2 (password obfuscation)");
-    loaded.apSSID = loadedText(reader, reader.getString(kNvsApSsid, "V1-Simple"), MAX_WIFI_SSID_LEN,
-                              false, false, "V1-Simple");
+    loaded.apSSID = reader.getString(kNvsApSsid, "");
 
     const bool wifiClientEnabledKeyPresent = reader.isKey(kNvsWifiClientEnabled);
     const bool wifiClientSsidKeyPresent = reader.isKey(kNvsWifiClientSsid);

@@ -182,6 +182,9 @@ inline esp_err_t nvs_open(const char* name, nvs_open_mode_t open_mode, nvs_handl
     }
     if (result == ESP_OK && mock_preferences::failBeginNamespace() == name) result = -1;
     if (result == ESP_OK && open_mode == NVS_READONLY && mock_preferences::readOnlyBeginFails(name)) result = -1;
+    if (result == ESP_OK && open_mode == NVS_READONLY && !mock_preferences::findNamespace(name)) {
+        result = ESP_ERR_NVS_NOT_FOUND;
+    }
     if (result == ESP_OK) {
         static nvs_handle_t nextHandle = 0;
         *out_handle = ++nextHandle;

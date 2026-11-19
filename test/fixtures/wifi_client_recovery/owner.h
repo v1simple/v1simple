@@ -41,7 +41,9 @@ class WiFiManager {
     struct FakeServer {
         void handleClient() {}
         void collectHeaders(const char**, size_t) {}
-        void begin() {}
+        int starts = 0;
+        bool listening = false;
+        void begin() { ++starts; listening = true; }
     } server_;
     void checkAutoTimeout() {}
     struct FakeBle { bool isConnected() const { return false; } };
@@ -53,7 +55,16 @@ class WiFiManager {
     // AP/server resources are available; their radio/client lifecycle is real.
     bool startSetupMode(bool);
     bool canStartSetupMode(uint32_t*, uint32_t*) { return true; }
-    bool setupAP() { return true; }
+    uint32_t apRecoveryRevision_ = 0;
+    bool activeApSettingsCurrent();
+    bool setupAP();
+    bool stopSetupMode(bool, const char*) {
+        server_.listening = false;
+        WiFi.mode(WIFI_OFF);
+        setupModeState_ = SETUP_MODE_OFF;
+        apInterfaceEnabled_ = false;
+        return true;
+    }
     bool setupWebServer() { return true; }
     const char* maintenanceApiWriteHeader() { return "fixture"; }
     enum SetupModeState { SETUP_MODE_OFF, SETUP_MODE_AP_ON, SETUP_MODE_STOPPING };

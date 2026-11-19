@@ -51,7 +51,8 @@ constexpr RequestDecision evaluateRequest(const RequestInput& input) {
 
     const char* reason = normalizeReason(input.reason, input.manual);
     const bool emergencyLowDma = reasonEquals(reason, "low_dma");
-    const bool forceImmediate = emergencyLowDma || reasonEquals(reason, "poweroff");
+    const bool forceImmediate = emergencyLowDma || reasonEquals(reason, "poweroff") ||
+                                reasonEquals(reason, "ap_settings_unavailable");
 
     if (input.stopAlreadyPending && !forceImmediate) {
         return {RequestAction::ACKNOWLEDGE_PENDING, reason, false, false};

@@ -47,6 +47,7 @@ def build_and_run(build: Path) -> None:
     owner = '#include "owner.h"\n'
     owner += between(lifecycle, "static bool shouldUseApSta(", "static void getWifiRuntimeThresholds(")
     owner += between(lifecycle, "bool WiFiManager::startSetupMode(", "bool WiFiManager::stopSetupModeImmediate(")
+    owner += between(lifecycle, "bool WiFiManager::setupAP()", "void WiFiManager::checkAutoTimeout()")
     wrapper = "WifiStationLifecycle::Environment WiFiManager::stationEnvironment() const"
     if client.count(wrapper) != 1:
         raise AssertionError("Manager station adapter missing or ambiguous")
@@ -60,6 +61,9 @@ def build_and_run(build: Path) -> None:
     # Includes both maintenance harvest passes, HTTP servicing, staged connects,
     # timeout cadence and status checking in their actual order, plus the final }.
     owner += "\nvoid WiFiManager::runOwnerPass() { const unsigned long now = millis();\n"
+    owner += between(lifecycle,
+                     "    if (setupModeState_ == SETUP_MODE_AP_ON && !activeApSettingsCurrent()) {\n        stopSetupMode(false, \"ap_settings_unavailable\");\n        return;",
+                     "    // Graceful shutdown runs as a staged sequence")
     owner += between(lifecycle,
                      "    // Continue serving HTTP while STA remains online even after AP is retired.",
                      "// ============================================================================\n// API Endpoints")

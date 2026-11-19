@@ -371,6 +371,19 @@ void test_stable_fix_holds_briefly_after_fix_drop() {
     TEST_ASSERT_EQUAL_UINT8(0, expired.stableSatellites);
 }
 
+void test_expired_stable_fix_stays_expired_across_full_clock_cycle() {
+    gpsRuntimeModule.setScaffoldSample(25.0f, true, 7, 0.8f, 1000);
+    gpsRuntimeModule.setScaffoldSample(0, false, 0, 99.0f, 1100);
+    TEST_ASSERT_TRUE(gpsRuntimeModule.snapshot(2000).stableHasFix);
+    gpsRuntimeModule.update(5000);
+    TEST_ASSERT_FALSE(gpsRuntimeModule.snapshot(5000).stableHasFix);
+    gpsRuntimeModule.update(UINT32_MAX);
+    gpsRuntimeModule.update(1500);
+    TEST_ASSERT_FALSE(gpsRuntimeModule.snapshot(1500).stableHasFix);
+    gpsRuntimeModule.setScaffoldSample(25.0f, true, 7, 0.8f, 1600);
+    TEST_ASSERT_TRUE(gpsRuntimeModule.snapshot(1600).stableHasFix);
+}
+
 void test_stable_satellites_slew_toward_raw_count() {
     gpsRuntimeModule.setScaffoldSample(25.0f, true, 6, 0.8f, 1000);
     GpsRuntimeStatus first = gpsRuntimeModule.snapshot(1000);
@@ -648,6 +661,7 @@ int main() {
     RUN_TEST(test_valid_gga_refreshes_fix_without_refreshing_rmc_speed);
     RUN_TEST(test_exact_rollover_fix_is_fresh_and_ages_normally);
     RUN_TEST(test_stable_fix_holds_briefly_after_fix_drop);
+    RUN_TEST(test_expired_stable_fix_stays_expired_across_full_clock_cycle);
     RUN_TEST(test_stable_satellites_slew_toward_raw_count);
     RUN_TEST(test_overlong_sentence_is_rejected);
     RUN_TEST(test_repeated_rmc_refreshes_retained_speed_sample);

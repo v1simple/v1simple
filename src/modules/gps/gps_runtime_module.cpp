@@ -164,6 +164,7 @@ void GpsRuntimeModule::updateStableFixState(uint32_t nowMs) {
         static_cast<uint32_t>(tsMs - lastStableFixTsMs_) <= STABLE_FIX_HOLD_MS) {
         return;
     }
+    lastStableFixTimestampValid_ = false;
     stableSatellites_ = 0;
 }
 
@@ -198,6 +199,7 @@ void GpsRuntimeModule::update(uint32_t nowMs) {
 
     updateDetectionTimeout(nowMs);
     updateFixStaleness(nowMs);
+    if (!hasFix_ && lastStableFixTimestampValid_) updateStableFixState(nowMs);
     // Position-only GGA traffic can keep the fix alive without a new speed.
     // Latch expiry before a full millis() cycle can make the old sample fresh.
     if (sampleValid_ && elapsedExceeded(nowMs, sampleTsMs_, SAMPLE_MAX_AGE_MS)) {

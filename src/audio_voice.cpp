@@ -380,20 +380,10 @@ static void sd_audio_playback_task(void* pvParameters) {
 int getGHz(AlertBand band, uint16_t freqMHz) {
     switch (band) {
     case AlertBand::KA:
-        // Ka band: 33.4-36.0 GHz - determine which integer GHz
-        if (freqMHz < 34000)
-            return 33;
-        if (freqMHz < 35000)
-            return 34;
-        if (freqMHz < 36000)
-            return 35;
-        return 36;
     case AlertBand::K:
-        return 24; // K band is 24.x GHz
     case AlertBand::KU:
-        return 13; // Ku band is 13.x GHz
     case AlertBand::X:
-        return 10; // X band is 10.x GHz
+        return freqMHz / 1000;
     default:
         return 0; // Laser and semantic Photo announcements have no spoken frequency
     }

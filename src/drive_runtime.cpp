@@ -311,6 +311,9 @@ void DriveRuntime::initializeRuntimeModules() {
                      settings_.get().speedMuteVoice);
     alp_.begin(settings_.get().alpEnabled);
     alp_.setEventBus(&systemEvents_);
+    alp_.setEndObserver([](uint32_t nowMs, void* context) {
+        static_cast<DriveRuntime*>(context)->observeAlpProductState(nowMs);
+    }, this);
     parser_.setAlertTableObserver(observeAlertTable, this);
     observedSettingsRecoveryRevision_ = settings_.recoveryRevision();
 }
@@ -547,6 +550,11 @@ void DriveRuntime::observeAlpProductState(uint32_t nowMs) {
     observation.gun = static_cast<uint8_t>(status.lastGun);
     observation.detectGeneration = status.detectGeneration;
     memcpy(observation.detectRaw, status.detectRaw, sizeof(observation.detectRaw));
+    const auto& current = alp_.currentEvent();
+    observation.sessionGeneration = current.sessionGeneration;
+    observation.openedAtMs = current.openedAtMs;
+    observation.ended = alp_.endedEvent();
+    observation.endedRevision = alp_.endedEventRevision();
     events_.observeAlp(observation, nowMs);
 }
 

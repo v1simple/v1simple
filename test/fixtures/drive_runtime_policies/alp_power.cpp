@@ -11,6 +11,7 @@ SerialClass Serial;
 unsigned long mockMillis = 0, mockMicros = 0;
 #include "include/main_runtime_state.h"
 #include "src/modules/alp/alp_runtime_module.cpp"
+#include "src/modules/event_log/product_event.h"
 #include "src/modules/power/power_module.cpp"
 #include "src/modules/touch/touch_ui_module.cpp"
 #include "src/runtime_coordinator.h"
@@ -40,6 +41,9 @@ class DriveRuntime {
     RuntimePresentationSource presentation_{settings_};
     PowerModule power_;
     AlpRuntimeModule alp_;
+    ProductEventBuilder events_;
+    std::vector<ProductEvent> records;
+
     MainRuntimeState state_;
     Preview preview_;
     bool boot = false;
@@ -52,6 +56,13 @@ class DriveRuntime {
         settings_.settings.autoPowerOffMinutes = 1;
         power_.begin(&battery_, &display_, &settings_, presentation_);
         alp_.begin(true);
+        events_.begin([](const ProductEvent& event, void* context) {
+            static_cast<DriveRuntime*>(context)->records.push_back(event);
+            return true;
+        }, this);
+        alp_.setEndObserver([](uint32_t ms, void* context) {
+            static_cast<DriveRuntime*>(context)->observeAlpProductState(ms);
+        }, this);
         touch_.begin();
         touchUi_.begin(&display_, &touch_, &settings_, {}, presentation_);
     }
@@ -81,7 +92,7 @@ class DriveRuntime {
     void processGps(uint32_t) {}
     void processSpeed(uint32_t) {}
     void processSpeedAlert(uint32_t) {}
-    void observeAlpProductState(uint32_t) {}
+    void observeAlpProductState(uint32_t);
     void processPeriodicMaintenance(uint32_t, bool, bool, bool, bool) {}
     void finishDriveLoop(bool, uint32_t, bool) {}
     void processTapGesture(uint32_t) {}
@@ -216,8 +227,67 @@ void test_absent_unarmed_alp_stays_awake_with_advancing_clock() {
     TEST_ASSERT_FALSE(r.power_.autoPowerOffTimerRunningForTest());
     TEST_ASSERT_EQUAL_INT(0, r.battery_.powerOffCalls);
 }
+static void observeUart(DriveRuntime& runtime, uint32_t ms, std::initializer_list<uint8_t> input) {
+    runtime.alp_.testInjectBytes(input.begin(), input.size());
+    runtime.alp_.testSetLastUartByteMs(ms);
+    runtime.processAlp(ms);
+    runtime.observeAlpProductState(ms);
+}
+
+static std::vector<ProductEvent> encounterEdges(const DriveRuntime& runtime) {
+    std::vector<ProductEvent> edges;
+    for (const auto& record : runtime.records) {
+        if (record.kind == ProductEventKind::BEGIN || record.kind == ProductEventKind::END)
+            edges.push_back(record);
+    }
+    return edges;
+}
+
+void test_adjacent_alp_encounters_log_distinct_ids_and_ordered_boundaries() {
+    DriveRuntime runtime;
+    observeUart(runtime, 100, {0xB0, 3, 0, 0x33});
+    observeUart(runtime, 200, {0x98, 0, 0xE3, 0x7B});
+    observeUart(runtime, 210, {0xC8, 0, 0xD5, 0x1D});
+    observeUart(runtime, 250, {0xD0, 0, 0xFD, 0x4D});
+    for (uint32_t ms = 1000; ms <= 5000; ms += 1000)
+        observeUart(runtime, ms, {0xB0, 3, 0, 0x33});
+    const auto first = runtime.alp_.currentEvent().sessionGeneration;
+    observeUart(runtime, 5251, {0x98, 0, 0xE3, 0x7B});
+    TEST_ASSERT_NOT_EQUAL(first, runtime.alp_.currentEvent().sessionGeneration);
+    const auto edges = encounterEdges(runtime);
+    TEST_ASSERT_EQUAL_UINT(3, edges.size());
+    TEST_ASSERT_EQUAL(ProductEventKind::BEGIN, edges[0].kind);
+    TEST_ASSERT_EQUAL(ProductEventKind::END, edges[1].kind);
+    TEST_ASSERT_EQUAL(ProductEventKind::BEGIN, edges[2].kind);
+    TEST_ASSERT_EQUAL_UINT32(edges[0].id, edges[1].id);
+    TEST_ASSERT_NOT_EQUAL(edges[1].id, edges[2].id);
+    TEST_ASSERT_EQUAL_UINT32(5251, edges[1].ms);
+    TEST_ASSERT_EQUAL_UINT32(5251, edges[2].ms);
+}
+
+void test_short_eligible_alp_event_logs_once_and_warmup_stays_silent() {
+    DriveRuntime runtime;
+    observeUart(runtime, 100, {0x98, 2, 0, 0x1A, 0xD0, 0, 0xFD, 0x4D});
+    TEST_ASSERT_TRUE(runtime.records.empty());
+    observeUart(runtime, 9000, {0xB0, 3, 0, 0x33});
+    observeUart(runtime, 10000, {0x98, 0, 0xE3, 0x7B, 0xD0, 0, 0xFD, 0x4D});
+    TEST_ASSERT_TRUE(runtime.alp_.endedEvent().active);
+    const auto edges = encounterEdges(runtime);
+    TEST_ASSERT_EQUAL_UINT(2, edges.size());
+    TEST_ASSERT_EQUAL(ProductEventKind::BEGIN, edges[0].kind);
+    TEST_ASSERT_EQUAL(ProductEventKind::END, edges[1].kind);
+    TEST_ASSERT_EQUAL_UINT32(edges[0].id, edges[1].id);
+    TEST_ASSERT_EQUAL_UINT32(10000, edges[0].ms);
+    TEST_ASSERT_EQUAL_UINT32(10000, edges[1].ms);
+    const auto count = runtime.records.size();
+    runtime.observeAlpProductState(12000);
+    TEST_ASSERT_EQUAL_UINT(count, runtime.records.size());
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_adjacent_alp_encounters_log_distinct_ids_and_ordered_boundaries);
+    RUN_TEST(test_short_eligible_alp_event_logs_once_and_warmup_stays_silent);
     RUN_TEST(test_normal_heartbeat_and_silence_reconcile_power);
     RUN_TEST(test_slider_heartbeat_and_silence_reconcile_power);
     RUN_TEST(test_normal_heartbeat_at_expiry_cancels_before_shutdown);

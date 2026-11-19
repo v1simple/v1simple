@@ -379,11 +379,57 @@ void test_ten_bogey_escalation_uses_complete_number_direction_pairs() {
                  "tens_10.mul", "dir_ahead.mul"});
 }
 
+void test_k_priority_secondary_and_escalation_speak_the_supplied_frequency() {
+    struct Expected {
+        uint16_t mhz;
+        const char* ghz;
+        const char* hundreds;
+        const char* remainder;
+    };
+    for (const Expected& value : {Expected{23910, "tens_23.mul", "digit_9.mul", "tens_10.mul"},
+                                 Expected{23999, "tens_23.mul", "digit_9.mul", "tens_99.mul"},
+                                 Expected{24000, "tens_24.mul", "digit_0.mul", "tens_00.mul"},
+                                 Expected{24050, "tens_24.mul", "digit_0.mul", "tens_50.mul"}}) {
+        for (bool secondary : {false, true}) {
+            setUp();
+            VoiceModule voice;
+            voice.begin(&settings);
+            settings.settings.announceSecondaryAlerts = true;
+            settings.settings.secondaryK = true;
+            AlertData rows[]{AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),
+                             AlertData::create(BAND_K, DIR_REAR, 0, 3, value.mhz)};
+            VoiceContext ctx;
+            ctx.priority = secondary ? rows : &rows[1];
+            ctx.alerts = ctx.priority;
+            ctx.alertCount = secondary ? 2 : 1;
+            ctx.mainVolume = 5;
+            ctx.now = mockMillis;
+            auto action = voice.process(ctx);
+            if (secondary) {
+                ctx.now += 3000;
+                action = voice.process(ctx);
+            }
+            TEST_ASSERT_EQUAL(secondary ? VoiceAction::Type::ANNOUNCE_SECONDARY :
+                                          VoiceAction::Type::ANNOUNCE_PRIORITY, action.type);
+            TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, try_play_frequency_voice(
+                action.band, action.freq, action.dir, VOICE_MODE_FREQ_ONLY, false, 1));
+            expectClips({value.ghz, value.hundreds, value.remainder});
+        }
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, try_play_threat_escalation(
+            AlertBand::K, value.mhz, AlertDirection::SIDE, 2, 1, 1, 0));
+        expectClips({"band_k.mul", value.ghz, value.hundreds, value.remainder, "dir_side.mul",
+                     "digit_2.mul", "bogeys.mul", "digit_1.mul", "dir_ahead.mul",
+                     "digit_1.mul", "dir_behind.mul"});
+    }
+}
+
 int main() {
     // Native tests run before web/LittleFS staging, including on a clean checkout.
     std::filesystem::copy(std::filesystem::path(PROJECT_DIR) / "tools" / "freq_audio" / "mulaw",
                           audioRoot / "audio", std::filesystem::copy_options::recursive);
     UNITY_BEGIN();
+    RUN_TEST(test_k_priority_secondary_and_escalation_speak_the_supplied_frequency);
     RUN_TEST(test_escalation_matrix_preserves_full_pairs_at_capacity);
     RUN_TEST(test_ten_bogey_escalation_uses_complete_number_direction_pairs);
     RUN_TEST(test_escalation_content_controls_are_independent);

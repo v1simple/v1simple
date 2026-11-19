@@ -20,6 +20,9 @@
 #include "alp_laser_event.h"
 
 class SystemEventBus;
+#ifndef UNIT_TEST
+struct gpio_glitch_filter_t;
+#endif
 
 enum class AlpState : uint8_t {
     OFF = 0,      // Module off (alpEnabled == false)
@@ -169,6 +172,12 @@ class AlpRuntimeModule {
      * Wire the event bus for state-change notifications.
      */
     void setEventBus(SystemEventBus* bus) { bus_ = bus; }
+    // Each close is observed before later UART frames can replace endedEvent().
+    using EndObserver = void (*)(uint32_t nowMs, void* context);
+    void setEndObserver(EndObserver observer, void* context) {
+        endObserver_ = observer;
+        endObserverContext_ = context;
+    }
 
     /**
      * Called every main loop iteration.
@@ -326,8 +335,13 @@ class AlpRuntimeModule {
 
   private:
     SystemEventBus* bus_ = nullptr;
+    EndObserver endObserver_ = nullptr;
+    void* endObserverContext_ = nullptr;
     bool enabled_ = false;
     bool begun_ = false;
+#ifndef UNIT_TEST
+    gpio_glitch_filter_t* rxFilter_ = nullptr;
+#endif
     AlpState state_ = AlpState::OFF;
 
     static constexpr size_t RING_CAPACITY = 64;

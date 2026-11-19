@@ -788,8 +788,55 @@ void test_announced_set_evicts_oldest_instead_of_saturating() {
     TEST_ASSERT_FALSE(held.type == VoiceAction::Type::ANNOUNCE_SECONDARY && held.freq == freqs[2]);
 }
 
+void test_secondary_escalation_requires_continuous_weak_to_strong_observations() {
+    for (bool keepOtherSecondary : {false, true}) {
+        for (bool interrupted : {false, true}) {
+            setUp();
+            settings.settings.announceSecondaryAlerts = true;
+            settings.settings.secondaryK = true;
+            AlertData rows[] = {AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),
+                                AlertData::create(BAND_K, DIR_REAR, 0, 2, 24120),
+                                AlertData::create(BAND_X, DIR_SIDE, 1, 0, 10525)};
+            VoiceContext ctx;
+            ctx.priority = rows;
+            ctx.alerts = rows;
+            ctx.alertCount = 2;
+            ctx.mainVolume = 5;
+            auto step = [&](uint32_t ms) {
+                ctx.now = ms;
+                return voiceModule.process(ctx).type;
+            };
+            step(1000);
+            step(4000);
+            step(4050);
+            rows[1].rearStrength = 5;
+            step(4100);
+            if (interrupted) {
+                const auto target = rows[1];
+                rows[1] = rows[2];
+                ctx.alertCount = keepOtherSecondary ? 2 : 1;
+                step(4150);
+                step(9900);
+                rows[1] = target;
+                ctx.alertCount = 2;
+                TEST_ASSERT_NOT_EQUAL(VoiceAction::Type::ANNOUNCE_ESCALATION, step(10000));
+                TEST_ASSERT_NOT_EQUAL(VoiceAction::Type::ANNOUNCE_ESCALATION, step(10600));
+                rows[1].rearStrength = 1;
+                step(10700);
+                rows[1].rearStrength = 5;
+                step(10800);
+                TEST_ASSERT_EQUAL(VoiceAction::Type::ANNOUNCE_ESCALATION, step(11300));
+            } else {
+                TEST_ASSERT_NOT_EQUAL(VoiceAction::Type::ANNOUNCE_ESCALATION, step(4599));
+                TEST_ASSERT_EQUAL(VoiceAction::Type::ANNOUNCE_ESCALATION, step(4600));
+            }
+        }
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_secondary_escalation_requires_continuous_weak_to_strong_observations);
     RUN_TEST(test_announced_set_evicts_oldest_instead_of_saturating);
     RUN_TEST(test_stable_nine_alerts_announce_each_secondary_once);
     RUN_TEST(test_stable_twelve_alerts_announce_each_secondary_once);

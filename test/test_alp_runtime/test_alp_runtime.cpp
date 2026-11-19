@@ -3179,8 +3179,60 @@ void test_update_current_event_called_before_publish() {
     TEST_ASSERT_EQUAL(AlpLaserDirection::REAR, ev.direction);
 }
 
+void test_same_enabled_settings_preserve_live_alert_and_incoming_partial_frame() {
+    static const uint8_t dli[]{0xB0, 0x03, 0, 0x33};
+    static const uint8_t lid[]{0x98, 0, 0xE3, 0x7B};
+    beginEnabled();
+    inject(dli, 4);
+    processAt(100);
+    inject(lid, 3);
+    processAt(105);
+    beginEnabled();
+    inject(lid + 3, 1);
+    processAt(110);
+    const auto before = alpRuntimeModule.currentEvent();
+    TEST_ASSERT_TRUE(before.active);
+    beginEnabled();
+    const auto after = alpRuntimeModule.currentEvent();
+    TEST_ASSERT_TRUE(after.active);
+    TEST_ASSERT_EQUAL_UINT32(before.sessionGeneration, after.sessionGeneration);
+    TEST_ASSERT_EQUAL_UINT32(before.openedAtMs, after.openedAtMs);
+}
+
+void test_reenabled_listener_needs_new_bytes_and_heartbeat_confirmation() {
+    static const uint8_t dli[]{0xB0, 0x03, 0, 0x33};
+    static const uint8_t detect[]{0x98, 0x02, 0, 0x1A};
+    static const uint8_t lid[]{0x98, 0, 0xE3, 0x7B};
+    beginEnabled();
+    inject(dli, 4);
+    processAt(100);
+    inject(lid, 3);
+    processAt(110);
+    beginDisabled();
+    beginDisabled();
+    TEST_ASSERT_EQUAL(AlpState::OFF, alpRuntimeModule.getState());
+    beginEnabled();
+    TEST_ASSERT_EQUAL_HEX8(0xFF, alpRuntimeModule.snapshot().lastHbByte1);
+    TEST_ASSERT_FALSE(alpRuntimeModule.snapshot().uartActive);
+    inject(lid + 3, 1);
+    processAt(200);
+    TEST_ASSERT_FALSE(alpRuntimeModule.currentEvent().active);
+    inject(detect, 4);
+    processAt(210);
+    TEST_ASSERT_FALSE(alpRuntimeModule.currentEvent().active);
+    beginDisabled();
+    beginEnabled();
+    inject(dli, 4);
+    processAt(300);
+    inject(detect, 4);
+    processAt(310);
+    TEST_ASSERT_TRUE(alpRuntimeModule.currentEvent().active);
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_same_enabled_settings_preserve_live_alert_and_incoming_partial_frame);
+    RUN_TEST(test_reenabled_listener_needs_new_bytes_and_heartbeat_confirmation);
 
     RUN_TEST(test_checksum_calculation);
     RUN_TEST(test_checksum_validation_pass);

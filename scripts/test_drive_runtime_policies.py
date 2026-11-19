@@ -38,6 +38,7 @@ def function(source: str, signature: str) -> str:
 def run(build: Path, names: list[str], source_root: Path = ROOT) -> None:
     source = (source_root / "src/drive_runtime.cpp").read_text()
     alp = "\n\n".join(function(source, signature) for signature in [
+        "ProductAlpState productAlpState(", "void DriveRuntime::observeAlpProductState(",
         "void DriveRuntime::processAlpPresentationAndPower(",
         "void DriveRuntime::processPower(", "void DriveRuntime::processAlp("])
     (build / "alp_power.inc").write_text(alp)

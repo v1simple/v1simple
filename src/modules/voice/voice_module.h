@@ -88,6 +88,10 @@ class VoiceModule {
     bool isContextSuppressed(const VoiceContext& ctx) const;
     bool canAnnounceContext(const VoiceContext& ctx) const;
     VoiceAction prepareAction(const VoiceContext& ctx);
+    // The playback owner observes every frame, including those while a clip
+    // or retry is pending. Selection may run later on the same frame.
+    void observeSecondaryStrength(const VoiceContext& ctx);
+    VoiceAction selectObservedAction(const VoiceContext& ctx);
     void commitAction(const VoiceAction& action, unsigned long acceptedAtMs);
 
     // State management - call when all alerts clear
@@ -130,6 +134,7 @@ class VoiceModule {
         uint8_t currentBars;
         uint32_t lastUpdateMs;
         uint32_t strongSinceMs;
+        bool observed;
         bool wasWeak;
         bool escalationAnnounced;
     };
@@ -193,10 +198,9 @@ class VoiceModule {
     void resetLastAnnounced();
 
     // Alert history helpers
-    void updateAlertHistory(Band band, uint16_t freq, uint8_t bars, unsigned long now);
-    void cleanupStaleHistories(unsigned long now);
-    bool shouldAnnounceThreatEscalation(Band band, uint16_t freq, uint8_t totalBogeys, unsigned long now);
-    void markThreatEscalationAnnounced(Band band, uint16_t freq);
+    void updateAlertHistory(uint32_t alertId, uint8_t bars, unsigned long now);
+    bool shouldAnnounceThreatEscalation(uint32_t alertId, uint8_t totalBogeys, unsigned long now);
+    void markThreatEscalationAnnounced(uint32_t alertId);
     void clearAlertHistories();
 
 #ifdef UNIT_TEST
@@ -206,7 +210,7 @@ class VoiceModule {
     uint8_t& getAlertHistoryCount() { return alertHistoryCount_; }
     static constexpr int TEST_MAX_ALERT_HISTORIES = MAX_ALERT_HISTORIES;
     void testUpdateAlertHistory(Band band, uint16_t freq, uint8_t bars, unsigned long now) {
-        updateAlertHistory(band, freq, bars, now);
+        updateAlertHistory(makeAlertId(band, freq), bars, now);
     }
 #endif
 };

@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "packet_parser_types.h"
+#include "../alp/alp_laser_event.h"
 
 constexpr size_t kProductEventMaxV1Alerts = 15;
 
@@ -76,6 +77,10 @@ struct AlpProductObservation {
     uint8_t gun;
     uint32_t detectGeneration;
     uint8_t detectRaw[3];
+    uint32_t sessionGeneration;
+    uint32_t openedAtMs;
+    AlpLaserEvent ended;
+    uint32_t endedRevision;
 };
 
 class ProductEventBuilder {
@@ -99,6 +104,8 @@ class ProductEventBuilder {
         alpSeen_ = false;
         alpConnected_ = false;
         alpActive_ = false;
+        alpGeneration_ = 0;
+        alpEndedRevision_ = 0;
         alpLinkLost_ = false;
         alpId_ = 0;
         alpSequence_ = 0;
@@ -205,6 +212,66 @@ class ProductEventBuilder {
         alpSeen_ = true;
         alpConnected_ = observation.connected;
 
+        // The UART may close an eligible event and open its successor
+        // before the next regular drive-loop poll. Consume the retained end
+        // once, even if this writer never saw the short event while live.
+        if (alpEndedRevision_ != observation.endedRevision) {
+            alpEndedRevision_ = observation.endedRevision;
+            const auto& ended = observation.ended;
+            if (ended.active) {
+                AlpProductObservation prior{};
+                prior.active = true;
+                prior.sessionGeneration = ended.sessionGeneration;
+                prior.openedAtMs = ended.openedAtMs;
+                prior.direction = static_cast<uint8_t>(ended.direction);
+                prior.gun = static_cast<uint8_t>(ended.gun);
+                prior.state = alpActive_ ? alpLastState_ : ProductAlpState::UNKNOWN;
+                if (ended.sessionGeneration == observation.sessionGeneration) {
+                    prior.state = observation.state;
+                    prior.detectGeneration = observation.detectGeneration;
+                    std::memcpy(prior.detectRaw, observation.detectRaw, sizeof(prior.detectRaw));
+                } else {
+                    prior.detectGeneration = alpLastDetectGeneration_;
+                }
+                observeAlpEncounter(prior, ended.closedAtMs);
+                prior.active = false;
+                observeAlpEncounter(prior, ended.closedAtMs);
+            }
+        }
+        observeAlpEncounter(observation, nowMs);
+    }
+
+    void closeActive(uint32_t nowMs) {
+        if (v1Active_ && !v1Disabled_) {
+            ProductEvent event = makeEvent(ProductEventSource::V1, ProductEventKind::END, nowMs, v1Id_,
+                                           nextSequence(v1Sequence_, v1Disabled_));
+            if (!v1Disabled_) {
+                emit(event);
+            }
+        }
+        v1Active_ = false;
+        v1LinkLost_ = false;
+
+        if (alpActive_ && !alpDisabled_) {
+            AlpProductObservation observation{};
+            observation.state = alpLastState_;
+            observation.direction = alpLastDirection_;
+            emitAlp(ProductEventKind::END, observation, nowMs);
+        }
+        alpActive_ = false;
+        alpLinkLost_ = false;
+    }
+
+  private:
+    void observeAlpEncounter(const AlpProductObservation& observation, uint32_t nowMs) {
+        if (alpActive_ && observation.active && alpGeneration_ != observation.sessionGeneration) {
+            AlpProductObservation prior{};
+            prior.state = alpLastState_;
+            prior.direction = alpLastDirection_;
+            prior.gun = alpLastGun_;
+            emitAlp(ProductEventKind::END, prior, observation.openedAtMs);
+            alpActive_ = false;
+        }
         if (!observation.active) {
             if (alpActive_) {
                 emitAlp(ProductEventKind::END, observation, nowMs);
@@ -224,11 +291,13 @@ class ProductEventBuilder {
                 return;
             }
             alpLinkLost_ = false;
+            alpGeneration_ = observation.sessionGeneration;
             alpLastState_ = observation.state;
             alpLastDirection_ = observation.direction;
             alpLastGun_ = 0;
             alpHasDetect_ = false;
-            ProductEvent beginEvent = makeEvent(ProductEventSource::ALP, ProductEventKind::BEGIN, nowMs, alpId_,
+            ProductEvent beginEvent = makeEvent(ProductEventSource::ALP, ProductEventKind::BEGIN,
+                                                observation.sessionGeneration ? observation.openedAtMs : nowMs, alpId_,
                                                 alpSequence_);
             beginEvent.data.alp = alpData(observation);
             emit(beginEvent);
@@ -263,28 +332,6 @@ class ProductEventBuilder {
         }
     }
 
-    void closeActive(uint32_t nowMs) {
-        if (v1Active_ && !v1Disabled_) {
-            ProductEvent event = makeEvent(ProductEventSource::V1, ProductEventKind::END, nowMs, v1Id_,
-                                           nextSequence(v1Sequence_, v1Disabled_));
-            if (!v1Disabled_) {
-                emit(event);
-            }
-        }
-        v1Active_ = false;
-        v1LinkLost_ = false;
-
-        if (alpActive_ && !alpDisabled_) {
-            AlpProductObservation observation{};
-            observation.state = alpLastState_;
-            observation.direction = alpLastDirection_;
-            emitAlp(ProductEventKind::END, observation, nowMs);
-        }
-        alpActive_ = false;
-        alpLinkLost_ = false;
-    }
-
-  private:
     static ProductEvent makeEvent(ProductEventSource source, ProductEventKind kind, uint32_t nowMs, uint32_t id,
                                   uint32_t sequence) {
         ProductEvent event{};
@@ -352,6 +399,8 @@ class ProductEventBuilder {
     bool alpSeen_ = false;
     bool alpConnected_ = false;
     bool alpActive_ = false;
+    uint32_t alpGeneration_ = 0;
+    uint32_t alpEndedRevision_ = 0;
     bool alpLinkLost_ = false;
     uint32_t alpId_ = 0;
     uint32_t alpSequence_ = 0;

@@ -166,10 +166,36 @@ AlpGunType alpLookupGunDetect(uint8_t byte0, uint8_t byte1) {
 }
 
 void AlpRuntimeModule::begin(bool enabled) {
+    if (begun_ && enabled_ == enabled) return;
+
+#ifndef UNIT_TEST
+    if (enabled_) {
+        if (rxFilter_) {
+            gpio_glitch_filter_disable(rxFilter_);
+            gpio_del_glitch_filter(rxFilter_);
+            rxFilter_ = nullptr;
+        }
+        Serial2.end();
+    }
+#endif
+
     enabled_ = enabled;
     begun_ = true;
+    ringLen_ = 0;
+    consecutiveBadChecksums_ = 0;
+    uartHasReceivedData_ = false;
+    bootGunConfirmed_ = false;
+    lastGun_ = AlpGunType::UNKNOWN;
+    lastGunTimestampMs_ = 0;
+    lastHbByte1_ = 0xFF;
+    alertDetectedViaHb_ = false;
+    suppressHeartbeatResumeThisProcess_ = false;
+    alertActiveWatchdogMs_ = 0;
+    noiseWindowEntryMs_ = 0;
+    teardownEntryMs_ = 0;
 
-    // Reinitialization must not carry a stale session or warm-up state.
+    // The next listener starts without bytes, timing or identity from this one.
+    // Session IDs stay monotonic across listener lifetimes.
     session_ = AlertSession{};
     currentEvent_ = AlpLaserEvent{};
     endedEvent_ = AlpLaserEvent{};
@@ -186,6 +212,7 @@ void AlpRuntimeModule::begin(bool enabled) {
 
     if (!enabled) {
         state_ = AlpState::OFF;
+        publishDisplayEdge();
         return;
     }
 
@@ -205,17 +232,18 @@ void AlpRuntimeModule::begin(bool enabled) {
     // GPIO glitch filter on RX pin — rejects sub-10µs I2S crosstalk
     // during active LID deploy while passing valid 52.1µs UART bits.
     // Requires proper ground reference between ALP and ESP32.
-    gpio_glitch_filter_handle_t filterHandle = nullptr;
     gpio_pin_glitch_filter_config_t filterConfig = {};
     filterConfig.clk_src = GLITCH_FILTER_CLK_SRC_DEFAULT;
     filterConfig.gpio_num = static_cast<gpio_num_t>(ALP_RX_PIN);
-    esp_err_t err = gpio_new_pin_glitch_filter(&filterConfig, &filterHandle);
-    if (err == ESP_OK && filterHandle) {
-        gpio_glitch_filter_enable(filterHandle);
+    esp_err_t err = gpio_new_pin_glitch_filter(&filterConfig, &rxFilter_);
+    if (err == ESP_OK && gpio_glitch_filter_enable(rxFilter_) != ESP_OK) {
+        gpio_del_glitch_filter(rxFilter_);
+        rxFilter_ = nullptr;
     }
 #endif
 
     state_ = AlpState::IDLE;
+    publishDisplayEdge();
 }
 
 void AlpRuntimeModule::process(uint32_t nowMs) {
@@ -318,8 +346,10 @@ void AlpRuntimeModule::updateCurrentEvent(uint32_t nowMs) {
         next.closedAtMs = nowMs;
     }
 
+    const bool ended = currentEvent_.active && !next.active;
     retainEndedEvent(next, nowMs);
     currentEvent_ = next;
+    if (ended && endObserver_) endObserver_(nowMs, endObserverContext_);
 }
 
 void AlpRuntimeModule::publishDisplayEdge() {

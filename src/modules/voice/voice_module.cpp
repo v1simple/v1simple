@@ -121,6 +121,11 @@ bool VoiceModule::canAnnounceContext(const VoiceContext& ctx) const {
 }
 
 VoiceAction VoiceModule::prepareAction(const VoiceContext& ctx) {
+    observeSecondaryStrength(ctx);
+    return selectObservedAction(ctx);
+}
+
+VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
     VoiceAction action; // Default = NONE
     if (!canAnnounceContext(ctx))
         return action;
@@ -246,21 +251,6 @@ VoiceAction VoiceModule::prepareAction(const VoiceContext& ctx) {
     // --- Smart Threat Escalation ---
 
     if (s.announceSecondaryAlerts && ctx.alertCount > 1) {
-        // Update all alert histories
-        for (int i = 0; i < ctx.alertCount; i++) {
-            const AlertData& alert = ctx.alerts[i];
-            if (!alert.isValid || alert.band == BAND_NONE)
-                continue;
-            if (alert.band == BAND_LASER)
-                continue;
-
-            uint16_t alertFreq = (uint16_t)alert.frequency;
-            uint8_t bars = getAlertBars(alert);
-            updateAlertHistory(alert.band, alertFreq, bars, ctx.now);
-        }
-
-        cleanupStaleHistories(ctx.now);
-
         // Check for escalation triggers
         if (hasBogeyCountCooldownPassed(ctx.now)) {
             for (int i = 0; i < ctx.alertCount; i++) {
@@ -281,7 +271,7 @@ VoiceAction VoiceModule::prepareAction(const VoiceContext& ctx) {
                 if (!isBandEnabledForSecondary(alert.band, s))
                     continue;
 
-                if (shouldAnnounceThreatEscalation(alert.band, alertFreq, (uint8_t)ctx.alertCount, ctx.now)) {
+                if (shouldAnnounceThreatEscalation(makeAlertId(alert.band, alertFreq), (uint8_t)ctx.alertCount, ctx.now)) {
                     if (!isValidAnnounceBand(alert.band))
                         continue;
 
@@ -343,7 +333,7 @@ void VoiceModule::commitAction(const VoiceAction& action, const unsigned long ac
         updateLastAnnouncedTime(acceptedAtMs);
         break;
     case VoiceAction::Type::ANNOUNCE_ESCALATION:
-        markThreatEscalationAnnounced(action.sourceBand, action.freq);
+        markThreatEscalationAnnounced(makeAlertId(action.sourceBand, action.freq));
         updateLastAnnouncedTime(acceptedAtMs);
         break;
     case VoiceAction::Type::NONE:
@@ -438,20 +428,22 @@ VoiceModule::AlertHistory* VoiceModule::getOrCreateAlertHistory(uint32_t alertId
     return nullptr;
 }
 
-void VoiceModule::updateAlertHistory(Band band, uint16_t freq, uint8_t bars, unsigned long now) {
-    if (band == BAND_LASER)
-        return;
-
-    uint32_t alertId = makeAlertId(band, freq);
+void VoiceModule::updateAlertHistory(uint32_t alertId, uint8_t bars, unsigned long now) {
     AlertHistory* h = getOrCreateAlertHistory(alertId, now);
     if (!h)
         return;
 
+    if (static_cast<uint32_t>(now - h->lastUpdateMs) > HISTORY_STALE_MS) {
+        h->wasWeak = false;
+        h->currentBars = 0;
+        h->escalationAnnounced = false;
+    }
+    h->observed = true;
     if (bars <= WEAK_THRESHOLD)
         h->wasWeak = true;
 
     if (bars >= STRONG_THRESHOLD) {
-        if (h->strongSinceMs == 0)
+        if (h->currentBars < STRONG_THRESHOLD)
             h->strongSinceMs = now;
     } else {
         h->strongSinceMs = 0;
@@ -461,29 +453,36 @@ void VoiceModule::updateAlertHistory(Band band, uint16_t freq, uint8_t bars, uns
     h->lastUpdateMs = now;
 }
 
-void VoiceModule::cleanupStaleHistories(unsigned long now) {
-    for (int i = alertHistoryCount_ - 1; i >= 0; i--) {
-        if (now - alertHistories_[i].lastUpdateMs > HISTORY_STALE_MS) {
-            for (int j = i; j < alertHistoryCount_ - 1; j++) {
-                alertHistories_[j] = alertHistories_[j + 1];
-            }
-            alertHistoryCount_--;
-        }
+void VoiceModule::observeSecondaryStrength(const VoiceContext& ctx) {
+    if (!settings_ || !settings_->get().announceSecondaryAlerts || !ctx.priority ||
+        !ctx.alerts || ctx.alertCount < 2) {
+        alertHistoryCount_ = 0;
+        return;
+    }
+    for (int i = 0; i < alertHistoryCount_; ++i) alertHistories_[i].observed = false;
+    for (int i = 0; i < ctx.alertCount; ++i) {
+        const AlertData& row = ctx.alerts[i];
+        if (!row.isValid || row.band == BAND_NONE || row.band == BAND_LASER ||
+            (row.band == ctx.priority->band && row.frequency == ctx.priority->frequency &&
+             isPhotoPresentation(row) == isPhotoPresentation(*ctx.priority))) continue;
+        updateAlertHistory(makeAlertId(row.band, static_cast<uint16_t>(row.frequency)),
+                           getAlertBars(row), ctx.now);
+    }
+    // An absent secondary lost continuity even when it returns at the same
+    // millisecond, or when another clip prevented selection on this frame.
+    for (int i = alertHistoryCount_ - 1; i >= 0; --i) {
+        if (!alertHistories_[i].observed) alertHistories_[i] = alertHistories_[--alertHistoryCount_];
     }
 }
 
-bool VoiceModule::shouldAnnounceThreatEscalation(Band band, uint16_t freq, uint8_t totalBogeys, unsigned long now) {
-    if (band == BAND_LASER)
-        return false;
-
-    uint32_t alertId = makeAlertId(band, freq);
+bool VoiceModule::shouldAnnounceThreatEscalation(uint32_t alertId, uint8_t totalBogeys, unsigned long now) {
     AlertHistory* h = findAlertHistory(alertId);
     if (!h)
         return false;
 
     bool wasWeak = h->wasWeak;
     bool nowStrong = (h->currentBars >= STRONG_THRESHOLD);
-    bool sustained = (h->strongSinceMs > 0) && (now - h->strongSinceMs >= SUSTAINED_MS);
+    bool sustained = static_cast<uint32_t>(now - h->strongSinceMs) >= SUSTAINED_MS;
     bool notNoisy = (totalBogeys <= MAX_BOGEYS_FOR_ESCALATION);
     bool notAnnounced = !h->escalationAnnounced;
 
@@ -493,8 +492,7 @@ bool VoiceModule::shouldAnnounceThreatEscalation(Band band, uint16_t freq, uint8
     return false;
 }
 
-void VoiceModule::markThreatEscalationAnnounced(Band band, uint16_t freq) {
-    uint32_t alertId = makeAlertId(band, freq);
+void VoiceModule::markThreatEscalationAnnounced(uint32_t alertId) {
     AlertHistory* h = findAlertHistory(alertId);
     if (h)
         h->escalationAnnounced = true;

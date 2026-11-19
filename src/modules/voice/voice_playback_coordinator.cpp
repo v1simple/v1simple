@@ -137,7 +137,7 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
         nextVoiceAttemptMs_ = 0;
         voice_->clearAllState();
     }
-    if (v1Alerts.count == 0 || !settleVoicePlayback(nowMs)) {
+    if (v1Alerts.count == 0) {
         return;
     }
 
@@ -151,6 +151,9 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     voiceCtx.mainVolume = observation.mainVolume;
     voiceCtx.isSuppressed = false;
     voiceCtx.now = nowMs;
+
+    voice_->observeSecondaryStrength(voiceCtx);
+    if (!settleVoicePlayback(nowMs)) return;
 
     if (quiet_) {
         quiet_->applyVoicePresentation(voiceCtx, speedMute_, v1Alerts.hasPriority,
@@ -187,7 +190,7 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     // reflect the current table. Once Started, settleVoicePlayback commits the
     // accepted action instead, so already-heard speech is never replayed.
     hasPendingVoiceAction_ = false;
-    const VoiceAction voiceAction = voice_->prepareAction(voiceCtx);
+    const VoiceAction voiceAction = voice_->selectObservedAction(voiceCtx);
 
     if (!voiceAction.hasAction()) {
         return;

@@ -267,7 +267,7 @@ void test_durable_resume_overrides_same_boot_flash_clean_and_later_clean_retry_w
     TEST_ASSERT_EQUAL(ShutdownEvidence::Clean, third.previousShutdown());
     third.end(300, ShutdownEvidence::Unknown);
     HealthJournal fourth;
-    TEST_ASSERT_TRUE(fourth.begin(storage, 44, "img", "SW", ShutdownEvidence::Clean, false));
+    TEST_ASSERT_TRUE(fourth.begin(storage, 44, "img", "SW", ShutdownEvidence::Unclean, false));
     TEST_ASSERT_EQUAL(ShutdownEvidence::Unknown, fourth.previousShutdown());
 }
 

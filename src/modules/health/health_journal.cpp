@@ -69,31 +69,31 @@ bool HealthJournal::begin(StorageManager& storage, uint32_t bootId, const char* 
         needsHeader = size == 0;
         int tail = '\n';
         if (size > 0) {
-            if (!existing.seek(static_cast<uint32_t>(size - 1)) || (tail = existing.read()) < 0) {
+            // Reconcile the previous boot's last END/RESUME while validating
+            // the append boundary. A returned power-off may have been unable
+            // to revoke its flash receipt, or its final write may have failed.
+            char suffix[257]{}; // One complete END or RESUME record fits here.
+            const size_t bytes = std::min<size_t>(size, sizeof(suffix) - 1);
+            if (!existing.seek(static_cast<uint32_t>(size - bytes)) ||
+                existing.read(reinterpret_cast<uint8_t*>(suffix), bytes) != bytes) {
                 existing.close();
                 return false;
             }
-        }
-        // A returned power-off may have been unable to revoke either flash
-        // receipt. The last durable RESUME on this card also cancels that END.
-        if (previousShutdown_ == ShutdownEvidence::Clean && size > 0) {
-            char suffix[257]{}; // Large enough for one complete END or RESUME record.
-            const size_t bytes = std::min<size_t>(size, sizeof(suffix) - 1);
-            if (tail != '\n' || !existing.seek(static_cast<uint32_t>(size - bytes)) ||
-                existing.read(reinterpret_cast<uint8_t*>(suffix), bytes) != bytes) {
+            tail = suffix[bytes - 1];
+            if (tail != '\n' && previousShutdown_ == ShutdownEvidence::Clean) {
                 previousShutdown_ = ShutdownEvidence::Unknown;
-            } else {
+            } else if (tail == '\n') {
                 suffix[bytes - 1] = '\0';
                 const char* line = std::strrchr(suffix, '\n');
                 line = line ? line + 1 : suffix;
-                char resume[48];
-                std::snprintf(resume, sizeof(resume), "RESUME,boot=%lu,", static_cast<unsigned long>(bootId - 1));
-                if (std::strncmp(line, resume, std::strlen(resume)) == 0) {
+                char prefix[48];
+                const auto previousId = static_cast<unsigned long>(bootId - 1);
+                std::snprintf(prefix, sizeof(prefix), "RESUME,boot=%lu,", previousId);
+                if (std::strncmp(line, prefix, std::strlen(prefix)) == 0) {
                     previousShutdown_ = ShutdownEvidence::Unclean;
                 } else {
-                    char end[48];
-                    std::snprintf(end, sizeof(end), "END,boot=%lu,", static_cast<unsigned long>(bootId - 1));
-                    if (std::strncmp(line, end, std::strlen(end)) == 0 && std::strstr(line, ",result=UNKNOWN,"))
+                    std::snprintf(prefix, sizeof(prefix), "END,boot=%lu,", previousId);
+                    if (std::strncmp(line, prefix, std::strlen(prefix)) == 0 && std::strstr(line, ",result=UNKNOWN,"))
                         previousShutdown_ = ShutdownEvidence::Unknown;
                 }
             }

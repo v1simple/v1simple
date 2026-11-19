@@ -134,14 +134,17 @@ storage I/O or recovery. `test_settings_deferred_backup` and
 `test_backup_api_restore_path` cover the owning boundaries, and
 `SettingsBackupCard.test.js` covers pending/unknown labels and stale responses.
 
-Drive shutdown first releases competing event/health/settings writers through
-the shared preparation helper. It then flushes a pending detector snapshot and
-recency through `DeviceStore`, taking the nonblocking SD lock when applicable.
-Only successful preparation permits the clean marker. Failure cannot veto the
-physical shutdown; dirty state survives in RAM if the hardware tail aborts.
-The drive lifecycle suite covers successful SD and non-SD reload plus busy
-writer, SD-lock failure and write failure. It models graceful durability, not
-arbitrary flash power loss.
+Drive shutdown drains the event writer, saves settings and stops deferred
+backup writes. It then flushes pending detector snapshots and recency through
+`DeviceStore`, taking the nonblocking SD lock when applicable. After those
+writes succeed, the shutdown tail records the current boot ID in flash and
+the health journal writes `END` with the marker result. A failed marker write
+produces `UNKNOWN`. A failed save or snapshot leaves the journal open while
+physical shutdown proceeds. If power-off returns, the runtime revokes the
+receipt, resumes event logging and appends `RESUME` for any journal end it
+cancelled. The next boot checks its predecessor's ID and journal evidence.
+The drive lifecycle suite exercises SD and non-SD reloads, writer and lock
+contention, and write failures with modeled storage.
 
 Station connection and retry transitions live in `WifiStationLifecycle`;
 `WiFiManager` retains request validation, durable credential commits, and

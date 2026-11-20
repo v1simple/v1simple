@@ -268,20 +268,23 @@ bool ensureObdTransportRuntime(ObdBleClient* bleClient, ObdRuntimeModule* runtim
 // BLE EVENT QUEUE — enqueue / drain / apply BLE events from callbacks
 
 bool ObdRuntimeModule::enqueueBleEvent(const BleEvent& event) {
-    BleEvent queuedEvent = event;
-
     taskENTER_CRITICAL(&bleEventQueueMux_);
     if (bleEventQueueCount_ >= BLE_EVENT_QUEUE_DEPTH) {
         const BleEvent& dropped = bleEventQueue_[bleEventQueueHead_];
-        if (queuedEvent.type == BleEventType::DATA && dropped.type == BleEventType::DATA) {
-            queuedEvent.overflowed = true;
+        // A queued disconnect retires this session before later radio bytes.
+        if (dropped.type == BleEventType::DISCONNECT) {
+            taskEXIT_CRITICAL(&bleEventQueueMux_);
+            return false;
+        }
+        if (dropped.type == BleEventType::DATA) {
+            bleEventQueueLostData_ = true;
         }
         bleEventQueueHead_ = (bleEventQueueHead_ + 1) % BLE_EVENT_QUEUE_DEPTH;
         bleEventQueueCount_--;
     }
 
     const size_t tail = (bleEventQueueHead_ + bleEventQueueCount_) % BLE_EVENT_QUEUE_DEPTH;
-    bleEventQueue_[tail] = queuedEvent;
+    bleEventQueue_[tail] = event;
     bleEventQueueCount_++;
     taskEXIT_CRITICAL(&bleEventQueueMux_);
     return true;
@@ -295,6 +298,12 @@ bool ObdRuntimeModule::popBleEvent(BleEvent& event) {
     }
 
     event = bleEventQueue_[bleEventQueueHead_];
+    // Mark the first surviving data, even if it already contains the prompt.
+    // A marker on the newest entry can arrive after this command has finished.
+    if (bleEventQueueLostData_ && event.type == BleEventType::DATA) {
+        event.overflowed = true;
+        bleEventQueueLostData_ = false;
+    }
     bleEventQueueHead_ = (bleEventQueueHead_ + 1) % BLE_EVENT_QUEUE_DEPTH;
     bleEventQueueCount_--;
     taskEXIT_CRITICAL(&bleEventQueueMux_);

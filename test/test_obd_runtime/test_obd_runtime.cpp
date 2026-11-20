@@ -663,6 +663,41 @@ void test_speed_response_freshness_uses_callback_time_across_uptime_wrap() {
     }
 }
 
+// The last byte arrives after a complete prompt, before the main loop can
+// drain a full callback queue. A missing earlier ECU reply invalidates the
+// current command, and pressure must never erase an observed disconnect.
+void test_callback_queue_overrun_cannot_publish_a_partial_speed_reply() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    for (const char* part : {"41 0D 50\r", "41", " ", "0D", " ", "00", "\r", ">", "\r\n"}) {
+        fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(part), strlen(part));
+    }
+    fixture.advance();
+    const auto failed = fixture.runtime.snapshot(fixture.nowMs);
+    TEST_ASSERT_FALSE(failed.speedValid);
+    TEST_ASSERT_EQUAL(ObdFailureReason::BUFFER_OVERFLOW, failed.lastFailure);
+    TEST_ASSERT_EQUAL_UINT32(1, failed.bufferOverflows);
+    fixture.sendNextSpeedResponse("41 0D 50\r>");
+    const auto recovered = fixture.runtime.snapshot(fixture.nowMs);
+    TEST_ASSERT_TRUE(recovered.speedValid);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, kmhToMph(80), recovered.speedMph);
+}
+
+void test_callback_queue_overrun_preserves_pending_disconnect() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    fixture.runtime.onBleDisconnect(19);
+    for (const char* part : {"41", " ", "0D", " ", "00", "\r", ">", "\r\n"}) {
+        fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(part), strlen(part));
+    }
+    fixture.advance();
+    const auto state = fixture.runtime.snapshot(fixture.nowMs);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, state.state);
+    TEST_ASSERT_FALSE(state.speedValid);
+}
+
 void test_current_overflow_is_classified_before_response_state_is_cleared() {
     Fixture fixture;
     fixture.bootToPolling();
@@ -980,6 +1015,8 @@ int main() {
     RUN_TEST(test_speed_reply_after_loop_timestamp_waits_without_becoming_a_poll_error);
     RUN_TEST(test_stale_queued_speed_cannot_authorize_speed_selection);
     RUN_TEST(test_speed_response_freshness_uses_callback_time_across_uptime_wrap);
+    RUN_TEST(test_callback_queue_overrun_cannot_publish_a_partial_speed_reply);
+    RUN_TEST(test_callback_queue_overrun_preserves_pending_disconnect);
     RUN_TEST(test_current_overflow_is_classified_before_response_state_is_cleared);
     RUN_TEST(test_historical_overflows_do_not_change_later_no_data_recovery);
     RUN_TEST(test_repeated_current_overflows_still_disconnect_the_transport);

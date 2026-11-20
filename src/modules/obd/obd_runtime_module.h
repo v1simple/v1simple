@@ -399,6 +399,7 @@ class ObdRuntimeModule {
     std::array<BleEvent, BLE_EVENT_QUEUE_DEPTH> bleEventQueue_ = {};
     size_t bleEventQueueHead_ = 0;
     size_t bleEventQueueCount_ = 0;
+    bool bleEventQueueLostData_ = false;
     portMUX_TYPE bleEventQueueMux_ = portMUX_INITIALIZER_UNLOCKED;
 
 #ifdef UNIT_TEST

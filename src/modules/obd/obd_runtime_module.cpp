@@ -150,6 +150,7 @@ void ObdRuntimeModule::clearBleEventQueue() {
     taskENTER_CRITICAL(&bleEventQueueMux_);
     bleEventQueueHead_ = 0;
     bleEventQueueCount_ = 0;
+    bleEventQueueLostData_ = false;
     taskEXIT_CRITICAL(&bleEventQueueMux_);
 }
 

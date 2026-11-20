@@ -153,6 +153,47 @@ void old_sample_cannot_confirm_shutdown_after_sensor_loss() {
     TEST_ASSERT_EQUAL_UINT32(0, latchWrites);
 }
 
+template<class Runtime>
+void warning_rearms_only_after_another_low_sample() {
+    voltageMv = 3100;
+    Runtime runtime;
+    adcReadOk = false;
+    TEST_ASSERT_FALSE(tick(runtime, 100));
+#ifdef CAR_MODE_PWR_SHORT
+    TEST_ASSERT_FALSE(runtime.power_.ownsDisplayPresentation());
+    TEST_ASSERT_FALSE(tick(runtime, 20000));
+#else
+    TEST_ASSERT_TRUE(runtime.power_.ownsDisplayPresentation());
+    runtime.power_.noteCriticalBatteryWarningPreempted();
+    TEST_ASSERT_FALSE(tick(runtime, 5200));
+    TEST_ASSERT_FALSE(runtime.power_.ownsDisplayPresentation());
+    TEST_ASSERT_TRUE(runtime.power_.consumeDisplayRestoreRequest());
+    for (uint32_t t = 5210; t <= 65000; t += 10) {
+        TEST_ASSERT_FALSE(tick(runtime, t));
+        TEST_ASSERT_FALSE(runtime.power_.ownsDisplayPresentation());
+        TEST_ASSERT_FALSE(runtime.power_.consumeDisplayRestoreRequest());
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, runtime.battery_.voltageSampleSequence());
+    adcReadOk = true;
+    voltageMv = 3800;
+    TEST_ASSERT_FALSE(tick(runtime, 75200));
+    TEST_ASSERT_FALSE(runtime.power_.ownsDisplayPresentation());
+    voltageMv = 3100;
+    TEST_ASSERT_FALSE(tick(runtime, 85200));
+    TEST_ASSERT_TRUE(runtime.power_.ownsDisplayPresentation());
+    TEST_ASSERT_FALSE(tick(runtime, 90200));
+    TEST_ASSERT_TRUE(tick(runtime, 90201));
+    TEST_ASSERT_EQUAL_UINT32(1, latchWrites);
+#endif
+}
+
+void test_drive_rejected_warning_waits_for_new_low_measurement() {
+    warning_rearms_only_after_another_low_sample<DriveRuntime>();
+}
+void test_maintenance_rejected_warning_waits_for_new_low_measurement() {
+    warning_rearms_only_after_another_low_sample<MaintenanceRuntime>();
+}
+
 void test_drive_old_low_sample_cannot_confirm_after_sensor_loss() {
     old_sample_cannot_confirm_shutdown_after_sensor_loss<DriveRuntime>();
 }
@@ -179,6 +220,8 @@ void test_maintenance_warning_crossing_rollover_confirms() { exercise_confirmati
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_drive_rejected_warning_waits_for_new_low_measurement);
+    RUN_TEST(test_maintenance_rejected_warning_waits_for_new_low_measurement);
     RUN_TEST(test_drive_old_low_sample_cannot_confirm_after_sensor_loss);
     RUN_TEST(test_maintenance_old_low_sample_cannot_confirm_after_sensor_loss);
 #ifdef CAR_MODE_PWR_SHORT

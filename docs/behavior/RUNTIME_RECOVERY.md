@@ -30,7 +30,9 @@ the earlier loop timestamp. An ALP loss during the pass therefore starts a full
 inactivity interval. A slow ADC trigger also precedes the critical-warning
 anchor, so that acquisition cannot confirm its own warning. After the full
 five-second warning, a distinct successful low reading is still required;
-an unavailable, zero or recovered reading cancels shutdown. A distinct reading
+an unavailable, zero or recovered reading cancels shutdown. After an unavailable
+confirmation, the display returns to its current owner until another successfully
+measured low voltage starts a new warning. A distinct reading
 already acquired during the warning may be reused.
 
 `test_drive_runtime_policies.py` exercises real touch, coordinator, ALP/power,

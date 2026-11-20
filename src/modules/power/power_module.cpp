@@ -88,6 +88,7 @@ void PowerModule::begin(BatteryManager* batteryMgr, V1Display* disp, SettingsMan
     displayRestorePending_ = false;
     displayBrightnessRestorePending_ = false;
     criticalBatteryTime_ = 0;
+    warningAwaitingNewSample_ = false;
 }
 
 bool PowerModule::consumeDisplayRestoreRequest() {
@@ -229,24 +230,28 @@ void PowerModule::process() {
     // acquisition may advance millis(). Evaluate both timers after that work:
     // the trigger reading must not count as a later warning-window sample.
     const uint32_t nowMs = static_cast<uint32_t>(millis());
-    if (battery_->criticalProtectionRequired()) {
+    const uint32_t sample = battery_->voltageSampleSequence();
+    // A failed confirmation leaves the cached low value unchanged. It may
+    // start another warning only after a successful new acquisition.
+    if (battery_->criticalProtectionRequired() && (!warningAwaitingNewSample_ || sample != warningVoltageSample_)) {
         if (!criticalBatteryPresentationActive_) {
             Serial.println("[Battery] CRITICAL - arming low battery warning");
             criticalBatteryPresentationActive_ = true;
             criticalBatteryWarningVisible_ = false;
             criticalBatteryWarningPreempted_ = false;
             criticalBatteryTime_ = nowMs;
-            warningVoltageSample_ = battery_->voltageSampleSequence();
+            warningVoltageSample_ = sample;
+            warningAwaitingNewSample_ = false;
         } else if (static_cast<uint32_t>(nowMs - criticalBatteryTime_) > 5000) {
             // Any successful sample from the warning window is fresh enough to
             // confirm the cached decision. Only force one immediate acquisition
             // when periodic polling supplied none; never wait for a battery or
             // a nonzero reading to appear.
             const bool hasFreshReading =
-                battery_->voltageSampleSequence() != warningVoltageSample_ ||
-                battery_->refreshVoltage();
+                sample != warningVoltageSample_ || battery_->refreshVoltage();
             if (!hasFreshReading || !battery_->criticalProtectionRequired()) {
                 Serial.println("[Battery] CRITICAL - fresh reading did not confirm shutdown");
+                warningAwaitingNewSample_ = !hasFreshReading;
                 releaseCriticalBatteryPresentation();
             } else {
                 Serial.println("[Battery] CRITICAL - auto shutdown to protect battery");

@@ -35,6 +35,7 @@ class Fixture:
         self.events = []
         self.config = snapshot()
         self.documents = {}
+        self.usb_console = bytearray()
         if suite == "profiles":
             self.config["backup"]["profiles"] = []
         self.initial = deepcopy(self.config)
@@ -44,6 +45,9 @@ class Fixture:
 
         class Http(bench.HttpDevice):
             def request(self, endpoint, fields=None, *, timeout_s=None):
+                if fields is None and endpoint.startswith("/api/bench-peer-"):
+                    owner.usb_console.extend(f"[HTTP] REJECT unlisted static path {endpoint}\n".encode())
+                    raise bench.DeviceHttpError(endpoint, 404, {})
                 if fields is not None:
                     if endpoint == "/api/display/settings":
                         owner.events.append("restore_write")
@@ -76,6 +80,11 @@ class Fixture:
         class Link:
             def __init__(self, port, output, identity=None):
                 self.identity = deepcopy(USB_IDENTITY)
+
+            def read(self, count):
+                data = bytes(owner.usb_console[:count])
+                del owner.usb_console[:count]
+                return data
 
             def finish(self):
                 owner.events.append("usb_close")
@@ -111,7 +120,10 @@ class Fixture:
                 bundle = profiles()
                 bundle["profiles"] = [{**{key: doc[key] for key in ("schemaVersion", "name", "description", "detector", "inTheBox")},
                                         "rawBytes": doc["settings"]["bytes"]} for doc in owner.documents.values()]
-                return json.dumps(bundle).encode(), bundle
+                raw = json.dumps(bundle).encode()
+                if "usb_representation_drift" in owner.failures and owner.events.count("profiles_backup") > 1:
+                    raw += b"\n"
+                return raw, bundle
 
         class Camera:
             def __init__(self, directory):
@@ -368,6 +380,7 @@ class MaintenanceReadinessTests(unittest.TestCase):
         runner.status = Mock(return_value=deepcopy(IDENTITY))
         runner.expected = {key: IDENTITY[key] for key in ("git", "image")}
         runner.device = SimpleNamespace(mode=Mock(return_value={**IDENTITY, "mode": "maintenance", "boot": 2}))
+        runner.link = Mock()
         runner.connection = {"ssid": "Fixture"}
         runner.http = bench.HttpDevice("http://localhost:18765")
         return runner
@@ -397,6 +410,11 @@ class MaintenanceReadinessTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout=output)
 
         def request(endpoint, *, timeout_s):
+            if endpoint.startswith("/api/bench-peer-"):
+                self.assertTrue(state["connected"])
+                runner.link.read.side_effect = [b"partial previous line\n[HTTP] REJECT unlisted static path ",
+                                              endpoint.encode() + b"\n"]
+                raise bench.DeviceHttpError(endpoint, 404, {})
             self.assertEqual(endpoint, "/api/display/settings")
             if not state["connected"]:
                 clock.sleep(min(8., timeout_s))
@@ -417,6 +435,38 @@ class MaintenanceReadinessTests(unittest.TestCase):
         rejoin.assert_called_once_with(ssid="Fixture", timeout_s=30)
         self.assertLess(clock(), 60.)
         runner.device.mode.assert_called_once()
+
+    def test_http_404_from_another_peer_cannot_authorize_the_selected_usb_device(self):
+        clock, runner = Clock(), self.runner()
+        paths = []
+
+        def request(endpoint, *, timeout_s):
+            if endpoint == "/api/display/settings":
+                return snapshot()["display"]
+            paths.append(endpoint)
+            raise bench.DeviceHttpError(endpoint, 404, {})
+
+        def uncorrelated_read(count):
+            # Even a logged probe from the preceding attempt has no authority.
+            clock.sleep(.1)
+            old = paths[-2] if len(paths) > 1 else "/api/bench-peer-old"
+            return f"[HTTP] REJECT unlisted static path {old}\n".encode()
+
+        runner.link.read.side_effect = uncorrelated_read
+        with patch.object(bench.time, "monotonic", clock), patch.object(bench.time, "sleep", clock.sleep), \
+                patch.object(runner.http, "request", side_effect=request), \
+                patch.object(bench, "try_join_maintenance_wifi", side_effect=lambda **kw: clock.sleep(10)):
+            with self.assertRaisesRegex(bench.Incomplete, "Maintenance website"):
+                runner.mode("maintenance")
+        self.assertGreater(len(paths), 1)
+        self.assertEqual(len(paths), len(set(paths)))
+
+    def test_http_identity_requires_rejected_route(self):
+        runner = self.runner()
+        with patch.object(runner.http, "request", return_value={"success": True}):
+            with self.assertRaisesRegex(bench.Incomplete, "Unexpected HTTP response"):
+                runner.verify_http_peer(bench.time.monotonic() + 5)
+        runner.link.read.assert_not_called()
 
     def test_http_and_rejoin_share_one_total_deadline(self):
         clock, runner = Clock(), self.runner()
@@ -523,6 +573,13 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(fixture.events.count("restore_write"), 1)
         self.assertLess(fixture.events.index("profiles_backup"), fixture.events.index("browser_write"))
         self.assertEqual(fixture.events[-1], "usb_close")
+
+    def test_restoration_rejects_changed_usb_bytes_with_equal_content(self):
+        fixture = self.fixture("usb_representation_drift")
+        result = fixture.execute()
+        self.assertEqual(result["restoration"], "unverified")
+        self.assertEqual(result["result"], "INCOMPLETE")
+        self.assertIn("usb_profile_bytes", result["error"])
 
     def test_each_independent_cleanup_failure_still_reaches_restoration_and_usb_close(self):
         for failure in ("camera_close", "camera_verify", "browser_close", "replay_close", "capture_record"):
@@ -862,6 +919,7 @@ class AcceptanceAdmissionTests(unittest.TestCase):
         (root / "scripts").mkdir()
         (root / "scripts/behavior_bench.py").write_text("fixture runner")
         (root / "scripts/usb_profiles.py").write_text("fixture USB")
+        (root / "scripts/fatfs_names.py").write_text("fixture filename rules")
         (root / ".artifacts/ci-gate-passed.sha").write_text("a" * 40)
         retained = self.directory / "retained"
         retained.mkdir()
@@ -950,6 +1008,8 @@ class AcceptanceAdmissionTests(unittest.TestCase):
         self.assertEqual(receipt["host_head"], "b" * 40)
         self.assertTrue(receipt["host_worktree_dirty"])
         self.assertIn("scripts/usb_profiles.py", receipt["host_files"])
+        self.assertEqual(receipt["host_files"]["scripts/fatfs_names.py"],
+                         hashlib.sha256(b"fixture filename rules").hexdigest())
 
     def test_wrong_ci_artifact_or_embedded_image_is_rejected_before_device(self):
         for failure in ("ci", "artifact", "descriptor", "git", "image"):

@@ -71,6 +71,11 @@ class JournalTests(unittest.TestCase):
     def reload(self):
         return state.RecoveryJournal.load(self.directory)
 
+    def test_previous_journal_without_raw_checksum_can_still_recover(self):
+        journal = self.reload()
+        self.assertNotIn("usb_profiles_sha256", journal.value)
+        self.assertEqual(journal.usb_differences(json.dumps(profiles(), indent=2).encode(), profiles()), [])
+
     def test_audio_intent_restores_only_owned_values_and_rejects_intervening_edits(self):
         baseline = snapshot()
         baseline["audio"] = {"voiceVolume": 31, "muteVoiceIfVolZero": False, "voiceAlertMode": 3}

@@ -409,18 +409,19 @@ class RecoveryJournal:
 
     @classmethod
     def create(cls, directory: Path, identity: dict, baseline: dict, profiles: dict, usb_identity,
-               *, connection: dict | None = None, profile_documents: dict | None = None) -> "RecoveryJournal":
+               *, connection: dict | None = None, profile_documents: dict | None = None,
+               raw_profiles: bytes | None = None) -> "RecoveryJournal":
+        protected = {"baseline": baseline, "profiles": profiles}
+        if profile_documents is not None:
+            protected["profile_documents"] = profile_documents
+        if raw_profiles is not None:
+            protected["usb_profiles_sha256"] = hashlib.sha256(raw_profiles).hexdigest()
         value = deepcopy({"schema": 1, "identity": identity, "usb_identity": usb_identity,
-                 "baseline": baseline, "profiles": profiles,
-                 "baseline_digest": digest({"baseline": baseline, "profiles": profiles}),
+                 **protected, "baseline_digest": digest(protected),
                  "display_intents": [], "persistence_intents": [],
                  "restoration": "not_needed", "stage": "backed_up"})
         if connection is not None:
             value["connection"] = deepcopy(connection)
-        if profile_documents is not None:
-            value["profile_documents"] = deepcopy(profile_documents)
-            value["baseline_digest"] = digest({"baseline": baseline, "profiles": profiles,
-                                               "profile_documents": profile_documents})
         validate_journal(value)
         path = Path(directory) / "recovery.json"
         if path.exists():
@@ -614,6 +615,13 @@ class RecoveryJournal:
                             "disposition": "last-connected identity from the admitted controlled replay"}
         return differences(semantic_snapshot(expected), semantic_snapshot(current)), metadata
 
+    def usb_differences(self, raw: bytes, profiles: dict) -> list[str]:
+        from usb_profiles import same_bundle
+        if not same_bundle(self.value["profiles"], profiles):
+            return ["usb_profiles"]
+        expected = self.value.get("usb_profiles_sha256")
+        return ["usb_profile_bytes"] if expected and hashlib.sha256(raw).hexdigest() != expected else []
+
 
 def validate_persistence_intent(intent: object) -> None:
     if (not isinstance(intent, dict) or set(intent) != {"slot", "value"}
@@ -662,6 +670,11 @@ def validate_journal(value: object) -> None:
     except (ProfileError, TypeError, ValueError, KeyError) as exc:
         raise Incomplete("Invalid complete USB profile backup") from exc
     protected = {"baseline": value["baseline"], "profiles": value["profiles"]}
+    if "usb_profiles_sha256" in value:
+        checksum = value["usb_profiles_sha256"]
+        if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise Incomplete("Invalid original USB export checksum")
+        protected["usb_profiles_sha256"] = checksum
     if "profile_documents" in value:
         documents = value["profile_documents"]
         if (not isinstance(documents, dict)

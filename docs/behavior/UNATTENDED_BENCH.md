@@ -10,8 +10,10 @@ The fixed bench needs USB, its admitted camera view, the existing built `v1repla
 host tool, an installed Google Chrome, and access to the DUT maintenance Wi-Fi.
 The wrapper installs pinned Python dependencies before opening the device. Camera
 and Bluetooth permissions must already be available. No button presses are needed
-once that bench is set up. Run only with the bench device and intended emulator in
-range; the HTTP address must identify that same USB DUT.
+once that bench is set up. Run with the bench device and intended emulator in
+range. On entering maintenance the runner requests a fresh unlisted path from
+the website. Its HTTP 404 and the matching line on the selected USB device bind
+the two transports before the bench changes settings.
 
 Use the installed firmware's USB-reported git and image identities. Save private
 evidence to an absolute path outside any Git checkout:
@@ -121,7 +123,9 @@ packet. A table-clear packet alone does not mean the detector's display is idle.
 Before changing any setting, the runner saves the configuration and USB profiles
 and durably records each intended change. Cleanup restores only those owned
 fields, then reboots and compares settings and profiles against the original
-snapshot. A conflicting external edit prevents an overwrite. There are no
+snapshot. New runs also require the complete USB profile export to match its
+original SHA-256 digest. Recovery records from earlier runs retain their
+original content comparison. A conflicting external edit prevents an overwrite. There are no
 factory resets, complete-backup imports, credential changes, or detector Apply
 operations. Evidence contains private settings and is created with private file
 permissions.

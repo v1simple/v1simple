@@ -212,7 +212,8 @@ class Runner:
                                                              text=True).strip()}
         self.plan["host_tool_sha256"] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in [Path(__file__), *(ROOT / "scripts/bench").glob("behavior_*.py")]}
+            for path in [Path(__file__), ROOT / "scripts/usb_profiles.py", ROOT / "scripts/fatfs_names.py",
+                         *(ROOT / "scripts/bench").glob("behavior_*.py")]}
         self._last_progress = 0.0
 
     def status(self):
@@ -240,6 +241,28 @@ class Runner:
             client.sleep(min(.1, max(0., deadline - client.clock())))
         raise usb.TransportError("Initial USB status was not confirmed within the startup deadline") from last
 
+    def verify_http_peer(self, deadline: float) -> None:
+        # The device logs a rejected, unlisted GET on its own USB port. Correlate
+        # that line with this request before a browser can change any settings.
+        path = "/api/bench-peer-" + secrets.token_hex(16)
+        try:
+            self.http.request(path, timeout_s=deadline - time.monotonic())
+        except DeviceHttpError as exc:
+            if exc.status != 404:
+                raise
+        else:
+            raise Incomplete("Unexpected HTTP response to device identity check")
+
+        expected = f"[HTTP] REJECT unlisted static path {path}\n".encode()
+        pending = b""
+        read_until = min(deadline, time.monotonic() + 3.)
+        while time.monotonic() < read_until:
+            pending += self.link.read(4096)
+            if expected in pending and time.monotonic() < read_until:
+                return
+            pending = pending[-len(expected):]
+        raise Incomplete("Maintenance HTTP peer did not identify itself on the selected USB device")
+
     def mode(self, target: str):
         original = self.status()
         actual = self.device.mode(target, original)
@@ -252,6 +275,7 @@ class Runner:
                     self.http.display(timeout_s=deadline-time.monotonic())
                     if time.monotonic() >= deadline:
                         break
+                    self.verify_http_peer(deadline)
                     return actual
                 except Exception as exc:
                     last = exc
@@ -260,7 +284,7 @@ class Runner:
                         break
                     try_join_maintenance_wifi(ssid=self.connection["ssid"], timeout_s=min(30, remaining))
                     time.sleep(min(.25, max(0., deadline-time.monotonic())))
-            raise Incomplete("Maintenance website could not be reached") from last
+            raise Incomplete("Maintenance website could not be reached and verified on the selected USB device") from last
         return actual
 
     def pump(self):
@@ -612,10 +636,9 @@ class Runner:
         self.mode("normal")
         self.mode("maintenance")
         after = self.http.snapshot()
-        _, profiles = self.device.backup()
+        raw, profiles = self.device.backup()
         drift, metadata = self.journal.restoration_differences(after)
-        if not usb.same_bundle(self.journal.value["profiles"], profiles):
-            drift.append("usb_profiles")
+        drift.extend(self.journal.usb_differences(raw, profiles))
         if "profile_documents" in self.journal.value:
             drift.extend(differences(self.journal.value["profile_documents"], self.full_profiles(after), "profile_documents"))
         atomic_json(self.directory / f"restoration-{time.time_ns()}.json", {"snapshot": after, "differences": drift,
@@ -676,20 +699,19 @@ class Runner:
             else:
                 self.mode("maintenance")
                 baseline = self.http.snapshot()
-                _, profiles = self.device.backup()
+                raw, profiles = self.device.backup()
                 documents = self.full_profiles(baseline) if self.args.suite in ("profiles", "acceptance") else None
                 if getattr(self.args, "campaign_baseline", None):
                     prior = RecoveryJournal.load(self.args.campaign_baseline)
                     drift, _ = prior.restoration_differences(baseline)
-                    if not usb.same_bundle(prior.value["profiles"], profiles):
-                        drift.append("usb_profiles")
+                    drift.extend(prior.usb_differences(raw, profiles))
                     if "profile_documents" in prior.value and prior.value["profile_documents"] != documents:
                         drift.append("profile_documents")
                     if drift:
                         raise Incomplete("Configuration changed between cycles: " + ", ".join(drift))
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
-                                                      profile_documents=documents)
+                                                      profile_documents=documents, raw_profiles=raw)
                 if self.args.suite in VISUAL_SUITES or self.args.suite in ("audio", "warning"):
                     self.mode("normal")
                     self.wait(2)

@@ -29,6 +29,10 @@ its executable. The selected `--env` also reaches filesystem staging and
 capacity checks. `scripts/build_production_artifacts.sh` uses `PIO_CMD` and
 `PIO_ENV` for its firmware, filesystem and verification steps.
 
+A build from a clean release tag displays that tag’s version. An ordinary
+untagged build, modified checkout or source archive displays `0.0.0-dev`.
+The same rule applies to the car installation build.
+
 Run `V1_RELEASE_VERSION=<version> ./scripts/build_production_artifacts.sh`
 on the clean release commit before packaging. Keep untracked files outside the
 checkout and keep ignored build inputs out of source directories. The build

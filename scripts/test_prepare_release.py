@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import runpy
+from unittest.mock import Mock, patch
 import subprocess
 import sys
 import tempfile
@@ -262,6 +264,34 @@ class PrepareReleaseTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not an ancestor", result.stderr)
+
+    def test_build_hook_labels_exact_tags_dirty_sources_and_archives(self) -> None:
+        def read_identity(root: Path, override: str = "") -> tuple[str, str]:
+            env = Mock()
+            env.subst.return_value = str(root)
+            with patch.dict(os.environ, {"V1_RELEASE_VERSION": override}):
+                values = runpy.run_path(str(SCRIPT.with_name("get_git_sha.py")),
+                                        init_globals={"Import": lambda _: None, "env": env})
+            defines = dict(env.Append.call_args.kwargs["CPPDEFINES"]) if env.Append.called else {}
+            return defines.get("FIRMWARE_VERSION", "").strip(chr(92) + '"'), values["sha"]
+
+        sha = self.repo.commit_all("source")[:7]
+        self.assertEqual(read_identity(self.repo.root), ("0.0.0-dev", sha))
+        self.repo.git("tag", "v1.4.3")
+        self.repo.git("tag", "v9.0.0-preview")
+        self.assertEqual(read_identity(self.repo.root), ("1.4.3", sha))
+        self.repo.write_version("1.1.0")
+        self.assertEqual(read_identity(self.repo.root), ("0.0.0-dev", sha))
+        self.repo.git("restore", "include/config.h")
+        (self.repo.root / "new.cpp").write_text("// additional source")
+        self.assertEqual(read_identity(self.repo.root), ("0.0.0-dev", sha))
+        (self.repo.root / "new.cpp").unlink()
+        archive = self.repo.root / "extracted-source"
+        archive.mkdir()
+        self.assertEqual(read_identity(archive), ("0.0.0-dev", "unknown"))
+        self.assertEqual(read_identity(archive, "2.7.1"), ("2.7.1", "unknown"))
+        self.assertEqual(read_identity(self.repo.root, "9.1.0"), ("9.1.0", sha))
+
 
     def test_latest_tag_reports_highest_strict_semver(self) -> None:
         self.repo.commit_all("baseline")

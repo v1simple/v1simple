@@ -8,23 +8,38 @@ version must reach every translation unit that consumes FIRMWARE_VERSION.
 import os
 import re
 import subprocess
+from pathlib import Path
 
 Import("env")  # noqa: F821  — PlatformIO SCons global
 
+STABLE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+source = Path(env.subst("$PROJECT_DIR")).resolve()
 release_version = os.environ.get("V1_RELEASE_VERSION", "")
-if release_version:
-    if re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", release_version) is None:
-        print(f"Error: invalid V1_RELEASE_VERSION: {release_version!r}")
-        env.Exit(2)
-    env.Append(CPPDEFINES=[("FIRMWARE_VERSION", '\\"' + release_version + '\\"')])
+if release_version and not STABLE_VERSION.fullmatch(release_version):
+    print(f"Error: invalid V1_RELEASE_VERSION: {release_version!r}")
+    env.Exit(2)
 
+
+def project_git(*args):
+    return subprocess.check_output(["git", "-C", str(source), *args],
+                                   text=True, stderr=subprocess.DEVNULL).strip()
+
+
+version = release_version or "0.0.0-dev"
+sha = "unknown"
 try:
-    sha = subprocess.check_output(
-        ["git", "rev-parse", "--short=7", "HEAD"],
-        stderr=subprocess.DEVNULL,
-    ).decode().strip()
-except Exception:
-    sha = "unknown"
+    # Source archives may have been unpacked under a different Git project.
+    if (source / ".git").exists() and Path(project_git("rev-parse", "--show-toplevel")).resolve() == source:
+        sha = project_git("rev-parse", "--short=7", "HEAD")
+        if not release_version:
+            tags = project_git("tag", "--points-at", "HEAD", "--sort=-v:refname").splitlines()
+            exact = next((t[1:] for t in tags if t.startswith("v") and STABLE_VERSION.fullmatch(t[1:])), None)
+            if exact and not project_git("status", "--porcelain", "--untracked-files=normal"):
+                version = exact
+except (OSError, subprocess.CalledProcessError):
+    pass
+env.Append(CPPDEFINES=[("FIRMWARE_VERSION", '\\"' + version + '\\"')])
+
 
 def inject_git_sha(env, node):
     """SCons per-source callback: add -DGIT_SHA only for build_metadata.cpp."""

@@ -38,6 +38,10 @@ schema v3. Current USB v5 retains that slot contract and adds profile-schema-v4
    `Device.replace()` migrates older input, validates, encodes, then sends
    `begin → write(offset, hex) → commit`. `same_bundle()` compares all fields
    after migration; catalog order is ignored, slot order is preserved.
+   During migration the host compares profile filenames using the device
+   filesystem's Unicode case rules. In versions 1 and 2 a zero slot color
+   selects the default for that slot. Current-format replacements require an
+   explicit nonzero color.
 
 2. **Mode and transport admission.** The main loop calls `usbProfiles.tick()`
    in [main.cpp](../../src/main.cpp). [UsbProfileRuntime](../../src/usb_profile_runtime.cpp)

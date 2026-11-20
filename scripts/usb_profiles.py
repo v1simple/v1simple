@@ -15,6 +15,8 @@ import sys
 import time
 import zlib
 
+from fatfs_names import profile_name_key
+
 MAX_PAYLOAD = 128 * 1024
 MAX_DESCRIPTION_BYTES = 4096
 MAX_PROFILE_COUNT = 10
@@ -32,7 +34,7 @@ PROFILE_KEYS_V1 = {"name", "description", "rawBytes", "displayOn", "mainVolume",
 PROFILE_KEYS_VERSIONED = {"schemaVersion", "name", "description", "rawBytes", "detector"}
 PROFILE_KEYS_CURRENT = PROFILE_KEYS_VERSIONED | {"inTheBox"}
 ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+DEFAULT_SLOT_COLORS = (0x400A, 0x07E0, 0x8410)
 
 
 class ProfileError(Exception):
@@ -226,9 +228,10 @@ def validate_bundle(bundle):
         require(type(profile) is dict and set(profile) == expected, "Invalid profile fields")
         name = profile["name"]
         require(canonical_name(name), "Invalid profile name")
-        require(name.translate(ASCII_LOWER) not in folded_names, "Duplicate profile names")
+        key = profile_name_key(name)
+        require(key not in folded_names, "Duplicate profile names")
         names.add(name)
-        folded_names.add(name.translate(ASCII_LOWER))
+        folded_names.add(key)
         require(text_within(profile["description"], MAX_DESCRIPTION_BYTES), "Invalid profile description")
         require(type(profile["rawBytes"]) is list and len(profile["rawBytes"]) == 6
                 and all(integer(value, 0, 255) for value in profile["rawBytes"]), "Invalid profile bytes")
@@ -291,8 +294,14 @@ def migrate_bundle(bundle):
     validate_bundle(bundle)
     if bundle["version"] == BUNDLE_VERSION:
         return deepcopy(bundle)
+    # Versions 1 and 2 used zero for the device's default color for that slot.
+    original = deepcopy(bundle)
+    if original["version"] <= 2:
+        for slot, default_color in zip(original["slots"], DEFAULT_SLOT_COLORS):
+            if slot["color"] == 0:
+                slot["color"] = default_color
     if bundle["version"] in (2, 3, 4):
-        migrated = deepcopy(bundle)
+        migrated = original
         migrated["version"] = BUNDLE_VERSION
         for profile in migrated["profiles"]:
             profile["schemaVersion"] = 4
@@ -305,7 +314,6 @@ def migrate_bundle(bundle):
         validate_bundle(migrated)
         return migrated
 
-    original = deepcopy(bundle)
     catalog = []
     by_name = {}
     for profile in original["profiles"]:
@@ -321,8 +329,8 @@ def migrate_bundle(bundle):
         return profile["rawBytes"], profile["detector"]
 
     def available(name):
-        key = name.translate(ASCII_LOWER)
-        return all(entry["name"].translate(ASCII_LOWER) != key for entry in catalog)
+        key = profile_name_key(name)
+        return all(profile_name_key(entry["name"]) != key for entry in catalog)
 
     def unique(stem, fixed_suffix):
         for suffix in range(1, 1000):

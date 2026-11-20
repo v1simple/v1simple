@@ -697,7 +697,9 @@ class USBProfilesTests(unittest.TestCase):
         profile["detector"]["volume"] = {"policy": "temporary", "main": 7, "muted": 2}
         profile["detector"]["bluetoothLed"] = "unchanged"
         profile["detector"]["customFrequencies"] = "unchanged"
+        document["slots"][1]["color"] = 0
         migrated = usb.migrate_bundle(document)
+        self.assertEqual(migrated["slots"][1]["color"], 0x07E0)
         self.assertEqual(migrated["version"], usb.BUNDLE_VERSION)
         self.assertEqual(migrated["profiles"][0]["detector"]["bluetoothLed"], "off")
         self.assertEqual(migrated["profiles"][0]["detector"]["volume"]["feedback"], "none")
@@ -746,6 +748,35 @@ class USBProfilesTests(unittest.TestCase):
         self.assertEqual(migrated["slots"][1]["profile"], expected_second)
         self.assertEqual(migrated["slots"][2]["profile"], source_name)
         usb.validate_bundle(migrated)
+
+    def test_v1_migration_preserves_existing_fatfs_name_and_normalizes_default_colors(self):
+        document = bundle()
+        document["profiles"][0]["name"] = "École"
+        document["profiles"][1]["name"] = "école - Slot 2"
+        for slot in document["slots"]:
+            slot.update(profile="École", color=0)
+        migrated = usb.migrate_bundle(document)
+        self.assertEqual(migrated["slots"][1]["profile"], "École - Slot 2 #2")
+        self.assertIn("école - Slot 2", [p["name"] for p in migrated["profiles"]])
+        self.assertEqual([s["color"] for s in migrated["slots"]], [0x400A, 0x07E0, 0x8410])
+        self.assertEqual([s["color"] for s in document["slots"]], [0, 0, 0])
+
+    def test_filename_collisions_follow_device_single_codepoint_case_rules(self):
+        document = bundle()
+        document["profiles"][0]["name"] = "Straße"
+        document["profiles"][1]["name"] = "Strasse"
+        for slot in document["slots"]:
+            slot["profile"] = "Straße"
+        usb.validate_bundle(document)
+        document["profiles"][1]["name"] = "straße"
+        with self.assertRaisesRegex(usb.ProfileError, "Duplicate profile"):
+            usb.validate_bundle(document)
+
+    def test_modern_zero_slot_color_is_rejected(self):
+        for document in (bundle_v3(), bundle_v4(), usb.migrate_bundle(bundle_v4())):
+            document["slots"][0]["color"] = 0
+            with self.subTest(version=document["version"]), self.assertRaises(usb.ProfileError):
+                usb.migrate_bundle(document)
 
     def test_schema_v3_rejects_description_over_limit_and_malformed_definition_topology(self):
         for change in (

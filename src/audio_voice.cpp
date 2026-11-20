@@ -2,6 +2,7 @@
 #include "audio_task_utils.h"
 #include "storage_manager.h"
 #include "storage_path_status.h"
+#include "stock_upgrade_audio.generated.h"
 #include <Arduino.h>
 #include <algorithm>
 
@@ -248,6 +249,19 @@ static bool prepare_sd_audio_output() {
     return false;
 }
 
+// App-only updates preserve the installed LittleFS, including older stock inventories.
+struct BundledClip {
+    const uint8_t* bytes;
+    size_t size;
+};
+
+static BundledClip missingStockClip(const char* path) {
+    using namespace stock_upgrade_audio;
+    if (strcmp(path, "/audio/band_ku.mul") == 0) return {ku, sizeof(ku)};
+    if (strcmp(path, "/audio/band_photo.mul") == 0) return {photo, sizeof(photo)};
+    return {nullptr, 0};
+}
+
 static void sd_audio_playback_task(void* pvParameters) {
     (void)pvParameters; // Unused - params are in g_sdAudioTaskParams
 
@@ -282,26 +296,37 @@ static void sd_audio_playback_task(void* pvParameters) {
             // Use independent metadata so temporary I/O failures remain
             // retryable until PCM starts, including a failed first read.
             struct stat details {};
-            const StoragePathStatus status =
-                storagePathStatus(*audioFS, g_sdAudioTaskParams.filePaths[i], &details);
-            if (status == StoragePathStatus::Missing ||
-                (status == StoragePathStatus::Present &&
-                 (!S_ISREG(details.st_mode) || details.st_size == 0))) {
-                continue;
+            const char* path = g_sdAudioTaskParams.filePaths[i];
+            const StoragePathStatus status = storagePathStatus(*audioFS, path, &details);
+            File audioFile;
+            BundledClip fallback{nullptr, 0};
+            uint64_t bytesRemaining = 0;
+            if (status == StoragePathStatus::Missing) {
+                fallback = missingStockClip(path);
+                if (!fallback.bytes) continue;
+                // A vanished mount or audio directory cannot identify an older inventory.
+                struct stat directory {};
+                if (storagePathStatus(*audioFS, AUDIO_PATH, &directory) != StoragePathStatus::Present ||
+                    !S_ISDIR(directory.st_mode)) {
+                    result = AudioPlaybackReceipt::State::FailedBeforeStart;
+                    writeAborted = true;
+                    break;
+                }
+                bytesRemaining = fallback.size;
+            } else {
+                if (status == StoragePathStatus::Present && (!S_ISREG(details.st_mode) || details.st_size == 0)) {
+                    continue;
+                }
+                if (status == StoragePathStatus::Present && details.st_size >= 0) {
+                    audioFile = audioFS->open(path, "r");
+                }
+                if (!audioFile) {
+                    result = AudioPlaybackReceipt::State::FailedBeforeStart;
+                    writeAborted = true;
+                    break;
+                }
+                bytesRemaining = static_cast<uint64_t>(details.st_size);
             }
-            if (status != StoragePathStatus::Present || details.st_size < 0) {
-                result = AudioPlaybackReceipt::State::FailedBeforeStart;
-                writeAborted = true;
-                break;
-            }
-            File audioFile = audioFS->open(g_sdAudioTaskParams.filePaths[i], "r");
-            if (!audioFile) {
-                result = AudioPlaybackReceipt::State::FailedBeforeStart;
-                writeAborted = true;
-                break;
-            }
-
-            uint64_t bytesRemaining = static_cast<uint64_t>(details.st_size);
             while (bytesRemaining > 0) {
                 if (sd_audio_cancel_requested()) {
                     writeAborted = true;
@@ -309,7 +334,13 @@ static void sd_audio_playback_task(void* pvParameters) {
                 }
                 const size_t bytesRequested =
                     static_cast<size_t>(std::min<uint64_t>(bytesRemaining, AUDIO_CHUNK_SAMPLES));
-                const size_t bytesRead = audioFile.read(g_mulawChunkBuffer, bytesRequested);
+                size_t bytesRead = bytesRequested;
+                if (fallback.bytes) {
+                    memcpy(g_mulawChunkBuffer, fallback.bytes, bytesRequested);
+                    fallback.bytes += bytesRequested;
+                } else {
+                    bytesRead = audioFile.read(g_mulawChunkBuffer, bytesRequested);
+                }
                 // The pinned VFS uses fread: a short result before the
                 // stat-verified end is an incomplete clip, not clean EOF.
                 if (bytesRead != bytesRequested) {

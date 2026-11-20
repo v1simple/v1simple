@@ -56,6 +56,63 @@ static void assertPhrase(const std::vector<int16_t>& expected) {
     }
 }
 
+void test_preserving_upgrade_plays_exact_stock_pcm_for_missing_ku_and_photo() {
+    fs::FS legacy{audioRoot / "legacy"};
+    const auto dir = audioRoot / "legacy/audio";
+    std::filesystem::create_directories(dir);
+    std::filesystem::copy_file(audioRoot / "audio/dir_ahead.mul", dir / "dir_ahead.mul");
+    audioStorage.setLittleFS(&legacy);
+    audio_init_sd(audioStorage);
+    for (const auto band : {AlertBand::KU, AlertBand::PHOTO}) {
+        const char* clip = band == AlertBand::KU ? "band_ku.mul" : "band_photo.mul";
+        for (const bool direction : {false, true}) {
+            g_mock_i2s_state.capturePcm = true;
+            g_mock_i2s_state.pcmWrites.clear();
+            AudioPlaybackReceipt receipt;
+            TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, try_play_frequency_voice(
+                band, 0, AlertDirection::AHEAD, VOICE_MODE_BAND_ONLY, direction, 1, &receipt));
+            runAcceptedJob();
+            TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Started, receipt.state.load());
+            assertPhrase(direction ? referencePhrase({clip, "dir_ahead.mul"}) : referencePhrase({clip}));
+            TEST_ASSERT_FALSE(std::filesystem::exists(dir / clip));
+        }
+    }
+    audioStorage.setLittleFS(&audioFiles);
+    audio_init_sd(audioStorage);
+}
+
+void test_preserving_upgrade_prefers_installed_clip_and_preserves_io_failures() {
+    const auto dir = audioRoot / "installed/audio";
+    std::filesystem::create_directories(dir);
+    std::filesystem::copy_file(audioRoot / "audio/dir_ahead.mul", dir / "band_photo.mul");
+    fs::FS installed{dir.parent_path()};
+    audioStorage.setLittleFS(&installed);
+    audio_init_sd(audioStorage);
+    auto playPhoto = [] {
+        AudioPlaybackReceipt receipt;
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, try_play_frequency_voice(
+            AlertBand::PHOTO, 0, AlertDirection::AHEAD, VOICE_MODE_BAND_ONLY, false, 1, &receipt));
+        runAcceptedJob();
+        return receipt.state.load();
+    };
+    g_mock_i2s_state.capturePcm = true;
+    // A present, distinct clip is authoritative. An I/O error must remain retryable.
+    fs::mock_fail_next_read_open("/audio/band_photo.mul");
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::FailedBeforeStart, playPhoto());
+    TEST_ASSERT_TRUE(g_mock_i2s_state.pcmWrites.empty());
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Started, playPhoto());
+    assertPhrase(referencePhrase({"dir_ahead.mul"}));
+    std::filesystem::resize_file(dir / "band_photo.mul", 0);
+    g_mock_i2s_state.pcmWrites.clear();
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Unavailable, playPhoto());
+    TEST_ASSERT_TRUE(g_mock_i2s_state.pcmWrites.empty());
+    std::filesystem::remove_all(dir);
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::FailedBeforeStart, playPhoto());
+    TEST_ASSERT_TRUE(g_mock_i2s_state.pcmWrites.empty());
+    audioStorage.setLittleFS(&audioFiles);
+    audio_init_sd(audioStorage);
+}
+
 static void configureFullPhrase(AudioRuntime& runtime) {
     runtime.settings.settings.voiceAlertMode = VOICE_MODE_BAND_FREQ;
     runtime.settings.settings.voiceDirectionEnabled = true;
@@ -1643,6 +1700,8 @@ int main() {
     RUN_TEST(test_detector_zero_then_live_and_new_episode_preserve_exact_pcm);
     RUN_TEST(test_local_speaker_zero_keeps_pcm_and_applies_codec_mute_at_every_write);
     RUN_TEST(test_volume_preview_emits_only_ka_ahead_pcm);
+    RUN_TEST(test_preserving_upgrade_plays_exact_stock_pcm_for_missing_ku_and_photo);
+    RUN_TEST(test_preserving_upgrade_prefers_installed_clip_and_preserves_io_failures);
     RUN_TEST(test_failed_pcm_write_preserves_exact_submitted_prefix_without_retry);
     RUN_TEST(test_cancel_before_worker_dispatch_never_prepares_or_writes_pcm);
     RUN_TEST(test_cancel_during_each_startup_yield_prevents_pcm_and_finishes_cleanup);

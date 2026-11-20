@@ -77,6 +77,8 @@ A live alert can close the sliders so the alert remains visible.
   **Erase device** off. SD-card contents remain intact; a valid SD backup can restore
   saved settings on boot. Read the installer's warnings before choosing this path.
 
+On a preserving upgrade from an older sound library, the firmware supplies the stock Ku and Photo announcements when their files are missing.
+
 A normal preserving upgrade does not require deleting profiles, resetting
 settings, or erasing storage. Supported older profile and Auto-Push data is
 converted atomically on boot. If an older catalog has more than 10 profiles,

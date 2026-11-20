@@ -819,7 +819,10 @@ void test_stopped_idle_start_and_session_replacement_revoke_authority() {
     }
     TEST_ASSERT_FALSE(f.client.phoneOwnsStoppedAlertStream());
     f.idle();
-    f.assertLive();
+    // None of these idle reports clears the retained row. Only the new
+    // detector session supplied a new table and can restore its identification.
+    if (replacement == 2) f.assertLive();
+    else f.assertDetailPaused();
     // The ordinary complete zero table still ends the encounter immediately.
     f.deliver(PACKET_ID_ALERT_DATA, {0, 0, 0, 0, 0, 0, 0});
     TEST_ASSERT_FALSE(f.parser.hasAlerts());
@@ -1005,6 +1008,47 @@ void test_rejected_indexed_start_during_write_keeps_the_prior_stop() {
   }
 }
 
+void test_phone_departure_and_restart_before_first_expired_paint_need_new_detail() {
+  for (const bool sendStart : {false, true}) {
+    StreamFixture f;
+    f.version();
+    f.alert();
+    const uint32_t reportAt = mockMillis;
+    f.phoneStop();
+    mockMillis = reportAt + 1500;
+    f.feedDisplay();
+    f.assertLive();
+    ++mockMillis;
+    f.disconnectPhone();
+    if (sendStart) {
+      TEST_ASSERT_TRUE(f.client.requestAlertData());
+      TEST_ASSERT_EQUAL_UINT32(2, f.starts);
+    }
+    f.pipeline.refreshBlinkTick(mockMillis);
+    f.assertDetailPaused();
+    f.alert(0x12);
+    f.assertDetailPaused();
+    f.deliver(PACKET_ID_ALERT_DATA, {0x22, 0x5e, 0x56, 0xac, 0, 0x24, 0});
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, f.display.lastRenderFrame.primaryKind);
+    if (sendStart) {
+      mockMillis += 5000;
+      f.feedDisplay();
+      TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, f.display.lastRenderFrame.primaryKind);
+    }
+  }
+}
+
+void test_rejected_stop_cannot_pause_a_usable_radar_table() {
+  StreamFixture f;
+  f.version();
+  f.alert();
+  f.phoneStop();
+  f.deliver(PACKET_ID_RESP_REQUEST_NOT_PROCESSED, {PACKET_ID_REQ_STOP_ALERT});
+  mockMillis += 3000;
+  f.feedDisplay();
+  f.assertLive();
+}
+
 void test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_table() {
   for (bool releasePhone : {false, true}) {
     StreamFixture f;
@@ -1075,6 +1119,8 @@ void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency()
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_phone_departure_and_restart_before_first_expired_paint_need_new_detail);
+  RUN_TEST(test_rejected_stop_cannot_pause_a_usable_radar_table);
   RUN_TEST(test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_table);
   RUN_TEST(test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency);
   RUN_TEST(test_rejected_phone_stop_keeps_alert_and_allows_restart);

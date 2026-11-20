@@ -23,7 +23,13 @@ class BleAlertDataRequestGate {
         return static_cast<uint32_t>(nowMs - lastSuccessfulSendMs_) >= MIN_INTERVAL_MS;
     }
 
-    void recordSuccessfulSend(uint32_t sessionGeneration, uint32_t sentAtMs) {
+    void recordSuccessfulSend(uint32_t sessionGeneration, uint32_t sentAtMs, uint32_t ingressBoundary) {
+        if (stopped(sessionGeneration)) {
+            awaitingResumedTable_ = true;
+            resumeIngress_ = ingressBoundary;
+        } else if (sessionGeneration != sessionGeneration_) {
+            awaitingResumedTable_ = false;
+        }
         sessionGeneration_ = sessionGeneration;
         lastSuccessfulSendMs_ = sentAtMs;
         hasSuccessfulSend_ = true;
@@ -39,6 +45,7 @@ class BleAlertDataRequestGate {
         if (sessionGeneration != sessionGeneration_) {
             sessionGeneration_ = sessionGeneration;
             hasSuccessfulSend_ = false;
+            awaitingResumedTable_ = false;
             stopCount_ = 0;
             compacted_ = {};
         }
@@ -80,6 +87,15 @@ class BleAlertDataRequestGate {
     bool stopped(uint32_t sessionGeneration) const {
         return (stopCount_ > 0 || compacted_.count > 0) && sessionGeneration == sessionGeneration_;
     }
+    // Releasing the phone or writing Start does not supply a fresh frequency.
+    // This presentation guard has no authority to send commands or retire rows.
+    bool detailInterrupted(uint32_t sessionGeneration) const {
+        return sessionGeneration == sessionGeneration_ && (stopped(sessionGeneration) || awaitingResumedTable_);
+    }
+    void noteCompleteTable(uint32_t sessionGeneration, uint32_t ingress) {
+        if (awaitingResumedTable_ && sessionGeneration == sessionGeneration_ && follows(ingress, resumeIngress_))
+            awaitingResumedTable_ = false;
+    }
     bool stoppedByPhone(uint32_t sessionGeneration, uint32_t phoneGeneration) const {
         if (phoneGeneration == 0 || !stopped(sessionGeneration)) return false;
         const uint32_t owningPhone = stopCount_ ? stops_[stopCount_ - 1].phoneGeneration
@@ -120,4 +136,6 @@ class BleAlertDataRequestGate {
     size_t stopCount_ = 0;
     bool hasSuccessfulSend_ = false;
     bool restartRequired_ = false;
+    bool awaitingResumedTable_ = false;
+    uint32_t resumeIngress_ = 0;
 };

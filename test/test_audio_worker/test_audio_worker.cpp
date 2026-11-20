@@ -1347,6 +1347,73 @@ void test_started_priority_keeps_worker_content_and_does_not_replay_on_count_cha
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
 }
 
+void test_k_and_photo_at_identical_frequency_have_independent_escalation_histories() {
+    AudioRuntime runtime;
+    auto& settings = runtime.settings.settings;
+    settings.voiceAlertMode = VOICE_MODE_BAND_ONLY;
+    settings.voiceDirectionEnabled = false;
+    settings.announceBogeyCount = false;
+    settings.announceSecondaryAlerts = true;
+    settings.secondaryK = true;
+    runtime.packet(PACKET_ID_RESP_VERSION, {'V','4','.','1','0','3','9'});
+    g_mock_i2s_state.capturePcm = true;
+
+    const auto k = referencePhrase({"band_k.mul"});
+    const auto photo = referencePhrase({"band_photo.mul"});
+    const auto ka = referencePhrase({"band_ka.mul"});
+    int jobs = 0;
+    for (int tick = 0; tick < 100; ++tick) {
+        const bool isPhoto = tick >= 40;
+        const bool strong = (tick >= 40 && tick < 65) || tick >= 75;
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x12, 0x87, 0x8c, 0xac, 0, 0x22, 0x80});
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x22, 0x5e, 0x4a, static_cast<uint8_t>(strong ? 0xa4 : 0x86),
+                                              0, 0x24, static_cast<uint8_t>(isPhoto ? 1 : 0)});
+        runtime.present(mockMillis);
+        if (audio_playing.load()) {
+            ++jobs;
+            g_mock_i2s_state.pcmWrites.clear();
+            runAcceptedJob();
+            assertPhrase(jobs == 1 ? ka : (jobs == 2 ? k : photo));
+        }
+        // Only the actual weak-to-strong transition of the Photo row may escalate it.
+        if (tick == 64) TEST_ASSERT_EQUAL_INT(3, jobs);
+        mockMillis += 100;
+    }
+    TEST_ASSERT_EQUAL_INT(4, jobs);
+}
+
+void test_silent_secondary_cannot_starve_a_measured_row_following_it() {
+    AudioRuntime runtime;
+    auto& settings = runtime.settings.settings;
+    settings.voiceAlertMode = VOICE_MODE_FREQ_ONLY;
+    settings.voiceDirectionEnabled = false;
+    settings.announceBogeyCount = false;
+    settings.announceSecondaryAlerts = true;
+    settings.secondaryK = true;
+    settings.secondaryX = true;
+    g_mock_i2s_state.capturePcm = true;
+    auto feed = [&] {
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x13, 0x87, 0x8c, 0xac, 0, 0x22, 0x80});
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x23, 0, 0, 0xac, 0, 0x24, 0});
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x33, 0x29, 0x1d, 0xac, 0, 0x28, 0});
+        runtime.present(mockMillis);
+    };
+    feed();
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"tens_34.mul", "digit_7.mul", "tens_00.mul"}));
+    g_mock_i2s_state.pcmWrites.clear();
+    mockMillis += 2000;
+    feed();
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"tens_10.mul", "digit_5.mul", "tens_25.mul"}));
+    for (int n = 0; n < 20; ++n) {
+        mockMillis += 1000;
+        feed();
+    }
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+}
+
 void test_missing_secondary_frequency_never_speaks_zero_on_arrival_or_escalation() {
     AudioRuntime runtime;
     configureFullPhrase(runtime);
@@ -1767,6 +1834,8 @@ int main() {
     RUN_TEST(test_partial_amp_startup_cleanup_keeps_retrying_after_bus_errors);
     RUN_TEST(test_partial_amp_enable_failure_can_recover_and_play_once);
     RUN_TEST(test_amp_failures_before_output_leave_hardware_off);
+    RUN_TEST(test_k_and_photo_at_identical_frequency_have_independent_escalation_histories);
+    RUN_TEST(test_silent_secondary_cannot_starve_a_measured_row_following_it);
     RUN_TEST(test_missing_secondary_frequency_never_speaks_zero_on_arrival_or_escalation);
     RUN_TEST(test_escalation_honors_band_only_with_direction_and_count_disabled);
     RUN_TEST(test_shutdown_retry_handles_clock_wrap_and_bus_contention);

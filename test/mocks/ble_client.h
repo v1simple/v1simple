@@ -301,6 +301,8 @@ public:
     
     // Connection state
     bool isProxyClientConnected() const { return proxyConnected; }
+    bool alertDetailInterrupted() const { return false; }
+    void onCompleteAlertTable(uint32_t) {}
     bool phoneOwnsStoppedAlertStream() const { return false; }
     bool receivedAfterPhoneAlertStop(uint32_t) const { return false; }
     void setProxyConnected(bool v) { proxyConnected = v; }

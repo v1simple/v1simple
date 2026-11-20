@@ -195,7 +195,7 @@ bool DisplayPipelineModule::shouldPauseRadarDetail(uint32_t nowMs) const {
     // Start or phone departure releases the stream. Only a new table can
     // renew the identification we already saw go stale, even over millis wrap.
     if (radarDetailPaused_ && parser_->alertTableRevision() == pausedTableRevision_) return true;
-    return parser_->alertTableOlderThanFreshness(nowMs) && ble_->phoneOwnsStoppedAlertStream();
+    return parser_->alertTableOlderThanFreshness(nowMs) && ble_->alertDetailInterrupted();
 }
 
 bool DisplayPipelineModule::v1PresentationRefreshDue(uint32_t nowMs) const {

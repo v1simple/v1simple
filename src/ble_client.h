@@ -258,6 +258,8 @@ class V1BLEClient {
     }
 
     bool requestAlertData();
+    bool alertDetailInterrupted() const { return alertDataRequestGate_.detailInterrupted(sessionGeneration()); }
+    void onCompleteAlertTable(uint32_t ingress) { alertDataRequestGate_.noteCompleteTable(sessionGeneration(), ingress); }
     bool phoneOwnsStoppedAlertStream() const {
         return proxyClientConnected_.load(std::memory_order_acquire) &&
                alertDataRequestGate_.stoppedByPhone(

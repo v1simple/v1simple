@@ -104,7 +104,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
             else alertDataRequestGate_.recordStop(generation, phoneGeneration, boundary,
                                                   latestV1NotificationIngressSequence());
         } else if (alertRequestId == PACKET_ID_REQ_START_ALERT && !rejected) {
-            alertDataRequestGate_.recordSuccessfulSend(generation, static_cast<uint32_t>(millis()));
+            alertDataRequestGate_.recordSuccessfulSend(generation, static_cast<uint32_t>(millis()), boundary);
         }
         publishCommandSuccess(data, length, generation, boundary, rejected);
     };

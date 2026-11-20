@@ -83,6 +83,14 @@ static bool isValidAnnounceBand(Band band) {
     return band == BAND_LASER || band == BAND_KA || band == BAND_K || band == BAND_KU || band == BAND_X;
 }
 
+// A frequency-only row can carry no audible information. Keep selecting
+// subsequent rows instead of handing a deliberately silent job to the worker.
+static bool hasSpokenSecondaryDetail(const AlertData& alert, const V1Settings& settings) {
+    return settings.voiceAlertMode != VOICE_MODE_FREQ_ONLY || alert.frequency != 0 ||
+           alert.band == BAND_LASER || isPhotoPresentation(alert) ||
+           (settings.voiceDirectionEnabled && alert.direction != DIR_NONE);
+}
+
 VoiceAction VoiceModule::process(const VoiceContext& ctx) {
     VoiceAction action = prepareAction(ctx);
     if (action.hasAction()) {
@@ -231,7 +239,7 @@ VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
             if (!isBandEnabledForSecondary(alert.band, s))
                 continue;
 
-            if (!isValidAnnounceBand(alert.band))
+            if (!isValidAnnounceBand(alert.band) || !hasSpokenSecondaryDetail(alert, s))
                 continue;
 
             action.type = VoiceAction::Type::ANNOUNCE_SECONDARY;
@@ -271,7 +279,7 @@ VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
                 if (!isBandEnabledForSecondary(alert.band, s))
                     continue;
 
-                if (shouldAnnounceThreatEscalation(makeAlertId(alert.band, alertFreq), (uint8_t)ctx.alertCount, ctx.now)) {
+                if (shouldAnnounceThreatEscalation(makeAlertId(alert.band, alertFreq, alertIsPhoto), (uint8_t)ctx.alertCount, ctx.now)) {
                     if (!isValidAnnounceBand(alert.band))
                         continue;
 
@@ -290,6 +298,9 @@ VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
                         else if (a.direction & DIR_SIDE)
                             sideCount++;
                     }
+
+                    if (!hasSpokenSecondaryDetail(alert, s) && !(s.announceBogeyCount && total >= 2))
+                        continue;
 
                     action.type = VoiceAction::Type::ANNOUNCE_ESCALATION;
                     action.band = toAudioBand(alert);
@@ -333,7 +344,7 @@ void VoiceModule::commitAction(const VoiceAction& action, const unsigned long ac
         updateLastAnnouncedTime(acceptedAtMs);
         break;
     case VoiceAction::Type::ANNOUNCE_ESCALATION:
-        markThreatEscalationAnnounced(makeAlertId(action.sourceBand, action.freq));
+        markThreatEscalationAnnounced(makeAlertId(action.sourceBand, action.freq, action.sourcePhoto));
         updateLastAnnouncedTime(acceptedAtMs);
         break;
     case VoiceAction::Type::NONE:
@@ -465,7 +476,7 @@ void VoiceModule::observeSecondaryStrength(const VoiceContext& ctx) {
         if (!row.isValid || row.band == BAND_NONE || row.band == BAND_LASER ||
             (row.band == ctx.priority->band && row.frequency == ctx.priority->frequency &&
              isPhotoPresentation(row) == isPhotoPresentation(*ctx.priority))) continue;
-        updateAlertHistory(makeAlertId(row.band, static_cast<uint16_t>(row.frequency)),
+        updateAlertHistory(makeAlertId(row.band, static_cast<uint16_t>(row.frequency), isPhotoPresentation(row)),
                            getAlertBars(row), ctx.now);
     }
     // An absent secondary lost continuity even when it returns at the same

@@ -708,8 +708,11 @@ void BleQueueModule::process() {
                 if (!ble_->hasSessionSweepMaxCapture()) parser_->resetSweepMaxObservation();
             }
         }
+        const uint32_t previousTable = parser_->alertTableRevision();
         bool parseOk = parser_->parse(packetPtr, packetSize, packetTimestampMs, packetIngressSequence,
                                       ble_ && ble_->receivedAfterPhoneAlertStop(packetIngressSequence));
+        if (parseOk && packetId == PACKET_ID_ALERT_DATA && ble_ && parser_->alertTableRevision() != previousTable)
+            ble_->onCompleteAlertTable(packetIngressSequence);
         if (!parseOk && packetId == PACKET_ID_ALERT_DATA) {
             markAlertStreamDiscontinuous();
         }

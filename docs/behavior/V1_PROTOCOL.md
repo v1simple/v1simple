@@ -133,7 +133,7 @@ lamps, arrows, signal meter and live laser still follow the detector. The raw
 table stays available until the detector reports a clear or the qualified
 All-Bogeys display below retires it. A new complete table supplies current
 detail again. Starting the stream or disconnecting the phone alone supplies no
-new identification.
+new identification, including when it happens just before the first stale frame is painted.
 
 Display-only clearance qualifies **All-Bogeys A only**, on known Gen2 firmware with the existing 4.1039+
 logic-mute capability. The existing compatibility policy excludes unknown

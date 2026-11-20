@@ -72,8 +72,11 @@ void postSavedNetwork(WebServer& server, WiFiManager& wifi, SavedNetworkHandler 
     WifiClientApiService::Runtime runtime;
     runtime.maintenanceBootActive = true;
     runtime.upsertSavedNetwork = [](const WifiClientApiService::SavedNetworkUpsertPayload& request,
-                                    size_t& index, void* ctx) {
-        return static_cast<WiFiManager*>(ctx)->upsertSavedNetwork(request, index);
+                                    WifiClientApiService::SavedNetworkCommit& saved, void* ctx) {
+        auto& manager = *static_cast<WiFiManager*>(ctx);
+        const auto result = manager.upsertSavedNetwork(request, saved.index);
+        if (result == SlotActionStatus::Success) saved.label = manager.settings_.get().wifiStaSlots[saved.index].label.c_str();
+        return result;
     };
     runtime.upsertSavedNetworkCtx = &wifi;
     runtime.deleteSavedNetwork = [](const WifiClientApiService::SavedNetworkSlotRequest& request, void* ctx) {
@@ -337,6 +340,27 @@ void test_saved_network_create_conflict_preserves_acknowledged_password() {
         R"({"index":0,"expectedSsid":"Shared","ssid":"Shared","password":""})");
     TEST_ASSERT_EQUAL_INT(200, intentional.lastStatusCode);
     TEST_ASSERT_EQUAL_STRING("", manager.getWifiStaSlotPassword(0).c_str());
+}
+
+void test_saved_response_reports_the_committed_label_for_both_slot_defaults() {
+    using namespace WifiClientApiService;
+    fs::FS filesystem(g_tempRoot);
+    storage.setFilesystem(&filesystem, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    WiFiManager wifi(manager);
+    const char* bodies[] = {R"({"ssid":"Road","label":""})", R"({"ssid":" Backup ","label":""})"};
+    const char* labels[] = {"Saved", "Backup"};
+    for (size_t index = 0; index < 2; ++index) {
+        WebServer server;
+        postSavedNetwork(server, wifi, handleApiNetworksSave, bodies[index]);
+        TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+        JsonDocument reply;
+        TEST_ASSERT_FALSE(deserializeJson(reply, server.lastBody).code());
+        TEST_ASSERT_EQUAL_UINT(index, reply["index"].as<size_t>());
+        TEST_ASSERT_EQUAL_STRING(labels[index], reply["label"].as<const char*>());
+        TEST_ASSERT_EQUAL_STRING(labels[index], manager.get().wifiStaSlots[index].label.c_str());
+    }
 }
 
 void test_guarded_label_rejects_stale_combined_edit_and_preserves_independent_password_edit() {
@@ -655,6 +679,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_stale_identity_and_full_priority_range_cannot_write);
     RUN_TEST(test_stale_delete_and_test_leave_replacement_durable);
     RUN_TEST(test_saved_network_create_conflict_preserves_acknowledged_password);
+    RUN_TEST(test_saved_response_reports_the_committed_label_for_both_slot_defaults);
     RUN_TEST(test_guarded_label_rejects_stale_combined_edit_and_preserves_independent_password_edit);
     RUN_TEST(test_reorder_requires_every_current_slot_and_its_prior_order);
     return UNITY_END();

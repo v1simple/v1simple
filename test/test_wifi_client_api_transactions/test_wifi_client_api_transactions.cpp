@@ -65,12 +65,13 @@ WifiClientApiService::Runtime makeRuntime(Probe& probe) {
         return state->testResult;
     };
     runtime.testSavedNetworkCtx = &probe;
-    runtime.upsertSavedNetwork = [](const WifiClientApiService::SavedNetworkUpsertPayload& request, size_t& indexOut,
+    runtime.upsertSavedNetwork = [](const WifiClientApiService::SavedNetworkUpsertPayload& request, WifiClientApiService::SavedNetworkCommit& saved,
                                     void* ctx) {
         auto* state = static_cast<Probe*>(ctx);
         state->upsertCalls++;
         state->upsertRequest = request;
-        indexOut = 0;
+        saved.index = 0;
+        saved.label = "Saved";
         return state->upsertResult;
     };
     runtime.upsertSavedNetworkCtx = &probe;

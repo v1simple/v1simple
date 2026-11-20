@@ -717,8 +717,8 @@ describe('settings route page', () => {
                 if (body.expectedLabel !== slots[0].label) {
                     return jsonResponse({ success: false, error: 'network_label_changed' }, 409);
                 }
-                slots[0].label = body.label;
-                return jsonResponse({ success: true, index: 0 });
+                slots[0].label = body.label || 'Saved';
+                return jsonResponse({ success: true, index: 0, label: slots[0].label });
             } }
         ]);
         const { unmount } = render(Page);
@@ -747,7 +747,7 @@ describe('settings route page', () => {
             expect(jsonBodies(fetchMock, '/api/wifi/networks').at(-1)).toEqual({
                 index: 0, ssid: 'HomeWifi', expectedSsid: 'HomeWifi', label: '', expectedLabel: 'Driveway'
             });
-            expect(slots[0].label).toBe('');
+            expect(slots[0].label).toBe('Saved');
         } finally { unmount(); }
     });
 
@@ -784,6 +784,66 @@ describe('settings route page', () => {
             expect(jsonBodies(fetchMock, '/api/wifi/networks').at(-1)).toEqual({
                 index: 0, ssid: 'HomeWifi', expectedSsid: 'HomeWifi', label: 'Second edit', expectedLabel: 'First edit'
             });
+        } finally { unmount(); }
+    });
+
+    it.each(['rename', 'password', 'competing rename', 'partial receipt'])(
+        'continues a cleared-label save from the committed device default for %s', async (next) => {
+        const slots = defaultSlots.map((slot) => ({ ...slot }));
+        const first = createDeferred();
+        let writes = 0;
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
+            { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
+                const edit = JSON.parse(init.body);
+                if (++writes === 1) {
+                    slots[0].label = 'Saved';
+                    return first.promise;
+                }
+                if (Object.hasOwn(edit, 'expectedLabel') && edit.expectedLabel !== slots[0].label) {
+                    return jsonResponse({ success: false, error: 'network_label_changed' }, 409);
+                }
+                if (Object.hasOwn(edit, 'label')) slots[0].label = edit.label;
+                return jsonResponse({ success: true, index: 0, label: slots[0].label });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+            const dialog = within(screen.getByRole('dialog'));
+            const save = dialog.getByRole('button', { name: 'Save' });
+            await fireEvent.input(dialog.getByLabelText('Label'), { target: { value: '' } });
+            await fireEvent.click(save);
+            await waitFor(() => expect(writes).toBe(1));
+            const secret = '<fixture-password>';
+            const passwordEdit = next === 'password';
+            await fireEvent.input(dialog.getByLabelText(passwordEdit ? 'Password' : 'Label'),
+                { target: { value: passwordEdit ? secret : 'Workshop' } });
+            if (next === 'competing rename') slots[0].label = 'Other editor';
+            if (next === 'partial receipt') {
+                first.resolve(jsonResponse({ success: true, index: 0 }));
+                await dialog.findByText(/The WiFi save reply was lost or unreadable/);
+                expect(save).toBeDisabled();
+                expect(dialog.getByLabelText('Label')).toHaveValue('Workshop');
+                expect(writes).toBe(1);
+                return;
+            }
+            first.resolve(jsonResponse({ success: true, index: 0, label: 'Saved' }));
+            await waitFor(() => expect(save).toBeEnabled());
+            expect(dialog.getByLabelText('Label')).toHaveValue(passwordEdit ? 'Saved' : 'Workshop');
+            await fireEvent.click(save);
+            expect(jsonBodies(fetchMock, '/api/wifi/networks').at(-1)).toEqual({
+                index: 0, ssid: 'HomeWifi', expectedSsid: 'HomeWifi',
+                ...(passwordEdit ? { password: secret } : { label: 'Workshop', expectedLabel: 'Saved' })
+            });
+            if (next === 'competing rename') {
+                await dialog.findByText(/The saved label changed in another editor/);
+                expect(slots[0].label).toBe('Other editor');
+                expect(dialog.getByLabelText('Label')).toHaveValue('Workshop');
+            } else {
+                await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+                expect(slots[0].label).toBe(passwordEdit ? 'Saved' : 'Workshop');
+            }
         } finally { unmount(); }
     });
 

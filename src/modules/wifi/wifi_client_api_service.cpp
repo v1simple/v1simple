@@ -369,10 +369,11 @@ static void sendRequestParseFailure(WebServer& server, JsonRequestStatus status,
     sendRequestParseError(server, message);
 }
 
-static void sendNetworkSaved(WebServer& server, size_t index) {
+static void sendNetworkSaved(WebServer& server, const SavedNetworkCommit& saved) {
     WifiJson::Document doc;
     doc["success"] = true;
-    doc["index"] = index;
+    doc["index"] = saved.index;
+    doc["label"] = saved.label;
     doc["message"] = "WiFi network saved";
     WifiApiResponse::sendJsonDocument(server, 200, doc);
 }
@@ -600,8 +601,8 @@ static void handleNetworksSaveImpl(WebServer& server, const Runtime& runtime) {
         return;
     }
 
-    size_t index = 0;
-    const auto result = runtime.upsertSavedNetwork(request, index, runtime.upsertSavedNetworkCtx);
+    SavedNetworkCommit saved;
+    const auto result = runtime.upsertSavedNetwork(request, saved, runtime.upsertSavedNetworkCtx);
     if (result == SlotActionStatus::LabelChanged) {
         server.send(409, "application/json", "{\"success\":false,\"error\":\"network_label_changed\"}");
         return;
@@ -615,7 +616,7 @@ static void handleNetworksSaveImpl(WebServer& server, const Runtime& runtime) {
         return;
     }
 
-    sendNetworkSaved(server, index);
+    sendNetworkSaved(server, saved);
 }
 
 static void handleNetworksDeleteImpl(WebServer& server, const Runtime& runtime) {

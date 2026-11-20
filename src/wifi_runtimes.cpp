@@ -386,8 +386,13 @@ WifiClientApiService::Runtime WiFiManager::makeWifiClientRuntime() {
         maintenanceBootMode_,
         [](void* ctx) { return static_cast<WiFiManager*>(ctx)->getSavedNetworkSlots(); },
         this,
-        [](const WifiClientApiService::SavedNetworkUpsertPayload& request, size_t& indexOut, void* ctx) {
-            return static_cast<WiFiManager*>(ctx)->upsertSavedNetwork(request, indexOut);
+        [](const WifiClientApiService::SavedNetworkUpsertPayload& request, WifiClientApiService::SavedNetworkCommit& saved, void* ctx) {
+            auto& manager = *static_cast<WiFiManager*>(ctx);
+            const auto result = manager.upsertSavedNetwork(request, saved.index);
+            if (result == WifiClientApiService::SlotActionStatus::Success) {
+                saved.label = manager.settings_.get().wifiStaSlots[saved.index].label.c_str();
+            }
+            return result;
         },
         this,
         [](const WifiClientApiService::SavedNetworkSlotRequest& request, void* ctx) {

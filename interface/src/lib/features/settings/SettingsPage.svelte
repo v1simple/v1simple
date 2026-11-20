@@ -649,7 +649,13 @@
                 ok: response.ok,
                 data: await response.json().catch(() => null)
             }));
-            if (result.ok && result.data?.success === true) return null;
+            if (result.ok && result.data?.success === true) {
+                // A cleared label becomes a device-selected default. A partial receipt cannot confirm that value.
+                const needsStoredLabel = body.label === '' && Object.hasOwn(body, 'expectedLabel');
+                if (!needsStoredLabel || typeof result.data.label === 'string') {
+                    return { kind: 'saved', label: result.data.label };
+                }
+            }
             if (result.data?.success === false || (!result.ok && result.data?.error)) {
                 if (result.data?.error === 'network_label_changed') return { kind: 'label-conflict' };
                 return { kind: 'rejected', text: result.data?.error === 'network_slot_changed'
@@ -702,8 +708,8 @@
 
             const review = await postSavedWifiNetwork(body, changeId);
             if (!componentMounted || !isCurrentWifiScan(wifiScan, submittedRunId)) return;
-            wifiScan.saveReview = review;
-            if (!review) {
+            wifiScan.saveReview = review.kind === 'saved' ? null : review;
+            if (review.kind === 'saved') {
                 message = { type: 'success', text: `Saved ${ssid}` };
                 if (wifiScan.password === password) closeWifiModal({ force: true });
             }
@@ -849,6 +855,7 @@
         const pendingIndex = wifiEditor.index;
         if (wifiSlotChangePending(pendingIndex)) return;
 
+        const submittedLabel = wifiEditor.label;
         const submittedDraft = JSON.stringify(wifiEditor);
         wifiNetworkActionsInFlight += 1;
         const changeId = beginWifiSlotChange(pendingIndex);
@@ -856,15 +863,20 @@
             const review = await postSavedWifiNetwork(body, changeId);
             if (!componentMounted) return;
             const draftUnchanged = JSON.stringify(wifiEditor) === submittedDraft;
-            wifiEditor.saveReview = review;
-            if (!review) {
+            wifiEditor.saveReview = review.kind === 'saved' ? null : review;
+            if (review.kind === 'saved') {
                 message = { type: 'success', text: `Saved ${body.ssid}` };
                 if (draftUnchanged) {
                     closeWifiEditor({ force: true });
                 } else if (wifiEditor.mode === 'edit') {
                     // The open editor now starts from the acknowledged write. Keep only later input dirty.
                     wifiEditorSlotSsid = body.ssid;
-                    if (Object.hasOwn(body, 'label')) wifiEditor.originalLabel = body.label;
+                    if (Object.hasOwn(body, 'label')) {
+                        // Clearing a label persists the device's slot-specific default.
+                        const storedLabel = typeof review.label === 'string' ? review.label : body.label;
+                        wifiEditor.originalLabel = storedLabel;
+                        if (wifiEditor.label === submittedLabel) wifiEditor.label = storedLabel;
+                    }
                     if (Object.hasOwn(body, 'password')) {
                         wifiEditor.hasExistingPassword = Boolean(body.password);
                         if (wifiEditor.password === body.password) wifiEditor.password = '';

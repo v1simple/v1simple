@@ -45,6 +45,12 @@ struct SavedNetworkSlotPayload {
     bool hasPassword = false;
 };
 
+struct SavedNetworkCommit {
+    size_t index = 0;
+    // The saved settings own this text through the synchronous HTTP response.
+    const char* label = nullptr;
+};
+
 struct SavedNetworkUpsertPayload {
     bool hasIndex = false;
     size_t index = 0;
@@ -123,7 +129,7 @@ struct Runtime {
 
     std::vector<SavedNetworkSlotPayload> (*getSavedNetworks)(void* ctx) = nullptr;
     void* getSavedNetworksCtx = nullptr;
-    SlotActionStatus (*upsertSavedNetwork)(const SavedNetworkUpsertPayload& request, size_t& indexOut,
+    SlotActionStatus (*upsertSavedNetwork)(const SavedNetworkUpsertPayload& request, SavedNetworkCommit& saved,
                                            void* ctx) = nullptr;
     void* upsertSavedNetworkCtx = nullptr;
     SlotActionStatus (*deleteSavedNetwork)(const SavedNetworkSlotRequest& request, void* ctx) = nullptr;

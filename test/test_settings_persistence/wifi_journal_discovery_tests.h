@@ -39,15 +39,18 @@ int saveSecondWifiNetworkThroughHttp(SettingsManager& manager) {
     // The explicit-index, full-field WiFiManager path forwards these validated
     // fields directly to SettingsManager. Its radio activity tail is not modeled.
     runtime.upsertSavedNetwork = [](const WifiClientApiService::SavedNetworkUpsertPayload& request,
-                                    size_t& index, void* context) {
+                                    WifiClientApiService::SavedNetworkCommit& saved, void* context) {
         using WifiClientApiService::SlotActionStatus;
         if (!request.hasIndex || !request.hasPassword || !request.hasLabel || !request.hasPriority) {
             return SlotActionStatus::Failed;
         }
-        index = request.index;
-        return static_cast<SettingsManager*>(context)->setWifiStaSlotCredentials(
-            index, request.ssid, request.password, request.label, request.priority) ? SlotActionStatus::Success
-                                                                                  : SlotActionStatus::Failed;
+        saved.index = request.index;
+        auto& manager = *static_cast<SettingsManager*>(context);
+        if (!manager.setWifiStaSlotCredentials(saved.index, request.ssid, request.password, request.label, request.priority)) {
+            return SlotActionStatus::Failed;
+        }
+        saved.label = manager.get().wifiStaSlots[saved.index].label.c_str();
+        return SlotActionStatus::Success;
     };
     runtime.upsertSavedNetworkCtx = &manager;
     bool preAdmitted = true;

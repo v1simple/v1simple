@@ -81,6 +81,7 @@ void tearDown() {}
 #include "../../src/packet_parser_alerts.cpp"
 #include "../mocks/display.h"
 #include "../mocks/settings.h"
+#include "../../src/modules/voice/runtime_voice_observation.h"
 #include "../mocks/runtime_presentation_source.h"
 #include "../mocks/modules/power/power_module.h"
 #include "../../src/modules/alert_persistence/alert_persistence_module.cpp"
@@ -229,6 +230,9 @@ struct StreamFixture {
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_DETAIL_PAUSED, display.lastRenderFrame.primaryKind);
     TEST_ASSERT_FALSE(display.lastRenderFrame.v1Priority.isValid);
     TEST_ASSERT_EQUAL_INT(0, display.lastRenderFrame.cardCount);
+    const auto voice = makeV1VoiceObservation(display.lastRenderFrame, parser.alertLifetime(), client.isProxyClientConnected());
+    TEST_ASSERT_FALSE(voice.hasPriority);
+    TEST_ASSERT_EQUAL_INT(0, voice.count);
   }
   void feedDisplay() {
     deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x22, 0x22, 0x0C, 0, 0x62});

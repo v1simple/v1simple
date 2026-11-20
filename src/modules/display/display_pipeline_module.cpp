@@ -384,7 +384,7 @@ void DisplayPipelineModule::refreshBlinkTick(uint32_t nowMs) {
         return;
     }
     const V1Settings& settingsRef = settings_->get();
-    const bool v1PersistenceExpired = v1PresentationRefreshDue(nowMs);
+    const bool v1RefreshDue = v1PresentationRefreshDue(nowMs);
     RenderFrame frame = buildRenderFrame(nowMs, settingsRef);
     if (frame.primaryKind == RenderFramePrimaryKind::NONE) {
         return;
@@ -393,7 +393,7 @@ void DisplayPipelineModule::refreshBlinkTick(uint32_t nowMs) {
     // the idle screen when enabled, so its hidden counter must not wake it.
     if (ble_->isConnected() && frame.primaryKind == RenderFramePrimaryKind::IDLE &&
         settingsRef.stealthEnabled && speedSelector_) {
-        if (!v1PersistenceExpired) return;
+        if (!v1RefreshDue) return;
         const SpeedSelection spd = speedSelector_->selectedSpeed();
         frame.stealthMode = true;
         frame.stealthSpeedMph = spd.speedMph;

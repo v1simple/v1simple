@@ -109,7 +109,7 @@ SemaphoreHandle_t tca9554WireMutex = nullptr;
 
 BatteryManager::BatteryManager()
     : initialized_(false), buttonSeenReleasedSinceBoot_(false), cachedVoltage_(0), cachedPercent_(0),
-      lastVoltageAttemptMs_(0), lastVoltageReadingMs_(0), hasVoltageReading_(false) {}
+      lastVoltageAttemptMs_(0) {}
 
 bool BatteryManager::begin() {
     if (!tca9554WireMutex) {
@@ -344,6 +344,13 @@ void BatteryManager::update() {
 
     const uint32_t now = static_cast<uint32_t>(millis());
 
+#ifndef CAR_MODE_PWR_SHORT
+    // Keep ownership of a failed re-arm while USB keeps the board awake.
+    // The normal loop never waits for a contended expander mutex.
+    if (latchRearmPending_ && now - lastLatchRearmMs_ >= 1000 && restoreLatchAfterAbort(0, 1)) {
+        Serial.println("[Battery] Recovered battery latch after aborted shutdown");
+    }
+#endif
     if (now - lastVoltageAttemptMs_ >= 10000) {
         (void)refreshVoltage();
     }
@@ -363,14 +370,22 @@ bool BatteryManager::refreshVoltage() {
 
     cachedVoltage_ = voltage;
     cachedPercent_ = battery_math::voltageToPercent(voltage);
-    lastVoltageReadingMs_ = lastVoltageAttemptMs_;
-    hasVoltageReading_ = true;
+    ++voltageSampleSequence_;
     return true;
 }
 
-bool BatteryManager::hasVoltageReadingAfter(uint32_t sinceMs) const {
-    return hasVoltageReading_ && static_cast<int32_t>(lastVoltageReadingMs_ - sinceMs) > 0;
+#ifndef CAR_MODE_PWR_SHORT
+bool BatteryManager::restoreLatchAfterAbort(TickType_t lockWait, int attempts) {
+    uint8_t output = 0;
+    const bool high = setTCA9554PinWithBudget(TCA9554_PWR_LATCH_PIN, true, lockWait, attempts) &&
+        readTca9554RegisterWithTimeout(TCA9554_OUTPUT_PORT, output, lockWait, kShutdownReadbackTimeoutMs) ==
+            AudioI2cResult::Ok &&
+        (output & (1u << TCA9554_PWR_LATCH_PIN)) != 0;
+    latchRearmPending_ = !high;
+    lastLatchRearmMs_ = static_cast<uint32_t>(millis());
+    return high;
 }
+#endif
 
 uint16_t BatteryManager::getVoltageMillivolts() const {
     return cachedVoltage_;
@@ -555,13 +570,7 @@ bool BatteryManager::powerOff() {
         if (!enterWithWakePlan(wakePlan, buf)) {
             // A USB supply can keep the CPU running after a successful latch cut.
             // Restore battery power before callers resume the display and normal work.
-            uint8_t output = 0;
-            const TickType_t timeout = pdMS_TO_TICKS(kShutdownReadbackTimeoutMs);
-            const bool latchRearmed =
-                setTCA9554PinWithBudget(TCA9554_PWR_LATCH_PIN, true, timeout, 3) &&
-                readTca9554RegisterWithTimeout(TCA9554_OUTPUT_PORT, output, timeout, kShutdownReadbackTimeoutMs) ==
-                    AudioI2cResult::Ok &&
-                (output & (1u << TCA9554_PWR_LATCH_PIN)) != 0;
+            const bool latchRearmed = restoreLatchAfterAbort(pdMS_TO_TICKS(kShutdownReadbackTimeoutMs), 3);
             Serial.printf("[Battery] OUTCOME sleep_aborted battery_latch=%s\n",
                           latchRearmed ? "high_verified" : "unverified");
         }

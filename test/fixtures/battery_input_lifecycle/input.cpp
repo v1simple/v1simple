@@ -90,6 +90,7 @@ static void abortedSleepRestoresLatchAndStaysDark() {
 static void failedRearmIsReportedAsUnverified() {
     for (int failedStep = 0; failedStep < 3; ++failedStep) {
         resetBatteryIo();
+        mockMillis = UINT32_MAX - 2500;
         BatteryManager battery;
         assert(battery.begin());
         pwrLow = bootLow = true;
@@ -100,6 +101,18 @@ static void failedRearmIsReportedAsUnverified() {
         assert(!sleepHold && latchRearms == 1);
         assert(rearmReadbacks == (rearmWriteOk ? 1u : 0u));
         assert(Serial.lastMessage.find("battery_latch=unverified") != std::string::npos);
+        pwrLow = bootLow = false;
+        const uint32_t resumed = static_cast<uint32_t>(mockMillis);
+        for (uint32_t ms = 1; ms < 3000; ++ms) tick(battery, resumed + ms);
+        assert(latchRearms == 3); // One initial attempt plus one per second, across clock rollover.
+        rearmWriteOk = rearmReadOk = true;
+        rearmStuckLow = false;
+        tick(battery, resumed + 3000);
+        assert(!latchIsLow && latchRearms == 4 && rearmReadbacks > 0);
+        for (uint32_t ms = 3001; ms <= 6000; ++ms) tick(battery, resumed + ms);
+        assert(latchRearms == 4); // Verified output ends recovery ownership.
+        externallyPowered = false;
+        delay(1);
     }
 }
 static void periodicVoltageAttemptsHaveTheirOwnCadence() {
@@ -114,11 +127,12 @@ static void periodicVoltageAttemptsHaveTheirOwnCadence() {
     voltageMv = 3800;
     tick(battery, boot + 10000);
     assert(adcReads == 2 && battery.hasBattery());
+    const auto validSample = battery.voltageSampleSequence();
     adcReadOk = false;
     for (uint32_t delta = 20000; delta < 30000; ++delta) tick(battery, boot + delta);
-    assert(adcReads == 3 && !battery.hasVoltageReadingAfter(boot + 10000));
+    assert(adcReads == 3 && battery.voltageSampleSequence() == validSample);
     adcReadOk = true;
-    assert(battery.refreshVoltage() && adcReads == 4 && battery.hasVoltageReadingAfter(boot + 10000));
+    assert(battery.refreshVoltage() && adcReads == 4 && battery.voltageSampleSequence() != validSample);
     tick(battery, boot + 30000);
     assert(adcReads == 4); // The independent confirmation also refreshed the regular reading.
 }

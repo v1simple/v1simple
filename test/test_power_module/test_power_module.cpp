@@ -176,7 +176,8 @@ void test_critical_shutdown_is_cancelled_when_fresh_read_recovers() {
 void test_critical_shutdown_reuses_successful_warning_window_read() {
     battery.setCritical(true);
     processAt(100);
-    battery.setVoltageReadingAt(200);
+    mockMillis = 200;
+    battery.recordVoltageSample();
 
     processAt(5101);
 
@@ -186,7 +187,8 @@ void test_critical_shutdown_reuses_successful_warning_window_read() {
 
 void test_critical_shutdown_does_not_accept_pre_warning_read() {
     battery.setCritical(true);
-    battery.setVoltageReadingAt(99);
+    mockMillis = 99;
+    battery.recordVoltageSample();
     battery.setRefreshVoltageResult(false);
     processAt(100);
 
@@ -199,7 +201,8 @@ void test_critical_shutdown_does_not_accept_pre_warning_read() {
 
 void test_critical_shutdown_does_not_treat_trigger_sample_as_confirmation() {
     battery.setCritical(true);
-    battery.setVoltageReadingAt(100);
+    mockMillis = 100;
+    battery.recordVoltageSample();
     battery.setRefreshVoltageResult(false);
     processAt(100);
 

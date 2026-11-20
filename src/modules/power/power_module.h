@@ -93,6 +93,7 @@ class PowerModule {
     bool displayRestorePending_ = false;
     bool displayBrightnessRestorePending_ = false;
     uint32_t criticalBatteryTime_ = 0;
+    uint32_t warningVoltageSample_ = 0;
 
     // Running is explicit because millis() == 0 is a valid start at rollover.
     uint32_t autoPowerOffTimerStart_ = 0;

@@ -34,7 +34,7 @@ def write_owners(build: Path, source_root: Path = ROOT) -> bool:
         "BatteryManager::BatteryManager()", "bool BatteryManager::begin()",
         "bool BatteryManager::isOnBattery()", "bool BatteryManager::hasBattery()",
         "void BatteryManager::update()", "bool BatteryManager::refreshVoltage()",
-        "bool BatteryManager::hasVoltageReadingAfter(", "uint16_t BatteryManager::getVoltageMillivolts()",
+        "bool BatteryManager::restoreLatchAfterAbort(", "uint16_t BatteryManager::getVoltageMillivolts()",
         "uint8_t BatteryManager::getPercentage()", "bool BatteryManager::isCritical()",
         "bool BatteryManager::criticalProtectionRequired()", "bool BatteryManager::isPowerButtonPressed()",
         "bool BatteryManager::processPowerButton()", "bool wakeMaskIsInactive(",

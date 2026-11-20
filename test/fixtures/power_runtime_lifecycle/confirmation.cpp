@@ -107,7 +107,7 @@ void exercise_confirmation(Confirmation confirmation, uint32_t adcElapsed = 1,
 #else
     const uint32_t warningAt = triggerAt + adcElapsed;
     TEST_ASSERT_TRUE(runtime.power_.ownsDisplayPresentation());
-    TEST_ASSERT_FALSE(runtime.battery_.hasVoltageReadingAfter(warningAt));
+    const auto triggerSample = runtime.battery_.voltageSampleSequence();
     if (confirmation == Confirmation::Recovered || confirmation == Confirmation::WindowRecovered)
         voltageMv = 3800;
     if (confirmation == Confirmation::Zero) voltageMv = 0;
@@ -115,7 +115,7 @@ void exercise_confirmation(Confirmation confirmation, uint32_t adcElapsed = 1,
     if (confirmation == Confirmation::WindowLow || confirmation == Confirmation::WindowRecovered) {
         mockMillis = static_cast<uint32_t>(warningAt + 2000);
         TEST_ASSERT_TRUE(runtime.battery_.refreshVoltage());
-        TEST_ASSERT_TRUE(runtime.battery_.hasVoltageReadingAfter(warningAt));
+        TEST_ASSERT_TRUE(runtime.battery_.voltageSampleSequence() != triggerSample);
     }
     if (checkGraceBoundary) {
         // The full grace interval starts after acquisition, including across wrap.
@@ -138,6 +138,28 @@ void exercise_confirmation(Confirmation confirmation, uint32_t adcElapsed = 1,
 #endif
 }
 
+template<class Runtime>
+void old_sample_cannot_confirm_shutdown_after_sensor_loss() {
+    voltageMv = 3100;
+    Runtime runtime; // One real low reading, followed by an unavailable ADC.
+    adcReadOk = false;
+    TEST_ASSERT_FALSE(tick(runtime, 100));
+    TEST_ASSERT_FALSE(tick(runtime, 5200));
+    // A negative signed timestamp difference would now make that reading
+    // appear newer than this warning. Only a new acquisition may confirm it.
+    constexpr uint32_t lateWarning = 0x80001000u;
+    TEST_ASSERT_FALSE(tick(runtime, lateWarning));
+    TEST_ASSERT_FALSE(tick(runtime, lateWarning + 5001));
+    TEST_ASSERT_EQUAL_UINT32(0, latchWrites);
+}
+
+void test_drive_old_low_sample_cannot_confirm_after_sensor_loss() {
+    old_sample_cannot_confirm_shutdown_after_sensor_loss<DriveRuntime>();
+}
+void test_maintenance_old_low_sample_cannot_confirm_after_sensor_loss() {
+    old_sample_cannot_confirm_shutdown_after_sensor_loss<MaintenanceRuntime>();
+}
+
 void test_drive_delayed_trigger_recovers() { exercise_confirmation<DriveRuntime>(Confirmation::Recovered, 1, 10000, false); }
 void test_maintenance_delayed_trigger_recovers() { exercise_confirmation<MaintenanceRuntime>(Confirmation::Recovered, 1, 10000, false); }
 void test_drive_distinct_low_confirms() { exercise_confirmation<DriveRuntime>(Confirmation::Low); }
@@ -157,6 +179,8 @@ void test_maintenance_warning_crossing_rollover_confirms() { exercise_confirmati
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_drive_old_low_sample_cannot_confirm_after_sensor_loss);
+    RUN_TEST(test_maintenance_old_low_sample_cannot_confirm_after_sensor_loss);
 #ifdef CAR_MODE_PWR_SHORT
     RUN_TEST(test_drive_delayed_trigger_recovers);
     RUN_TEST(test_maintenance_delayed_trigger_recovers);

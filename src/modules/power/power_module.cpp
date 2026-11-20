@@ -236,13 +236,14 @@ void PowerModule::process() {
             criticalBatteryWarningVisible_ = false;
             criticalBatteryWarningPreempted_ = false;
             criticalBatteryTime_ = nowMs;
+            warningVoltageSample_ = battery_->voltageSampleSequence();
         } else if (static_cast<uint32_t>(nowMs - criticalBatteryTime_) > 5000) {
             // Any successful sample from the warning window is fresh enough to
             // confirm the cached decision. Only force one immediate acquisition
             // when periodic polling supplied none; never wait for a battery or
             // a nonzero reading to appear.
             const bool hasFreshReading =
-                battery_->hasVoltageReadingAfter(static_cast<uint32_t>(criticalBatteryTime_)) ||
+                battery_->voltageSampleSequence() != warningVoltageSample_ ||
                 battery_->refreshVoltage();
             if (!hasFreshReading || !battery_->criticalProtectionRequired()) {
                 Serial.println("[Battery] CRITICAL - fresh reading did not confirm shutdown");

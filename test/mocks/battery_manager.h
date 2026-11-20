@@ -47,13 +47,10 @@ public:
         if (criticalAfterRefreshEnabled_) {
             setCritical(criticalAfterRefreshValue_);
         }
-        hasVoltageReading_ = true;
-        lastVoltageReadingMs_ = static_cast<uint32_t>(millis());
+        recordVoltageSample();
         return true;
     }
-    bool hasVoltageReadingAfter(uint32_t sinceMs) const {
-        return hasVoltageReading_ && static_cast<int32_t>(lastVoltageReadingMs_ - sinceMs) > 0;
-    }
+    uint32_t voltageSampleSequence() const { return voltageSampleSequence_; }
     bool processPowerButton() {
         ++processPowerButtonCalls;
         return processPowerButtonResult;
@@ -88,10 +85,7 @@ public:
         criticalOverrideValue_ = critical;
     }
     void setRefreshVoltageResult(bool result) { refreshVoltageResult = result; }
-    void setVoltageReadingAt(uint32_t readingMs) {
-        hasVoltageReading_ = true;
-        lastVoltageReadingMs_ = readingMs;
-    }
+    void recordVoltageSample() { ++voltageSampleSequence_; }
     void setCriticalAfterRefresh(bool critical) {
         criticalAfterRefreshEnabled_ = true;
         criticalAfterRefreshValue_ = critical;
@@ -109,8 +103,7 @@ public:
         refreshVoltageResult = true;
         criticalAfterRefreshEnabled_ = false;
         criticalAfterRefreshValue_ = false;
-        hasVoltageReading_ = false;
-        lastVoltageReadingMs_ = 0;
+        voltageSampleSequence_ = 0;
         processPowerButtonCalls = 0;
         processPowerButtonResult = false;
         powerOffCalls = 0;
@@ -149,8 +142,7 @@ private:
     bool criticalOverrideValue_ = false;
     bool criticalAfterRefreshEnabled_ = false;
     bool criticalAfterRefreshValue_ = false;
-    bool hasVoltageReading_ = false;
-    uint32_t lastVoltageReadingMs_ = 0;
+    uint32_t voltageSampleSequence_ = 0;
 };
 
 inline BatteryManager batteryManager;

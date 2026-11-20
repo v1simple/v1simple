@@ -59,8 +59,9 @@ low. This input does not identify the active supply.
 retains low-cell protection for valid nonzero voltage. Zero remains unavailable
 ADC data. The initial sample runs at startup. Periodic attempts then run every
 ten seconds, including after a failed or zero reading. A low-cell warning can
-request an immediate confirmation. A failed acquisition preserves the timestamp
-and value of the last completed reading. Battery presence is a voltage heuristic.
+request an immediate confirmation. A failed acquisition preserves the sequence
+and value of the last completed reading. Shutdown requires a successful reading
+acquired after the warning started. Battery presence is a voltage heuristic.
 
 The button remains available independently of ADC health and supply. A held
 boot button must be released before a fresh hold can request shutdown. The
@@ -68,7 +69,9 @@ hardware tail attempts the latch cut, then uses its bounded sleep fallback if
 the rail remains alive. The panel is commanded directly off. If sleep cannot
 arm on a released input after both attempts, the hardware tail reasserts the
 battery latch and checks its output register before returning. The serial
-outcome records whether it verified the high output.
+outcome records whether it verified the high output. A running portable unit
+retries an unverified re-arm at one-second intervals until the expander
+confirms the latch is high.
 
 The status API publishes `battery.source` separately from the legacy
 `on_battery` field. The dashboard renders `unknown` as unavailable sensing;

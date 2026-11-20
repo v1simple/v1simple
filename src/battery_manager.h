@@ -49,9 +49,8 @@ class BatteryManager {
     // no fresh reading (uninitialized/failed ADC).
     bool refreshVoltage();
 
-    // True when at least one successful physical ADC acquisition occurred
-    // after sinceMs. Comparison is rollover-safe for normal runtime windows.
-    bool hasVoltageReadingAfter(uint32_t sinceMs) const;
+    // Changes on every successful physical acquisition, including zero voltage.
+    uint32_t voltageSampleSequence() const { return voltageSampleSequence_; }
 
     // Cached readings, refreshed every ten seconds by update().
     uint16_t getVoltageMillivolts() const;
@@ -101,8 +100,10 @@ class BatteryManager {
     uint16_t cachedVoltage_;
     uint8_t cachedPercent_;
     uint32_t lastVoltageAttemptMs_;
-    uint32_t lastVoltageReadingMs_;
-    bool hasVoltageReading_;
+    uint32_t voltageSampleSequence_ = 0;
+    bool latchRearmPending_ = false;
+    uint32_t lastLatchRearmMs_ = 0;
+    bool restoreLatchAfterAbort(TickType_t lockWait, int attempts);
 
     bool initADC();
     bool initTCA9554();

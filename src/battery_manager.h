@@ -100,7 +100,8 @@ class BatteryManager {
     // Cached battery state (updated every 10s)
     uint16_t cachedVoltage_;
     uint8_t cachedPercent_;
-    uint32_t lastUpdateMs_;
+    uint32_t lastVoltageAttemptMs_;
+    uint32_t lastVoltageReadingMs_;
     bool hasVoltageReading_;
 
     bool initADC();

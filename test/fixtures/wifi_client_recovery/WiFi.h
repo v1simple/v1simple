@@ -102,6 +102,11 @@ class WiFiClass {
         radioMode = mode;
         return true;
     }
+    bool enableAP(bool enabled) {
+        radioMode = static_cast<wifi_mode_t>(enabled ? radioMode | WIFI_AP : radioMode & ~WIFI_AP);
+        return true;
+    }
+    bool softAPdisconnect(bool off) { return off && enableAP(false); }
     bool setSleep(bool) { return true; }
     bool getAutoReconnect() const { return autoReconnect; }
     bool setAutoReconnect(bool enabled) { stationEffects.push_back(enabled ? "auto:1" : "auto:0"); autoReconnect = enabled; return true; }

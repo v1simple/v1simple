@@ -10,6 +10,7 @@
 #include "modules/wifi/wifi_reconnect_policy.h"
 #include "modules/wifi/wifi_sta_slot_policy.h"
 #include "modules/wifi/wifi_heap_guard_module.h"
+#include "modules/wifi/wifi_ap_lifecycle_policy.h"
 #include "esp_heap_caps.h"
 
 #include "settings_sanitize.h"
@@ -37,7 +38,10 @@ class WiFiManager {
     bool fixtureSetupActive = true;
     bool isSetupModeActive() const { return fixtureSetupActive; }
     bool isWifiServiceActive() const { return true; }
-    unsigned long lowDmaCooldownRemainingMs() const { return 0; }
+    inline static int64_t fixtureUptimeUs = 0;
+    static int64_t esp_timer_get_time() { return fixtureUptimeUs; }
+    void startLowDmaCooldown();
+    unsigned long lowDmaCooldownRemainingMs() const;
     struct FakeServer {
         void handleClient() {}
         void collectHeaders(const char**, size_t) {}
@@ -55,7 +59,7 @@ class WiFiManager {
 
     // AP/server resources are available; their radio/client lifecycle is real.
     bool startSetupMode(bool);
-    bool canStartSetupMode(uint32_t*, uint32_t*) { return true; }
+    bool canStartSetupMode(uint32_t*, uint32_t*) const;
     uint32_t apRecoveryRevision_ = 0;
     bool activeApSettingsCurrent();
     bool setupAP();
@@ -75,10 +79,16 @@ class WiFiManager {
     unsigned long wifiStopPhaseStartMs_ = 0, wifiStopStartMs_ = 0;
     String wifiStopReason_;
     bool wifiStopManual_ = false, wifiStopHadSta_ = false, wifiStopHadAp_ = false;
-    unsigned long lowDmaSinceMs_ = 0, lowDmaCooldownUntilMs_ = 0, lastAnyClientSeenMs_ = 0;
+    unsigned long lowDmaSinceMs_ = 0, lastAnyClientSeenMs_ = 0;
+    int64_t lowDmaCooldownUntilUs_ = 0;
     void resetReconnectFailures() { station_.resetReconnectFailures(); }
     bool isReconnectGaveUp() const { return station_.isReconnectGaveUp(); }
     void runOwnerPass();
+    void runHeapGuard();
+    bool stopSetupModeImmediate(bool emergencyLowDma);
+    void finalizeStopSetupMode() { setupModeState_ = SETUP_MODE_OFF; }
+    static const char* wifiClientStateApiName(WifiClientState) { return "fixture"; }
+#include "wifi_heap_timing.inc"
     WifiClientApiService::SlotActionStatus testSavedNetwork(const WifiClientApiService::SavedNetworkSlotRequest&);
     bool connectToNetwork(const String&, const String&, bool = true, int = -1, bool = false);
     void disconnectFromNetwork();

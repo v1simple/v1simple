@@ -15,6 +15,7 @@
 #include "modules/event_log/product_event_log.h"
 #include "modules/health/health_journal.h"
 #include "esp_wifi.h"
+#include <esp_timer.h>
 
 static constexpr unsigned long WIFI_AP_INACTIVITY_GRACE_MS =
     60 * 1000; // Require no UI activity/clients for this long before stopping
@@ -49,14 +50,14 @@ static void getWifiRuntimeThresholds(bool apStaMode, bool staOnlyMode, uint32_t&
 
 static WifiAutoTimeoutModule sWifiAutoTimeoutModule;
 
-unsigned long WiFiManager::lowDmaCooldownRemainingMs() const {
-    if (lowDmaCooldownUntilMs_ == 0) {
-        return 0;
-    }
+void WiFiManager::startLowDmaCooldown() {
+    lowDmaCooldownUntilUs_ = esp_timer_get_time() + WIFI_LOW_DMA_RETRY_COOLDOWN_MS * 1000LL;
+}
 
-    unsigned long now = millis();
-    long remaining = static_cast<long>(lowDmaCooldownUntilMs_ - now);
-    return (remaining > 0) ? static_cast<unsigned long>(remaining) : 0;
+unsigned long WiFiManager::lowDmaCooldownRemainingMs() const {
+    if (lowDmaCooldownUntilUs_ == 0) return 0;
+    const int64_t remainingUs = lowDmaCooldownUntilUs_ - esp_timer_get_time();
+    return remainingUs > 0 ? static_cast<unsigned long>((remainingUs + 999) / 1000) : 0;
 }
 
 bool WiFiManager::canStartSetupMode(uint32_t* freeInternal, uint32_t* largestInternal) const {
@@ -192,7 +193,7 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
     lastStatusCheckMs_ = 0;
     lastTimeoutCheckMs_ = 0;
     lowDmaSinceMs_ = 0;
-    lowDmaCooldownUntilMs_ = 0;
+    lowDmaCooldownUntilUs_ = 0;
     station_.beginSession();
 
     // Check if WiFi client is enabled - use AP+STA mode
@@ -249,7 +250,7 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
 bool WiFiManager::stopSetupModeImmediate(bool emergencyLowDma) {
     if (emergencyLowDma) {
         // Emergency path: prioritize low-latency return to BLE/display loop.
-        lowDmaCooldownUntilMs_ = millis() + WIFI_LOW_DMA_RETRY_COOLDOWN_MS;
+        startLowDmaCooldown();
         server_.stop();
         WiFi.mode(WIFI_OFF);
         finalizeStopSetupMode();
@@ -611,7 +612,7 @@ void WiFiManager::process() {
                 apInterfaceEnabled_ = false;
 
                 station_.apRetiredForLowDma();
-                lowDmaCooldownUntilMs_ = now + WIFI_LOW_DMA_RETRY_COOLDOWN_MS;
+                startLowDmaCooldown();
                 lowDmaSinceMs_ = 0;
                 Serial.printf("[WiFi] AP dropped; STA status=%s\n", wifiClientStateApiName(station_.clientState()));
                 return;

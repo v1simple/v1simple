@@ -247,7 +247,8 @@ class WiFiManager {
     unsigned long lastUiActivityMs_ = 0;
 
     // Low-DMA protection state (prevents rapid restart loops under heap pressure)
-    unsigned long lowDmaCooldownUntilMs_ = 0;
+    void startLowDmaCooldown();
+    int64_t lowDmaCooldownUntilUs_ = 0;
     unsigned long lowDmaSinceMs_ = 0;
     // If neither STA nor AP has any connected client for long enough, shut WiFi
     // down until manual restart to preserve core runtime headroom.

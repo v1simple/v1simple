@@ -512,6 +512,43 @@ void unavailableSavedCredentialNeverStartsAssociation() {
     require(WiFi.begins == 0, "auto-connect must not try an unavailable password as an open network");
 }
 
+void lowDmaCooldownExpiresAcrossDormantUptime() {
+    WiFiManager manager{};
+    const int64_t millisWrap = 1LL << 32;
+    const int64_t startUs = (millisWrap - 30000) * 1000;
+    manager.fixtureUptimeUs = startUs;
+    require(manager.canStartSetupMode(nullptr, nullptr), "healthy memory should admit setup before cooldown");
+    require(manager.stopSetupModeImmediate(true), "emergency stop should succeed");
+    require(manager.lowDmaCooldownRemainingMs() == 30000, "cooldown lost when its deadline crosses millis wrap");
+    require(!manager.canStartSetupMode(nullptr, nullptr), "setup admitted before cooldown expiry");
+    manager.fixtureUptimeUs += 29999999;
+    require(manager.lowDmaCooldownRemainingMs() == 1, "final partial millisecond must retain cooldown");
+    ++manager.fixtureUptimeUs;
+    require(manager.canStartSetupMode(nullptr, nullptr), "setup should start at exact expiry");
+    for (const int64_t dormantMs : {millisWrap / 2 + 1, millisWrap, 3 * millisWrap + 100}) {
+        manager.fixtureUptimeUs = startUs + 30000000 + dormantMs * 1000;
+        require(manager.lowDmaCooldownRemainingMs() == 0 && manager.canStartSetupMode(nullptr, nullptr),
+                "a dormant expired cooldown blocked setup");
+    }
+    WiFi = WiFiClass{};
+    manager.maintenanceBootMode_ = false;
+    manager.apInterfaceEnabled_ = true;
+    manager.setupModeState_ = WiFiManager::SETUP_MODE_AP_ON;
+    const auto healthyFree = g_mock_heap_caps_free_size;
+    const auto healthyBlock = g_mock_heap_caps_largest_block;
+    g_mock_heap_caps_free_size = g_mock_heap_caps_largest_block = 4000;
+    mockMillis = 100;
+    manager.runHeapGuard();
+    mockMillis += 1500;
+    manager.runHeapGuard();
+    g_mock_heap_caps_free_size = healthyFree;
+    g_mock_heap_caps_largest_block = healthyBlock;
+    require(WiFi.getMode() == WIFI_STA && !manager.apInterfaceEnabled_, "low memory must retire AP and keep station");
+    require(!manager.canStartSetupMode(nullptr, nullptr) && manager.lowDmaCooldownRemainingMs() == 30000,
+            "retiring only the AP must also rearm the full cooldown at long uptime");
+    manager.fixtureUptimeUs = 0;
+}
+
 int main() {
     int failures = 0;
     const auto run = [&failures](const char* name, void (*test)()) {
@@ -524,6 +561,7 @@ int main() {
         }
     };
     run("unavailable_saved_credential_defers_manual_and_auto_connect", unavailableSavedCredentialNeverStartsAssociation);
+    run("low_dma_cooldown_expires_across_dormant_uptime", lowDmaCooldownExpiresAcrossDormantUptime);
     run("sole_scan_consumer", []() { reconnectAtScanBoundary(false, false); });
     run("sole_scan_delayed_framework_status", []() { reconnectAtScanBoundary(false, true); });
     run("shared_ui_scan", []() { reconnectAtScanBoundary(true, false); });

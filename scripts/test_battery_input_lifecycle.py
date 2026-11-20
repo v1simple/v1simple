@@ -37,10 +37,15 @@ def write_owners(build: Path, source_root: Path = ROOT) -> bool:
         "bool BatteryManager::hasVoltageReadingAfter(", "uint16_t BatteryManager::getVoltageMillivolts()",
         "uint8_t BatteryManager::getPercentage()", "bool BatteryManager::isCritical()",
         "bool BatteryManager::criticalProtectionRequired()", "bool BatteryManager::isPowerButtonPressed()",
-        "bool BatteryManager::processPowerButton()", "bool BatteryManager::powerOff()",
+        "bool BatteryManager::processPowerButton()", "bool wakeMaskIsInactive(",
+        "void releaseBacklightSleepHoldAfterAbort()", "bool BatteryManager::enterDeepSleep(",
+        "bool BatteryManager::powerOff()",
     ]
     # Allows the identical input regression to run against the earlier source
     # without changing the checkout or replacing the owning method under test.
+    previous_blanking = "static void blankPanelBacklightForSleepOrPowerOff()"
+    if previous_blanking in source:
+        signatures.insert(0, previous_blanking)
     old_classifier = "battery_source_policy::Result BatteryManager::observeSourceRound("
     if old_classifier in source:
         signatures.append(old_classifier)

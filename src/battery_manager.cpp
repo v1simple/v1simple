@@ -109,7 +109,7 @@ SemaphoreHandle_t tca9554WireMutex = nullptr;
 
 BatteryManager::BatteryManager()
     : initialized_(false), buttonSeenReleasedSinceBoot_(false), cachedVoltage_(0), cachedPercent_(0),
-      lastUpdateMs_(0), hasVoltageReading_(false) {}
+      lastVoltageAttemptMs_(0), lastVoltageReadingMs_(0), hasVoltageReading_(false) {}
 
 bool BatteryManager::begin() {
     if (!tca9554WireMutex) {
@@ -148,8 +148,7 @@ bool BatteryManager::begin() {
 
     initialized_ = true;
 
-    // Do initial cache update to populate voltage reading
-    update();
+    (void)refreshVoltage();
     Serial.printf("[Battery] Init OK (%s, %dmV, %d%%, hasBattery=%d)\n", battery_source_policy::sourceName(powerSource()), cachedVoltage_,
                   cachedPercent_, hasBattery());
     return true;
@@ -277,68 +276,21 @@ bool BatteryManager::setTCA9554Pin(uint8_t pin, bool high) {
 }
 
 bool BatteryManager::setTCA9554PinWithBudget(uint8_t pin, bool high, TickType_t timeoutTicks, int maxRetries) {
-    if (!tca9554WireMutex || xSemaphoreTake(tca9554WireMutex, timeoutTicks) != pdTRUE) {
-        Serial.printf("[Battery] TCA9554 mutex busy (timeout=%lu ms)\n", static_cast<unsigned long>(timeoutTicks));
-        return false;
-    }
-
-    static constexpr int RETRY_DELAY_MS = 5;
-
-    for (int attempt = 0; attempt < maxRetries; attempt++) {
-        // Read current output state
-        tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
-        tca9554Wire.write(TCA9554_OUTPUT_PORT);
-        uint8_t error = tca9554Wire.endTransmission(false);
-
-        if (error != 0) {
-            if (attempt < maxRetries - 1) {
-                delay(RETRY_DELAY_MS);
-                continue;
+    AudioI2cLockGuard lock(tca9554WireMutex, timeoutTicks);
+    if (!lock.ok()) return false;
+    ScopedWireTimeout wireTimeout(tca9554Wire, kShutdownReadbackTimeoutMs);
+    for (int attempt = 0; attempt < maxRetries; ++attempt) {
+        uint8_t current = 0;
+        if (audioI2cReadRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_OUTPUT_PORT, current) == AudioI2cResult::Ok) {
+            const uint8_t mask = static_cast<uint8_t>(1u << pin);
+            const uint8_t next = high ? (current | mask) : (current & ~mask);
+            if (audioI2cWriteRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_OUTPUT_PORT, next) == AudioI2cResult::Ok) {
+                return true;
             }
-            Serial.printf("[Battery] TCA9554 read start FAILED after %d attempts\n", maxRetries);
-            xSemaphoreGive(tca9554WireMutex);
-            return false;
         }
-
-        tca9554Wire.requestFrom((uint8_t)TCA9554_I2C_ADDR, (uint8_t)1);
-
-        if (tca9554Wire.available() < 1) {
-            if (attempt < maxRetries - 1) {
-                delay(RETRY_DELAY_MS);
-                continue;
-            }
-            Serial.printf("[Battery] TCA9554 read FAILED after %d attempts\n", maxRetries);
-            xSemaphoreGive(tca9554WireMutex);
-            return false;
-        }
-
-        uint8_t current = tca9554Wire.read();
-
-        // Modify the bit
-        if (high) {
-            current |= (1 << pin);
-        } else {
-            current &= ~(1 << pin);
-        }
-
-        // Write back
-        tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
-        tca9554Wire.write(TCA9554_OUTPUT_PORT);
-        tca9554Wire.write(current);
-        error = tca9554Wire.endTransmission();
-
-        if (error == 0) {
-            xSemaphoreGive(tca9554WireMutex);
-            return true; // Success!
-        }
-
-        if (attempt < maxRetries - 1) {
-            delay(RETRY_DELAY_MS);
-        }
+        if (attempt + 1 < maxRetries) delay(5);
     }
-
     Serial.printf("[Battery] TCA9554 pin %d set FAILED after %d attempts\n", pin, maxRetries);
-    xSemaphoreGive(tca9554WireMutex);
     return false;
 }
 
@@ -392,9 +344,7 @@ void BatteryManager::update() {
 
     const uint32_t now = static_cast<uint32_t>(millis());
 
-    // Update cached voltage/percentage every 10 seconds
-    // Force immediate read on first call (cachedVoltage_ == 0) so battery icon shows at boot
-    if (cachedVoltage_ == 0 || (now - lastUpdateMs_ >= 10000)) {
+    if (now - lastVoltageAttemptMs_ >= 10000) {
         (void)refreshVoltage();
     }
 }
@@ -405,19 +355,21 @@ bool BatteryManager::refreshVoltage() {
     }
 
     uint16_t voltage = 0;
-    if (!readADCMillivolts(voltage)) {
+    const bool acquired = readADCMillivolts(voltage);
+    lastVoltageAttemptMs_ = static_cast<uint32_t>(millis());
+    if (!acquired) {
         return false;
     }
 
     cachedVoltage_ = voltage;
     cachedPercent_ = battery_math::voltageToPercent(voltage);
-    lastUpdateMs_ = static_cast<uint32_t>(millis());
+    lastVoltageReadingMs_ = lastVoltageAttemptMs_;
     hasVoltageReading_ = true;
     return true;
 }
 
 bool BatteryManager::hasVoltageReadingAfter(uint32_t sinceMs) const {
-    return hasVoltageReading_ && static_cast<int32_t>(lastUpdateMs_ - sinceMs) > 0;
+    return hasVoltageReading_ && static_cast<int32_t>(lastVoltageReadingMs_ - sinceMs) > 0;
 }
 
 uint16_t BatteryManager::getVoltageMillivolts() const {
@@ -460,23 +412,10 @@ bool BatteryManager::latchPowerOn() {
     return true;
 }
 
-static void blankPanelBacklightForSleepOrPowerOff() {
-    Serial.println("[Battery] Fading backlight...");
-    for (int i = 0; i <= 255; i += 5) {
-        waveshare_349::hardware().setBrightness(static_cast<uint8_t>(255 - i));
-        delay(10);
-    }
-
-    waveshare_349::hardware().forceBacklightOff();
-    delay(50);
-}
-
 bool BatteryManager::enterDeepSleep(uint64_t wakeMask, uint64_t pullupMask, const char* outcome) {
     Serial.println("[Battery] Executing deep sleep entry...");
 
     char buf[160];
-
-    blankPanelBacklightForSleepOrPowerOff();
 
     snprintf(buf, sizeof(buf), "ext1Mask=0x%016llX pu=0x%016llX trigger=ANY_LOW",
              static_cast<unsigned long long>(wakeMask), static_cast<unsigned long long>(pullupMask));
@@ -547,7 +486,7 @@ bool BatteryManager::powerOff() {
 
     Serial.println("[Battery] Power-off strategy: hard_latch_cut");
 
-    blankPanelBacklightForSleepOrPowerOff();
+    waveshare_349::hardware().forceBacklightOff();
 
     auto enterWithWakePlan = [&](const poweroff_policy::WakePlan& wakePlan, const char* outcome) {
         const uint64_t wakeMask = wakeMaskForPlan(wakePlan);
@@ -614,7 +553,17 @@ bool BatteryManager::powerOff() {
         snprintf(buf, sizeof(buf), "OUTCOME mode=deep_sleep_fallback retry=1 reason=%s wake=%s trigger=active_low",
                  fallbackReason, poweroff_policy::wakeInputName(wakePlan.input));
         if (!enterWithWakePlan(wakePlan, buf)) {
-            Serial.println("[Battery] ERROR: battery fallback sleep aborted; no stable inactive wake input");
+            // A USB supply can keep the CPU running after a successful latch cut.
+            // Restore battery power before callers resume the display and normal work.
+            uint8_t output = 0;
+            const TickType_t timeout = pdMS_TO_TICKS(kShutdownReadbackTimeoutMs);
+            const bool latchRearmed =
+                setTCA9554PinWithBudget(TCA9554_PWR_LATCH_PIN, true, timeout, 3) &&
+                readTca9554RegisterWithTimeout(TCA9554_OUTPUT_PORT, output, timeout, kShutdownReadbackTimeoutMs) ==
+                    AudioI2cResult::Ok &&
+                (output & (1u << TCA9554_PWR_LATCH_PIN)) != 0;
+            Serial.printf("[Battery] OUTCOME sleep_aborted battery_latch=%s\n",
+                          latchRearmed ? "high_verified" : "unverified");
         }
     }
     return false; // Successful hard cut or deep-sleep entry never returns.

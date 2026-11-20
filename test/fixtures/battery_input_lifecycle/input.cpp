@@ -40,11 +40,18 @@ static void failedAdcStillPermitsReleasedThenHeldButton() {
     mockMillis = 999; assert(!battery.processPowerButton());
     mockMillis = 1000; assert(battery.processPowerButton());
 }
+static void requireBacklightStayedOff() {
+    assert(backlightLevels.size() > 1 && backlightLevels.back() == 0);
+    for (size_t i = 1; i < backlightLevels.size(); ++i) {
+        assert(backlightLevels[i] <= backlightLevels[i - 1]);
+    }
+}
 static void shutdownTriesLatchThenReleasedWakeFallback() {
     for (bool external : {false, true}) {
         for (bool pressed : {false, true}) {
             resetBatteryIo(); externallyPowered = external;
             BatteryManager battery; assert(battery.begin()); pwrLow = pressed;
+            backlightLevels.push_back(pressed ? 0 : 20);
             bool terminated = false;
             try { (void)battery.powerOff(); }
             catch (const RailCut&) { assert(!external); terminated = true; }
@@ -53,13 +60,67 @@ static void shutdownTriesLatchThenReleasedWakeFallback() {
                 assert(sleep.mask == (1ULL << (pressed ? BOOT_BUTTON_GPIO : PWR_BUTTON_GPIO)));
                 terminated = true;
             }
-            assert(terminated && latchWrites == 1);
+            assert(terminated && latchWrites == 1 && latchRearms == 0);
+            requireBacklightStayedOff();
         }
     }
     resetBatteryIo(); latchWriteOk = false;
     BatteryManager battery; assert(battery.begin()); pwrLow = bootLow = true;
     assert(!battery.powerOff()); // Both asserted: no immediate-wake sleep loop.
     assert(latchWrites == 1);
+}
+static void abortedSleepRestoresLatchAndStaysDark() {
+    for (bool held : {false, true}) {
+        for (uint8_t brightness : {0, 20, 255}) {
+            resetBatteryIo();
+            BatteryManager battery;
+            assert(battery.begin());
+            backlightLevels.push_back(brightness);
+            pwrLow = bootLow = held;
+            ext1SetupOk = held;  // Inactive inputs take the EXT1 configuration failure path.
+            assert(!battery.powerOff());
+            assert(!sleepHold && latchWrites == 1 && latchRearms == 1 && rearmReadbacks == 1);
+            assert(Serial.lastMessage.find("battery_latch=high_verified") != std::string::npos);
+            requireBacklightStayedOff();
+            externallyPowered = false;
+            delay(1); // The modeled battery rail must survive USB removal after resume.
+        }
+    }
+}
+static void failedRearmIsReportedAsUnverified() {
+    for (int failedStep = 0; failedStep < 3; ++failedStep) {
+        resetBatteryIo();
+        BatteryManager battery;
+        assert(battery.begin());
+        pwrLow = bootLow = true;
+        rearmWriteOk = failedStep != 0;
+        rearmReadOk = failedStep != 1;
+        rearmStuckLow = failedStep == 2;
+        assert(!battery.powerOff());
+        assert(!sleepHold && latchRearms == 1);
+        assert(rearmReadbacks == (rearmWriteOk ? 1u : 0u));
+        assert(Serial.lastMessage.find("battery_latch=unverified") != std::string::npos);
+    }
+}
+static void periodicVoltageAttemptsHaveTheirOwnCadence() {
+    resetBatteryIo();
+    mockMillis = UINT32_MAX - 8000;
+    const uint32_t boot = static_cast<uint32_t>(mockMillis);
+    voltageMv = 0;
+    BatteryManager battery;
+    assert(battery.begin() && adcReads == 1);
+    for (uint32_t delta = 1; delta < 10000; ++delta) tick(battery, boot + delta);
+    assert(adcReads == 1 && !battery.hasBattery());
+    voltageMv = 3800;
+    tick(battery, boot + 10000);
+    assert(adcReads == 2 && battery.hasBattery());
+    adcReadOk = false;
+    for (uint32_t delta = 20000; delta < 30000; ++delta) tick(battery, boot + delta);
+    assert(adcReads == 3 && !battery.hasVoltageReadingAfter(boot + 10000));
+    adcReadOk = true;
+    assert(battery.refreshVoltage() && adcReads == 4 && battery.hasVoltageReadingAfter(boot + 10000));
+    tick(battery, boot + 30000);
+    assert(adcReads == 4); // The independent confirmation also refreshed the regular reading.
 }
 static void oneShutdownRequestPerPhysicalHold() {
     resetBatteryIo();
@@ -85,6 +146,9 @@ static void oneShutdownRequestPerPhysicalHold() {
     assert(battery.processPowerButton());
 }
 int main() {
+    periodicVoltageAttemptsHaveTheirOwnCadence(); puts("PASS zero and failed ADC attempts are paced; explicit confirmation remains immediate");
+    abortedSleepRestoresLatchAndStaysDark(); puts("PASS aborted sleep re-arms battery power and leaves dim or dark panels dark");
+    failedRearmIsReportedAsUnverified(); puts("PASS failed latch write, readback or stuck output cannot report recovered battery power");
     oneShutdownRequestPerPhysicalHold();
     bootHeldDoesNotBecomeUsb(); puts("PASS boot-held PWR retains protection, release then separate 2s hold works");
     inputDoesNotChangeVoltagePresenceOrProtection(); puts("PASS both supplies, no-cell/critical/normal ADC and hold/release preserve voltage policy");

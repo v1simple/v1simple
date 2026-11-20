@@ -44,9 +44,18 @@ def build_and_run(build: Path) -> None:
     (build / "settings_types.h").write_text(render("settings_types.h.in", {
         "@SLOT_METADATA@": between(settings, "inline constexpr size_t kWifiStaSlotCount", "struct WifiStaPriorityUpdate"),
     }), encoding="utf-8")
+    manager = (ROOT / "src/wifi_manager.h").read_text(encoding="utf-8")
+    constants = [line for line in manager.splitlines() if line.strip().startswith(
+        ("static constexpr unsigned long WIFI_LOW_DMA_PERSIST_MS =",
+         "static constexpr unsigned long WIFI_LOW_DMA_RETRY_COOLDOWN_MS ="))]
+    (build / "wifi_heap_timing.inc").write_text("\n".join(constants), encoding="utf-8")
     owner = '#include "owner.h"\n'
-    owner += between(lifecycle, "static bool shouldUseApSta(", "static void getWifiRuntimeThresholds(")
-    owner += between(lifecycle, "bool WiFiManager::startSetupMode(", "bool WiFiManager::stopSetupModeImmediate(")
+    owner += between(lifecycle, "static bool shouldUseApSta(", "static WifiAutoTimeoutModule")
+    owner += between(lifecycle, "void WiFiManager::startLowDmaCooldown()", "void WiFiManager::finalizeStopSetupMode(")
+    owner += "\nvoid WiFiManager::runHeapGuard() {\n"
+    owner += between(lifecycle, "    // Runtime SRAM guard with persistence",
+                     "    const unsigned long now = millis();\n    int apClientCount = 0;")
+    owner += "}\n"
     owner += between(lifecycle, "bool WiFiManager::setupAP()", "void WiFiManager::checkAutoTimeout()")
     wrapper = "WifiStationLifecycle::Environment WiFiManager::stationEnvironment() const"
     if client.count(wrapper) != 1:
@@ -82,6 +91,7 @@ def build_and_run(build: Path) -> None:
         "-I" + str(build), "-I" + str(FIXTURE), "-I" + str(ROOT / "test/mocks"), "-I" + str(ROOT / "src"),
         str(FIXTURE / "recovery.cpp"), str(build / "owner.cpp"),
         str(ROOT / "src/modules/wifi/wifi_station_lifecycle.cpp"),
+        str(ROOT / "src/modules/wifi/wifi_heap_guard_module.cpp"),
         str(ROOT / "src/modules/wifi/wifi_client_enable_transaction.cpp"),
         str(ROOT / "src/modules/wifi/wifi_scan_result_owner.cpp"),
         str(policy_dir / "wifi_sta_slot_policy.cpp"), "-o", str(build / "recovery"),

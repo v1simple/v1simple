@@ -51,8 +51,10 @@ class GpsRuntimeModule {
     void invalidateSpeedSample();
     void updateDetectionTimeout(uint32_t nowMs);
     void updateFixStaleness(uint32_t nowMs);
+    uint32_t positionFixAgeMs(uint32_t nowMs) const;
     void updateStableFixState(uint32_t nowMs);
     bool stableHasFixAt(uint32_t nowMs) const;
+    bool hasRecentQuality(uint32_t nowMs) const;
     void ingestByte(char c, uint32_t nowMs);
     bool processSentence(char* sentence, uint32_t nowMs);
     bool parseGga(char* fields[], size_t fieldCount, uint32_t nowMs);
@@ -66,7 +68,6 @@ class GpsRuntimeModule {
     uint32_t baud_ = GPS_BAUD; // from settings at begin()
     bool enabled_ = false;
     bool sampleValid_ = false;
-    bool hasFix_ = false;
     float speedMph_ = 0.0f;
     uint8_t satellites_ = 0;
     float hdop_ = NAN;
@@ -78,8 +79,7 @@ class GpsRuntimeModule {
     bool rmcFix_ = false;
     bool ggaFix_ = false;
     uint32_t detectionStartMs_ = 0;
-    uint32_t lastFixTsMs_ = 0;
-    bool lastFixTimestampValid_ = false;
+    uint32_t rmcFixTsMs_ = 0;
     uint32_t lastQualityTsMs_ = 0;
     bool lastQualityTimestampValid_ = false;
     bool qualityExpired_ = true;

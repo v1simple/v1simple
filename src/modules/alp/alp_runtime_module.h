@@ -306,9 +306,7 @@ class AlpRuntimeModule {
     const uint8_t* testGetRingBuf() const { return ringBuf_; }
     size_t testGetRingLen() const { return ringLen_; }
     uint32_t testGetFirstFrameMs() const { return firstFrameMs_; }
-    uint32_t testGetWarmUpPreambleMs() const { return warmUpPreambleMs_; }
-    void testSetFirstFrameMs(uint32_t ms) { firstFrameMs_ = ms; }
-    void testSetWarmUpPreambleMs(uint32_t ms) { warmUpPreambleMs_ = ms; }
+    bool testSawWarmUpPreamble() const { return warmUpPreambleSeen_; }
     // Display-test seam for consumers that do not link the runtime implementation.
     void testSetEnabled(bool e) {
         enabled_ = e;
@@ -375,8 +373,10 @@ class AlpRuntimeModule {
 
     AlertSession session_;
     uint32_t sessionGeneration_ = 0;
-    uint32_t firstFrameMs_ = 0;     // first valid frame after begin()
-    uint32_t warmUpPreambleMs_ = 0; // F0/A8 within 5s of firstFrameMs_; 0 = not seen
+    enum class BootWindow : uint8_t { AwaitingFrame, Open, Expired };
+    BootWindow bootWindow_ = BootWindow::AwaitingFrame;
+    uint32_t firstFrameMs_ = 0;
+    bool warmUpPreambleSeen_ = false;
 
     uint32_t consecutiveBadChecksums_ = 0;
 

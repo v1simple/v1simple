@@ -2151,14 +2151,14 @@ void test_warm_up_flagged_when_preamble_in_window() {
     inject(hb_idle, sizeof(hb_idle));
     processAt(1000);
     TEST_ASSERT_EQUAL(1000u, alpRuntimeModule.testGetFirstFrameMs());
-    TEST_ASSERT_EQUAL(0u, alpRuntimeModule.testGetWarmUpPreambleMs());
+    TEST_ASSERT_FALSE(alpRuntimeModule.testSawWarmUpPreamble());
 
     // F0 preamble within the 5s window.
     // F0 03 00 — checksum = (F0+03+00)&7F = 73
     const uint8_t f0_preamble[] = { 0xF0, 0x03, 0x00, 0x73 };
     inject(f0_preamble, sizeof(f0_preamble));
     processAt(3000);
-    TEST_ASSERT_EQUAL(3000u, alpRuntimeModule.testGetWarmUpPreambleMs());
+    TEST_ASSERT_TRUE(alpRuntimeModule.testSawWarmUpPreamble());
 
     // Detect trigger. Opens a session inside the envelope.
     const uint8_t trigger[] = { 0x98, 0x02, 0x00, 0x1A };
@@ -2172,6 +2172,40 @@ void test_warm_up_flagged_when_preamble_in_window() {
     TEST_ASSERT_FALSE(alpRuntimeModule.hasLaserEvent());
     TEST_ASSERT_FALSE(alpRuntimeModule.currentEvent().active);
     TEST_ASSERT_EQUAL(AlpGunType::UNKNOWN, alpRuntimeModule.currentEvent().gun);
+}
+
+void test_boot_envelope_opens_at_zero_expires_once_and_restarts_after_silence() {
+    const uint8_t preamble[] = {0xf0, 3, 0, 0x73};
+    const uint8_t idle[] = {0xb0, 3, 0, 0x33};
+    const uint8_t detect[] = {0x98, 2, 0, 0x1a};
+    auto frame = [](uint32_t time, const uint8_t (&bytes)[4]) {
+        alpRuntimeModule.testSetLastUartByteMs(time);
+        inject(bytes, sizeof(bytes));
+        processAt(time);
+    };
+    beginEnabled();
+    frame(0, preamble);
+    frame(100, idle);
+    frame(200, detect);
+    TEST_ASSERT_TRUE(alpRuntimeModule.currentSession().isWarmUp);
+    TEST_ASSERT_FALSE(alpRuntimeModule.currentEvent().active);
+
+    // Stay connected through the first 35 seconds. No UART silence intervenes.
+    for (uint32_t t = 2000; t <= 40000; t += 2000) frame(t, idle);
+    // Exercise the same modulo-clock values on the following cycle.
+    frame(UINT32_MAX - 1000, idle);
+    frame(0, preamble);
+    frame(100, idle);
+    frame(200, detect);
+    TEST_ASSERT_FALSE(alpRuntimeModule.currentSession().isWarmUp);
+    TEST_ASSERT_TRUE(alpRuntimeModule.currentEvent().active);
+
+    processAt(4000);
+    frame(5000, preamble);
+    frame(5100, idle);
+    frame(5200, detect);
+    TEST_ASSERT_TRUE(alpRuntimeModule.currentSession().isWarmUp);
+    TEST_ASSERT_FALSE(alpRuntimeModule.currentEvent().active);
 }
 
 void test_warm_up_unflagged_when_real_gun_identified() {
@@ -2238,7 +2272,7 @@ void test_warm_up_preamble_after_window_ignored() {
     const uint8_t f0_preamble[] = { 0xF0, 0x03, 0x00, 0x73 };
     inject(f0_preamble, sizeof(f0_preamble));
     processAt(7000);
-    TEST_ASSERT_EQUAL(0u, alpRuntimeModule.testGetWarmUpPreambleMs());
+    TEST_ASSERT_FALSE(alpRuntimeModule.testSawWarmUpPreamble());
 
     const uint8_t trigger[] = { 0x98, 0x02, 0x00, 0x1A };
     inject(trigger, sizeof(trigger));
@@ -3374,6 +3408,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_event_gun_unknown_between_engagements_even_with_stale_lastgun);
 
     RUN_TEST(test_warm_up_flagged_when_preamble_in_window);
+    RUN_TEST(test_boot_envelope_opens_at_zero_expires_once_and_restarts_after_silence);
     RUN_TEST(test_warm_up_unflagged_when_real_gun_identified);
     RUN_TEST(test_warm_up_not_flagged_without_preamble);
     RUN_TEST(test_warm_up_preamble_after_window_ignored);

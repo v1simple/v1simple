@@ -75,8 +75,8 @@ void V1Display::drawGpsIndicator(const ResolvedPaintStatus& paint) {
         return;
     }
 
-    char buf[6];
-    snprintf(buf, sizeof(buf), "G%u", sats);
+    char buf[6] = "G";
+    if (sats > 0) snprintf(buf + 1, sizeof(buf) - 1, "%u", sats);
     GFX_setTextDatum(MC_DATUM);
     TFT_CALL(setTextSize)(2);
     TFT_CALL(setTextColor)(0x07E0, PALETTE_BG); // Green — stable GPS fix

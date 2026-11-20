@@ -259,6 +259,47 @@ void test_no_fix_gga_cannot_keep_rmc_fix_alive_across_rollover() {
     checkNoFixGgaCannotKeepRmcFixAlive(UINT32_MAX - 7000U);
 }
 
+void test_each_fix_source_keeps_its_own_age_after_the_other_withdraws() {
+    const char* gga = "$GPGGA,123520,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*4D";
+    const char* noGga = "$GPGGA,123520,4807.038,N,01131.000,E,0,08,0.9,545.4,M,46.9,M,,*4C";
+    const char* rmc = "$GPRMC,123519,A,4807.038,N,01131.000,E,010.0,084.4,230394,003.1,W*6F";
+    const char* noRmc = "$GPRMC,123521,V,4807.038,N,01131.000,E,000.0,000.0,230394,003.1,W*7A";
+    for (bool ggaFirst : {false, true}) {
+        for (uint32_t start : {0u, UINT32_MAX - 10000u}) {
+            resetRuntime();
+            auto send = [&](const char* sentence, uint32_t age) {
+                TEST_ASSERT_TRUE(gpsRuntimeModule.injectNmeaSentenceForTest(sentence, start + age));
+                gpsRuntimeModule.update(start + age);
+            };
+            const char* older = ggaFirst ? gga : rmc;
+            const char* newer = ggaFirst ? rmc : gga;
+            const char* withdrawal = ggaFirst ? noRmc : noGga;
+            send(older, 0);
+            send(newer, 4000);
+            send(withdrawal, 5000);
+            auto fallback = gpsRuntimeModule.snapshot(start + 5000);
+            TEST_ASSERT_TRUE(fallback.hasFix);
+            TEST_ASSERT_EQUAL_UINT32(5000, fallback.fixAgeMs);
+            TEST_ASSERT_FALSE(fallback.sampleValid);
+
+            // Only the newer source keeps reporting through the older one's expiration.
+            for (uint32_t age = 6000; age <= 30000; age += 1000) send(newer, age);
+            send(withdrawal, 31000);
+            auto dropped = gpsRuntimeModule.snapshot(start + 31000);
+            TEST_ASSERT_FALSE(dropped.hasFix);
+            TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, dropped.fixAgeMs);
+            TEST_ASSERT_TRUE(dropped.stableHasFix);
+            TEST_ASSERT_FALSE(dropped.sampleValid);
+            send(withdrawal, 33001);
+            TEST_ASSERT_FALSE(gpsRuntimeModule.snapshot(start + 33001).stableHasFix);
+            send(older, 34000);
+            TEST_ASSERT_TRUE(gpsRuntimeModule.snapshot(start + 34000).stableHasFix);
+            TEST_ASSERT_EQUAL_UINT32(0, gpsRuntimeModule.snapshot(start + 34000).fixAgeMs);
+            TEST_ASSERT_EQUAL(!ggaFirst, gpsRuntimeModule.snapshot(start + 34000).sampleValid);
+        }
+    }
+}
+
 void test_no_fix_gga_preserves_fresh_rmc_without_refreshing_speed() {
     TEST_ASSERT_TRUE(gpsRuntimeModule.injectNmeaSentenceForTest(
         "$GPRMC,123519,A,4807.038,N,01131.000,E,010.0,084.4,230394,003.1,W*6F", 1000));
@@ -534,6 +575,7 @@ void test_fresh_rmc_does_not_keep_old_gga_quality_eligible_for_speed_mute() {
         TEST_ASSERT_EQUAL_UINT32(0, status.sampleAgeMs);
         TEST_ASSERT_EQUAL_UINT32(nowMs - 1000, status.qualityAgeMs);
         TEST_ASSERT_EQUAL(qualityFresh, status.qualityFresh);
+        TEST_ASSERT_EQUAL_UINT8(qualityFresh ? 8 : 0, status.stableSatellites);
         float speed = -1;
         uint32_t timestamp = 0;
         TEST_ASSERT_TRUE(gpsRuntimeModule.getFreshSpeed(nowMs, speed, timestamp));
@@ -656,6 +698,7 @@ int main() {
     RUN_TEST(test_detection_timeout_disables_runtime_polling);
     RUN_TEST(test_stale_fix_is_cleared);
     RUN_TEST(test_no_fix_gga_cannot_keep_rmc_fix_alive);
+    RUN_TEST(test_each_fix_source_keeps_its_own_age_after_the_other_withdraws);
     RUN_TEST(test_no_fix_gga_cannot_keep_rmc_fix_alive_across_rollover);
     RUN_TEST(test_no_fix_gga_preserves_fresh_rmc_without_refreshing_speed);
     RUN_TEST(test_valid_gga_refreshes_fix_without_refreshing_rmc_speed);

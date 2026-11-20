@@ -20,6 +20,20 @@ void test_parse_speed_with_spaces() {
     TEST_ASSERT_FALSE(r.busInit);
 }
 
+void test_speed_uses_one_response_or_numbered_message() {
+    auto speed = [](const char* reply) { return decodeSpeedKmh(parseElm327Response(reply, strlen(reply))); };
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, speed("41 0D\r41 0D 00\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(103.0f, speed("41 0D 67\r41 0D\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, speed("41 0D 00\r41 0D 00\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, speed("41 0D\r00\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, speed("41 0D 00\r41 0D 67\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(255.0f, speed("0: 41 0D\r1: FF\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, speed("0: 41 0D\r2: 67\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, speed("41 0D\r1: 55\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, speed("0: 41 0D\r41 0D 00\r>"));
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, speed("0: 41 0D\r00\r1: 67\r>"));
+}
+
 void test_parse_speed_without_spaces() {
     const char* resp = "410D3C";
     Elm327ParseResult r = parseElm327Response(resp, strlen(resp));
@@ -239,6 +253,16 @@ void test_parse_multi_byte_data() {
     TEST_ASSERT_EQUAL_UINT8(0xF8, r.dataBytes[1]);
 }
 
+void test_different_ecu_capability_masks_keep_first_complete_response() {
+    const char* resp = "41 00 FF 00 10 01\r41 00 00 FF 10 01\r>";
+    const auto result = parseElm327Response(resp, strlen(resp));
+    TEST_ASSERT_TRUE(result.valid);
+    TEST_ASSERT_EQUAL_UINT8(0x41, result.service);
+    TEST_ASSERT_EQUAL_UINT8(0, result.pid);
+    TEST_ASSERT_EQUAL_UINT8(4, result.dataLen);
+    TEST_ASSERT_EQUAL_UINT8(0xff, result.dataBytes[0]);
+}
+
 void test_parse_mode_22_response_sets_did() {
     const char* resp = "62 F4 5C 78";
     Elm327ParseResult r = parseElm327Response(resp, strlen(resp));
@@ -315,6 +339,7 @@ int main() {
 
     // Valid speed responses
     RUN_TEST(test_parse_speed_with_spaces);
+    RUN_TEST(test_speed_uses_one_response_or_numbered_message);
     RUN_TEST(test_parse_speed_without_spaces);
     RUN_TEST(test_parse_speed_zero);
     RUN_TEST(test_parse_speed_max_255);
@@ -352,6 +377,7 @@ int main() {
     RUN_TEST(test_parse_invalid_hex_chars);
     RUN_TEST(test_parse_lowercase_hex);
     RUN_TEST(test_parse_multi_byte_data);
+    RUN_TEST(test_different_ecu_capability_masks_keep_first_complete_response);
     RUN_TEST(test_parse_mode_22_response_sets_did);
     RUN_TEST(test_parse_response_ignores_echo_and_status_lines);
     RUN_TEST(test_parse_too_many_lines_reports_error);

@@ -328,6 +328,12 @@ void test_real_gps_parser_badge_uses_stable_fix_without_speed_eligibility_and_ex
     TEST_ASSERT_FALSE(f.display.ut_drawnRegionEmpty());
     f.display.ut_resetDrawnRegion();
     paintGpsAt(5000); TEST_ASSERT_TRUE(f.display.ut_drawnRegionEmpty());
+    // RMC reacquires position without supplying a new satellite count.
+    TEST_ASSERT_TRUE(f.gps.injectNmeaSentenceForTest(
+        "$GPRMC,123519,A,4807.038,N,01131.000,E,010.0,084.4,230394,003.1,W*6F", 5100));
+    paintGpsAt(5100);
+    TEST_ASSERT_TRUE(f.display.ut_elementCaches().gps.lastShown);
+    TEST_ASSERT_EQUAL_UINT8(0, f.display.ut_elementCaches().gps.lastSats);
 }
 
 void test_resting_key_observes_resolved_badge_color_when_transport_stays_fresh() {

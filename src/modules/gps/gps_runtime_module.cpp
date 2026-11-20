@@ -50,7 +50,6 @@ void GpsRuntimeModule::setEnabled(bool enabled) {
 
 void GpsRuntimeModule::resetRuntimeState() {
     sampleValid_ = false;
-    hasFix_ = false;
     speedMph_ = 0.0f;
     satellites_ = 0;
     hdop_ = NAN;
@@ -61,8 +60,7 @@ void GpsRuntimeModule::resetRuntimeState() {
     rmcFix_ = false;
     ggaFix_ = false;
     detectionStartMs_ = 0;
-    lastFixTsMs_ = 0;
-    lastFixTimestampValid_ = false;
+    rmcFixTsMs_ = 0;
     lastQualityTsMs_ = 0;
     lastQualityTimestampValid_ = false;
     qualityExpired_ = true;
@@ -103,13 +101,11 @@ void GpsRuntimeModule::updateDetectionTimeout(uint32_t nowMs) {
 
     detectionTimedOut_ = true;
     parserActive_ = false;
-    hasFix_ = false;
     rmcFix_ = false;
     ggaFix_ = false;
     satellites_ = 0;
     hdop_ = NAN;
-    lastFixTsMs_ = 0;
-    lastFixTimestampValid_ = false;
+    rmcFixTsMs_ = 0;
     invalidateSpeedSample();
     updateStableFixState(nowMs);
 
@@ -119,33 +115,37 @@ void GpsRuntimeModule::updateDetectionTimeout(uint32_t nowMs) {
 #endif
 }
 
-void GpsRuntimeModule::updateFixStaleness(uint32_t nowMs) {
-    if (!hasFix_ || !lastFixTimestampValid_) {
-        return;
-    }
-    if (!elapsedExceeded(nowMs, lastFixTsMs_, FIX_STALE_MS)) {
-        return;
-    }
+uint32_t GpsRuntimeModule::positionFixAgeMs(uint32_t nowMs) const {
+    const uint32_t rmcAge = rmcFix_ ? nowMs - rmcFixTsMs_ : UINT32_MAX;
+    const uint32_t ggaAge = ggaFix_ ? nowMs - lastQualityTsMs_ : UINT32_MAX;
+    const uint32_t age = std::min(rmcAge, ggaAge);
+    return age <= FIX_STALE_MS ? age : UINT32_MAX;
+}
 
-    hasFix_ = false;
-    rmcFix_ = false;
-    ggaFix_ = false;
-    satellites_ = 0;
-    hdop_ = NAN;
-    lastFixTsMs_ = 0;
-    lastFixTimestampValid_ = false;
-    invalidateSpeedSample();
-    updateStableFixState(nowMs);
+void GpsRuntimeModule::updateFixStaleness(uint32_t nowMs) {
+    // Expire each source even while the other continues reporting positions.
+    const bool hadFix = rmcFix_ || ggaFix_;
+    if (rmcFix_ && elapsedExceeded(nowMs, rmcFixTsMs_, FIX_STALE_MS)) rmcFix_ = false;
+    if (ggaFix_ && elapsedExceeded(nowMs, lastQualityTsMs_, FIX_STALE_MS)) ggaFix_ = false;
+    if (hadFix && !rmcFix_ && !ggaFix_) {
+        satellites_ = 0;
+        hdop_ = NAN;
+        invalidateSpeedSample();
+    }
 }
 
 void GpsRuntimeModule::updateStableFixState(uint32_t nowMs) {
     const uint32_t tsMs = nowMs;
-    if (hasFix_) {
+    if (positionFixAgeMs(nowMs) != UINT32_MAX) {
         lastStableFixTsMs_ = tsMs;
         lastStableFixTimestampValid_ = true;
         if (!firstFixRecorded_) {
             firstFixMs_ = tsMs; // Latch first ever stable fix time
             firstFixRecorded_ = true;
+        }
+        if (!hasRecentQuality(tsMs)) {
+            stableSatellites_ = 0;
+            return;
         }
         const uint8_t targetSatellites = satellites_;
         if (stableSatellites_ == 0) {
@@ -168,8 +168,13 @@ void GpsRuntimeModule::updateStableFixState(uint32_t nowMs) {
     stableSatellites_ = 0;
 }
 
+bool GpsRuntimeModule::hasRecentQuality(uint32_t nowMs) const {
+    return lastQualityTimestampValid_ && !qualityExpired_ &&
+           !elapsedExceeded(nowMs, lastQualityTsMs_, QUALITY_MAX_AGE_MS);
+}
+
 bool GpsRuntimeModule::stableHasFixAt(uint32_t nowMs) const {
-    if (hasFix_) {
+    if (positionFixAgeMs(nowMs) != UINT32_MAX) {
         return true;
     }
     if (!lastStableFixTimestampValid_) {
@@ -199,7 +204,7 @@ void GpsRuntimeModule::update(uint32_t nowMs) {
 
     updateDetectionTimeout(nowMs);
     updateFixStaleness(nowMs);
-    if (!hasFix_ && lastStableFixTimestampValid_) updateStableFixState(nowMs);
+    if (!rmcFix_ && !ggaFix_ && lastStableFixTimestampValid_) updateStableFixState(nowMs);
     // Position-only GGA traffic can keep the fix alive without a new speed.
     // Latch expiry before a full millis() cycle can make the old sample fresh.
     if (sampleValid_ && elapsedExceeded(nowMs, sampleTsMs_, SAMPLE_MAX_AGE_MS)) {
@@ -355,16 +360,7 @@ bool GpsRuntimeModule::parseGga(char* fields[], size_t fieldCount, uint32_t nowM
     qualityExpired_ = false;
 
     ggaFix_ = ggaFix;
-    hasFix_ = ggaFix_ || rmcFix_;
-    // A no-fix GGA must not renew a retained RMC fix.
-    if (ggaFix_) {
-        lastFixTsMs_ = nowMs;
-        lastFixTimestampValid_ = true;
-    } else if (!hasFix_) {
-        lastFixTimestampValid_ = false;
-        invalidateSpeedSample();
-    }
-
+    if (positionFixAgeMs(nowMs) == UINT32_MAX) invalidateSpeedSample();
     updateStableFixState(nowMs);
 
     return true;
@@ -378,12 +374,8 @@ bool GpsRuntimeModule::parseRmc(char* fields[], size_t fieldCount, uint32_t nowM
     const char status = fields[2][0];
     if (status != 'A' && status != 'a') {
         rmcFix_ = false;
-        hasFix_ = ggaFix_;
         // GGA can retain position quality, but only a valid RMC supplies speed.
         invalidateSpeedSample();
-        if (!hasFix_) {
-            lastFixTimestampValid_ = false;
-        }
         updateStableFixState(nowMs);
         return true;
     }
@@ -412,7 +404,6 @@ bool GpsRuntimeModule::parseRmc(char* fields[], size_t fieldCount, uint32_t nowM
     }
 
     rmcFix_ = true;
-    hasFix_ = true;
     if (hasSpeed) {
         sampleValid_ = true;
         speedMph_ = std::clamp(speedMph, 0.0f, MAX_VALID_SPEED_MPH);
@@ -422,8 +413,7 @@ bool GpsRuntimeModule::parseRmc(char* fields[], size_t fieldCount, uint32_t nowM
         // A valid position without speed cannot authorize low-speed muting.
         invalidateSpeedSample();
     }
-    lastFixTsMs_ = nowMs;
-    lastFixTimestampValid_ = true;
+    rmcFixTsMs_ = nowMs;
     updateStableFixState(nowMs);
 
     return true;
@@ -574,7 +564,6 @@ void GpsRuntimeModule::setScaffoldSample(float speedMph, bool hasFix, uint8_t sa
     }
 
     sampleValid_ = true;
-    hasFix_ = hasFix;
     rmcFix_ = hasFix;
     ggaFix_ = hasFix;
     speedMph_ = std::clamp(speedMph, 0.0f, MAX_VALID_SPEED_MPH);
@@ -584,12 +573,7 @@ void GpsRuntimeModule::setScaffoldSample(float speedMph, bool hasFix, uint8_t sa
     lastQualityTsMs_ = timestampMs;
     lastQualityTimestampValid_ = true;
     qualityExpired_ = false;
-    if (hasFix_) {
-        lastFixTsMs_ = sampleTsMs_;
-        lastFixTimestampValid_ = true;
-    } else {
-        lastFixTimestampValid_ = false;
-    }
+    rmcFixTsMs_ = timestampMs;
     injectedSamples_++;
     updateStableFixState(sampleTsMs_);
 }
@@ -598,19 +582,17 @@ void GpsRuntimeModule::setScaffoldSample(float speedMph, bool hasFix, uint8_t sa
 void GpsRuntimeModule::clearSample() {
     const uint32_t nowMs = millis();
     invalidateSpeedSample();
-    hasFix_ = false;
     rmcFix_ = false;
     ggaFix_ = false;
     satellites_ = 0;
     hdop_ = NAN;
-    lastFixTsMs_ = 0;
-    lastFixTimestampValid_ = false;
+    rmcFixTsMs_ = 0;
     updateStableFixState(nowMs);
 }
 #endif // UNIT_TEST
 
 bool GpsRuntimeModule::getFreshSpeed(uint32_t nowMs, float& speedMphOut, uint32_t& tsMsOut) const {
-    if (!enabled_ || !sampleValid_ || !hasFix_) {
+    if (!enabled_ || !sampleValid_ || positionFixAgeMs(nowMs) == UINT32_MAX) {
         return false;
     }
     if (static_cast<uint32_t>(nowMs - sampleTsMs_) > SAMPLE_MAX_AGE_MS) {
@@ -625,17 +607,18 @@ GpsRuntimeStatus GpsRuntimeModule::snapshot(uint32_t nowMs) const {
     GpsRuntimeStatus status;
     status.enabled = enabled_;
     status.sampleValid = sampleValid_;
-    status.hasFix = hasFix_;
+    status.fixAgeMs = positionFixAgeMs(nowMs);
+    status.hasFix = status.fixAgeMs != UINT32_MAX;
     status.stableHasFix = stableHasFixAt(nowMs);
     status.speedMph = speedMph_;
     status.satellites = satellites_;
-    status.stableSatellites = status.stableHasFix ? stableSatellites_ : 0;
+    const bool recentQuality = hasRecentQuality(nowMs);
+    status.stableSatellites = status.stableHasFix && recentQuality ? stableSatellites_ : 0;
     status.hdop = hdop_;
     status.qualityAgeMs = lastQualityTimestampValid_
                               ? static_cast<uint32_t>(nowMs - lastQualityTsMs_)
                               : UINT32_MAX;
-    status.qualityFresh = enabled_ && ggaFix_ && lastQualityTimestampValid_ && !qualityExpired_ &&
-                          status.qualityAgeMs <= QUALITY_MAX_AGE_MS;
+    status.qualityFresh = enabled_ && ggaFix_ && recentQuality;
     status.sampleTsMs = sampleTsMs_;
     status.injectedSamples = injectedSamples_;
     status.moduleDetected = moduleDetected_;
@@ -661,11 +644,6 @@ GpsRuntimeStatus GpsRuntimeModule::snapshot(uint32_t nowMs) const {
         status.sampleAgeMs = static_cast<uint32_t>(nowMs - sampleTsMs_);
     } else {
         status.sampleAgeMs = UINT32_MAX;
-    }
-    if (hasFix_ && lastFixTimestampValid_) {
-        status.fixAgeMs = static_cast<uint32_t>(nowMs - lastFixTsMs_);
-    } else {
-        status.fixAgeMs = UINT32_MAX;
     }
     if (status.stableHasFix && lastStableFixTimestampValid_) {
         status.stableFixAgeMs = static_cast<uint32_t>(nowMs - lastStableFixTsMs_);

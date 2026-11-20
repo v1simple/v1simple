@@ -62,7 +62,9 @@ an explicit detection frame can still open the next engagement immediately.
 
 Warm-up is admission policy, not an unknown-gun synonym. A fresh session may be
 withheld for an early preamble/35-second boot envelope, no heartbeat yet, or
-unconfirmed heartbeat modes. Recognized gun identity and LID deploy release the
+unconfirmed heartbeat modes. The first valid frame starts the envelope even at
+timestamp zero. Once expired, it stays closed until UART silence or listener
+restart, including across a full timer cycle. Recognized gun identity and LID deploy release the
 gate; heartbeat release follows the explicit mode/envelope conditions in
 `handleHeartbeatFrame`. Merely repeating an unidentified detection does not
 establish a confirmed alert. See the philosophy's named deviation.

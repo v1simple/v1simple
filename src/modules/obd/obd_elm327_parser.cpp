@@ -93,17 +93,6 @@ void trimLineInPlace(char* line) {
     line[end - start] = '\0';
 }
 
-bool containsDigit(const char* s) {
-    if (!s)
-        return false;
-    for (; *s; ++s) {
-        if (isdigit(static_cast<unsigned char>(*s))) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool isLikelyEchoLine(const char* line) {
     if (!line || line[0] == '\0')
         return false;
@@ -207,7 +196,7 @@ bool hasNormalizedLineOverflow(const char* trimmed, size_t trimmedLen) {
             break;
         }
 
-        if (lineCount >= kMaxNormalizedLines) {
+        if (lineCount >= kMaxNormalizedLines || rawLen >= kMaxLineLength) {
             return true;
         }
 
@@ -239,30 +228,7 @@ bool nextNormalizedLine(const char* trimmed, size_t trimmedLen, size_t& cursor, 
     return false;
 }
 
-bool collectHexBytesFromLine(const char* rawLine, uint8_t* out, size_t outCap, size_t& outLen, bool allowColonPrefix) {
-    if (!rawLine || !out || outCap == 0)
-        return false;
-
-    const char* line = rawLine;
-    if (allowColonPrefix) {
-        const char* colon = strchr(rawLine, ':');
-        if (colon && colon != rawLine && !containsDigit(colon + 1)) {
-            return false;
-        }
-        if (colon && colon != rawLine) {
-            bool digitsOnly = true;
-            for (const char* p = rawLine; p < colon; ++p) {
-                if (!isdigit(static_cast<unsigned char>(*p)) && *p != ' ') {
-                    digitsOnly = false;
-                    break;
-                }
-            }
-            if (digitsOnly) {
-                line = colon + 1;
-            }
-        }
-    }
-
+bool collectHexBytesFromLine(const char* line, uint8_t* out, size_t outCap, size_t& outLen) {
     size_t lineLen = strlen(line);
     size_t i = 0;
     while (i < lineLen) {
@@ -289,6 +255,24 @@ bool collectHexBytesFromLine(const char* rawLine, uint8_t* out, size_t outCap, s
     return true;
 }
 
+// Multiple ECUs may answer one request. An independent response may confirm
+// or complete an earlier truncated one, but cannot contribute trailing bytes.
+bool selectResponse(const uint8_t* frame, size_t frameLen, uint8_t* selected, size_t& selectedLen) {
+    const size_t common = frameLen < selectedLen ? frameLen : selectedLen;
+    if (memcmp(frame, selected, common) != 0) {
+        // Different supported-PID masks from two ECUs are normal. Keep the
+        // first reply, but conflicting complete speeds cannot authorize mute.
+        const bool conflictingSpeeds = common >= 3 && frame[0] == 0x41 && frame[1] == 0x0d &&
+                                       selected[0] == 0x41 && selected[1] == 0x0d;
+        return !conflictingSpeeds;
+    }
+    if (frameLen > selectedLen) {
+        memcpy(selected, frame, frameLen);
+        selectedLen = frameLen;
+    }
+    return true;
+}
+
 bool collectNormalizedHexPayload(const char* trimmed, size_t trimmedLen, uint8_t* out, size_t outCap, size_t& outLen,
                                  bool& sawBusInit, bool& sawNoData, bool& sawError) {
     outLen = 0;
@@ -301,9 +285,14 @@ bool collectNormalizedHexPayload(const char* trimmed, size_t trimmedLen, uint8_t
         return false;
     }
 
+    uint8_t frame[kMaxPayloadBytes] = {};
+    size_t frameLen = 0;
+    int expectedContinuation = -1;
     size_t cursor = 0;
     char line[kMaxLineLength] = {};
     while (nextNormalizedLine(trimmed, trimmedLen, cursor, line)) {
+        const char* colon = strchr(line, ':');
+        if (!colon) expectedContinuation = -1;
         if (isNoDataLine(line)) {
             sawNoData = true;
             continue;
@@ -323,17 +312,37 @@ bool collectNormalizedHexPayload(const char* trimmed, size_t trimmedLen, uint8_t
             continue;
         }
 
-        size_t before = outLen;
-        if (!collectHexBytesFromLine(line, out, outCap, outLen, true)) {
-            sawError = true;
-            return false;
+        const char* payload = line;
+        int index = -1;
+        if (colon) {
+            // ELM numbers consecutive parts of a single message 0:, 1:, ...
+            index = hexDigit(line[0]);
+            const char* end = line + 1;
+            while (*end == ' ') ++end;
+            if (index < 0 || end != colon || (index != 0 && index != expectedContinuation)) {
+                sawError = true;
+                return false;
+            }
+            payload = colon + 1;
         }
-        if (outLen == before) {
+        if (index <= 0) {
+            if (!selectResponse(frame, frameLen, out, outLen)) {
+                sawError = true;
+                return false;
+            }
+            frameLen = 0;
+        }
+        expectedContinuation = index < 0 ? -1 : index + 1;
+        const size_t before = frameLen;
+        if (!collectHexBytesFromLine(payload, frame, outCap, frameLen) || before == frameLen) {
             sawError = true;
             return false;
         }
     }
-
+    if (!selectResponse(frame, frameLen, out, outLen)) {
+        sawError = true;
+        return false;
+    }
     return outLen > 0;
 }
 

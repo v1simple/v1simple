@@ -200,8 +200,9 @@ void AlpRuntimeModule::begin(bool enabled) {
     currentEvent_ = AlpLaserEvent{};
     endedEvent_ = AlpLaserEvent{};
     ++endedEventRevision_;
+    bootWindow_ = BootWindow::AwaitingFrame;
     firstFrameMs_ = 0;
-    warmUpPreambleMs_ = 0;
+    warmUpPreambleSeen_ = false;
     lastHeartbeatMs_ = 0;
     heartbeatTimeoutArmed_ = false;
     lastFrameMs_ = 0;
@@ -263,14 +264,19 @@ void AlpRuntimeModule::process(uint32_t nowMs) {
         lastUartByteMs_ = 0;
         uartSilenceTimeoutArmed_ = false;
         lastHbByte1_ = 0xFF;
+        bootWindow_ = BootWindow::AwaitingFrame;
         firstFrameMs_ = 0;
-        warmUpPreambleMs_ = 0;
+        warmUpPreambleSeen_ = false;
         bootGunConfirmed_ = false;
         alertDetectedViaHb_ = false;
         consecutiveBadChecksums_ = 0;
         ringLen_ = 0;
     }
 
+    // Only a restarted or silent listener can enter its boot envelope again.
+    if (bootWindow_ == BootWindow::Open && nowMs - firstFrameMs_ >= WARM_UP_ENVELOPE_MS) {
+        bootWindow_ = BootWindow::Expired;
+    }
     drainUart(nowMs);
 
     switch (state_) {
@@ -384,8 +390,7 @@ void AlpRuntimeModule::transitionTo(AlpState newState, uint32_t nowMs) {
     if (freshEngagement) {
         ++sessionGeneration_;
         // A confirmed gun ends the boot envelope for subsequent engagements.
-        const bool inEnvelope = (warmUpPreambleMs_ != 0) && (firstFrameMs_ != 0) &&
-                                (nowMs - firstFrameMs_) < WARM_UP_ENVELOPE_MS && !bootGunConfirmed_;
+        const bool inEnvelope = bootWindow_ == BootWindow::Open && warmUpPreambleSeen_ && !bootGunConfirmed_;
         // Suppress pre-heartbeat detections even without an F0/A8 preamble.
         const bool noHeartbeatYet = (lastHbByte1_ == 0xFF);
         // A bare 98 02 00 in heartbeat modes 00/02/06 remains unconfirmed.
@@ -509,7 +514,8 @@ bool AlpRuntimeModule::tryParseFrame(uint32_t nowMs) {
     heartbeatTimeoutArmed_ = true;
 
     // Anchor the warm-up window at the first valid frame.
-    if (firstFrameMs_ == 0) {
+    if (bootWindow_ == BootWindow::AwaitingFrame) {
+        bootWindow_ = BootWindow::Open;
         firstFrameMs_ = nowMs;
     }
 
@@ -589,9 +595,9 @@ void AlpRuntimeModule::handleHeartbeatFrame(uint8_t b0, uint8_t b1, uint32_t now
     lastFrameMs_ = nowMs;
 
     // Latch the first F0/A8 preamble inside the initial 5-second window.
-    if ((b0 == SETUP_BYTE0_F0 || b0 == SETUP_BYTE0_A8) && firstFrameMs_ != 0 && warmUpPreambleMs_ == 0 &&
+    if ((b0 == SETUP_BYTE0_F0 || b0 == SETUP_BYTE0_A8) && bootWindow_ == BootWindow::Open &&
         (nowMs - firstFrameMs_) < WARM_UP_PREAMBLE_WINDOW_MS) {
-        warmUpPreambleMs_ = nowMs;
+        warmUpPreambleSeen_ = true;
     }
 
     // B0 byte1 runtime mapping: 01 targeted, 02 warm-up, 03 DLI, 04 LID,
@@ -600,7 +606,7 @@ void AlpRuntimeModule::handleHeartbeatFrame(uint8_t b0, uint8_t b1, uint32_t now
     if (b0 == HEARTBEAT_SINGLE_0) {
         uint8_t prevByte1 = lastHbByte1_;
         lastHbByte1_ = b1;
-        const bool pastBootEnvelope = (firstFrameMs_ != 0) && (nowMs - firstFrameMs_) >= WARM_UP_ENVELOPE_MS;
+        const bool pastBootEnvelope = bootWindow_ == BootWindow::Expired;
 
         // Warm-up can include a targeted 01 blip. Release only after the
         // boot envelope or a confirmed gun, not on that heartbeat alone.

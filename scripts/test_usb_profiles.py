@@ -792,6 +792,21 @@ class USBProfilesTests(unittest.TestCase):
             with self.subTest(version=document["version"]), self.assertRaises(usb.ProfileError):
                 usb.migrate_bundle(document)
 
+    def test_restore_rejects_noninteger_schema_and_definition_indices_before_device_io(self):
+        for current in (False, True):
+            for field, value in (("schemaVersion", 4.0 if current else 3.0), ("index", 0.0), ("index", False)):
+                with self.subTest(current=current, field=field, value=value):
+                    document = bundle_v3(2)
+                    if current:
+                        document = usb.migrate_bundle(document)
+                    profile = document["profiles"][0]
+                    target = profile if field == "schemaVersion" else profile["detector"]["customFrequencies"]["definitions"][0]
+                    target[field] = value
+                    path = self.directory / "input.json"
+                    path.write_text(json.dumps(document))
+                    with self.assertRaises(usb.ProfileError):
+                        usb.perform(self.args("restore", file=path), None)
+
     def test_schema_v3_rejects_description_over_limit_and_malformed_definition_topology(self):
         for change in (
                 lambda d: d["profiles"][0].update(description="x" * (usb.MAX_DESCRIPTION_BYTES + 1)),

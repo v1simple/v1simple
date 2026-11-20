@@ -170,7 +170,8 @@ def validate_detector(detector, version):
             "Invalid custom-frequency definitions")
     for index, definition in enumerate(custom["definitions"]):
         require(type(definition) is dict and set(definition) == {"index", "lowerMHz", "upperMHz"}
-                and definition["index"] == index and integer(definition["lowerMHz"], 0, 65535)
+                and type(definition["index"]) is int and definition["index"] == index
+                and integer(definition["lowerMHz"], 0, 65535)
                 and integer(definition["upperMHz"], 0, 65535),
                 "Invalid custom-frequency definition")
         unused = definition["lowerMHz"] == definition["upperMHz"] == 0
@@ -241,7 +242,8 @@ def validate_bundle(bundle):
             require(all(integer(profile[key], 0, 9) or type(profile[key]) is int and profile[key] == 255
                         for key in ("mainVolume", "mutedVolume")), "Invalid profile volume")
         else:
-            require(profile["schemaVersion"] == profile_version, "Profile schema does not match bundle version")
+            require(type(profile["schemaVersion"]) is int and profile["schemaVersion"] == profile_version,
+                    "Profile schema does not match bundle version")
             validate_detector(profile["detector"], profile_version)
             if version == BUNDLE_VERSION:
                 validate_in_the_box(profile["inTheBox"])

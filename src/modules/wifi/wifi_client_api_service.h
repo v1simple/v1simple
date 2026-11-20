@@ -55,6 +55,8 @@ struct SavedNetworkUpsertPayload {
     String password;
     bool hasLabel = false;
     String label;
+    bool hasExpectedLabel = false;
+    String expectedLabel;
     bool hasPriority = false;
     uint8_t priority = 0;
 };
@@ -74,6 +76,7 @@ struct SavedNetworkPriorityUpdate {
 enum class SlotActionStatus : uint8_t {
     Success,
     Conflict,
+    LabelChanged,
     Failed,
 };
 

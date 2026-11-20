@@ -14,6 +14,7 @@
     import * as settingsLazyComponents from '#lib/features/settings/settingsLazyComponents.js';
     import {
         applyWifiScanResponse,
+        wifiLabelError,
         wifiSsidError,
         beginWifiScan,
         buildWifiEditorRequest,
@@ -73,18 +74,17 @@
     let wifiEditor = $state(createWifiEditorState());
     let wifiEditorSlotSsid = $state();
     let wifiScanSelectedSlotIndex = $state(null);
-    let wifiEditorEnteredSlotIndex = $state(null);
+    const wifiEditorExistingSlot = $derived(wifiEditor.mode === 'add' && wifiEditor.ssid
+        ? savedWifiSlots.find((slot) => slot.ssid === wifiEditor.ssid) : null);
     const wifiScanTargetIndex = $derived(
         wifiScan.targetIndex ?? (wifiScan.selectedNetwork ? wifiScanSelectedSlotIndex : null));
-    const wifiEditorTargetIndex = $derived(wifiEditor.index ?? wifiEditorEnteredSlotIndex);
     const wifiScanSlotChanged = $derived(
         wifiSaveTargetChanged(wifiScanTargetIndex, wifiScan.selectedNetwork?.ssid,
             wifiScan.targetIndex === null ? wifiScan.selectedNetwork?.ssid : ''));
     const wifiEditorSlotChanged = $derived(
-        wifiSaveTargetChanged(wifiEditorTargetIndex, wifiEditor.ssid,
-            wifiEditor.index === null ? wifiEditor.ssid : wifiEditorSlotSsid));
+        wifiEditor.index !== null && wifiSlotSsid(wifiEditor.index) !== wifiEditorSlotSsid);
     const wifiEditorAppendUnavailable = $derived(wifiEditor.priority === null &&
-        wifiAppendUnavailable(wifiEditorTargetIndex));
+        wifiAppendUnavailable(wifiEditor.index));
     const wifiScanAppendUnavailable = $derived(wifiScan.selectedNetwork &&
         wifiAppendUnavailable(wifiScanTargetIndex));
     let wifiPoll = null;
@@ -373,7 +373,9 @@
     function validWifiSlots(slots) {
         return Array.isArray(slots) && slots.length <= 4 &&
             slots.every((slot) => slot && Number.isInteger(slot.index) &&
-                slot.index >= 0 && slot.index < 4 && typeof slot.ssid === 'string') &&
+                slot.index >= 0 && slot.index < 4 && typeof slot.ssid === 'string' &&
+                (!slot.ssid || (typeof slot.label === 'string' && typeof slot.hasPassword === 'boolean' &&
+                    Number.isInteger(slot.priority) && slot.priority >= 0 && slot.priority <= 255))) &&
             new Set(slots.map((slot) => slot.index)).size === slots.length;
     }
 
@@ -532,7 +534,7 @@
     }
 
     function wifiEditorDefaultPriority() {
-        return savedWifiSlots.find((slot) => slot.index === wifiEditorTargetIndex && slotConfigured(slot))?.priority ??
+        return savedWifiSlots.find((slot) => slot.index === wifiEditor.index && slotConfigured(slot))?.priority ??
             Math.min(255, nextWifiPriority());
     }
 
@@ -637,22 +639,37 @@
         wifiScan = selectWifiScanNetwork(wifiScan, network);
     }
 
-    function postSavedWifiNetwork(body) {
-        return fetchWithTimeout('/api/wifi/networks', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        }, undefined, async (response) => ({
-            ok: response.ok,
-            slotChanged: response.status === 409 &&
-                (await response.json().catch(() => null))?.error === 'network_slot_changed'
-        }));
+    async function postSavedWifiNetwork(body, changeId) {
+        try {
+            const result = await fetchWithTimeout('/api/wifi/networks', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            }, undefined, async (response) => ({
+                ok: response.ok,
+                data: await response.json().catch(() => null)
+            }));
+            if (result.ok && result.data?.success === true) return null;
+            if (result.data?.success === false || (!result.ok && result.data?.error)) {
+                if (result.data?.error === 'network_label_changed') return { kind: 'label-conflict' };
+                return { kind: 'rejected', text: result.data?.error === 'network_slot_changed'
+                    ? WIFI_NETWORKS_CHANGED_TEXT : 'Failed to save WiFi network' };
+            }
+        } catch {
+            // The connection can fail after the device has committed the request.
+        }
+        return { kind: 'unknown', ssid: body.ssid, index: body.index, changeId,
+            passwordSubmitted: Boolean(body.password) };
+    }
+
+    function saveNeedsReview(review) {
+        return review?.kind === 'unknown' || review?.kind === 'label-conflict';
     }
 
     async function saveSelectedScanNetwork() {
         if (
             wifiControlsDisabled ||
-            wifiScanSlotChanged ||
+            wifiScanSlotChanged || saveNeedsReview(wifiScan.saveReview) ||
             wifiScanAppendUnavailable ||
             !wifiScan.selectedNetwork ||
             wifiScan.saving ||
@@ -683,20 +700,13 @@
                 body.expectedSsid = targetIndex === null ? ssid : '';
             }
 
-            const res = await postSavedWifiNetwork(body);
-
-            if (!componentMounted) return;
-            if (!res.ok) {
-                message = { type: 'error', text: res.slotChanged ? WIFI_NETWORKS_CHANGED_TEXT : 'Failed to save WiFi network' };
-                return;
+            const review = await postSavedWifiNetwork(body, changeId);
+            if (!componentMounted || !isCurrentWifiScan(wifiScan, submittedRunId)) return;
+            wifiScan.saveReview = review;
+            if (!review) {
+                message = { type: 'success', text: `Saved ${ssid}` };
+                if (wifiScan.password === password) closeWifiModal({ force: true });
             }
-
-            message = { type: 'success', text: `Saved ${ssid}` };
-            if (wifiScan.runId === submittedRunId && wifiScan.password === password) {
-                closeWifiModal({ force: true });
-            }
-        } catch (e) {
-            if (componentMounted) message = { type: 'error', text: 'Failed to save WiFi network' };
         } finally {
             settleWifiSlotChange(changeId);
             await refreshWifiAfterMutation();
@@ -793,7 +803,6 @@
     function openWifiEditor(slotIndex = null, seed = {}) {
         if (wifiControlsDisabled || wifiSlotChangePending(slotIndex)) return;
         wifiEditorSlotSsid = slotIndex === null ? undefined : seed.ssid ?? '';
-        wifiEditorEnteredSlotIndex = null;
         wifiEditor = openWifiEditorState(slotIndex, seed);
     }
 
@@ -804,6 +813,18 @@
             ssid: slot.ssid,
             hasExistingPassword: slot.hasPassword
         });
+    }
+
+    function editMatchingWifiNetwork() {
+        const slot = wifiEditorExistingSlot;
+        if (!slot || wifiControlsDisabled || wifiNetworkActionInFlight || wifiSlotChangePending(slot.index)) return;
+        const { password, label, priority, saveReview } = wifiEditor;
+        openWifiEditorForSlot(slot);
+        if (!saveReview) {
+            if (label.trim()) wifiEditor.label = label;
+            wifiEditor.password = password;
+            wifiEditor.priority = priority;
+        }
     }
 
     function closeWifiEditor({ force = false } = {}) {
@@ -818,36 +839,39 @@
 
     const wifiEditorSsidError = $derived(wifiSsidError(wifiEditor.ssid));
 
-    function enterWifiSsid(ssid) {
-        if (ssid !== wifiEditor.ssid) wifiEditorEnteredSlotIndex = wifiSlotIndexForSsid(ssid);
-        wifiEditor.ssid = ssid;
-    }
+    const wifiEditorLabelError = $derived(wifiLabelError(wifiEditor.label));
 
     async function saveWifiEditor() {
         const body = buildWifiEditorRequest(wifiEditor, wifiEditorSlotSsid ?? '');
-        if (wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorAppendUnavailable || !body || wifiNetworkActionInFlight ||
+        if (wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorExistingSlot || wifiEditorAppendUnavailable ||
+            saveNeedsReview(wifiEditor.saveReview) || !body || wifiNetworkActionInFlight ||
             (wifiOrdering && Object.hasOwn(body, 'priority'))) return;
-        const pendingIndex = wifiEditorTargetIndex;
+        const pendingIndex = wifiEditor.index;
         if (wifiSlotChangePending(pendingIndex)) return;
-        if (wifiEditor.index === null && pendingIndex !== null) {
-            body.index = pendingIndex;
-            body.expectedSsid = body.ssid;
-        }
 
         const submittedDraft = JSON.stringify(wifiEditor);
         wifiNetworkActionsInFlight += 1;
         const changeId = beginWifiSlotChange(pendingIndex);
         try {
-            const res = await postSavedWifiNetwork(body);
+            const review = await postSavedWifiNetwork(body, changeId);
             if (!componentMounted) return;
-            if (!res.ok) {
-                message = { type: 'error', text: res.slotChanged ? WIFI_NETWORKS_CHANGED_TEXT : 'Failed to save WiFi network' };
-                return;
+            const draftUnchanged = JSON.stringify(wifiEditor) === submittedDraft;
+            wifiEditor.saveReview = review;
+            if (!review) {
+                message = { type: 'success', text: `Saved ${body.ssid}` };
+                if (draftUnchanged) {
+                    closeWifiEditor({ force: true });
+                } else if (wifiEditor.mode === 'edit') {
+                    // The open editor now starts from the acknowledged write. Keep only later input dirty.
+                    wifiEditorSlotSsid = body.ssid;
+                    if (Object.hasOwn(body, 'label')) wifiEditor.originalLabel = body.label;
+                    if (Object.hasOwn(body, 'password')) {
+                        wifiEditor.hasExistingPassword = Boolean(body.password);
+                        if (wifiEditor.password === body.password) wifiEditor.password = '';
+                    }
+                    if (wifiEditor.priority === body.priority) wifiEditor.priority = null;
+                }
             }
-            message = { type: 'success', text: `Saved ${body.ssid}` };
-            if (JSON.stringify(wifiEditor) === submittedDraft) closeWifiEditor({ force: true });
-        } catch (e) {
-            if (componentMounted) message = { type: 'error', text: 'Failed to save WiFi network' };
         } finally {
             settleWifiSlotChange(changeId);
             await refreshWifiAfterMutation();
@@ -1217,7 +1241,29 @@
     }
 </script>
 
-{#snippet wifiReadbackNotice()}
+{#snippet wifiReadbackNotice(review = null)}
+    {#if review?.kind === 'unknown'}
+        <div class="surface-note space-y-2" role="status">
+            <p>The WiFi save reply was lost or unreadable.</p>
+            {#if !wifiNetworksReadbackRequired && !wifiNetworksLoading &&
+                !wifiPendingSlotChanges.some((change) => change.id === review.changeId)}
+                {@const saved = savedWifiSlots.find((slot) => slot.ssid === review.ssid &&
+                    (review.index === undefined || slot.index === review.index))}
+                {#if saved}
+                    <p>The device lists {saved.ssid} with label “{saved.label}” and priority {saved.priority}.</p>
+                    <p>{saved.hasPassword ? 'It reports a saved password.' : 'It reports no saved password.'}</p>
+                {:else}
+                    <p>The device does not list {review.ssid} at the requested location.</p>
+                {/if}
+            {/if}
+            {#if review.passwordSubmitted}<p>The device cannot confirm which password was saved.</p>{/if}
+            <p>Review the saved networks before starting another edit.</p>
+        </div>
+    {:else if review?.kind === 'label-conflict'}
+        <p class="surface-note" role="status">The saved label changed in another editor. Your changes were not saved. Close this editor and reopen the network to review its current label.</p>
+    {:else if review?.kind === 'rejected'}
+        <StatusAlert message={{ type: 'error', text: review.text }} />
+    {/if}
     {#if wifiNetworksReadbackRequired}
         <div class="surface-note space-y-2" role="status">
             <p>Saved network controls are read-only until the current networks can be loaded.</p>
@@ -1388,8 +1434,7 @@
                                                 </div>
                                                 <p class="copy-muted text-sm">SSID: {slot.ssid}</p>
                                                 <p class="copy-muted text-xs">
-                                                    Slot {slot.index + 1} • Priority {slot.priority +
-                                                        1}
+                                                    Slot {slot.index + 1} • Priority {slot.priority}
                                                     {#if slot.hasPassword}
                                                         • password saved
                                                     {:else}
@@ -1502,9 +1547,11 @@
                     bind:wifiPassword={wifiScan.password}
                     wifiConnecting={wifiScan.saving}
                     saveBlocked={wifiControlsDisabled || wifiScanSlotChanged || wifiScanAppendUnavailable ||
+                        (wifiScan.selectedNetwork && saveNeedsReview(wifiScan.saveReview)) ||
                         wifiSlotChangePending(wifiScanTargetIndex)}
                     slotChanged={wifiScanSlotChanged}
                     appendUnavailable={Boolean(wifiScanAppendUnavailable)}
+                    saveReview={wifiScan.saveReview}
                     recovery={wifiReadbackNotice}
                     onstartWifiScan={startWifiScan}
                     onselectNetwork={selectNetwork}
@@ -1532,8 +1579,15 @@
                     <h3 class="text-lg font-bold">
                         {wifiEditor.mode === 'edit' ? 'Edit Saved Network' : 'Add Saved Network'}
                     </h3>
-                    {@render wifiReadbackNotice()}
-                    {#if wifiEditorSlotChanged}
+                    {@render wifiReadbackNotice(wifiEditor.saveReview)}
+                    {#if wifiEditorExistingSlot}
+                        <div class="surface-note space-y-2" role="status">
+                            <p>This network is already saved. Open its saved entry to make changes.</p>
+                            <button class="btn btn-outline btn-sm"
+                                disabled={wifiControlsDisabled || wifiNetworkActionInFlight || wifiSlotChangePending(wifiEditorExistingSlot.index)}
+                                onclick={editMatchingWifiNetwork}>Edit saved network</button>
+                        </div>
+                    {:else if wifiEditorSlotChanged}
                         <p class="surface-note" role="status">This saved network slot changed. Close the editor and select the current slot again.</p>
                     {/if}
                     <div class="space-y-4 py-4">
@@ -1547,7 +1601,12 @@
                                 class="input w-full"
                                 bind:value={wifiEditor.label}
                                 placeholder="Car hotspot, Garage, Phone"
+                                aria-invalid={wifiEditorLabelError ? true : undefined}
+                                aria-describedby={wifiEditorLabelError ? 'wifi-editor-label-error' : undefined}
                             />
+                            {#if wifiEditorLabelError}
+                                <p id="wifi-editor-label-error" class="text-error" role="status">{wifiEditorLabelError}</p>
+                            {/if}
                         </div>
 
                         <div class="field-control">
@@ -1558,7 +1617,7 @@
                                 id="wifi-editor-ssid"
                                 type="text"
                                 class="input w-full"
-                                bind:value={() => wifiEditor.ssid, enterWifiSsid}
+                                bind:value={wifiEditor.ssid}
                                 placeholder="Network name"
                                 aria-invalid={wifiEditorSsidError ? true : undefined}
                                 aria-describedby={wifiEditorSsidError ? 'wifi-editor-ssid-error' : undefined}
@@ -1636,8 +1695,9 @@
                         <button
                             class="btn btn-primary"
                             onclick={saveWifiEditor}
-                            disabled={wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorAppendUnavailable ||
-                                wifiSlotChangePending(wifiEditorTargetIndex) ||
+                            disabled={wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorExistingSlot || wifiEditorAppendUnavailable ||
+                                saveNeedsReview(wifiEditor.saveReview) || Boolean(wifiEditorLabelError) ||
+                                wifiSlotChangePending(wifiEditor.index) ||
                                 wifiNetworkActionInFlight || (wifiOrdering && wifiEditor.priority !== null) || !wifiEditor.ssid || Boolean(wifiEditorSsidError)}
                         >
                             {#if wifiNetworkActionInFlight}

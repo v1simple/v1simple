@@ -638,9 +638,246 @@ describe('settings route page', () => {
             await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save', exact: true }));
             await screen.findByText('Saved HomeWifi');
             expect(jsonBodies(fetchMock, '/api/wifi/networks')).toEqual([
-                { index: 0, expectedSsid: 'HomeWifi', ssid: 'HomeWifi', label: 'Updated garage' }
+                { index: 0, expectedSsid: 'HomeWifi', ssid: 'HomeWifi', label: 'Updated garage', expectedLabel: 'Garage' }
             ]);
             expect(savedPassword).toBe('replacement-password');
+        } finally { unmount(); }
+    });
+
+    it('preserves a saved label when a second open editor changes only the password', async () => {
+        const slots = defaultSlots.map((slot) => ({ ...slot }));
+        let password = '<old-test-password>';
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
+            { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
+                const body = JSON.parse(init.body);
+                if (Object.hasOwn(body, 'label')) slots[body.index].label = body.label;
+                if (Object.hasOwn(body, 'password')) password = body.password;
+                return jsonResponse({ success: true, index: body.index });
+            } }
+        ]);
+        const first = render(Page);
+        const second = render(Page);
+        try {
+            const a = within(first.container);
+            const b = within(second.container);
+            for (const page of [a, b]) {
+                const card = (await page.findByText('Garage')).closest('.rounded-box');
+                await fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+            }
+            await fireEvent.input(a.getByLabelText('Label'), { target: { value: 'Driveway' } });
+            await fireEvent.click(within(a.getByRole('dialog')).getByRole('button', { name: 'Save', exact: true }));
+            await a.findByText('Saved HomeWifi');
+            await fireEvent.input(b.getByLabelText('Password'), { target: { value: '<new-test-password>' } });
+            await fireEvent.click(within(b.getByRole('dialog')).getByRole('button', { name: 'Save', exact: true }));
+            await b.findByText('Saved HomeWifi');
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toEqual([
+                { index: 0, expectedSsid: 'HomeWifi', ssid: 'HomeWifi', label: 'Driveway', expectedLabel: 'Garage' },
+                { index: 0, expectedSsid: 'HomeWifi', ssid: 'HomeWifi', password: '<new-test-password>' }
+            ]);
+            expect(slots[0].label).toBe('Driveway');
+            expect(password).toBe('<new-test-password>');
+        } finally {
+            first.unmount();
+            second.unmount();
+        }
+    });
+
+    it.each(['', '<new-test-password>'])('opens the saved entry before a manual Add can change its credentials (%j)', async (password) => {
+        const fetchMock = installDefaultFetch();
+        const { unmount } = render(Page);
+        try {
+            await openManualEditor();
+            await fireEvent.input(screen.getByLabelText('SSID'), { target: { value: 'HomeWifi' } });
+            await fireEvent.input(screen.getByLabelText('Password'), { target: { value: password } });
+            let dialog = within(screen.getByRole('dialog'));
+            const add = dialog.getByRole('button', { name: 'Save' });
+            expect(add).toBeDisabled();
+            await fireEvent.click(add);
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toHaveLength(0);
+            await fireEvent.click(dialog.getByRole('button', { name: 'Edit saved network' }));
+            dialog = within(screen.getByRole('dialog', { name: 'Edit Saved Network' }));
+            expect(dialog.getByLabelText('Label')).toHaveValue('Garage');
+            expect(dialog.getByLabelText('Password')).toHaveValue(password);
+            expect(dialog.getByLabelText('Password')).toHaveAttribute('placeholder', 'Leave blank to keep saved password');
+            await fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+            await screen.findByText('Saved HomeWifi');
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toEqual([{
+                index: 0, ssid: 'HomeWifi', expectedSsid: 'HomeWifi', ...(password ? { password } : {})
+            }]);
+        } finally { unmount(); }
+    });
+
+    it('retains a conflicting label draft and reopens with the newer label for an explicit clear', async () => {
+        const slots = defaultSlots.map((slot) => ({ ...slot }));
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
+            { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
+                const body = JSON.parse(init.body);
+                if (body.expectedLabel !== slots[0].label) {
+                    return jsonResponse({ success: false, error: 'network_label_changed' }, 409);
+                }
+                slots[0].label = body.label;
+                return jsonResponse({ success: true, index: 0 });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+            slots[0].label = 'Driveway';
+            let dialog = within(screen.getByRole('dialog'));
+            await fireEvent.input(dialog.getByLabelText('Label'), { target: { value: 'Workshop' } });
+            await fireEvent.input(dialog.getByLabelText('Password'), { target: { value: 'draft-password' } });
+            await fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+            await dialog.findByText(/saved label changed in another editor/);
+            expect(dialog.getByLabelText('Label')).toHaveValue('Workshop');
+            expect(dialog.getByLabelText('Password')).toHaveValue('draft-password');
+            expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+            await fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toHaveLength(1);
+            await fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+            const updated = (await screen.findByText('Driveway')).closest('.rounded-box');
+            await fireEvent.click(within(updated).getByRole('button', { name: 'Edit' }));
+            dialog = within(screen.getByRole('dialog'));
+            expect(dialog.getByLabelText('Label')).toHaveValue('Driveway');
+            expect(dialog.getByLabelText('Password')).toHaveValue('');
+            await fireEvent.input(dialog.getByLabelText('Label'), { target: { value: '' } });
+            await fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+            await screen.findByText('Saved HomeWifi');
+            expect(jsonBodies(fetchMock, '/api/wifi/networks').at(-1)).toEqual({
+                index: 0, ssid: 'HomeWifi', expectedSsid: 'HomeWifi', label: '', expectedLabel: 'Driveway'
+            });
+            expect(slots[0].label).toBe('');
+        } finally { unmount(); }
+    });
+
+    it('starts subsequent typing from the acknowledged label without replaying the password', async () => {
+        const slots = defaultSlots.map((slot) => ({ ...slot }));
+        const firstReply = createDeferred();
+        let writes = 0;
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
+            { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
+                writes += 1;
+                slots[0].label = JSON.parse(init.body).label;
+                return writes === 1 ? firstReply.promise : jsonResponse({ success: true, index: 0 });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+            const dialog = within(screen.getByRole('dialog'));
+            const label = dialog.getByLabelText('Label');
+            const password = dialog.getByLabelText('Password');
+            const save = dialog.getByRole('button', { name: 'Save' });
+            await fireEvent.input(label, { target: { value: 'First edit' } });
+            await fireEvent.input(password, { target: { value: '<new-test-password>' } });
+            await fireEvent.click(save);
+            await waitFor(() => expect(writes).toBe(1));
+            await fireEvent.input(label, { target: { value: 'Second edit' } });
+            firstReply.resolve(jsonResponse({ success: true, index: 0 }));
+            await waitFor(() => expect(save).toBeEnabled());
+            expect(password).toHaveValue('');
+            expect(label).toHaveValue('Second edit');
+            await fireEvent.click(save);
+            await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+            expect(jsonBodies(fetchMock, '/api/wifi/networks').at(-1)).toEqual({
+                index: 0, ssid: 'HomeWifi', expectedSsid: 'HomeWifi', label: 'Second edit', expectedLabel: 'First edit'
+            });
+        } finally { unmount(); }
+    });
+
+    it.each(['committed', 'discarded'])('shows the actual saved label after a %s write with an unreadable reply', async (outcome) => {
+        const slots = defaultSlots.map((slot) => ({ ...slot }));
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
+            { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
+                if (outcome === 'committed') slots[0].label = JSON.parse(init.body).label;
+                return new Response('{', { status: 200 });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+            const dialog = within(screen.getByRole('dialog'));
+            await fireEvent.input(dialog.getByLabelText('Label'), { target: { value: 'Outside' } });
+            const save = dialog.getByRole('button', { name: 'Save' });
+            await fireEvent.click(save);
+            const currentLabel = outcome === 'committed' ? 'Outside' : 'Garage';
+            await dialog.findByText('The device lists HomeWifi with label “' + currentLabel + '” and priority 0.');
+            expect(dialog.getByLabelText('Label')).toHaveValue('Outside');
+            expect(dialog.queryByText(/which password was saved/)).toBeNull();
+            expect(save).toBeDisabled();
+            await fireEvent.click(save);
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toHaveLength(1);
+            expect(screen.queryByText('Saved HomeWifi')).toBeNull();
+        } finally { unmount(); }
+    });
+
+    it.each([['manual', true], ['manual', false], ['scan', true], ['scan', false]])(
+        'keeps hidden password status unknown after a lost %s save (committed %s)', async (path, committed) => {
+        let devicePassword = 'previous-password';
+        const fetchMock = installDefaultFetch([
+            { method: 'POST', match: '/api/wifi/scan', respond: jsonResponse({
+                scanning: false, networks: [{ ssid: 'HomeWifi', secure: true, rssi: -40 }]
+            }) },
+            { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
+                if (committed) devicePassword = JSON.parse(init.body).password;
+                throw new TypeError('disconnected');
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            if (path === 'manual') {
+                await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+            } else {
+                await openScanModal();
+                await fireEvent.click(await screen.findByRole('button', { name: /HomeWifi.*dBm/ }));
+            }
+            const dialog = within(screen.getByRole('dialog'));
+            const password = dialog.getByLabelText('Password');
+            await fireEvent.input(password, { target: { value: 'draft-password' } });
+            const save = dialog.getByRole('button', { name: path === 'manual' ? 'Save' : 'Save Network' });
+            await fireEvent.click(save);
+            await dialog.findByText(/The device lists HomeWifi with label “Garage”/);
+            expect(dialog.getByText('The device cannot confirm which password was saved.')).toBeInTheDocument();
+            expect(password).toHaveValue('draft-password');
+            expect(save).toBeDisabled();
+            await fireEvent.keyDown(password, { key: 'Enter' });
+            await fireEvent.click(save);
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toHaveLength(1);
+            expect(devicePassword).toBe(committed ? 'draft-password' : 'previous-password');
+            expect(screen.queryByText('Saved HomeWifi')).toBeNull();
+            if (path === 'scan') {
+                await fireEvent.click(dialog.getByRole('button', { name: 'Back' }));
+                expect(dialog.getByRole('button', { name: 'Rescan' })).toBeEnabled();
+                await fireEvent.click(dialog.getByRole('button', { name: /HomeWifi.*dBm/ }));
+                expect(dialog.getByLabelText('Password')).toHaveValue('');
+                expect(dialog.queryByText(/save reply was lost/)).toBeNull();
+                expect(jsonBodies(fetchMock, '/api/wifi/networks')).toHaveLength(1);
+            }
+        } finally { unmount(); }
+    });
+
+    it('blocks an overlong label in the editor and accepts 32 UTF-8 bytes', async () => {
+        const fetchMock = installDefaultFetch();
+        const { unmount } = render(Page);
+        try {
+            await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+            const dialog = within(screen.getByRole('dialog'));
+            const label = dialog.getByLabelText('Label');
+            const boundary = 'é'.repeat(16);
+            const save = dialog.getByRole('button', { name: 'Save' });
+            await fireEvent.input(label, { target: { value: boundary + 'a' } });
+            expect(label).toHaveAccessibleDescription('The label can be at most 32 bytes.');
+            expect(save).toBeDisabled();
+            await fireEvent.click(save);
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')).toHaveLength(0);
+            await fireEvent.input(label, { target: { value: boundary } });
+            expect(save).toBeEnabled();
+            await fireEvent.click(save);
+            await screen.findByText('Saved HomeWifi');
+            expect(jsonBodies(fetchMock, '/api/wifi/networks')[0].label).toBe(boundary);
         } finally { unmount(); }
     });
 
@@ -1004,7 +1241,8 @@ describe('settings route page', () => {
                 { method: 'POST', match: '/api/wifi/networks', respond: ({ init }) => {
                     const { index, ssid, password, priority } = JSON.parse(init.body);
                     slots = slots.map((slot) => slot.index === index
-                        ? { ...slot, ssid, label: ssid, configured: true, hasPassword: Boolean(password), priority }
+                        ? { ...slot, ssid, label: ssid, configured: true, hasPassword: Boolean(password),
+                            priority: priority ?? slot.priority }
                         : slot);
                     if (outcome === 'lost reply') throw new Error('reply lost after commit');
                     return jsonResponse({ success: true, index });
@@ -1147,7 +1385,7 @@ describe('settings route page', () => {
             await screen.findByText('Travel WiFi');
             expect(jsonBodies(fetchMock, '/api/wifi/networks')).toEqual([
                 { index: 2, expectedSsid: '', ssid: 'Scanned network', password: 'changeme' },
-                { index: 2, expectedSsid: 'Scanned network', ssid: 'Scanned network', label: 'Travel WiFi' }
+                { index: 2, expectedSsid: 'Scanned network', ssid: 'Scanned network', label: 'Travel WiFi', expectedLabel: 'Scanned network' }
             ]);
         } finally { unmount(); }
     });
@@ -1309,9 +1547,9 @@ describe('settings route page', () => {
             expect(reads).toBe(2);
             if (operation === 'manual save') {
                 expect(screen.getByLabelText('SSID')).toHaveValue('New network');
-                await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/ })).toBeEnabled());
+                await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/ }).disabled).toBe(outcome === 'transport error'));
             } else if (operation === 'scan save') {
-                await waitFor(() => expect(screen.getByRole('button', { name: /^Save Network$/ })).toBeEnabled());
+                await waitFor(() => expect(screen.getByRole('button', { name: /^Save Network$/ }).disabled).toBe(outcome === 'transport error'));
             } else {
                 await waitFor(() => expect(screen.getByRole('button', { name: /restore from backup/i })).toBeEnabled());
             }
@@ -1386,7 +1624,7 @@ describe('settings route page', () => {
             expect(screen.queryByText('Connected to HomeWifi')).not.toBeInTheDocument();
             if (outcome !== 'success') {
                 const failureText = operation.includes('save')
-                    ? 'Failed to save WiFi network'
+                    ? (outcome === 'transport error' ? 'The WiFi save reply was lost or unreadable.' : 'Failed to save WiFi network')
                     : operation === 'delete' ? 'Failed to delete WiFi network'
                     : operation === 'disconnect' ? 'Failed to disconnect'
                     : outcome === 'transport error'
@@ -1395,10 +1633,10 @@ describe('settings route page', () => {
                 expect(screen.getByText(failureText)).toBeInTheDocument();
                 if (operation === 'manual save') {
                     expect(screen.getByLabelText('SSID')).toHaveValue('ReplacementWifi');
-                    await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/ })).toBeEnabled());
+                    await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/ }).disabled).toBe(outcome === 'transport error'));
                 } else if (operation === 'scan save') {
                     expect(screen.getByLabelText('Password')).toHaveValue('placeholder');
-                    await waitFor(() => expect(screen.getByRole('button', { name: /^Save Network$/ })).toBeEnabled());
+                    await waitFor(() => expect(screen.getByRole('button', { name: /^Save Network$/ }).disabled).toBe(outcome === 'transport error'));
                 }
             }
         } finally { unmount(); }
@@ -1982,8 +2220,8 @@ describe('settings route page', () => {
                     { index: 2, priority: 2, expectedSsid: 'TravelWifi', expectedPriority: 2 }
                 ]
             }]);
-            expect(screen.getByText('Travel').closest('.rounded-box')).toHaveTextContent('Priority 4');
-            expect(screen.getByText('Garage').closest('.rounded-box')).toHaveTextContent('Priority 1');
+            expect(screen.getByText('Travel').closest('.rounded-box')).toHaveTextContent('Priority 3');
+            expect(screen.getByText('Garage').closest('.rounded-box')).toHaveTextContent('Priority 0');
         } finally { unmount(); }
     });
 
@@ -2043,7 +2281,7 @@ describe('settings route page', () => {
             await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save', exact: true }));
             await screen.findByText('Saved HomeWifi');
             expect(jsonBodies(calls, '/api/wifi/networks')).toEqual([
-                { index: 0, expectedSsid: 'HomeWifi', ssid: 'HomeWifi', label: 'Garage renamed' }
+                { index: 0, expectedSsid: 'HomeWifi', ssid: 'HomeWifi', label: 'Garage renamed', expectedLabel: 'Garage' }
             ]);
             expect(slots.filter((slot) => slot.configured).map((slot) => slot.priority)).toEqual([1, 0]);
         } finally { unmount(); }
@@ -2136,8 +2374,8 @@ describe('settings route page', () => {
             expect(
                 garage.compareDocumentPosition(phone) & Node.DOCUMENT_POSITION_FOLLOWING
             ).toBeTruthy();
+            expect((document.body.textContent.match(/Priority 0/g) || []).length).toBe(1);
             expect((document.body.textContent.match(/Priority 1/g) || []).length).toBe(1);
-            expect((document.body.textContent.match(/Priority 2/g) || []).length).toBe(1);
 
             unmount();
         });
@@ -2345,7 +2583,7 @@ describe('settings route page', () => {
             await fireEvent.input(password, { target: { value: 'placeholder' } });
             const save = within(screen.getByRole('dialog')).getByRole('button', { name: /^Save( Network)?$/ });
             await fireEvent.click(save);
-            await screen.findByText(/This saved network slot changed/);
+            await screen.findByText(mode === 'manual' ? /This network is already saved/ : /This saved network slot changed/);
             expect(password).toHaveValue('placeholder');
             expect(save).toBeDisabled();
             await fireEvent.click(save);
@@ -3522,7 +3760,8 @@ describe('settings route page', () => {
         }
     });
 
-    it.each(['pending response', 'failed readback', 'missing slots', 'duplicate indexes', 'invalid index', 'invalid SSID'])(
+    it.each(['pending response', 'failed readback', 'missing slots', 'duplicate indexes', 'invalid index', 'invalid SSID',
+        'invalid label', 'invalid priority', 'missing credential status'])(
         'retires saved-network authority across restore %s and recovers through fresh readback',
         async (scenario) => {
             const restoreResponse = createDeferred();
@@ -3545,9 +3784,12 @@ describe('settings route page', () => {
                     if (scenario === 'failed readback') return jsonResponse({ error: 'unavailable' }, 503);
                     const invalid = {
                         'missing slots': {},
-                        'duplicate indexes': { slots: [{ index: 0, ssid: 'One' }, { index: 0, ssid: 'Two' }] },
-                        'invalid index': { slots: [{ index: 4, ssid: 'Outside slots' }] },
-                        'invalid SSID': { slots: [{ index: 0 }] }
+                        'duplicate indexes': { slots: [defaultSlots[0], defaultSlots[0]] },
+                        'invalid index': { slots: [{ ...defaultSlots[0], index: 4 }] },
+                        'invalid SSID': { slots: [{ ...defaultSlots[0], ssid: null }] },
+                        'invalid label': { slots: [{ ...defaultSlots[0], label: null }] },
+                        'invalid priority': { slots: [{ ...defaultSlots[0], priority: undefined }] },
+                        'missing credential status': { slots: [{ ...defaultSlots[0], hasPassword: undefined }] }
                     };
                     return jsonResponse(invalid[scenario]);
                 } }

@@ -73,16 +73,18 @@ describe('WiFi network UI model', () => {
             3,
             {
                 mode: 'edit',
-                label: ' Phone ',
+                label: 'Garage',
                 ssid: ' Hotspot ',
                 hasExistingPassword: true
             }
         );
 
+        editor.label = ' Phone ';
         expect(buildWifiEditorRequest(editor, ' Hotspot ')).toEqual({
             index: 3,
             expectedSsid: ' Hotspot ',
             label: 'Phone',
+            expectedLabel: 'Garage',
             ssid: ' Hotspot '
         });
         expect(buildWifiEditorRequest({ ...editor, priority: 999 }).priority).toBe(255);
@@ -99,5 +101,23 @@ describe('WiFi network UI model', () => {
         const editor = openWifiEditorState(null, { ssid: '   ' });
         expect(buildWifiEditorRequest(editor).ssid).toBe('   ');
         expect(buildWifiEditorRequest({ ...editor, ssid: '' })).toBeNull();
+    });
+
+    it('guards explicit label changes with the exact value from the device', () => {
+        const editor = openWifiEditorState(0, { mode: 'edit', ssid: 'Home', label: '  ' });
+        expect(buildWifiEditorRequest(editor, 'Home')).toEqual({ index: 0, ssid: 'Home', expectedSsid: 'Home' });
+        editor.label = '';
+        expect(buildWifiEditorRequest(editor, 'Home')).toEqual({
+            index: 0, ssid: 'Home', expectedSsid: 'Home', label: '', expectedLabel: '  '
+        });
+    });
+
+    it('rejects null characters and labels longer than 32 encoded bytes', () => {
+        const editor = openWifiEditorState(null, { ssid: 'Home' });
+        for (const label of ['bad\0label', 'é'.repeat(16) + 'a']) {
+            expect(buildWifiEditorRequest({ ...editor, label })).toBeNull();
+        }
+        const label = 'é'.repeat(16);
+        expect(buildWifiEditorRequest({ ...editor, label: ' ' + label }).label).toBe(label);
     });
 });

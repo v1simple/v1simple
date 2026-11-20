@@ -7,6 +7,7 @@ function emptyScanState(runId = 0) {
         selectedNetwork: null,
         password: '',
         saving: false,
+        saveReview: null,
         targetIndex: null
     };
 }
@@ -53,7 +54,7 @@ export function applyWifiScanResponse(state, runId, payload) {
 }
 
 export function selectWifiScanNetwork(state, network) {
-    return { ...state, selectedNetwork: network, password: '' };
+    return { ...state, selectedNetwork: network, password: '', saveReview: null };
 }
 
 export function setWifiScanSaving(state, saving) {
@@ -81,6 +82,8 @@ export function createWifiEditorState() {
         password: '',
         priority: null,
         showPassword: false,
+        originalLabel: '',
+        saveReview: null,
         hasExistingPassword: false
     };
 }
@@ -92,6 +95,7 @@ export function openWifiEditorState(slotIndex = null, seed = {}) {
         mode: seed.mode || 'add',
         index: slotIndex,
         label: seed.label || '',
+        originalLabel: seed.label || '',
         ssid: seed.ssid || '',
         hasExistingPassword: Boolean(seed.hasExistingPassword)
     };
@@ -109,15 +113,24 @@ export function wifiSsidError(ssid) {
     return new TextEncoder().encode(ssid).length > 32 ? 'The network name can be at most 32 bytes.' : '';
 }
 
+export function wifiLabelError(label) {
+    if (label.includes('\0')) return 'The label cannot contain a null character.';
+    return new TextEncoder().encode(label.trim()).length > 32 ? 'The label can be at most 32 bytes.' : '';
+}
+
 export function buildWifiEditorRequest(state, expectedSsid) {
     // Spaces are part of a network's identity, including during label-only edits.
     const ssid = state.ssid;
-    if (!ssid || wifiSsidError(ssid)) return null;
+    if (!ssid || wifiSsidError(ssid) || wifiLabelError(state.label)) return null;
 
-    const body = {
-        ssid,
-        label: state.label.trim()
-    };
+    const body = { ssid };
+    const label = state.label.trim();
+    if (state.mode !== 'edit') {
+        body.label = label;
+    } else if (state.label !== state.originalLabel && label !== state.originalLabel) {
+        body.label = label;
+        body.expectedLabel = state.originalLabel;
+    }
     if (Number.isFinite(state.priority)) {
         body.priority = Math.max(0, Math.min(255, Math.trunc(state.priority)));
     }

@@ -147,6 +147,9 @@ WifiClientApiService::SlotActionStatus WiFiManager::upsertSavedNetwork(
     if (request.hasIndex ? request.expectedSsid != currentSlot.ssid : currentSlot.isConfigured()) {
         return SlotActionStatus::Conflict;
     }
+    if (request.hasExpectedLabel && request.expectedLabel != currentSlot.label) {
+        return SlotActionStatus::LabelChanged;
+    }
     if (otherWifiSlotUsesSsid(settings.wifiStaSlots, index, ssid)) return SlotActionStatus::Conflict;
     uint8_t priority = currentSlot.priority;
     if (request.hasPriority) {

@@ -16,6 +16,7 @@
         slotChanged = false,
         appendUnavailable = false,
         recovery,
+        saveReview = null,
         onstartWifiScan,
         onselectNetwork,
         onconnectToNetwork,
@@ -57,7 +58,7 @@
         oncancel={(event) => { event.preventDefault(); handleClose(); }}>
         <div class="surface-modal modal-box max-w-md">
             <h3 class="text-lg font-bold">{title}</h3>
-            {@render recovery?.()}
+            {@render recovery?.(selectedNetwork ? saveReview : null)}
             {#if slotChanged}
                 <p class="surface-note" role="status">This saved network slot changed. Close the picker and select the current slot again.</p>
             {/if}

@@ -249,6 +249,34 @@ void test_password_input_allocation_failure_cannot_become_open_network() {
     TEST_ASSERT_EQUAL_STRING("", probe.upsertRequest.password.c_str());
 }
 
+void test_invalid_or_unreadable_label_never_reaches_slot_writer() {
+    Probe probe;
+    const auto runtime = makeRuntime(probe);
+    for (const char* body : {R"({"ssid":"Road","label":"123456789012345678901234567890123"})",
+                             R"({"ssid":"Road","label":null})",
+                             R"({"ssid":"Road","label":"AB\u0000CD"})",
+                             R"({"ssid":"Road","label":"Home","expectedLabel":"Old"})",
+                             R"({"index":0,"ssid":"Road","expectedSsid":"Road","expectedLabel":"Old"})",
+                             R"({"index":0,"ssid":"Road","expectedSsid":"Road","label":"New","expectedLabel":null})"}) {
+        WebServer server;
+        server.setArg("plain", body);
+        WifiClientApiService::handleApiNetworksSave(server, runtime, allow, nullptr, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
+    }
+    for (const char* field : {"label", "expectedLabel"}) {
+        const char* body = std::strcmp(field, "label") == 0
+            ? R"({"index":0,"ssid":"Road","expectedSsid":"Road","label":"Long label for a hotspot"})"
+            : R"({"index":0,"ssid":"Road","expectedSsid":"Road","label":"New","expectedLabel":"Long label for a hotspot"})";
+        WebServer server;
+        server.setArg("plain", body);
+        mockStringConstructorFailureValue = "Long label for a hotspot";
+        WifiClientApiService::handleApiNetworksSave(server, runtime, allow, nullptr, nullptr, nullptr);
+        mockStringConstructorFailureValue = nullptr;
+        TEST_ASSERT_EQUAL_INT(503, server.lastStatusCode);
+    }
+    TEST_ASSERT_EQUAL_INT(0, probe.upsertCalls);
+}
+
 void test_saved_network_delete_failure_is_not_reported_as_success() {
     WebServer server(80);
     Probe probe;
@@ -529,6 +557,7 @@ int main() {
     RUN_TEST(test_saved_network_upsert_failure_is_not_reported_as_success);
     RUN_TEST(test_network_save_requires_exact_identity_for_an_indexed_request);
     RUN_TEST(test_password_input_allocation_failure_cannot_become_open_network);
+    RUN_TEST(test_invalid_or_unreadable_label_never_reaches_slot_writer);
     RUN_TEST(test_saved_network_delete_failure_is_not_reported_as_success);
     RUN_TEST(test_saved_network_connect_failure_is_not_reported_as_success);
     RUN_TEST(test_priority_batch_validates_all_entries_before_callback);

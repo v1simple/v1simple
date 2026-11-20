@@ -195,21 +195,26 @@ static bool parseIndexValue(JsonVariantConst value, size_t& indexOut) {
     return true;
 }
 
-static JsonRequestStatus parseSsid(JsonVariantConst field, bool allowEmpty, String& ssid,
-                                   const char*& errorMessageOut,
-                                   const char* invalidMessage = "Invalid expected slot SSID") {
+static JsonRequestStatus readNetworkString(JsonVariantConst field, size_t minBytes, size_t maxBytes, String& out,
+                                           const char* invalidMessage, const char*& errorMessageOut) {
     const JsonString value = field.as<JsonString>();
-    if (value.isNull() || (!allowEmpty && value.size() == 0) || value.size() > MAX_WIFI_SSID_LEN ||
+    if (value.isNull() || value.size() < minBytes || value.size() > maxBytes ||
         std::strlen(value.c_str()) != value.size()) {
         errorMessageOut = invalidMessage;
         return JsonRequestStatus::Invalid;
     }
-    ssid = value.c_str();
-    if (ssid.length() != value.size()) {
-        errorMessageOut = "WiFi SSID memory unavailable";
+    out = value.c_str();
+    if (out.length() != value.size()) {
+        errorMessageOut = "WiFi request memory unavailable";
         return JsonRequestStatus::MemoryUnavailable;
     }
     return JsonRequestStatus::Ok;
+}
+
+static JsonRequestStatus parseSsid(JsonVariantConst field, bool allowEmpty, String& ssid,
+                                   const char*& errorMessageOut,
+                                   const char* invalidMessage = "Invalid expected slot SSID") {
+    return readNetworkString(field, allowEmpty ? 0 : 1, MAX_WIFI_SSID_LEN, ssid, invalidMessage, errorMessageOut);
 }
 
 static JsonRequestStatus parseNetworksSaveRequest(WebServer& server, SavedNetworkUpsertPayload& request,
@@ -244,23 +249,28 @@ static JsonRequestStatus parseNetworksSaveRequest(WebServer& server, SavedNetwor
                                              "SSID must contain 1 to 32 bytes and no null characters");
     if (name != JsonRequestStatus::Ok) return name;
 
-    if (doc["password"].is<const char*>()) {
-        const JsonString password = doc["password"].as<JsonString>();
-        if (std::strlen(password.c_str()) != password.size()) {
-            errorMessageOut = "Invalid WiFi password";
-            return JsonRequestStatus::Invalid;
-        }
-        request.password = password.c_str();
-        if (request.password.length() != password.size()) {
-            errorMessageOut = "WiFi password memory unavailable";
-            return JsonRequestStatus::MemoryUnavailable;
-        }
+    if (!doc["password"].isUnbound()) {
+        const auto result = readNetworkString(doc["password"], 0, MAX_WIFI_PASSWORD_LEN, request.password,
+                                              "Invalid WiFi password", errorMessageOut);
+        if (result != JsonRequestStatus::Ok) return result;
         request.hasPassword = true;
     }
 
-    if (doc["label"].is<const char*>()) {
+    if (!doc["label"].isUnbound()) {
+        const auto result = readNetworkString(doc["label"], 0, MAX_WIFI_STA_LABEL_LEN, request.label,
+                                              "Label must be at most 32 bytes and contain no null characters", errorMessageOut);
+        if (result != JsonRequestStatus::Ok) return result;
         request.hasLabel = true;
-        request.label = String(doc["label"] | "");
+    }
+    if (!doc["expectedLabel"].isUnbound()) {
+        if (!request.hasLabel || !request.hasIndex || request.expectedSsid.isEmpty()) {
+            errorMessageOut = "Expected label requires an existing slot and a label edit";
+            return JsonRequestStatus::Invalid;
+        }
+        const auto result = readNetworkString(doc["expectedLabel"], 0, MAX_WIFI_STA_LABEL_LEN, request.expectedLabel,
+                                              "Invalid expected label", errorMessageOut);
+        if (result != JsonRequestStatus::Ok) return result;
+        request.hasExpectedLabel = true;
     }
 
     if (doc["priority"].is<int>()) {
@@ -592,6 +602,10 @@ static void handleNetworksSaveImpl(WebServer& server, const Runtime& runtime) {
 
     size_t index = 0;
     const auto result = runtime.upsertSavedNetwork(request, index, runtime.upsertSavedNetworkCtx);
+    if (result == SlotActionStatus::LabelChanged) {
+        server.send(409, "application/json", "{\"success\":false,\"error\":\"network_label_changed\"}");
+        return;
+    }
     if (result == SlotActionStatus::Conflict) {
         sendNetworkSlotChanged(server);
         return;

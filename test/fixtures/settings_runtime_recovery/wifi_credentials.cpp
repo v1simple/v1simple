@@ -162,6 +162,7 @@ void test_unavailable_password_listing_keeps_blank_editor_preservation() {
             JsonDocument payload;
             payload["index"] = slots[0].index;
             payload["ssid"] = slots[0].ssid;
+            payload["label"] = slots[0].label;
             payload["priority"] = slots[0].priority;
             payload["hasPassword"] = slots[0].hasPassword;
             std::ofstream output(editorSlotPath);
@@ -336,6 +337,42 @@ void test_saved_network_create_conflict_preserves_acknowledged_password() {
         R"({"index":0,"expectedSsid":"Shared","ssid":"Shared","password":""})");
     TEST_ASSERT_EQUAL_INT(200, intentional.lastStatusCode);
     TEST_ASSERT_EQUAL_STRING("", manager.getWifiStaSlotPassword(0).c_str());
+}
+
+void test_guarded_label_rejects_stale_combined_edit_and_preserves_independent_password_edit() {
+    using namespace WifiClientApiService;
+    fs::FS filesystem(g_tempRoot);
+    storage.setFilesystem(&filesystem, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "Road", "initial-secret", "Garage", 2));
+    WiFiManager wifi(manager);
+    WebServer rename;
+    postSavedNetwork(rename, wifi, handleApiNetworksSave,
+        R"({"index":0,"expectedSsid":"Road","ssid":"Road","expectedLabel":"Garage","label":"Home"})");
+    TEST_ASSERT_EQUAL_INT(200, rename.lastStatusCode);
+
+    unsigned writes = 0;
+    mock_preferences::afterWrite() = [&](const char*) { ++writes; };
+    WebServer stale;
+    postSavedNetwork(stale, wifi, handleApiNetworksSave,
+        R"({"index":0,"expectedSsid":"Road","ssid":"Road","expectedLabel":"Garage","label":"","password":"stale"})");
+    mock_preferences::afterWrite() = {};
+    TEST_ASSERT_EQUAL_INT(409, stale.lastStatusCode);
+    TEST_ASSERT_TRUE(stale.lastBody.indexOf("network_label_changed") >= 0);
+    TEST_ASSERT_EQUAL_UINT(0, writes);
+    TEST_ASSERT_EQUAL_UINT(1, wifi.radioChanges);
+    TEST_ASSERT_EQUAL_STRING("initial-secret", manager.getWifiStaSlotPassword(0).c_str());
+
+    WebServer independent;
+    postSavedNetwork(independent, wifi, handleApiNetworksSave,
+        R"({"index":0,"expectedSsid":"Road","ssid":"Road","password":"updated-secret"})");
+    TEST_ASSERT_EQUAL_INT(200, independent.lastStatusCode);
+    SettingsManager rebooted(storage, profiles);
+    rebooted.load();
+    TEST_ASSERT_EQUAL_STRING("Home", rebooted.get().wifiStaSlots[0].label.c_str());
+    TEST_ASSERT_EQUAL_STRING("updated-secret", rebooted.getWifiStaSlotPassword(0).c_str());
+    TEST_ASSERT_EQUAL_UINT8(2, rebooted.get().wifiStaSlots[0].priority);
 }
 
 void test_reorder_requires_every_current_slot_and_its_prior_order() {
@@ -618,6 +655,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_stale_identity_and_full_priority_range_cannot_write);
     RUN_TEST(test_stale_delete_and_test_leave_replacement_durable);
     RUN_TEST(test_saved_network_create_conflict_preserves_acknowledged_password);
+    RUN_TEST(test_guarded_label_rejects_stale_combined_edit_and_preserves_independent_password_edit);
     RUN_TEST(test_reorder_requires_every_current_slot_and_its_prior_order);
     return UNITY_END();
 }

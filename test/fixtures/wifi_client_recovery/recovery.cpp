@@ -560,6 +560,10 @@ int main() {
             std::cout << name << ": FAIL: " << error.what() << '\n';
         }
     };
+    run("pending_station_test_survives_label_edit", pendingTestSurvivesNetworkLabelEdit);
+    run("active_station_survives_label_only_edit", []{ metadataEditKeepsStation(true, false); });
+    run("active_station_survives_priority_only_edit", []{ metadataEditKeepsStation(false, true); });
+    run("active_station_survives_unchanged_save", []{ metadataEditKeepsStation(false, false); });
     run("unavailable_saved_credential_defers_manual_and_auto_connect", unavailableSavedCredentialNeverStartsAssociation);
     run("low_dma_cooldown_expires_across_dormant_uptime", lowDmaCooldownExpiresAcrossDormantUptime);
     run("sole_scan_consumer", []() { reconnectAtScanBoundary(false, false); });

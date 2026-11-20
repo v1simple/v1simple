@@ -250,6 +250,25 @@ void test_password_input_allocation_failure_cannot_become_open_network() {
     TEST_ASSERT_EQUAL_STRING("", probe.upsertRequest.password.c_str());
 }
 
+void test_malformed_optional_numbers_reject_the_entire_saved_network_edit() {
+    Probe probe;
+    const auto runtime = makeRuntime(probe);
+    for (const char* body : {R"({"ssid":"Garage","label":"New","priority":"2"})",
+                             R"({"ssid":"Garage","label":"New","priority":null})",
+                             R"({"ssid":"Garage","label":"New","priority":1.5})",
+                             R"({"ssid":"Garage","label":"New","priority":4294967297})",
+                             R"({"ssid":"Garage","label":"New","priority":-1})",
+                             R"({"ssid":"Garage","label":"New","priority":256})",
+                             R"({"ssid":"Garage","label":"New","priority":true})",
+                             R"({"ssid":"Garage","label":"New","index":null})"}) {
+        WebServer server;
+        server.setArg("plain", body);
+        WifiClientApiService::handleApiNetworksSave(server, runtime, allow, nullptr, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
+    }
+    TEST_ASSERT_EQUAL_INT(0, probe.upsertCalls);
+}
+
 void test_invalid_or_unreadable_label_never_reaches_slot_writer() {
     Probe probe;
     const auto runtime = makeRuntime(probe);
@@ -558,6 +577,7 @@ int main() {
     RUN_TEST(test_saved_network_upsert_failure_is_not_reported_as_success);
     RUN_TEST(test_network_save_requires_exact_identity_for_an_indexed_request);
     RUN_TEST(test_password_input_allocation_failure_cannot_become_open_network);
+    RUN_TEST(test_malformed_optional_numbers_reject_the_entire_saved_network_edit);
     RUN_TEST(test_invalid_or_unreadable_label_never_reaches_slot_writer);
     RUN_TEST(test_saved_network_delete_failure_is_not_reported_as_success);
     RUN_TEST(test_saved_network_connect_failure_is_not_reported_as_success);

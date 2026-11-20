@@ -171,6 +171,8 @@ The station also checks the saved identity before starting an association for
 that slot and before accepting its result. A restore that replaces the slot
 invalidates the older attempt. A label-only edit preserves an untouched
 password, including when a different tab secured a formerly open network.
+Saving labels or priorities with the same SSID and an omitted password keeps
+the current connection and any pending saved-network test.
 
 WiFi rollback discovery in `settings_nvs.cpp` distinguishes proven absence,
 single-slot rollback, forget-all rollback and unavailable authority. A failed

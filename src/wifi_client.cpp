@@ -163,12 +163,17 @@ WifiClientApiService::SlotActionStatus WiFiManager::upsertSavedNetwork(
             }
         }
     }
+    // Only a changed association identity or an explicitly supplied password
+    // invalidates a working or pending radio session.
+    const bool changesAssociation = currentSlot.ssid != ssid || request.hasPassword;
     const auto mutation = station_.savedNetworkMutation(index);
     const String& label = request.hasLabel ? request.label : currentSlot.label;
     if (!settings_.setWifiStaSlotCredentials(index, ssid, request.password, label, priority, !request.hasPassword)) {
         return SlotActionStatus::Failed;
     }
-    station_.savedNetworkMutationCommitted(stationEnvironment(), index, mutation, "slot_upsert");
+    if (changesAssociation) {
+        station_.savedNetworkMutationCommitted(stationEnvironment(), index, mutation, "slot_upsert");
+    }
     indexOut = index;
     return SlotActionStatus::Success;
 }

@@ -385,7 +385,7 @@ void test_guarded_label_rejects_stale_combined_edit_and_preserves_independent_pa
     TEST_ASSERT_EQUAL_INT(409, stale.lastStatusCode);
     TEST_ASSERT_TRUE(stale.lastBody.indexOf("network_label_changed") >= 0);
     TEST_ASSERT_EQUAL_UINT(0, writes);
-    TEST_ASSERT_EQUAL_UINT(1, wifi.radioChanges);
+    TEST_ASSERT_EQUAL_UINT(0, wifi.radioChanges);
     TEST_ASSERT_EQUAL_STRING("initial-secret", manager.getWifiStaSlotPassword(0).c_str());
 
     WebServer independent;

@@ -135,6 +135,57 @@ void mutationCommitsBeforeRadio(bool erase, bool fail) {
     }
 }
 
+void metadataEditKeepsStation(bool label, bool priority) {
+    WiFiManager manager;
+    WiFi = WiFiClass{};
+    manager.settings_.value.wifiStaSlots[0].ssid = "Saved";
+    manager.station_.selectSessionMode(true);
+    mockMillis = 1000;
+    manager.checkWifiClientStatus();
+    require(WiFi.physicalConnected && manager.station_.connectedSlot() == 0, "station setup");
+    WifiClientApiService::SavedNetworkUpsertPayload request;
+    request.hasIndex = request.hasExpectedSsid = true;
+    request.index = 0;
+    request.ssid = request.expectedSsid = "Saved";
+    request.hasLabel = label;
+    request.label = "Garage";
+    request.hasPriority = priority;
+    request.priority = 2;
+    stationEffects.clear();
+    size_t selected = kWifiStaSlotCount;
+    require(manager.upsertSavedNetwork(request, selected) == WifiClientApiService::SlotActionStatus::Success,
+            "metadata save rejected");
+    require(selected == 0, "wrong saved slot");
+    require(WiFi.physicalConnected && manager.station_.connectedSlot() == 0,
+            "saving unchanged credentials disconnected the established station");
+    requireStationEffects({"slot:0"});
+}
+
+void pendingTestSurvivesNetworkLabelEdit() {
+    WiFiManager manager;
+    WiFi = WiFiClass{};
+    manager.settings_.value.wifiStaSlots[1].ssid = "Garage";
+    manager.station_.selectSessionMode(true);
+    mockMillis = 1000;
+    require(manager.testSavedNetwork({1, "Garage"}) == WifiClientApiService::SlotActionStatus::Success,
+            "saved-network test setup");
+    WifiClientApiService::SavedNetworkUpsertPayload request;
+    request.hasIndex = request.hasExpectedSsid = request.hasLabel = true;
+    request.index = 1;
+    request.ssid = request.expectedSsid = "Garage";
+    request.label = "New label";
+    size_t selected = kWifiStaSlotCount;
+    stationEffects.clear();
+    require(manager.upsertSavedNetwork(request, selected) == WifiClientApiService::SlotActionStatus::Success,
+            "label update failed");
+    require(manager.station_.pendingSlot() == 1, "changing a label cancelled a pending station test");
+    requireStationEffects({"slot:1"});
+    manager.station_.processWifiClientConnectPhase(manager.stationEnvironment());
+    mockMillis = 1010;
+    manager.station_.processWifiClientConnectPhase(manager.stationEnvironment());
+    require(WiFi.begins == 1 && WiFi.lastBeginSsid == "Garage", "saved association did not resume");
+}
+
 void disableAndForgetCommitOrdering(bool forget, bool fail) {
     WiFiManager manager;
     WiFi = WiFiClass{};

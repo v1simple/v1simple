@@ -227,7 +227,7 @@ static JsonRequestStatus parseNetworksSaveRequest(WebServer& server, SavedNetwor
         return status;
     }
 
-    if (!doc["index"].isNull()) {
+    if (!doc["index"].isUnbound()) {
         request.hasIndex = true;
         if (!parseIndexValue(doc["index"], request.index)) {
             errorMessageOut = "Invalid slot index";
@@ -273,14 +273,13 @@ static JsonRequestStatus parseNetworksSaveRequest(WebServer& server, SavedNetwor
         request.hasExpectedLabel = true;
     }
 
-    if (doc["priority"].is<int>()) {
-        const int parsedPriority = doc["priority"].as<int>();
-        if (parsedPriority < 0 || parsedPriority > 255) {
+    if (!doc["priority"].isUnbound()) {
+        if (!doc["priority"].is<uint8_t>()) {
             errorMessageOut = "Invalid priority";
             return JsonRequestStatus::Invalid;
         }
         request.hasPriority = true;
-        request.priority = static_cast<uint8_t>(parsedPriority);
+        request.priority = doc["priority"].as<uint8_t>();
     }
 
     return JsonRequestStatus::Ok;

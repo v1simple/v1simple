@@ -103,6 +103,7 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
         }
         break;
 
+    case RenderFramePrimaryKind::V1_DETAIL_PAUSED:
     case RenderFramePrimaryKind::V1_DISPLAY_RADAR:
         // No row can support a numeric frequency, Photo/Ku identity, or card.
         update(paint, nullptr, nullptr, 0, frame.primaryState);

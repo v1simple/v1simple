@@ -292,6 +292,7 @@ public:
                 }
                 return;
 
+            case RenderFramePrimaryKind::V1_DETAIL_PAUSED:
             case RenderFramePrimaryKind::V1_DISPLAY_RADAR:
             case RenderFramePrimaryKind::V1_LIVE:
                 update(frame.v1Priority, nullptr, cardCount, frame.primaryState);

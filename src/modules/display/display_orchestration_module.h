@@ -32,7 +32,7 @@ struct DisplayOrchestrationRefreshContext {
     bool bootSplashHoldActive = false;
     bool overloadLateThisLoop = false;
     bool pipelineRanThisLoop = false;
-    bool v1PersistenceRefreshDue = false;
+    bool v1PresentationRefreshDue = false;
 };
 
 class DisplayOrchestrationModule {

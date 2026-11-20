@@ -120,7 +120,7 @@ void test_batched_completed_encounter_retains_priority_until_original_expiry() {
     TEST_ASSERT_EQUAL_UINT32(34700, runtime.display.lastRenderFrame.v1Priority.frequency);
     runtime.pipeline.refreshBlinkTick(13099);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_PERSISTED, runtime.display.lastRenderFrame.primaryKind);
-    TEST_ASSERT_TRUE(runtime.pipeline.v1PersistenceRefreshDue(13100));
+    TEST_ASSERT_TRUE(runtime.pipeline.v1PresentationRefreshDue(13100));
     runtime.pipeline.refreshBlinkTick(13100);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, runtime.display.lastRenderFrame.primaryKind);
     runtime.admit(13200);

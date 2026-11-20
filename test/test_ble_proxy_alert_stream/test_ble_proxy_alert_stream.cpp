@@ -223,6 +223,13 @@ struct StreamFixture {
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, display.lastRenderFrame.primaryKind);
     TEST_ASSERT_EQUAL_UINT16(34700, display.lastRenderFrame.v1Priority.frequency);
   }
+  void assertDetailPaused() {
+    TEST_ASSERT_EQUAL_UINT32(1, parser.getAlertCount());
+    TEST_ASSERT_EQUAL_UINT16(34700, parser.getAllAlerts()[0].frequency);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_DETAIL_PAUSED, display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_FALSE(display.lastRenderFrame.v1Priority.isValid);
+    TEST_ASSERT_EQUAL_INT(0, display.lastRenderFrame.cardCount);
+  }
   void feedDisplay() {
     deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x22, 0x22, 0x0C, 0, 0x62});
   }
@@ -531,7 +538,7 @@ void test_stopped_idle_requires_successful_stop_and_no_silence_timeout() {
   TEST_ASSERT_EQUAL_INT(1, f.client.processPhoneCommandQueue());
   mockMillis += 60000;
   f.pipeline.refreshBlinkTick(mockMillis);
-  f.assertLive(); // Successful stop plus silence is also insufficient.
+  f.assertDetailPaused(); // Absence of fresh detail alone never retires a row.
   f.idle();
   TEST_ASSERT_FALSE(f.parser.hasAlerts());
 }
@@ -559,7 +566,13 @@ void test_stopped_idle_rejects_ambiguous_raw_display_fields() {
     f.enqueue(packet);
     f.present();
     TEST_ASSERT_EQUAL_UINT32(1, f.parser.getAlertCount());
-    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, f.display.lastRenderFrame.primaryKind);
+    if (f.display.lastRenderFrame.primaryState.activeBands & BAND_LASER) {
+      TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, f.display.lastRenderFrame.primaryKind);
+      TEST_ASSERT_EQUAL(BAND_LASER, f.display.lastRenderFrame.v1Priority.band);
+      TEST_ASSERT_EQUAL_INT(0, f.display.lastRenderFrame.cardCount);
+    } else {
+      f.assertDetailPaused();
+    }
   }
 }
 
@@ -589,7 +602,7 @@ void test_stopped_idle_requires_canonical_frame() {
     else packet = StreamFixture::frame(PACKET_ID_DISPLAY_DATA, {0x77, 0x77, 0, 0, 0, 0x0C, 4});
     f.enqueue(packet);
     f.present(false);
-    f.assertLive();
+    f.assertDetailPaused();
   }
 }
 
@@ -604,7 +617,8 @@ void test_stopped_idle_preserves_recent_complete_and_partial_positive_rows() {
     const uint32_t positiveAt = mockMillis;
     mockMillis += 1500;
     f.idle();
-    f.assertLive();
+    if (partial) f.assertDetailPaused();
+    else f.assertLive();
     if (partial) {
       // Idle did not discard the unfinished candidate. A timely second row
       // still publishes the complete table at the original receipt times.
@@ -651,7 +665,7 @@ void test_stopped_idle_rejects_pre_stop_and_during_write_receipts() {
     else enqueueIdle();
     f.phoneStop();
     f.present();
-    f.assertLive();
+    f.assertDetailPaused();
     f.idle();
     TEST_ASSERT_FALSE(f.parser.hasAlerts());
   }
@@ -673,7 +687,7 @@ void test_stopped_idle_partial_frame_keeps_pre_stop_boundary() {
     f.phoneStop();
     f.enqueue(tail, indexed ? 0xB4E0 : 0xB2CE);
     f.present();
-    f.assertLive();
+    f.assertDetailPaused();
     f.idle();
     TEST_ASSERT_FALSE(f.parser.hasAlerts());
   }
@@ -710,7 +724,7 @@ void test_stopped_idle_long_command_uses_final_successful_write_boundary() {
     });
     TEST_ASSERT_EQUAL_INT(1, f.client.processPhoneCommandQueue());
     f.present();
-    f.assertLive(); // Notification during the final write is still ambiguous.
+    f.assertDetailPaused(); // A pre-Stop receipt cannot retire the retained row.
     f.idle();
     TEST_ASSERT_FALSE(f.parser.hasAlerts());
   }
@@ -770,7 +784,7 @@ void test_stopped_idle_late_old_receipt_cannot_override_new_positive_row() {
   tail.insert(tail.end(), idle.begin() + 7, idle.end());
   f.enqueue(tail, 0xB4E0);
   f.present();
-  f.assertLive();
+  f.assertDetailPaused();
 }
 
 void test_stopped_idle_start_and_session_replacement_revoke_authority() {
@@ -987,6 +1001,35 @@ void test_rejected_indexed_start_during_write_keeps_the_prior_stop() {
   }
 }
 
+void test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_table() {
+  for (bool releasePhone : {false, true}) {
+    StreamFixture f;
+    mockMillis = UINT32_MAX - 1099u;
+    f.alert();
+    const uint32_t reportAt = mockMillis;
+    const uint32_t lifetime = f.parser.alertLifetime();
+    f.phoneStop();
+    TEST_ASSERT_FALSE(f.pipeline.v1PresentationRefreshDue(reportAt + 1500u));
+    mockMillis = reportAt + 1501u;
+    TEST_ASSERT_TRUE(f.pipeline.v1PresentationRefreshDue(mockMillis));
+    f.pipeline.refreshBlinkTick(mockMillis);
+    f.assertDetailPaused();
+    TEST_ASSERT_FALSE(f.pipeline.v1PresentationRefreshDue(mockMillis));
+    if (releasePhone) f.disconnectPhone();
+    // After another clock wrap the original report still has no renewal.
+    mockMillis = reportAt;
+    f.pipeline.refreshBlinkTick(mockMillis);
+    f.assertDetailPaused();
+    f.alert(0x12);
+    f.assertDetailPaused();
+    f.deliver(PACKET_ID_ALERT_DATA, {0x22, 0x5E, 0x56, 0xAC, 0, 0x24, 0});
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, f.display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_EQUAL_UINT16(34700, f.display.lastRenderFrame.v1Priority.frequency);
+    TEST_ASSERT_EQUAL_INT(1, f.display.lastRenderFrame.cardCount);
+    TEST_ASSERT_EQUAL_UINT32(lifetime, f.parser.alertLifetime());
+  }
+}
+
 void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency() {
   for (bool quietScreen : {false, true}) {
     StreamFixture f;
@@ -997,7 +1040,8 @@ void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency()
     f.phoneStop();
     mockMillis += 10000;
     f.deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x07, 0x82, 0x82, 0x8C, 0x04, 0x62});
-    TEST_ASSERT_EQUAL_UINT32(34700, f.display.lastRenderFrame.v1Priority.frequency);
+    f.assertDetailPaused();
+    TEST_ASSERT_EQUAL(BAND_KA, f.display.lastRenderFrame.primaryState.activeBands);
     f.deliver(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x07, 0x84, 0x84, 0x8C, 0x04, 0x62});
     const auto& frame = f.display.lastRenderFrame;
     TEST_ASSERT_TRUE(f.client.phoneOwnsStoppedAlertStream());
@@ -1027,6 +1071,7 @@ void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency()
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_table);
   RUN_TEST(test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency);
   RUN_TEST(test_rejected_phone_stop_keeps_alert_and_allows_restart);
   RUN_TEST(test_stop_rejection_during_actual_write_does_not_publish_ownership);

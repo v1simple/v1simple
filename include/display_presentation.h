@@ -67,6 +67,7 @@ struct PresentationInputs {
 // Its context and text pointers never escape the current paint call.
 struct ResolvedPaintStatus {
     const DisplayPaintContext& context;
+    bool radarDetailPaused = false;
     const char* profileName = "DEFAULT";
     const char* gunLabel = "";
     int profileSlot = 0;

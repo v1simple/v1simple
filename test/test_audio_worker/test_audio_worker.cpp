@@ -1347,6 +1347,38 @@ void test_started_priority_keeps_worker_content_and_does_not_replay_on_count_cha
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
 }
 
+void test_missing_secondary_frequency_never_speaks_zero_on_arrival_or_escalation() {
+    AudioRuntime runtime;
+    configureFullPhrase(runtime);
+    runtime.settings.settings.announceSecondaryAlerts = true;
+    runtime.settings.settings.secondaryK = true;
+    auto publish = [&](uint8_t strength) {
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x12, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80});
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x22, 0, 0, strength, 0, 0x24, 0});
+        runtime.present(mockMillis);
+    };
+    publish(0x86);
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"band_ka.mul", "tens_34.mul", "digit_7.mul", "tens_00.mul", "dir_ahead.mul"}));
+    const auto secondary = referencePhrase({"band_k.mul", "dir_ahead.mul"});
+    g_mock_i2s_state.pcmWrites.clear();
+    mockMillis += 2100;
+    publish(0x86);
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+    runAcceptedJob();
+    assertPhrase(secondary);
+    g_mock_i2s_state.pcmWrites.clear();
+    mockMillis += 100;
+    publish(0x86);
+    mockMillis += 600;
+    publish(0xA4);
+    mockMillis += 600;
+    publish(0xA4);
+    TEST_ASSERT_EQUAL_UINT(3, g_mock_task_notify_state.giveCalls);
+    runAcceptedJob();
+    assertPhrase(secondary);
+}
+
 void test_escalation_honors_band_only_with_direction_and_count_disabled() {
     AudioRuntime runtime;
     runtime.settings.settings.voiceAlertMode = VOICE_MODE_BAND_ONLY;
@@ -1735,6 +1767,7 @@ int main() {
     RUN_TEST(test_partial_amp_startup_cleanup_keeps_retrying_after_bus_errors);
     RUN_TEST(test_partial_amp_enable_failure_can_recover_and_play_once);
     RUN_TEST(test_amp_failures_before_output_leave_hardware_off);
+    RUN_TEST(test_missing_secondary_frequency_never_speaks_zero_on_arrival_or_escalation);
     RUN_TEST(test_escalation_honors_band_only_with_direction_and_count_disabled);
     RUN_TEST(test_shutdown_retry_handles_clock_wrap_and_bus_contention);
     RUN_TEST(test_idle_service_does_not_disable_amp_while_worker_owns_playback);

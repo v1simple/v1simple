@@ -616,8 +616,35 @@ void test_power_warning_uses_fresh_inputs_through_preemption_restore_and_release
     TEST_ASSERT_EQUAL_INT(0, f.battery.powerOffCalls);
 }
 
+void test_paused_detail_replaces_old_digits_and_preserves_live_lamps() {
+    for (bool useSegmentFont : {false, true}) {
+        Fixture f;
+        f.display.ut_fontMgr().segment7Ready = useSegmentFont;
+        const auto inputs = f.source.captureForPaint();
+        RenderFrame frame;
+        frame.primaryKind = RenderFramePrimaryKind::V1_LIVE;
+        frame.v1Priority = AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700);
+        f.display.renderFrame(frame, inputs.context());
+        TEST_ASSERT_EQUAL_STRING("34.700", f.display.ut_elementCaches().frequency.lastText);
+        frame.primaryKind = RenderFramePrimaryKind::V1_DETAIL_PAUSED;
+        frame.v1Priority = AlertData{};
+        frame.primaryState.activeBands = BAND_K;
+        frame.primaryState.arrows = DIR_REAR;
+        frame.primaryState.signalBars = 3;
+        f.display.renderFrame(frame, inputs.context());
+        TEST_ASSERT_EQUAL_STRING("PAUSE", f.display.ut_elementCaches().frequency.lastText);
+        TEST_ASSERT_EQUAL_INT(BAND_K, f.display.ut_elementCaches().bands.lastMask);
+        TEST_ASSERT_TRUE(f.display.ut_elementCaches().arrow.showRear);
+        frame.primaryKind = RenderFramePrimaryKind::V1_LIVE;
+        frame.v1Priority = AlertData::create(BAND_K, DIR_REAR, 0, 3, 24180);
+        f.display.renderFrame(frame, inputs.context());
+        TEST_ASSERT_EQUAL_STRING("24.180", f.display.ut_elementCaches().frequency.lastText);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_paused_detail_replaces_old_digits_and_preserves_live_lamps);
     RUN_TEST(test_resting_key_observes_resolved_badge_color_when_transport_stays_fresh);
     RUN_TEST(test_resting_key_observes_hysteresis_after_actual_battery_paint);
     RUN_TEST(test_resting_key_observes_explicit_gun_text_and_lid_color);

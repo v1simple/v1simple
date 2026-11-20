@@ -111,6 +111,8 @@ V1Display::FrequencyPresentation V1Display::resolveFrequencyPresentation(const R
         strncpy(presentation.text, paint.gunLabel, sizeof(presentation.text));
         presentation.text[sizeof(presentation.text) - 1] = '\0';
         isAlpOverride = true;
+    } else if (paint.radarDetailPaused) {
+        snprintf(presentation.text, sizeof(presentation.text), "PAUSE");
     } else if (band == BAND_LASER) {
         snprintf(presentation.text, sizeof(presentation.text), "LASER");
     } else if (isPhotoRadar) {
@@ -124,6 +126,7 @@ V1Display::FrequencyPresentation V1Display::resolveFrequencyPresentation(const R
         snprintf(presentation.text, sizeof(presentation.text), "--.---");
     }
     presentation.alpOverride = isAlpOverride;
+    presentation.radarDetailPaused = paint.radarDetailPaused;
 
     uint16_t freqColor;
     if (isAlpOverride) {
@@ -188,8 +191,8 @@ void V1Display::renderFrequencyPresentation(const FrequencyPresentation& present
         int textWidth = s_frequencyCachedNumericWidth;
         int glyphXMin = 0;
         int glyphXMax = textWidth;
-        if (isAlpOverride || isPhotoRadar) {
-            // ALP and Photo labels vary and may have left/right bearings.
+        if (isAlpOverride || isPhotoRadar || presentation.radarDetailPaused) {
+            // Labels may have left/right bearings.
             getFrequencyTextBounds(fontMgr_, fontSize, textBuf, glyphXMin, glyphXMax);
             textWidth = glyphXMax - glyphXMin;
         } else if (band == BAND_LASER) {

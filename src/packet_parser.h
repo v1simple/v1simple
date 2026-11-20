@@ -67,9 +67,15 @@ class PacketParser {
 
     size_t getAlertCount() const { return alertCount_; }
 
+    static constexpr uint32_t kAlertRowFreshnessMs = 1500;
+    uint32_t alertTableRevision() const { return alertTableRevision_; }
+    bool alertTableOlderThanFreshness(uint32_t nowMs) const {
+        return static_cast<uint32_t>(nowMs - alertTableObservedAtMs_) > kAlertRowFreshnessMs;
+    }
+
     // Audio policy may use only a recent complete table from an uninterrupted
     // stream. Rendering can continue showing the last complete publication.
-    bool hasFreshAlertTable(uint32_t nowMs, uint32_t maxAgeMs = 1500) const {
+    bool hasFreshAlertTable(uint32_t nowMs, uint32_t maxAgeMs = kAlertRowFreshnessMs) const {
         return alertTableObserved_ && !alertResyncRequired_ &&
                static_cast<uint32_t>(nowMs - alertTableObservedAtMs_) <= maxAgeMs;
     }
@@ -148,6 +154,7 @@ class PacketParser {
     uint32_t radarDisplayAtMs_ = 0;
     bool alertTableObserved_ = false;
     uint32_t alertTableObservedAtMs_ = 0;
+    uint32_t alertTableRevision_ = 0;
     bool positiveAlertObserved_ = false;
     uint32_t lastPositiveAlertAtMs_ = 0;
     V1DisplayOnObservation displayOnObservation_;

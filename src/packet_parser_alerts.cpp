@@ -8,7 +8,6 @@ uint16_t combineMSBLSB(uint8_t msb, uint8_t lsb) {
 }
 
 // Freshness guards prevent old partial rows from being reused as "complete" data.
-static constexpr uint32_t kAlertRowFreshnessMs = 1500;
 static constexpr uint32_t kAlertAssemblyTimeoutMs = 1800;
 
 } // namespace
@@ -135,6 +134,7 @@ void PacketParser::resetAlertStateAt(uint32_t nowMs) {
 }
 
 void PacketParser::notifyAlertTableObserver(uint32_t nowMs) {
+    ++alertTableRevision_;
     alertTableObserved_ = true;
     alertTableObservedAtMs_ = nowMs;
     if (alertTableObserver_) {

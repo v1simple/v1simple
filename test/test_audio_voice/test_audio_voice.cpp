@@ -424,11 +424,36 @@ void test_k_priority_secondary_and_escalation_speak_the_supplied_frequency() {
     }
 }
 
+void test_unknown_radar_frequency_emits_only_enabled_band_direction_and_count() {
+    for (bool escalation : {false, true}) {
+        auto submit = [escalation](VoiceAlertMode mode, bool direction, bool count) {
+            return escalation
+                ? try_play_threat_escalation(AlertBand::K, 0, AlertDirection::BEHIND,
+                                             2, 0, 2, 0, mode, direction, count)
+                : try_play_frequency_voice(AlertBand::K, 0, AlertDirection::BEHIND,
+                                           mode, direction, count ? 2 : 1);
+        };
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, submit(VOICE_MODE_BAND_FREQ, true, false));
+        expectClips({"band_k.mul", "dir_behind.mul"});
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, submit(VOICE_MODE_FREQ_ONLY, true, false));
+        expectClips({"dir_behind.mul"});
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted, submit(VOICE_MODE_FREQ_ONLY, false, true));
+        expectClips({"digit_2.mul", "bogeys.mul"});
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Unavailable, submit(VOICE_MODE_FREQ_ONLY, false, false));
+        TEST_ASSERT_EQUAL_UINT(0, g_mock_task_notify_state.giveCalls);
+    }
+}
+
 int main() {
     // Native tests run before web/LittleFS staging, including on a clean checkout.
     std::filesystem::copy(std::filesystem::path(PROJECT_DIR) / "tools" / "freq_audio" / "mulaw",
                           audioRoot / "audio", std::filesystem::copy_options::recursive);
     UNITY_BEGIN();
+    RUN_TEST(test_unknown_radar_frequency_emits_only_enabled_band_direction_and_count);
     RUN_TEST(test_k_priority_secondary_and_escalation_speak_the_supplied_frequency);
     RUN_TEST(test_escalation_matrix_preserves_full_pairs_at_capacity);
     RUN_TEST(test_ten_bogey_escalation_uses_complete_number_direction_pairs);

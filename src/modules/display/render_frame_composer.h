@@ -9,6 +9,7 @@ struct V1Snapshot {
     AlertData priority{};
     bool hasRenderablePriority = false;
     bool hasDisplayRadar = false;
+    bool radarDetailPaused = false;
     bool hasPersistedAlert = false;
     AlertData persistedAlert{};
 };

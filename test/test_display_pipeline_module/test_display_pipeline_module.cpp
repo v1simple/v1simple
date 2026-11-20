@@ -434,7 +434,7 @@ void test_new_v1_under_alp_restarts_hold_and_lightweight_refresh_expires_it() {
     module.refreshBlinkTick(3500);
     module.refreshBlinkTick(4000);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, display.lastRenderFrame.primaryKind);
-    TEST_ASSERT_FALSE(module.v1PersistenceRefreshDue(4999));
+    TEST_ASSERT_FALSE(module.v1PresentationRefreshDue(4999));
 
     alpModule.testCloseSession(4500);
     presentParsedFrame(module, 4500);
@@ -442,10 +442,10 @@ void test_new_v1_under_alp_restarts_hold_and_lightweight_refresh_expires_it() {
     TEST_ASSERT_EQUAL_UINT16(35500, display.lastRenderFrame.v1Priority.frequency);
     module.refreshBlinkTick(4999);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_PERSISTED, display.lastRenderFrame.primaryKind);
-    TEST_ASSERT_TRUE(module.v1PersistenceRefreshDue(5000));
+    TEST_ASSERT_TRUE(module.v1PresentationRefreshDue(5000));
     module.refreshBlinkTick(5000);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, display.lastRenderFrame.primaryKind);
-    TEST_ASSERT_FALSE(module.v1PersistenceRefreshDue(5000));
+    TEST_ASSERT_FALSE(module.v1PresentationRefreshDue(5000));
 }
 
 void test_slot_change_under_alp_discards_old_v1_hold_and_keeps_current_live_v1() {
@@ -466,7 +466,7 @@ void test_slot_change_under_alp_discards_old_v1_hold_and_keeps_current_live_v1()
         settings.settings.activeSlot = 1;
         presentParsedFrame(module, 2200);
         TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, display.lastRenderFrame.primaryKind);
-        TEST_ASSERT_FALSE(module.v1PersistenceRefreshDue(10000));
+        TEST_ASSERT_FALSE(module.v1PresentationRefreshDue(10000));
         parser.setAlerts({});
         alpModule.testCloseSession(2300);
         presentParsedFrame(module, 2300);

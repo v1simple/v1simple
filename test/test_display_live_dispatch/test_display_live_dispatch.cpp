@@ -783,7 +783,7 @@ struct CounterBlinkRuntime {
     bool refresh(uint32_t nowMs, DisplayOrchestrationRefreshContext context = {}) {
         mockMillis = nowMs;
         context.nowMs = nowMs;
-        context.v1PersistenceRefreshDue = pipeline.v1PersistenceRefreshDue(nowMs);
+        context.v1PresentationRefreshDue = pipeline.v1PresentationRefreshDue(nowMs);
         const bool requested = orchestration.processLightweightRefresh(context);
         if (requested) pipeline.refreshBlinkTick(nowMs);
         return requested;

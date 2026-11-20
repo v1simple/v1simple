@@ -116,7 +116,7 @@ bool DisplayOrchestrationModule::processLightweightRefresh(const DisplayOrchestr
             lastDisconnectedRefreshMs_ = ctx.nowMs;
             return true;
         }
-        if (ctx.v1PersistenceRefreshDue || display_->secondaryCardRefreshDue(ctx.nowMs) ||
+        if (ctx.v1PresentationRefreshDue || display_->secondaryCardRefreshDue(ctx.nowMs) ||
             display_->volumeZeroWarningRefreshDue(ctx.nowMs)) return true;
         const DisplayState liveState = parser_->getDisplayState();
         const bool counterBlink = !display_->isStealthScreen() &&

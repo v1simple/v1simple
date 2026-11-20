@@ -727,7 +727,7 @@ void DriveRuntime::presentDisplay(const DisplayEdges& edges, bool overloadThisLo
     refreshContext.bootSplashHoldActive = state_.bootSplashHoldActive;
     refreshContext.overloadLateThisLoop = overloadThisLoop;
     refreshContext.pipelineRanThisLoop = pipelineRan;
-    refreshContext.v1PersistenceRefreshDue = displayPipeline_.v1PersistenceRefreshDue(edges.nowMs);
+    refreshContext.v1PresentationRefreshDue = displayPipeline_.v1PresentationRefreshDue(edges.nowMs);
     if (displayOrchestration_.processLightweightRefresh(refreshContext)) {
         displayPipeline_.refreshBlinkTick(edges.nowMs);
     }

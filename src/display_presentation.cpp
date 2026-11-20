@@ -28,6 +28,7 @@ ResolvedPaintStatus V1Display::resolvePaintStatus(const DisplayPaintContext& con
     const auto& source = context.status;
     const auto& settings = context.style.settings;
     ResolvedPaintStatus result{context};
+    result.radarDetailPaused = frame && frame->primaryKind == RenderFramePrimaryKind::V1_DETAIL_PAUSED;
     result.bleFresh = DisplayBleFreshness::isFresh(source.bleSampledAtMs, context.nowMs);
     result.v1Rssi = source.ble.v1Rssi;
     result.proxyRssi = source.ble.proxyRssi;

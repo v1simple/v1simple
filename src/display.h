@@ -147,6 +147,7 @@ class V1Display {
         bool photoRadar = false;
         bool hasFrequency = false;
         bool alpOverride = false;
+        bool radarDetailPaused = false;
         bool useOfr = false;
     };
     FrequencyPresentation resolveFrequencyPresentation(const ResolvedPaintStatus& paint, uint32_t freqMHz, Band band, bool muted,

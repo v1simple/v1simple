@@ -25,6 +25,7 @@ enum class RenderFramePrimaryKind : uint8_t {
     ALP_LIVE,
     ALP_PERSISTED,
     V1_DISPLAY_RADAR, // Live physical indications without a supported detailed identity.
+    V1_DETAIL_PAUSED, // Retained radar rows awaiting a new detailed report after a phone Stop.
 };
 
 struct RenderFrameCard {

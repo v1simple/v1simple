@@ -29,7 +29,7 @@ bool isAlpPrimaryKind(RenderFramePrimaryKind kind) {
 
 bool isLivePrimaryKind(RenderFramePrimaryKind kind) {
     return kind == RenderFramePrimaryKind::V1_LIVE || kind == RenderFramePrimaryKind::V1_DISPLAY_RADAR ||
-           kind == RenderFramePrimaryKind::ALP_LIVE;
+           kind == RenderFramePrimaryKind::V1_DETAIL_PAUSED || kind == RenderFramePrimaryKind::ALP_LIVE;
 }
 
 bool isNormalAlpListeningHeartbeat(AlpState state, uint8_t heartbeatByte1) {
@@ -85,6 +85,8 @@ void DisplayPipelineModule::begin(const DisplayPipelineDependencies& dependencie
     alpPersistRefreshDeadlineMs_ = 0;
     v1PersistRefreshDeadlineMs_ = 0;
     lastV1ClearRevision_ = 0;
+    radarDetailPaused_ = false;
+    pausedTableRevision_ = 0;
     lastAlpEndRevision_ = 0;
 }
 
@@ -188,9 +190,18 @@ bool DisplayPipelineModule::consumeAlpPresentationRefreshDue(uint32_t nowMs) {
     return holdDue || persistDue;
 }
 
-bool DisplayPipelineModule::v1PersistenceRefreshDue(uint32_t nowMs) const {
-    return v1PersistRefreshDeadlineMs_ != 0 &&
-           static_cast<int32_t>(nowMs - v1PersistRefreshDeadlineMs_) >= 0;
+bool DisplayPipelineModule::shouldPauseRadarDetail(uint32_t nowMs) const {
+    if (!parser_ || !ble_ || !parser_->getAlertCount()) return false;
+    // Start or phone departure releases the stream. Only a new table can
+    // renew the identification we already saw go stale, even over millis wrap.
+    if (radarDetailPaused_ && parser_->alertTableRevision() == pausedTableRevision_) return true;
+    return parser_->alertTableOlderThanFreshness(nowMs) && ble_->phoneOwnsStoppedAlertStream();
+}
+
+bool DisplayPipelineModule::v1PresentationRefreshDue(uint32_t nowMs) const {
+    return (v1PersistRefreshDeadlineMs_ != 0 &&
+            static_cast<int32_t>(nowMs - v1PersistRefreshDeadlineMs_) >= 0) ||
+           shouldPauseRadarDetail(nowMs) != radarDetailPaused_;
 }
 
 RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Settings& settingsRef) {
@@ -198,6 +209,8 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
         return buildDisconnectedFrame(nowMs);
     }
     DisplayState state = parser_->getDisplayState();
+    radarDetailPaused_ = shouldPauseRadarDetail(nowMs);
+    if (radarDetailPaused_) pausedTableRevision_ = parser_->alertTableRevision();
     const bool showTable = parser_->canPresentRadarTable();
     const bool hasAlerts = (showTable && parser_->hasAlerts()) || (state.activeBands & BAND_LASER);
     const bool displayRadar = parser_->hasDisplayRadar();
@@ -273,10 +286,12 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
 
     V1Snapshot v1;
     v1.state = state;
-    v1.alerts = showTable && hasAlerts ? parser_->getAllAlerts().data() : nullptr;
-    v1.alertCount = showTable && hasAlerts ? static_cast<int>(parser_->getAlertCount()) : 0;
+    const bool presentRows = showTable && hasAlerts && !radarDetailPaused_;
+    v1.alerts = presentRows ? parser_->getAllAlerts().data() : nullptr;
+    v1.alertCount = presentRows ? static_cast<int>(parser_->getAlertCount()) : 0;
     v1.priority = priority;
-    v1.hasRenderablePriority = hasRenderablePriority;
+    v1.hasRenderablePriority = hasRenderablePriority && (!radarDetailPaused_ || (state.activeBands & BAND_LASER));
+    v1.radarDetailPaused = radarDetailPaused_;
     v1.hasDisplayRadar = displayRadar;
     v1.hasPersistedAlert = showPersistedAlert;
     v1.persistedAlert = showPersistedAlert ? persistedAlert : AlertData{};
@@ -294,6 +309,7 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
 // composer pure.
 
 RenderFrame DisplayPipelineModule::buildDisconnectedFrame(uint32_t nowMs) {
+    radarDetailPaused_ = false;
     const AlpLaserEvent& rawAlpEvent = alp_ ? alp_->currentEvent() : sAlpEventEmpty;
     const AlpLaserEvent displayAlpEvent = buildPresentedAlpEvent(rawAlpEvent, nowMs);
     // ALP persistence uses its global setting, independent of the V1 slot.
@@ -368,7 +384,7 @@ void DisplayPipelineModule::refreshBlinkTick(uint32_t nowMs) {
         return;
     }
     const V1Settings& settingsRef = settings_->get();
-    const bool v1PersistenceExpired = v1PersistenceRefreshDue(nowMs);
+    const bool v1PersistenceExpired = v1PresentationRefreshDue(nowMs);
     RenderFrame frame = buildRenderFrame(nowMs, settingsRef);
     if (frame.primaryKind == RenderFramePrimaryKind::NONE) {
         return;

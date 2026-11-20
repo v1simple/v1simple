@@ -126,9 +126,16 @@ preserves the preceding stop. `test_ble_proxy_alert_stream`
 executes the production proxy, command sender, queue, parser and connection
 owner; detector responses and NimBLE remain host models.
 
-A stopped stream can leave the last detailed radar row displayed indefinitely
-while the detector continues sending idle display packets. The bounded repair
-qualifies **All-Bogeys A only**, on known Gen2 firmware with the existing 4.1039+
+When a phone pauses the radar table, the last complete report can outlive its
+frequency identification. Once the report is more than 1500 ms old, V1Simple
+shows **PAUSE** in the frequency field and hides the old radar cards. The band
+lamps, arrows, signal meter and live laser still follow the detector. The raw
+table stays available until the detector reports a clear or the qualified
+All-Bogeys display below retires it. A new complete table supplies current
+detail again. Starting the stream or disconnecting the phone alone supplies no
+new identification.
+
+Display-only clearance qualifies **All-Bogeys A only**, on known Gen2 firmware with the existing 4.1039+
 logic-mute capability. The existing compatibility policy excludes unknown
 versions and unverified future major versions. This is a V1Simple presentation
 rule, not a claim that StopAlertData or every resting glyph proves no detection.
@@ -151,11 +158,9 @@ persistence path, using the display receipt time; queue delay cannot renew the
 configured hold. A repeated idle packet does not create another clear.
 
 Silence, Stop alone, dark/blink-off displays, active band images, laser, muted
-states, logic/Euro modes and unknown firmware retain the existing behavior.
-Those modes are deliberately unqualified and this repair does **not** solve
-stopped-stream retention for all modes. Ordinary streaming still uses complete
-count-zero radar tables. The qualified idle does not override a fresh complete
-or partial positive table.
+states, Logic/Euro modes and unknown firmware cannot retire the raw rows.
+Ordinary streaming uses complete count-zero radar tables. The qualified idle
+also respects a recent complete or partial positive table.
 
 `test_ble_proxy_alert_stream` now runs the production proxy → notification queue
 → parser → persistence/composer/display pipeline. Its stopped-idle tests cover
@@ -337,7 +342,10 @@ presentation. These tests model scheduling and hardware inputs; they do not
 measure physical sound or radio timing.
 
 Escalation speech follows the same content, direction, and bogey-count settings
-as ordinary speech. Directional counts require both direction and count enabled.
+as ordinary speech. Zero MHz in a valid radar row means the detector supplied no
+frequency. Only the selected band, direction and count are spoken. In
+frequency-only mode with direction and count disabled, that row is silent.
+Directional counts require both direction and count enabled.
 Exactly two free clip slots admit a complete count/direction pair; all four pair append paths
 use the full 12-slot capacity and omit only pairs that cannot fit.
 The audio worker and idle service retain amplifier shutdown responsibility

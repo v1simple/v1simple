@@ -508,6 +508,25 @@ void play_test_voice() {
     play_alert_voice(AlertBand::KA, AlertDirection::AHEAD);
 }
 
+// All supported radar bands use GHz plus three fractional digits. A zero
+// reading carries band/direction information only. Photo and laser speak names.
+static void appendRadarIdentification(SDAudioTaskParams& params, AlertBand band, uint16_t freqMHz,
+                                      VoiceAlertMode mode) {
+    if (band == AlertBand::PHOTO || mode == VOICE_MODE_BAND_ONLY || mode == VOICE_MODE_BAND_FREQ) {
+        appendAudioClip(params, getBandClipFile(band));
+    }
+    if (freqMHz == 0 || band == AlertBand::PHOTO ||
+        (mode != VOICE_MODE_FREQ_ONLY && mode != VOICE_MODE_BAND_FREQ)) return;
+
+    const int ghz = getGHz(band, freqMHz);
+    if (ghz > 0) {
+        snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, ghz);
+    }
+    const int mhz = freqMHz % 1000;
+    snprintf(params.filePaths[params.numClips++], 48, "%s/digit_%d.mul", AUDIO_PATH, mhz / 100);
+    snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, mhz % 100);
+}
+
 // Every enabled mode speaks "Photo" without its underlying K-band frequency.
 static AudioPlaybackResult play_frequency_voice_impl(AlertBand band, uint16_t freqMHz, AlertDirection direction,
                                                       VoiceAlertMode mode, bool includeDirection,
@@ -538,33 +557,8 @@ static AudioPlaybackResult play_frequency_voice_impl(AlertBand band, uint16_t fr
     SDAudioTaskParams params;
     params.numClips = 0;
 
-    if (band == AlertBand::PHOTO || mode == VOICE_MODE_BAND_ONLY || mode == VOICE_MODE_BAND_FREQ) {
-        appendAudioClip(params, getBandClipFile(band));
-    }
-
-    if (band != AlertBand::PHOTO && (mode == VOICE_MODE_FREQ_ONLY || mode == VOICE_MODE_BAND_FREQ)) {
-        // GHz token reuses two-digit number clips (e.g., "thirty four")
-        int ghz = getGHz(band, freqMHz);
-        if (ghz > 0) {
-            snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, ghz);
-        }
-
-        // Hundreds digit of MHz (first digit after decimal point)
-        int mhz = freqMHz % 1000;
-        int hundredsDigit = mhz / 100;
-        snprintf(params.filePaths[params.numClips++], 48, "%s/digit_%d.mul", AUDIO_PATH, hundredsDigit);
-
-        // Last two digits as natural number (tens file)
-        int lastTwo = mhz % 100;
-        snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, lastTwo);
-    }
-
-    if (includeDirection) {
-        const char* dirFile = getDirectionClipFile(direction);
-        if (dirFile) {
-            snprintf(params.filePaths[params.numClips++], 48, "%s/%s", AUDIO_PATH, dirFile);
-        }
-    }
+    appendRadarIdentification(params, band, freqMHz, mode);
+    if (includeDirection) appendAudioClip(params, getDirectionClipFile(direction));
 
     if (bogeyCount > 1) {
         appendCountPhrase(params, bogeyCount, "bogeys.mul");
@@ -679,27 +673,8 @@ static AudioPlaybackResult play_threat_escalation_impl(AlertBand band, uint16_t 
     SDAudioTaskParams params;
     params.numClips = 0;
 
-    if (band == AlertBand::PHOTO || mode == VOICE_MODE_BAND_ONLY || mode == VOICE_MODE_BAND_FREQ) {
-        appendAudioClip(params, getBandClipFile(band));
-    }
-
-    // Photo keeps its K-band frequency internally but does not speak it.
-    if (band != AlertBand::PHOTO && (mode == VOICE_MODE_FREQ_ONLY || mode == VOICE_MODE_BAND_FREQ)) {
-        int ghz = getGHz(band, freqMHz);
-        if (ghz > 0) {
-            snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, ghz);
-        }
-        int mhz = freqMHz % 1000;
-        int hundredsDigit = mhz / 100;
-        snprintf(params.filePaths[params.numClips++], 48, "%s/digit_%d.mul", AUDIO_PATH, hundredsDigit);
-        int lastTwo = mhz % 100;
-        snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, lastTwo);
-    }
-
-    const char* dirFile = getDirectionClipFile(direction);
-    if (includeDirection && dirFile) {
-        snprintf(params.filePaths[params.numClips++], 48, "%s/%s", AUDIO_PATH, dirFile);
-    }
+    appendRadarIdentification(params, band, freqMHz, mode);
+    if (includeDirection) appendAudioClip(params, getDirectionClipFile(direction));
 
     if (announceBogeyCount && total >= 2) {
         appendCountPhrase(params, total, "bogeys.mul");

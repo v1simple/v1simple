@@ -80,7 +80,6 @@ class DisplayPipelineModule {
     uint32_t v1PersistRefreshDeadlineMs_ = 0;
     uint32_t lastV1ClearRevision_ = 0;
     bool radarDetailPaused_ = false;
-    uint32_t pausedTableRevision_ = 0;
     bool shouldPauseRadarDetail(uint32_t nowMs) const;
     uint32_t lastAlpEndRevision_ = 0;
     RenderFrame buildRenderFrame(uint32_t nowMs, const V1Settings& settingsRef);

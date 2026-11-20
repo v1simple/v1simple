@@ -86,7 +86,6 @@ void DisplayPipelineModule::begin(const DisplayPipelineDependencies& dependencie
     v1PersistRefreshDeadlineMs_ = 0;
     lastV1ClearRevision_ = 0;
     radarDetailPaused_ = false;
-    pausedTableRevision_ = 0;
     lastAlpEndRevision_ = 0;
 }
 
@@ -191,11 +190,8 @@ bool DisplayPipelineModule::consumeAlpPresentationRefreshDue(uint32_t nowMs) {
 }
 
 bool DisplayPipelineModule::shouldPauseRadarDetail(uint32_t nowMs) const {
-    if (!parser_ || !ble_ || !parser_->getAlertCount()) return false;
-    // Start or phone departure releases the stream. Only a new table can
-    // renew the identification we already saw go stale, even over millis wrap.
-    if (radarDetailPaused_ && parser_->alertTableRevision() == pausedTableRevision_) return true;
-    return parser_->alertTableOlderThanFreshness(nowMs) && ble_->alertDetailInterrupted();
+    return parser_ && ble_ && parser_->getAlertCount() && ble_->alertDetailInterrupted() &&
+           parser_->alertTableOlderThanFreshness(nowMs);
 }
 
 bool DisplayPipelineModule::v1PresentationRefreshDue(uint32_t nowMs) const {
@@ -210,7 +206,6 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
     }
     DisplayState state = parser_->getDisplayState();
     radarDetailPaused_ = shouldPauseRadarDetail(nowMs);
-    if (radarDetailPaused_) pausedTableRevision_ = parser_->alertTableRevision();
     const bool showTable = parser_->canPresentRadarTable();
     const bool hasAlerts = (showTable && parser_->hasAlerts()) || (state.activeBands & BAND_LASER);
     const bool displayRadar = parser_->hasDisplayRadar();

@@ -1039,14 +1039,44 @@ void test_phone_departure_and_restart_before_first_expired_paint_need_new_detail
 }
 
 void test_rejected_stop_cannot_pause_a_usable_radar_table() {
+  for (bool paintBeforeRejection : {false, true}) {
+    for (bool previousStopAccepted : {false, true}) {
+      StreamFixture f;
+      f.version();
+      f.alert();
+      mockMillis += 2000;
+      f.feedDisplay();
+      f.assertLive();
+      if (previousStopAccepted) f.phoneStop();
+      f.phoneStop();
+      if (paintBeforeRejection) {
+        f.pipeline.refreshBlinkTick(mockMillis);
+        f.assertDetailPaused();
+      }
+      mockMillis += 20;
+      f.deliver(PACKET_ID_RESP_REQUEST_NOT_PROCESSED, {PACKET_ID_REQ_STOP_ALERT});
+      TEST_ASSERT_EQUAL(previousStopAccepted, f.client.alertDetailInterrupted());
+      if (previousStopAccepted) {
+        f.assertDetailPaused();
+      } else {
+        f.assertLive();
+      }
+    }
+  }
+}
+
+void test_dormant_interrupted_table_cannot_renew_at_clock_wrap_without_any_paint() {
   StreamFixture f;
   f.version();
   f.alert();
   f.phoneStop();
-  f.deliver(PACKET_ID_RESP_REQUEST_NOT_PROCESSED, {PACKET_ID_REQ_STOP_ALERT});
-  mockMillis += 3000;
-  f.feedDisplay();
-  f.assertLive();
+  mockMillis += (1ULL << 32);
+  f.pipeline.refreshBlinkTick(mockMillis);
+  f.assertDetailPaused();
+  TEST_ASSERT_FALSE(f.parser.hasFreshAlertTable(mockMillis));
+  f.deliver(PACKET_ID_ALERT_DATA, {0x11, 0x5e, 0x56, 0, 0xac, 0x84, 0x80});
+  TEST_ASSERT_EQUAL_UINT16(24150, f.display.lastRenderFrame.v1Priority.frequency);
+  TEST_ASSERT_TRUE(f.parser.hasFreshAlertTable(mockMillis));
 }
 
 void test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_table() {
@@ -1058,14 +1088,14 @@ void test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_
     const uint32_t lifetime = f.parser.alertLifetime();
     f.phoneStop();
     TEST_ASSERT_FALSE(f.pipeline.v1PresentationRefreshDue(reportAt + 1500u));
-    mockMillis = reportAt + 1501u;
+    mockMillis += 1401;
     TEST_ASSERT_TRUE(f.pipeline.v1PresentationRefreshDue(mockMillis));
     f.pipeline.refreshBlinkTick(mockMillis);
     f.assertDetailPaused();
     TEST_ASSERT_FALSE(f.pipeline.v1PresentationRefreshDue(mockMillis));
     if (releasePhone) f.disconnectPhone();
     // After another clock wrap the original report still has no renewal.
-    mockMillis = reportAt;
+    mockMillis += (1ULL << 32) - 1501;
     f.pipeline.refreshBlinkTick(mockMillis);
     f.assertDetailPaused();
     f.alert(0x12);
@@ -1121,6 +1151,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_phone_departure_and_restart_before_first_expired_paint_need_new_detail);
   RUN_TEST(test_rejected_stop_cannot_pause_a_usable_radar_table);
+  RUN_TEST(test_dormant_interrupted_table_cannot_renew_at_clock_wrap_without_any_paint);
   RUN_TEST(test_stopped_detail_expires_once_without_a_packet_and_needs_a_new_complete_table);
   RUN_TEST(test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency);
   RUN_TEST(test_rejected_phone_stop_keeps_alert_and_allows_restart);

@@ -1,4 +1,7 @@
 #include "packet_parser.h"
+#ifndef UNIT_TEST
+#include <esp_timer.h>
+#endif
 #include "v1_firmware_compat.h"
 #include <algorithm>
 
@@ -133,10 +136,22 @@ void PacketParser::resetAlertStateAt(uint32_t nowMs) {
     }
 }
 
-void PacketParser::notifyAlertTableObserver(uint32_t nowMs) {
-    ++alertTableRevision_;
+bool PacketParser::alertTableOlderThanFreshness(uint32_t nowMs, uint32_t maxAgeMs) const {
+    // BLE timestamps preserve ingress age, including time waiting in the queue.
+    // A publication also stays expired when the 32-bit receipt clock wraps.
+    return static_cast<uint32_t>(nowMs - alertTableObservedAtMs_) > maxAgeMs ||
+           static_cast<uint64_t>(esp_timer_get_time() / 1000) - alertTablePublishedUptimeMs_ > maxAgeMs;
+}
+
+void PacketParser::recordAlertTableReceipt(uint32_t nowMs) {
     alertTableObserved_ = true;
     alertTableObservedAtMs_ = nowMs;
+    alertTablePublishedUptimeMs_ = static_cast<uint64_t>(esp_timer_get_time() / 1000);
+}
+
+void PacketParser::notifyAlertTableObserver(uint32_t nowMs) {
+    ++alertTableRevision_;
+    recordAlertTableReceipt(nowMs);
     if (alertTableObserver_) {
         alertTableObserver_(alerts_.data(), alertCount_, displayState_.v1PriorityIndex, nowMs,
                             alertTableObserverContext_);
@@ -337,8 +352,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         displayRadarActive_ = false;
         resetAlertStateAt(nowMs);
         positiveAlertObserved_ = false;
-        alertTableObserved_ = true;
-        alertTableObservedAtMs_ = nowMs;
+        recordAlertTableReceipt(nowMs);
         alertResyncRequired_ = false;
         // InfDisplayData owns signalBars and debounced muted state. Clearing
         // either here would race display packets and flicker on count-zero rows.

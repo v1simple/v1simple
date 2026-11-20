@@ -31,7 +31,8 @@ def prepare_bundle(original, baseline_user_bytes, *, inactive_box_policy=False):
                 and all(usb.integer(value, 0, 255) for value in baseline_user_bytes),
                 "Baseline user bytes must contain exactly six bytes")
     bundle = usb.migrate_bundle(original)
-    usb.require(all(profile["name"].translate(usb.ASCII_LOWER) != PROFILE_NAME.lower()
+    reserved = usb.profile_name_key(PROFILE_NAME)
+    usb.require(all(usb.profile_name_key(profile["name"]) != reserved
                     for profile in bundle["profiles"]),
                 "Reserved bench profile already exists; no profile was replaced")
     usb.require(len(bundle["profiles"]) < usb.MAX_PROFILE_COUNT,

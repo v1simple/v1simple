@@ -761,6 +761,20 @@ class USBProfilesTests(unittest.TestCase):
         self.assertEqual([s["color"] for s in migrated["slots"]], [0x400A, 0x07E0, 0x8410])
         self.assertEqual([s["color"] for s in document["slots"]], [0, 0, 0])
 
+    def test_legacy_variants_preserve_legal_non_ascii_spaces_in_source_names(self):
+        for source in ("Road\u00a0", "\u00a0_Road", "\u2003.Road"):
+            with self.subTest(source=source):
+                document = bundle()
+                document["profiles"][0]["name"] = source
+                existing = source + " - Slot 2"
+                document["profiles"][1]["name"] = existing
+                for slot in document["slots"]:
+                    slot["profile"] = source
+                migrated = usb.migrate_bundle(document)
+                self.assertEqual([slot["profile"] for slot in migrated["slots"]],
+                                 [source, existing + " #2", source + " - Slot 3"])
+                self.assertIn(existing, [profile["name"] for profile in migrated["profiles"]])
+
     def test_filename_collisions_follow_device_single_codepoint_case_rules(self):
         document = bundle()
         document["profiles"][0]["name"] = "Straße"

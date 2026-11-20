@@ -34,6 +34,7 @@ PROFILE_KEYS_V1 = {"name", "description", "rawBytes", "displayOn", "mainVolume",
 PROFILE_KEYS_VERSIONED = {"schemaVersion", "name", "description", "rawBytes", "detector"}
 PROFILE_KEYS_CURRENT = PROFILE_KEYS_VERSIONED | {"inTheBox"}
 ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+ASCII_WHITESPACE = " \t\r\n\v\f"
 DEFAULT_SLOT_COLORS = (0x400A, 0x07E0, 0x8410)
 
 
@@ -72,7 +73,7 @@ def text_within(value, limit):
 
 
 def canonical_name(value):
-    return (text_within(value, 64) and bool(value) and value == value.strip(" \t\r\n\v\f")
+    return (text_within(value, 64) and bool(value) and value == value.strip(ASCII_WHITESPACE)
             and value[0] not in "._" and ".." not in value
             and not any(ord(char) < 32 or ord(char) == 127 or char in '/\\:*?"<>|' for char in value))
 
@@ -92,7 +93,7 @@ def migrated_name_candidate(stem, fixed_suffix, collision_ordinal=1):
     require(type(stem) is str and type(fixed_suffix) is str and
             type(collision_ordinal) is int and 1 <= collision_ordinal < 1000,
             "Invalid migrated profile name")
-    stem = stem.strip() or "Auto-Push profile"
+    stem = stem.strip(ASCII_WHITESPACE) or "Auto-Push profile"
     collision_suffix = "" if collision_ordinal == 1 else f" #{collision_ordinal}"
     suffix_bytes = len((fixed_suffix + collision_suffix).encode("utf-8"))
     require(suffix_bytes < 64, "Invalid migrated profile name suffix")

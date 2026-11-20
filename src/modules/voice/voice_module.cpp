@@ -476,8 +476,20 @@ void VoiceModule::observeSecondaryStrength(const VoiceContext& ctx) {
         if (!row.isValid || row.band == BAND_NONE || row.band == BAND_LASER ||
             (row.band == ctx.priority->band && row.frequency == ctx.priority->frequency &&
              isPhotoPresentation(row) == isPhotoPresentation(*ctx.priority))) continue;
-        updateAlertHistory(makeAlertId(row.band, static_cast<uint16_t>(row.frequency), isPhotoPresentation(row)),
-                           getAlertBars(row), ctx.now);
+        const uint16_t frequency = static_cast<uint16_t>(row.frequency);
+        const uint8_t bars = getAlertBars(row);
+        const bool photo = isPhotoPresentation(row);
+        updateAlertHistory(makeAlertId(row.band, frequency, photo), bars, ctx.now);
+        if (row.band == BAND_K && bars >= STRONG_THRESHOLD) {
+            // A brief K/Photo relabel can interrupt delivery of an already
+            // earned rise. Keep it with its original label while this physical
+            // row stays strong. Time under the other label cannot earn a rise.
+            AlertHistory* other = findAlertHistory(makeAlertId(BAND_K, frequency, !photo));
+            if (other && static_cast<uint32_t>(ctx.now - other->lastUpdateMs) <= HISTORY_STALE_MS &&
+                other->hasUnheardSustainedRise(other->lastUpdateMs)) {
+                other->observed = true;
+            }
+        }
     }
     // An absent secondary lost continuity even when it returns at the same
     // millisecond, or when another clip prevented selection on this frame.
@@ -491,16 +503,7 @@ bool VoiceModule::shouldAnnounceThreatEscalation(uint32_t alertId, uint8_t total
     if (!h)
         return false;
 
-    bool wasWeak = h->wasWeak;
-    bool nowStrong = (h->currentBars >= STRONG_THRESHOLD);
-    bool sustained = static_cast<uint32_t>(now - h->strongSinceMs) >= SUSTAINED_MS;
-    bool notNoisy = (totalBogeys <= MAX_BOGEYS_FOR_ESCALATION);
-    bool notAnnounced = !h->escalationAnnounced;
-
-    if (wasWeak && nowStrong && sustained && notNoisy && notAnnounced) {
-        return true;
-    }
-    return false;
+    return totalBogeys <= MAX_BOGEYS_FOR_ESCALATION && h->hasUnheardSustainedRise(now);
 }
 
 void VoiceModule::markThreatEscalationAnnounced(uint32_t alertId) {

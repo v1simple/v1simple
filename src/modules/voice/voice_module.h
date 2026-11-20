@@ -137,6 +137,10 @@ class VoiceModule {
         bool observed;
         bool wasWeak;
         bool escalationAnnounced;
+        bool hasUnheardSustainedRise(uint32_t nowMs) const {
+            return wasWeak && currentBars >= STRONG_THRESHOLD && !escalationAnnounced &&
+                   static_cast<uint32_t>(nowMs - strongSinceMs) >= SUSTAINED_MS;
+        }
     };
 
     static constexpr int MAX_ALERT_HISTORIES = 10;

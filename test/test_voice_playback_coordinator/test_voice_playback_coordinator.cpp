@@ -478,6 +478,55 @@ void test_busy_escalation_reclassified_as_photo_replaces_stale_action() {
     TEST_ASSERT_EQUAL_INT(5, g_voicePlaybackAttempts);
 }
 
+void test_busy_escalation_is_forgotten_when_the_reclassified_row_weakens_leaves_or_expires() {
+    enum class Interruption { Weak, Absent, Stale };
+    for (const auto interruption : {Interruption::Weak, Interruption::Absent, Interruption::Stale}) {
+        setUp();
+        AlertData priority, secondary;
+        prepareBusyEscalation(priority, secondary);
+        secondary.photoType = 1;
+        setAlerts({priority, secondary});
+        g_voicePlaybackResult = AudioPlaybackResult::Accepted;
+        admit(4900);
+        TEST_ASSERT_EQUAL(AlertBand::PHOTO, g_lastVoiceBand);
+
+        if (interruption == Interruption::Weak) {
+            secondary.frontStrength = 2;
+            setAlerts({priority, secondary});
+            admit(4950);
+        } else if (interruption == Interruption::Absent) {
+            AlertData replacement = makeKAlert(24200);
+            replacement.isPriority = false;
+            setAlerts({priority, replacement});
+            admit(4950);
+        } else {
+            admit(10000);
+        }
+        const uint32_t returnMs = interruption == Interruption::Stale ? 10100 : 5500;
+        secondary.photoType = 0;
+        secondary.frontStrength = 5;
+        setAlerts({priority, secondary});
+        admit(returnMs);
+        admit(returnMs + 600);
+        TEST_ASSERT_EQUAL_INT(1, g_escalationPlaybackAttempts); // Only the original busy submission.
+
+        secondary.frontStrength = 2;
+        setAlerts({priority, secondary});
+        admit(returnMs + 650);
+        secondary.frontStrength = 5;
+        setAlerts({priority, secondary});
+        admit(returnMs + 700);
+        admit(returnMs + 1199);
+        TEST_ASSERT_EQUAL_INT(1, g_escalationPlaybackAttempts);
+        admit(returnMs + 1200);
+        TEST_ASSERT_EQUAL_INT(2, g_escalationPlaybackAttempts);
+        TEST_ASSERT_EQUAL(AlertBand::K, g_lastVoiceBand);
+        TEST_ASSERT_EQUAL_UINT16(24125, g_lastVoiceFrequency);
+        admit(returnMs + 1300);
+        TEST_ASSERT_EQUAL_INT(2, g_escalationPlaybackAttempts);
+    }
+}
+
 void test_ordinary_busy_escalation_remains_retryable_until_accepted_once() {
     AlertData priority, secondary;
     prepareBusyEscalation(priority, secondary);
@@ -549,6 +598,7 @@ int main(int, char**) {
     RUN_TEST(test_ordinary_busy_secondary_retains_its_retry_timing_and_frequency);
     RUN_TEST(test_busy_secondary_rechecks_current_band_filter_before_retry);
     RUN_TEST(test_busy_escalation_reclassified_as_photo_replaces_stale_action);
+    RUN_TEST(test_busy_escalation_is_forgotten_when_the_reclassified_row_weakens_leaves_or_expires);
     RUN_TEST(test_ordinary_busy_escalation_remains_retryable_until_accepted_once);
     RUN_TEST(test_busy_escalation_rechecks_sustained_strength_before_retry);
     RUN_TEST(test_unavailable_voice_is_not_retried_every_frame_or_committed);

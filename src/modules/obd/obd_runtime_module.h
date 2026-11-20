@@ -390,6 +390,8 @@ class ObdRuntimeModule {
     size_t bleBufLen_ = 0;
     bool bleDataReady_ = false;
     uint32_t bleResponseReceivedMs_ = 0;
+    uint32_t bleSpeedPayloadMs_ = 0;
+    bool bleSpeedPayloadTimed_ = false;
     bool bleDisconnected_ = false;
     int bleDisconnectReason_ = 0;
     bool bleOverflowed_ = false;

@@ -3,6 +3,7 @@
 // command parser to drain.
 
 #include "obd_runtime_module.h"
+#include "obd_elm327_parser.h"
 #include "obd_scan_policy.h"
 #include "obd_string_utils.h"
 #include "obd_transport_control_dispatch.h"
@@ -318,7 +319,7 @@ void ObdRuntimeModule::applyBleEvent(const BleEvent& event) {
         return;
 
     case BleEventType::DATA:
-        if (state_ != ObdConnectionState::AT_INIT && state_ != ObdConnectionState::POLLING) {
+        if (bleDataReady_ || (state_ != ObdConnectionState::AT_INIT && state_ != ObdConnectionState::POLLING)) {
             return;
         }
         {
@@ -333,12 +334,15 @@ void ObdRuntimeModule::applyBleEvent(const BleEvent& event) {
                 bleOverflowed_ = true;
             }
             if (event.dataReady) {
-                if (!bleDataReady_) {
-                    // Preserve completion time even when settings defer the
-                    // main-loop drain. Later queued bytes cannot renew it.
-                    bleResponseReceivedMs_ = event.receivedMs;
-                }
+                bleResponseReceivedMs_ = event.receivedMs;
                 bleDataReady_ = true;
+            } else if (activeCommand_.kind == ObdCommandKind::SPEED && !bleSpeedPayloadTimed_ && !bleOverflowed_) {
+                // The adapter can split a complete measurement and its prompt
+                // across notifications. A delayed prompt cannot renew the speed.
+                if (decodeSpeedKmh(parseElm327Response(bleBuf_, bleBufLen_)) >= 0.0f) {
+                    bleSpeedPayloadMs_ = event.receivedMs;
+                    bleSpeedPayloadTimed_ = true;
+                }
             }
         }
         return;
@@ -357,6 +361,7 @@ void ObdRuntimeModule::clearBleResponseState() {
     bleBuf_[0] = '\0';
     bleDataReady_ = false;
     bleResponseReceivedMs_ = 0;
+    bleSpeedPayloadTimed_ = false;
     bleOverflowed_ = false;
 }
 
@@ -814,12 +819,16 @@ void ObdRuntimeModule::onBleData(const uint8_t* data, size_t len) {
     BleEvent event{};
     event.type = BleEventType::DATA;
     event.receivedMs = static_cast<uint32_t>(millis());
-    event.dataLen = std::min(len, BLE_BUF_LEN - 1);
+    // Only one command is in flight. Bytes after its first prompt cannot
+    // belong to that reply, including when several notifications await a tick.
+    const auto* prompt = static_cast<const uint8_t*>(memchr(data, '>', len));
+    const size_t responseBytes = prompt ? static_cast<size_t>(prompt - data) + 1U : len;
+    event.dataLen = std::min(responseBytes, BLE_BUF_LEN - 1);
     if (event.dataLen > 0) {
         memcpy(event.data, data, event.dataLen);
     }
-    event.overflowed = event.dataLen < len;
-    event.dataReady = memchr(data, '>', len) != nullptr;
+    event.overflowed = event.dataLen < responseBytes;
+    event.dataReady = prompt != nullptr;
     enqueueBleEvent(event);
 }
 

@@ -537,6 +537,54 @@ void test_searching_response_extends_wait_and_accepts_delayed_elm_reply() {
     TEST_ASSERT_EQUAL_UINT32(0, status.pollErrors);
 }
 
+void test_first_prompt_ends_poll_response_even_with_more_queued_data() {
+    for (bool separateNotifications : {false, true}) {
+        Fixture fixture;
+        fixture.bootToPolling();
+        fixture.startSpeedCommand();
+        const char* first = "NO DATA\r>";
+        const char* extra = "\r41 0D 00\r>";
+        if (separateNotifications) {
+            fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(first), strlen(first));
+            fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(extra), strlen(extra));
+        } else {
+            const std::string combined = std::string(first) + extra;
+            fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(combined.data()), combined.size());
+        }
+        fixture.advance();
+        const auto status = fixture.runtime.snapshot(fixture.nowMs);
+        TEST_ASSERT_FALSE(status.speedValid);
+        TEST_ASSERT_EQUAL_UINT32(0, status.pollCount);
+    }
+}
+
+void test_first_complete_speed_survives_unrelated_trailing_reply() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    fixture.sendResponse("41 0D 50\r>\r41 0D 00\r>");
+    const auto status = fixture.runtime.snapshot(fixture.nowMs);
+    TEST_ASSERT_TRUE(status.speedValid);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, kmhToMph(80.0f), status.speedMph);
+}
+
+void test_delayed_prompt_does_not_rejuvenate_complete_speed_payload() {
+    for (const uint32_t elapsed : {10U, obd::SPEED_MAX_AGE_MS, obd::SPEED_MAX_AGE_MS + 1U}) {
+        Fixture fixture;
+        fixture.bootToPolling();
+        fixture.startSpeedCommand();
+        const uint32_t dataMs = fixture.nowMs;
+        fixture.sendResponse("SEARCHING...\r41 0D 00\r");
+        fixture.update(dataMs + elapsed - 1);
+        mockMillis = dataMs + elapsed;
+        fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(">"), 1);
+        fixture.update(mockMillis);
+        const auto status = fixture.runtime.snapshot(fixture.nowMs);
+        TEST_ASSERT_EQUAL(elapsed <= obd::SPEED_MAX_AGE_MS, status.speedValid);
+        if (status.speedValid) TEST_ASSERT_EQUAL_UINT32(dataMs, status.speedSampleTsMs);
+    }
+}
+
 void test_speed_response_keeps_callback_time_when_the_queue_drains_later() {
     Fixture fixture;
     fixture.bootToPolling();
@@ -925,6 +973,9 @@ int main() {
     RUN_TEST(test_malformed_complete_response_is_rejected_without_speed_update);
     RUN_TEST(test_partial_response_completed_before_timeout_is_accepted);
     RUN_TEST(test_searching_response_extends_wait_and_accepts_delayed_elm_reply);
+    RUN_TEST(test_first_prompt_ends_poll_response_even_with_more_queued_data);
+    RUN_TEST(test_first_complete_speed_survives_unrelated_trailing_reply);
+    RUN_TEST(test_delayed_prompt_does_not_rejuvenate_complete_speed_payload);
     RUN_TEST(test_speed_response_keeps_callback_time_when_the_queue_drains_later);
     RUN_TEST(test_speed_reply_after_loop_timestamp_waits_without_becoming_a_poll_error);
     RUN_TEST(test_stale_queued_speed_cannot_authorize_speed_selection);

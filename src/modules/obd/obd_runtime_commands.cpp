@@ -164,7 +164,8 @@ void ObdRuntimeModule::handleAtInitResponse(uint32_t nowMs) {
 }
 
 bool ObdRuntimeModule::handleSpeedResponse(uint32_t nowMs) {
-    if (static_cast<uint32_t>(nowMs - bleResponseReceivedMs_) > obd::SPEED_MAX_AGE_MS) {
+    const uint32_t sampleMs = bleSpeedPayloadTimed_ ? bleSpeedPayloadMs_ : bleResponseReceivedMs_;
+    if (static_cast<uint32_t>(nowMs - sampleMs) > obd::SPEED_MAX_AGE_MS) {
         return false;
     }
     Elm327ParseResult result = parseElm327Response(bleBuf_, bleBufLen_);
@@ -178,7 +179,7 @@ bool ObdRuntimeModule::handleSpeedResponse(uint32_t nowMs) {
     }
 
     speedMph_ = kmhToMph(kmh);
-    speedSampleTsMs_ = bleResponseReceivedMs_;
+    speedSampleTsMs_ = sampleMs;
     speedValid_ = true;
     consecutiveErrors_ = 0;
     backoffCycles_ = 0;

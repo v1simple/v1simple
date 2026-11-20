@@ -371,7 +371,7 @@ int V1BLEClient::getProxyClientRssi() {
 }
 
 bool V1BLEClient::isProxyClientConnected() {
-    return proxyClientConnected_;
+    return proxyRadioOccupied();
 }
 
 void V1BLEClient::setConnectionCycleProxyPolicy(const bool advertisingAllowed, const bool keepConnectionAllowed) {

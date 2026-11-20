@@ -53,6 +53,15 @@ disconnect events cannot acquire a new phone's authority.
 [`test_ble_proxy_phone_session`](../../test/test_ble_proxy_phone_session/test_ble_proxy_phone_session.cpp)
 executes the real command-send path to verify that retired phone mute commands
 cannot override a later local unmute, while connected-phone retries still work.
+Holding the OBD pairing gesture while a phone is attached keeps a manual scan
+pending until the phone departs and advertising stops. A refused BLE termination
+is retried once per second while the policy still requires it. Accepted
+terminations belong to the current phone session. Disabling OBD, cancelling the
+scan or tearing down the detector session retires the gesture. A newly attached
+phone still preempts an already-running OBD scan or connection. Discovery runs
+fast for two minutes at first launch or 30 seconds after phone departure, then
+returns to the slow cadence even after prolonged uptime or suppressed advertising.
+
 The phone ring uses one bounded critical section for callback copies, consumer
 copies, indexed-header inspection and teardown detach. Ordinary consumer overlap
 cannot silently reject an accepted phone write. Transport runs outside that

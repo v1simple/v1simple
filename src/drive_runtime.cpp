@@ -583,6 +583,7 @@ void DriveRuntime::processConnectionCycle(uint32_t nowMs, bool bleConnectedNow) 
         currentSettings.v1SettleQuietMs,
         currentSettings.v1SettleFallbackMs,
         currentSettings.cycleTeardownAckTimeoutMs,
+        obdStatus.manualScanPending,
     };
     connectionCycle_.update(cycleContext);
     ObdBleArbitrationRequest arbitration = connectionCycle_.arbitrationRequest();
@@ -596,10 +597,6 @@ void DriveRuntime::processConnectionCycle(uint32_t nowMs, bool bleConnectedNow) 
 }
 
 void DriveRuntime::processObd(uint32_t nowMs, bool bleConnectedNow) {
-    if (ble_.isProxyClientConnected()) {
-        obd_.stopActiveScan();
-        obd_.cancelPendingConnect();
-    }
     const ObdConnectionState stateBefore = obd_.getState();
     const bool retryAllowed = connectionCycle_.obdRetryAllowed(nowMs);
     const ObdBleContext context{

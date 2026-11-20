@@ -429,6 +429,27 @@ void test_real_speed_sample_is_primary_then_expires_and_invalidates_selection() 
     TEST_ASSERT_EQUAL_UINT32(1, fixture.runtime.snapshot(fixture.nowMs).staleSpeedCount);
 }
 
+void test_disable_or_reset_retires_a_manual_pairing_gesture_waiting_for_phone() {
+    for (bool reset : {false, true}) {
+        Fixture fixture;
+        fixture.begin(true, "");
+        fixture.context.proxyClientConnected = true;
+        TEST_ASSERT_TRUE(fixture.runtime.requestManualPairScan(fixture.nowMs));
+        fixture.advance();
+        TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.nowMs).manualScanPending);
+        if (reset) {
+            fixture.begin(true, "");
+        } else {
+            fixture.runtime.setEnabled(false);
+            fixture.runtime.setEnabled(true);
+        }
+        fixture.context.proxyClientConnected = false;
+        fixture.advance();
+        TEST_ASSERT_FALSE(fixture.runtime.snapshot(fixture.nowMs).manualScanPending);
+        TEST_ASSERT_EQUAL_UINT32(0, fixture.runtime.getStartScanCallCountForTest());
+    }
+}
+
 void test_proxy_and_v1_contention_block_manual_scan_until_transport_is_available() {
     Fixture fixture;
     fixture.begin(true, "");
@@ -898,6 +919,7 @@ int main() {
     RUN_TEST(test_disconnect_clears_speed_and_next_admitted_update_reconnects);
     RUN_TEST(test_old_session_response_queued_with_disconnect_cannot_seed_reconnect);
     RUN_TEST(test_real_speed_sample_is_primary_then_expires_and_invalidates_selection);
+    RUN_TEST(test_disable_or_reset_retires_a_manual_pairing_gesture_waiting_for_phone);
     RUN_TEST(test_proxy_and_v1_contention_block_manual_scan_until_transport_is_available);
     RUN_TEST(test_shutdown_disable_and_restart_clear_session_before_reconnect);
     RUN_TEST(test_malformed_complete_response_is_rejected_without_speed_update);

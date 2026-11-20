@@ -55,7 +55,6 @@ void ObdRuntimeModule::clearConnectTarget() {
 
 void ObdRuntimeModule::clearManualScanState() {
     manualScanPending_ = false;
-    manualScanPreemptProxy_ = false;
     manualCandidateValid_ = false;
     manualCandidateAddress_[0] = '\0';
     manualCandidateAddrType_ = 0;

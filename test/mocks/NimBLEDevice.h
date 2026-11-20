@@ -446,6 +446,8 @@ private:
 
 class NimBLEServerCallbacks;
 
+#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3
+
 class NimBLEServer {
 public:
     NimBLEService* createService(const char* uuid) {
@@ -458,25 +460,31 @@ public:
     void updateConnParams(uint16_t, uint16_t, uint16_t, uint16_t, uint16_t) {
         g_mock_nimble_state.updateConnParamsCalls++;
     }
-    int getConnectedCount() const { return connectedCount_; }
+    int getConnectedCount() const { return static_cast<int>(peerDevices_.size()); }
     NimBLEConnInfo getPeerInfo(int) const { return NimBLEConnInfo(); }
-    std::vector<uint16_t> getPeerDevices() const { return {}; }
-    void setConnectedCount(int count) { connectedCount_ = count; }
-    bool disconnect(uint16_t, uint8_t = 0) {
+    std::vector<uint16_t> getPeerDevices() const { return peerDevices_; }
+    void setPeerDevices(std::vector<uint16_t> peers) { peerDevices_ = peers; }
+    void setConnectedCount(int count) {
+        peerDevices_.clear();
+        for (int i = 0; i < count; ++i) peerDevices_.push_back(static_cast<uint16_t>(i));
+    }
+    std::function<bool(uint16_t)> disconnectHandler;
+    bool disconnect(uint16_t handle, uint8_t = 0) {
         g_mock_nimble_state.serverDisconnectCalls++;
-        connectedCount_ = 0;
+        if (disconnectHandler) return disconnectHandler(handle);
+        for (auto it = peerDevices_.begin(); it != peerDevices_.end(); ++it) {
+            if (*it == handle) { peerDevices_.erase(it); break; }
+        }
         return true;
     }
-    bool disconnect(const NimBLEConnInfo&, uint8_t = 0) {
-        g_mock_nimble_state.serverDisconnectCalls++;
-        connectedCount_ = 0;
-        return true;
+    bool disconnect(const NimBLEConnInfo& info, uint8_t reason = 0) {
+        return disconnect(info.getConnHandle(), reason);
     }
 
 private:
     NimBLEServerCallbacks* callbacks_ = nullptr;
     std::vector<std::unique_ptr<NimBLEService>> services_;
-    int connectedCount_ = 0;
+    std::vector<uint16_t> peerDevices_;
 };
 
 class NimBLEClientCallbacks;

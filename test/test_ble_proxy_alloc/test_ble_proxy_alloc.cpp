@@ -297,7 +297,7 @@ void writePhoneCommand(V1BLEClient& client, NimBLECharacteristic& characteristic
 
 }  // namespace
 
-void test_ble_timing_members_and_constants_use_uint32() {
+void test_ble_timing_widths_match_short_retries_and_long_lived_proxy_windows() {
     V1BLEClient client;
 
     TEST_ASSERT_TRUE((std::is_same_v<decltype(client.lastScanStart_), uint32_t>));
@@ -305,8 +305,8 @@ void test_ble_timing_members_and_constants_use_uint32() {
     TEST_ASSERT_TRUE((std::is_same_v<decltype(client.scanStopRequestedMs_), uint32_t>));
     TEST_ASSERT_TRUE((std::is_same_v<decltype(client.connectStartMs_), uint32_t>));
     TEST_ASSERT_TRUE((std::is_same_v<decltype(client.nextConnectAllowedMs_), uint32_t>));
-    TEST_ASSERT_TRUE((std::is_same_v<decltype(client.proxyAdvertisingStartMs_), uint32_t>));
-    TEST_ASSERT_TRUE((std::is_same_v<decltype(client.proxyFastAdvertisingUntilMs_), uint32_t>));
+    TEST_ASSERT_TRUE((std::is_same_v<decltype(client.proxyAdvertisingStartMs_), uint64_t>));
+    TEST_ASSERT_TRUE((std::is_same_v<decltype(client.proxyFastAdvertisingUntilMs_), uint64_t>));
 
     TEST_ASSERT_TRUE((std::is_same_v<std::remove_cv_t<decltype(V1BLEClient::SCAN_STOP_SETTLE_MS)>, uint32_t>));
     TEST_ASSERT_TRUE((std::is_same_v<std::remove_cv_t<decltype(V1BLEClient::SCAN_STOP_SETTLE_FRESH_MS)>, uint32_t>));
@@ -721,6 +721,37 @@ void test_proxy_advertising_downshifts_from_fast_to_slow_cadence() {
                              g_mock_nimble_state.maxInterval);
     TEST_ASSERT_EQUAL_UINT32(startsBeforeDownshift + 1, g_mock_nimble_state.startAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT32(stopsBeforeDownshift + 1, g_mock_nimble_state.stopAdvertisingCalls);
+}
+
+void test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed() {
+    V1BLEClient client;
+    client.proxyEnabled_ = true;
+    client.proxyServerInitialized_ = client.initProxyServer("Proxy");
+    client.connected_.store(true);
+    // A deadline of exactly 2^32 used to look like an unarmed window.
+    mockMillis = (1ULL << 32) - client.PROXY_FAST_START_WINDOW_MS;
+    client.startProxyAdvertising();
+    TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
+    client.stopProxyAdvertising();
+    mockMillis += (1ULL << 32) * 3 + client.PROXY_FAST_START_WINDOW_MS + 1;
+    client.startProxyAdvertising();
+    TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
+    TEST_ASSERT_EQUAL_UINT16(client.PROXY_ADV_SLOW_MIN_INTERVAL, g_mock_nimble_state.minInterval);
+    mockMillis += (1ULL << 31);
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
+
+    V1BLEClient::ProxyServerCallbacks callbacks(&client);
+    NimBLEConnInfo phone;
+    callbacks.onConnect(client.pServer_, phone);
+    callbacks.onDisconnect(client.pServer_, phone, 0);
+    client.drainProxyCallbackEvents();
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
+    TEST_ASSERT_EQUAL_UINT16(client.PROXY_ADV_FAST_MIN_INTERVAL, g_mock_nimble_state.minInterval);
+    mockMillis += client.PROXY_FAST_RECONNECT_WINDOW_MS;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
 }
 
 void test_proxy_default_name_adopts_v1_advertised_name() {
@@ -1759,7 +1790,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_long_admission_retires_with_new_detector_generation_only);
 
 
-    RUN_TEST(test_ble_timing_members_and_constants_use_uint32);
+    RUN_TEST(test_ble_timing_widths_match_short_retries_and_long_lived_proxy_windows);
     RUN_TEST(test_allocateProxyQueues_prefers_psram_for_both_buffers);
     RUN_TEST(test_allocateProxyQueues_falls_back_to_internal_when_second_psram_allocation_misses);
     RUN_TEST(test_releaseProxyQueues_defers_when_notify_mutex_is_busy);
@@ -1780,6 +1811,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_app_connect_defers_conn_param_update_until_drained);
     RUN_TEST(test_proxy_app_disconnect_only_clears_state_when_drained);
     RUN_TEST(test_proxy_advertising_downshifts_from_fast_to_slow_cadence);
+    RUN_TEST(test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed);
     RUN_TEST(test_proxy_default_name_adopts_v1_advertised_name);
     RUN_TEST(test_proxy_custom_name_does_not_adopt_v1_advertised_name);
     RUN_TEST(test_forward_to_proxy_immediate_queues_until_main_loop_send);

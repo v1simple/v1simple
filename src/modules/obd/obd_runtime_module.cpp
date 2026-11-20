@@ -49,7 +49,6 @@ void ObdRuntimeModule::resetForBegin() {
     pendingDeviceFound_ = false;
     scanRequested_ = false;
     manualScanPending_ = false;
-    manualScanPreemptProxy_ = false;
     manualCandidateValid_ = false;
     connectTargetFromManualCandidate_ = false;
     preferWarmReconnect_ = false;
@@ -260,6 +259,12 @@ bool ObdRuntimeModule::reconcileProxyOwnership(uint32_t nowMs, bool proxyClientC
         return false;
     }
 
+    if (state_ == ObdConnectionState::IDLE && manualScanPending_ && scanRequested_) {
+        // This gesture requested the phone's departure. Keep its intent until
+        // the link has actually gone, while retiring any late unowned OBD link.
+        if (isBleConnected()) disconnectBle();
+        return true;
+    }
     stopBleScan();
     scanRequested_ = false;
     pendingDeviceFound_ = false;
@@ -483,7 +488,7 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
             disconnectBle();
             break;
         }
-        if (manualScanPreemptProxy_ && (proxyAdvertising || proxyClientConnected)) {
+        if (manualScanPending_ && proxyAdvertising) {
             break;
         }
         if (scanRequested_ && (manualScanPending_ || obdScanAllowed) && bleScanIdle && !v1ConnectInProgress) {
@@ -518,7 +523,6 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
                 manualCandidateAddrType_ = pendingAddrType_;
                 manualCandidateValid_ = true;
                 setConnectTarget(manualCandidateAddress_, manualCandidateAddrType_, true);
-                manualScanPreemptProxy_ = false;
             } else {
                 setSavedAddressFromBuffer(pendingAddress_);
                 savedAddrType_ = pendingAddrType_;
@@ -702,7 +706,6 @@ bool ObdRuntimeModule::requestManualPairScan(uint32_t nowMs) {
     connectAttempts_ = 0;
     clearManualScanState();
     manualScanPending_ = true;
-    manualScanPreemptProxy_ = true;
     scanRequested_ = true;
     state_ = ObdConnectionState::IDLE;
     stateEnteredMs_ = nowMs;

@@ -50,6 +50,7 @@ struct CycleContext {
     uint32_t v1SettleQuietMs = 0;
     uint32_t v1SettleFallbackMs = 0;
     uint32_t cycleTeardownAckTimeoutMs = 0;
+    bool manualObdScanPending = false;
 };
 
 class ConnectionCycleCoordinatorModule {

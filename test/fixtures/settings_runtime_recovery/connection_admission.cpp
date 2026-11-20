@@ -43,6 +43,8 @@ struct RecoveryBle {
     bool phoneConnectedBefore = false;
     bool verifyMatch = false;
     unsigned phoneDisconnects = 0;
+    bool delayDisconnect = false;
+    ObdBleArbitrationRequest arbitration = ObdBleArbitrationRequest::NONE;
     bool setProxyRuntimeEnabled(bool enabled, const char*) {
         proxyEnabled = enabled;
         if (!enabled) {
@@ -53,7 +55,7 @@ struct RecoveryBle {
     }
     void disconnectPhone() {
         if (phoneConnected) ++phoneDisconnects;
-        phoneConnected = false;
+        if (!delayDisconnect) phoneConnected = false;
     }
     BLEState getBLEState() const { return connected ? BLEState::CONNECTED : BLEState::DISCONNECTED; }
     bool consumeVerifyPushMatchEdge() {
@@ -70,7 +72,10 @@ struct RecoveryBle {
         proxyAdvertising = proxyEnabled && advertising;
         if (!keepConnection) disconnectPhone();
     }
-    void setObdBleArbitrationRequest(ObdBleArbitrationRequest) {}
+    void setObdBleArbitrationRequest(ObdBleArbitrationRequest request) {
+        arbitration = request;
+        if (request == ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN) proxyAdvertising = false;
+    }
     bool isScanning() const { return false; }
     bool isConnectBurstSettling() const { return false; }
     bool isConnectInProgress() const { return false; }
@@ -273,8 +278,40 @@ void test_unpaired_recovery_does_not_start_automatic_scan_or_connect() {
     TEST_ASSERT_EQUAL_UINT32(0, fixture.drive.obd_.getStartScanCallCountForTest());
 }
 
+void test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_cancelled() {
+    for (bool cancel : {false, true}) {
+        RecoveryFixture fixture;
+        auto& drive = fixture.drive;
+        drive.settings_.value.obdEnabled = true;
+        drive.settings_.value.proxyBLE = true;
+        drive.settings_.value.obdScanWindowMs = 1000;
+        drive.obd_.setEnabled(true);
+        drive.ble_.phoneConnected = true;
+        drive.ble_.delayDisconnect = true;
+        TEST_ASSERT_TRUE(drive.obd_.requestManualPairScan(fixture.now));
+        fixture.runTo(20000);
+        TEST_ASSERT_EQUAL(CycleState::PROXY_OPEN, drive.connectionCycle_.state());
+        TEST_ASSERT_TRUE(drive.obd_.snapshot(fixture.now).manualScanPending);
+        TEST_ASSERT_EQUAL(ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN, drive.ble_.arbitration);
+        TEST_ASSERT_EQUAL_UINT32(0, drive.obd_.getStartScanCallCountForTest());
+        if (cancel) drive.obd_.stopActiveScan();
+        drive.ble_.phoneConnected = false;
+        fixture.runTo(21000);
+        TEST_ASSERT_EQUAL_UINT32(cancel ? 0 : 1, drive.obd_.getStartScanCallCountForTest());
+        if (!cancel) {
+            TEST_ASSERT_EQUAL(ObdConnectionState::SCANNING, drive.obd_.getState());
+            // A new unsolicited phone owns an already-started scan conflict.
+            drive.ble_.phoneConnected = true;
+            fixture.step();
+            TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, drive.obd_.getState());
+            TEST_ASSERT_FALSE(drive.obd_.snapshot(fixture.now).manualScanPending);
+        }
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_cancelled);
     RUN_TEST(test_late_recovery_admits_saved_obd_without_restarting_v1);
     RUN_TEST(test_recovery_after_steady_admits_saved_obd);
     RUN_TEST(test_early_recovery_keeps_original_settling_deadline);

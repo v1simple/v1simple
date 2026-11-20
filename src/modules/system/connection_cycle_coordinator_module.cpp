@@ -177,7 +177,10 @@ void ConnectionCycleCoordinatorModule::update(const CycleContext& ctx) {
         } else if (isObdConnectingState(ctx.obdState)) {
             transitionTo(CycleState::OBD_CONNECT, ctx.nowMs);
         } else if (hasElapsed(ctx.nowMs, stateEnteredMs_, obdScanWindowMs_)) {
-            lifecycle_->stopObdScan();
+            // The automatic window cannot cancel an owner-initiated pairing attempt.
+            if (!ctx.manualObdScanPending) {
+                lifecycle_->stopObdScan();
+            }
             transitionTo(nextPostObdState(ctx), ctx.nowMs);
         }
         break;

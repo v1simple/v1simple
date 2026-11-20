@@ -837,7 +837,9 @@ class V1BLEClient {
     void processConnectedFollowup();
     void applyDeferredRuntimeEvents(SettingsManager& settings);
     void drainCommandAndFollowupWork();
-    void arbitrateProxyRuntime(uint32_t now);
+    void arbitrateProxyRuntime(uint64_t now);
+    static uint64_t proxyUptimeMs();
+    void serviceProxyDisconnects(uint64_t nowMs);
     void dispatchConnectionState(uint32_t now);
     int enqueueCurrentBondBackupSnapshot(); // Non-blocking handoff to Core-0 writer
     SubscribeStepResult executeSubscribeStep();
@@ -862,7 +864,7 @@ class V1BLEClient {
 
     // Deferred proxy advertising start (non-blocking - avoids stall)
     // Tuned lower to reduce post-connect latency while preserving radio settle margin
-    uint32_t proxyAdvertisingStartMs_ = 0;        // When to start advertising (0 = not pending)
+    uint64_t proxyAdvertisingStartMs_ = 0;        // When to start advertising (0 = not pending)
     static constexpr uint32_t PROXY_STABILIZE_MS = 100;
     // Fast advertising is only for app discovery. If no phone attaches, keep
     // proxy available but downshift to low-duty advertising for the rest of the
@@ -873,11 +875,17 @@ class V1BLEClient {
     static constexpr uint16_t PROXY_ADV_FAST_MAX_INTERVAL = 0xA0;     // ~100 ms
     static constexpr uint16_t PROXY_ADV_SLOW_MIN_INTERVAL = 0x0640;   // ~1 second
     static constexpr uint16_t PROXY_ADV_SLOW_MAX_INTERVAL = 0x0C80;   // ~2 seconds
-    uint32_t proxyFastAdvertisingUntilMs_ = 0;
+    uint64_t proxyFastAdvertisingUntilMs_ = 0;
     bool proxyFastStartWindowArmed_ = false;
     bool proxyAdvertisingFastCadence_ = true;
     bool proxyClientConnectedOnceThisBoot_ = false;
-    bool proxyDisconnectRequestedByCoordinator_ = false;
+    struct DisconnectingPhone {
+        uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+        uint32_t generation = 0;
+    };
+    std::array<DisconnectingPhone, CONFIG_BT_NIMBLE_MAX_CONNECTIONS> disconnectingPhones_{};
+    uint64_t nextProxyDisconnectCheckMs_ = 0;
+    static constexpr uint32_t PROXY_DISCONNECT_RETRY_MS = 1000;
     bool proxyAdvertisingAllowed_ = false;
     bool proxyKeepConnectionAllowed_ = false;
     ObdBleArbitrationRequest obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
@@ -933,12 +941,15 @@ class V1BLEClient {
     void drainProxyCallbackEvents();
     void handleProxyCallbackEvent(const ProxyCallbackEvent& event);
     bool localV1WriteSuppressedByProxy(const char* operation) const;
+    bool proxyRadioOccupied() const {
+        return proxyClientConnected_.load(std::memory_order_acquire) || (pServer_ && pServer_->getConnectedCount() > 0);
+    }
     void clearProxyAdvertisingSchedule();
     void stopProxyAdvertisingFromMainLoop();
-    void armProxyFastAdvertisingWindow(uint32_t nowMs, uint32_t durationMs);
-    bool proxyFastAdvertisingActive(uint32_t nowMs) const;
+    void armProxyFastAdvertisingWindow(uint64_t nowMs, uint32_t durationMs);
+    bool proxyFastAdvertisingActive(uint64_t nowMs) const;
     void applyProxyAdvertisingCadence(bool fastCadence);
-    void refreshProxyAdvertisingCadence(uint32_t nowMs);
+    void refreshProxyAdvertisingCadence(uint64_t nowMs);
 
     void startProxyAdvertising();
 

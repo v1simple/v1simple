@@ -2,6 +2,9 @@
 #include "ble_internals.h"
 #include "config.h"
 #include <esp_heap_caps.h>
+#ifndef UNIT_TEST
+#include <esp_timer.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -108,16 +111,20 @@ bool V1BLEClient::popProxyCallbackEvent(ProxyCallbackEvent& event) {
     return true;
 }
 
+uint64_t V1BLEClient::proxyUptimeMs() {
+    return static_cast<uint64_t>(esp_timer_get_time()) / 1000;
+}
+
 void V1BLEClient::clearProxyAdvertisingSchedule() {
     proxyAdvertisingStartMs_ = 0;
 }
 
-void V1BLEClient::armProxyFastAdvertisingWindow(const uint32_t nowMs, const uint32_t durationMs) {
+void V1BLEClient::armProxyFastAdvertisingWindow(const uint64_t nowMs, const uint32_t durationMs) {
     proxyFastAdvertisingUntilMs_ = nowMs + durationMs;
 }
 
-bool V1BLEClient::proxyFastAdvertisingActive(const uint32_t nowMs) const {
-    return proxyFastAdvertisingUntilMs_ != 0 && static_cast<int32_t>(nowMs - proxyFastAdvertisingUntilMs_) < 0;
+bool V1BLEClient::proxyFastAdvertisingActive(const uint64_t nowMs) const {
+    return nowMs < proxyFastAdvertisingUntilMs_;
 }
 
 void V1BLEClient::applyProxyAdvertisingCadence(const bool fastCadence) {
@@ -136,7 +143,7 @@ void V1BLEClient::applyProxyAdvertisingCadence(const bool fastCadence) {
     proxyAdvertisingFastCadence_ = fastCadence;
 }
 
-void V1BLEClient::refreshProxyAdvertisingCadence(const uint32_t nowMs) {
+void V1BLEClient::refreshProxyAdvertisingCadence(const uint64_t nowMs) {
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
     if (!pAdvertising || !pAdvertising->isAdvertising()) {
         return;
@@ -222,17 +229,34 @@ void V1BLEClient::disconnectProxyPhones() {
         return;
     }
 
-    for (uint16_t h : pServer_->getPeerDevices()) {
-        pServer_->disconnect(h);
+    serviceProxyDisconnects(proxyUptimeMs());
+}
+
+void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs) {
+    if (!pServer_ || nowMs < nextProxyDisconnectCheckMs_) return;
+    nextProxyDisconnectCheckMs_ = nowMs + PROXY_DISCONNECT_RETRY_MS;
+    // NimBLE accepts a termination before the disconnect callback. Retry a
+    // refusal only for a still-attached peer, and never replay an accepted
+    // termination onto a new session reusing its handle.
+    decltype(disconnectingPhones_) accepted{};
+    size_t count = 0;
+    for (uint16_t handle : pServer_->getPeerDevices()) {
+        const uint32_t generation = phoneSessionForConnection(handle);
+        const bool submitted = std::any_of(disconnectingPhones_.begin(), disconnectingPhones_.end(),
+                                           [handle, generation](const DisconnectingPhone& peer) {
+                                               return peer.handle == handle && peer.generation == generation;
+                                           });
+        if ((submitted || pServer_->disconnect(handle)) && count < accepted.size()) {
+            accepted[count++] = {handle, generation};
+        }
     }
+    disconnectingPhones_ = accepted;
 }
 
 bool V1BLEClient::isProxyFullyStopped() const {
     NimBLEAdvertising* pAdv = (proxyEnabled_ && proxyServerInitialized_) ? NimBLEDevice::getAdvertising() : nullptr;
     const bool advertisingActive = pAdv && pAdv->isAdvertising();
-    const bool phoneConnected =
-        (pServer_ && pServer_->getConnectedCount() > 0) || proxyClientConnected_.load(std::memory_order_relaxed);
-    return !advertisingActive && !phoneConnected && proxyAdvertisingStartMs_ == 0;
+    return !advertisingActive && !proxyRadioOccupied() && proxyAdvertisingStartMs_ == 0;
 }
 
 void V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
@@ -311,7 +335,7 @@ void V1BLEClient::handleProxyCallbackEvent(const ProxyCallbackEvent& event) {
         }
         setProxyClientConnected(true);
         proxyFastAdvertisingUntilMs_ = 0;
-        proxyDisconnectRequestedByCoordinator_ = false;
+        nextProxyDisconnectCheckMs_ = 0;
         taskEXIT_CRITICAL(&proxyCallbackEventMux_);
         if (pServer_ && pServer_->getConnectedCount() > 0) {
             // Request Android-compatible connection parameters from the main loop.
@@ -328,15 +352,15 @@ void V1BLEClient::handleProxyCallbackEvent(const ProxyCallbackEvent& event) {
             return;
         }
         proxyClientConnected_ = false;
-        proxyDisconnectRequestedByCoordinator_ = false;
+        nextProxyDisconnectCheckMs_ = 0;
         clearProxyAdvertisingSchedule();
-        armProxyFastAdvertisingWindow(static_cast<uint32_t>(millis()), PROXY_FAST_RECONNECT_WINDOW_MS);
+        armProxyFastAdvertisingWindow(proxyUptimeMs(), PROXY_FAST_RECONNECT_WINDOW_MS);
         taskEXIT_CRITICAL(&proxyCallbackEventMux_);
         return;
 
     case ProxyCallbackEventType::V1_DISCONNECTED:
         proxyClientConnected_ = false;
-        proxyDisconnectRequestedByCoordinator_ = false;
+        nextProxyDisconnectCheckMs_ = 0;
         stopProxyAdvertisingFromMainLoop();
         return;
     }
@@ -587,7 +611,7 @@ void V1BLEClient::startProxyAdvertising() {
         return;
     }
 
-    const uint32_t nowMs = static_cast<uint32_t>(millis());
+    const uint64_t nowMs = proxyUptimeMs();
     if (!proxyFastStartWindowArmed_) {
         proxyFastStartWindowArmed_ = true;
         armProxyFastAdvertisingWindow(nowMs, PROXY_FAST_START_WINDOW_MS);

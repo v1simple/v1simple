@@ -1243,8 +1243,68 @@ void test_v1_missing_key_deletion_waits_for_bond_recovery() {
     checkDisconnectBond(BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING), true, true);
 }
 
+void test_proxy_disconnect_retries_only_rejected_current_peers() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
+    client.proxyEnabled_ = true;
+    client.proxyKeepConnectionAllowed_ = true;
+    client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
+    V1BLEClient::ProxyServerCallbacks callbacks(&client);
+    NimBLEConnInfo phone;
+    phone.setConnHandle(12);
+    callbacks.onConnect(&server, phone);
+    client.drainProxyCallbackEvents();
+    server.setPeerDevices({12, 22});
+    TEST_ASSERT_TRUE(client.proxyRadioOccupied());
+
+    std::vector<uint16_t> attempts;
+    bool refuse = true;
+    server.disconnectHandler = [&](uint16_t handle) {
+        attempts.push_back(handle);
+        return handle == 22 || !refuse;
+    };
+    const uint64_t first = UINT32_MAX - 50;
+    client.arbitrateProxyRuntime(first);
+    for (uint64_t now = first + 1; now < first + client.PROXY_DISCONNECT_RETRY_MS; ++now) {
+        client.arbitrateProxyRuntime(now);
+    }
+    TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22}));
+    client.arbitrateProxyRuntime(first + client.PROXY_DISCONNECT_RETRY_MS);
+    client.arbitrateProxyRuntime(first + 2 * client.PROXY_DISCONNECT_RETRY_MS);
+    TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22, 12, 12}));
+    refuse = false;
+    client.arbitrateProxyRuntime(first + 3 * client.PROXY_DISCONNECT_RETRY_MS);
+    client.arbitrateProxyRuntime(first + 4 * client.PROXY_DISCONNECT_RETRY_MS);
+    TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22, 12, 12, 12}));
+
+    // Disconnect completion can be followed by a different phone on the same
+    // handle before either callback drains. It owns a new termination decision.
+    callbacks.onDisconnect(&server, phone, 0);
+    callbacks.onConnect(&server, phone);
+    client.drainProxyCallbackEvents();
+    refuse = true;
+    client.arbitrateProxyRuntime(first + 4 * client.PROXY_DISCONNECT_RETRY_MS + 1);
+    TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22, 12, 12, 12, 12}));
+    client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
+    client.arbitrateProxyRuntime(first + 5 * client.PROXY_DISCONNECT_RETRY_MS + 1);
+    TEST_ASSERT_EQUAL_UINT(6, attempts.size());
+    server.setPeerDevices({});
+    callbacks.onDisconnect(&server, phone, 0);
+    client.drainProxyCallbackEvents();
+    client.arbitrateProxyRuntime(first + 6 * client.PROXY_DISCONNECT_RETRY_MS);
+    TEST_ASSERT_TRUE(client.isProxyFullyStopped());
+    TEST_ASSERT_EQUAL_UINT(6, attempts.size());
+    // A new physically attached phone can precede deferred presentation.
+    server.setPeerDevices({23});
+    TEST_ASSERT_FALSE(client.proxyClientConnected_.load());
+    TEST_ASSERT_TRUE(client.proxyRadioOccupied());
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
     RUN_TEST(test_delayed_ack_keeps_notifications_and_loop_work_responsive);
 #ifdef BLE_COMMAND_LATENCY_ONLY
     return UNITY_END();

@@ -14,9 +14,9 @@ void V1BLEClient::process(SettingsManager& settings) {
     serviceCommandWrite();
     drainCommandAndFollowupWork();
 
-    const uint32_t now = static_cast<uint32_t>(millis());
+    const uint64_t now = proxyUptimeMs();
     arbitrateProxyRuntime(now);
-    dispatchConnectionState(now);
+    dispatchConnectionState(static_cast<uint32_t>(now));
 }
 
 void V1BLEClient::applyDeferredRuntimeEvents(SettingsManager& settings) {
@@ -63,7 +63,6 @@ void V1BLEClient::applyDeferredRuntimeEvents(SettingsManager& settings) {
             firstRxAfterConnectMs_.store(0, std::memory_order_relaxed);
             connectBurstStableLoopCount_ = 0;
             proxyClientConnected_ = false;
-            proxyDisconnectRequestedByCoordinator_ = false;
             verifyPushMatchEdgePending_.store(false, std::memory_order_relaxed);
             // A spontaneous V1 power-off starts a fresh reconnect cycle. A
             // callback caused by our own failure teardown must retain the
@@ -166,13 +165,12 @@ void V1BLEClient::drainCommandAndFollowupWork() {
     }
 }
 
-void V1BLEClient::arbitrateProxyRuntime(uint32_t now) {
+void V1BLEClient::arbitrateProxyRuntime(uint64_t now) {
     const bool holdProxyForAutoObd = obdBleArbitrationRequest_ == ObdBleArbitrationRequest::HOLD_PROXY_FOR_AUTO_OBD;
     const bool preemptProxyForManualScan =
         obdBleArbitrationRequest_ == ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
     const bool suppressPassiveProxy = holdProxyForAutoObd || preemptProxyForManualScan;
-    const bool proxyConnected =
-        proxyClientConnected_.load(std::memory_order_relaxed) || (pServer_ && pServer_->getConnectedCount() > 0);
+    const bool proxyConnected = proxyRadioOccupied();
     NimBLEAdvertising* pProxyAdvertising =
         (proxyEnabled_ && proxyServerInitialized_) ? NimBLEDevice::getAdvertising() : nullptr;
     const bool proxyAdvertisingActive = pProxyAdvertising && pProxyAdvertising->isAdvertising();
@@ -180,14 +178,11 @@ void V1BLEClient::arbitrateProxyRuntime(uint32_t now) {
                                          proxyServerInitialized_ && !suppressPassiveProxy;
     const bool proxyKeepConnectionAllowed = proxyKeepConnectionAllowed_ && !preemptProxyForManualScan;
 
-    if (!proxyKeepConnectionAllowed && proxyConnected && !proxyDisconnectRequestedByCoordinator_ && pServer_ &&
-        pServer_->getConnectedCount() > 0) {
-        proxyDisconnectRequestedByCoordinator_ = true;
-        for (uint16_t h : pServer_->getPeerDevices()) {
-            pServer_->disconnect(h);
-        }
-    } else if (proxyKeepConnectionAllowed) {
-        proxyDisconnectRequestedByCoordinator_ = false;
+    if (proxyConnected && (!proxyKeepConnectionAllowed || !proxyEnabled_)) {
+        serviceProxyDisconnects(now);
+    } else {
+        disconnectingPhones_ = {};
+        nextProxyDisconnectCheckMs_ = 0;
     }
 
     if (!proxyAdvertisingAllowed) {
@@ -206,7 +201,7 @@ void V1BLEClient::arbitrateProxyRuntime(uint32_t now) {
     }
 
     if (proxyAdvertisingStartMs_ != 0) {
-        if (static_cast<int32_t>(now - proxyAdvertisingStartMs_) >= 0) {
+        if (now >= proxyAdvertisingStartMs_) {
             if (proxyAdvertisingAllowed && isConnected() && proxyEnabled_ && proxyServerInitialized_) {
                 proxyAdvertisingStartMs_ = 0; // Clear pending flag
                 startProxyAdvertising();

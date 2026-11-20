@@ -1267,16 +1267,16 @@ void test_proxy_disconnect_retries_only_rejected_current_peers() {
     };
     const uint64_t first = UINT32_MAX - 50;
     client.arbitrateProxyRuntime(first);
-    for (uint64_t now = first + 1; now < first + client.PROXY_DISCONNECT_RETRY_MS; ++now) {
+    for (uint64_t now = first + 1; now < first + client.PROXY_STOP_RETRY_MS; ++now) {
         client.arbitrateProxyRuntime(now);
     }
     TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22}));
-    client.arbitrateProxyRuntime(first + client.PROXY_DISCONNECT_RETRY_MS);
-    client.arbitrateProxyRuntime(first + 2 * client.PROXY_DISCONNECT_RETRY_MS);
+    client.arbitrateProxyRuntime(first + client.PROXY_STOP_RETRY_MS);
+    client.arbitrateProxyRuntime(first + 2 * client.PROXY_STOP_RETRY_MS);
     TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22, 12, 12}));
     refuse = false;
-    client.arbitrateProxyRuntime(first + 3 * client.PROXY_DISCONNECT_RETRY_MS);
-    client.arbitrateProxyRuntime(first + 4 * client.PROXY_DISCONNECT_RETRY_MS);
+    client.arbitrateProxyRuntime(first + 3 * client.PROXY_STOP_RETRY_MS);
+    client.arbitrateProxyRuntime(first + 4 * client.PROXY_STOP_RETRY_MS);
     TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22, 12, 12, 12}));
 
     // Disconnect completion can be followed by a different phone on the same
@@ -1285,15 +1285,15 @@ void test_proxy_disconnect_retries_only_rejected_current_peers() {
     callbacks.onConnect(&server, phone);
     client.drainProxyCallbackEvents();
     refuse = true;
-    client.arbitrateProxyRuntime(first + 4 * client.PROXY_DISCONNECT_RETRY_MS + 1);
+    client.arbitrateProxyRuntime(first + 4 * client.PROXY_STOP_RETRY_MS + 1);
     TEST_ASSERT_TRUE((attempts == std::vector<uint16_t>{12, 22, 12, 12, 12, 12}));
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
-    client.arbitrateProxyRuntime(first + 5 * client.PROXY_DISCONNECT_RETRY_MS + 1);
+    client.arbitrateProxyRuntime(first + 5 * client.PROXY_STOP_RETRY_MS + 1);
     TEST_ASSERT_EQUAL_UINT(6, attempts.size());
     server.setPeerDevices({});
     callbacks.onDisconnect(&server, phone, 0);
     client.drainProxyCallbackEvents();
-    client.arbitrateProxyRuntime(first + 6 * client.PROXY_DISCONNECT_RETRY_MS);
+    client.arbitrateProxyRuntime(first + 6 * client.PROXY_STOP_RETRY_MS);
     TEST_ASSERT_TRUE(client.isProxyFullyStopped());
     TEST_ASSERT_EQUAL_UINT(6, attempts.size());
     // A new physically attached phone can precede deferred presentation.
@@ -1302,9 +1302,79 @@ void test_proxy_disconnect_retries_only_rejected_current_peers() {
     TEST_ASSERT_TRUE(client.proxyRadioOccupied());
 }
 
+void test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
+    client.proxyEnabled_ = true;
+    client.proxyServerInitialized_ = true;
+    const uint64_t start = client.proxyUptimeMs();
+    g_mock_nimble_state.advertising = true;
+    g_mock_nimble_state.refuseAdvertisingStop = true;
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    TEST_ASSERT_FALSE(client.isProxyFullyStopped());
+    for (uint32_t elapsed = 1; elapsed <= 2100; ++elapsed) {
+        client.arbitrateProxyRuntime(start + elapsed);
+    }
+    TEST_ASSERT_EQUAL_UINT(3, g_mock_nimble_state.stopAdvertisingCalls);
+    g_mock_nimble_state.refuseAdvertisingStop = false;
+    client.arbitrateProxyRuntime(start + 3000);
+    TEST_ASSERT_FALSE(g_mock_nimble_state.advertising);
+    TEST_ASSERT_TRUE(client.isProxyFullyStopped());
+    client.arbitrateProxyRuntime(start + 4000);
+    TEST_ASSERT_EQUAL_UINT(4, g_mock_nimble_state.stopAdvertisingCalls);
+    TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
+}
+
+void test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    client.proxyServerInitialized_ = true;
+    client.proxyEnabled_ = true;
+    client.proxyAdvertisingAllowed_ = true;
+    client.armProxyFastAdvertisingWindow(100, 30000);
+    client.applyProxyAdvertisingCadence(true);
+    g_mock_nimble_state.advertising = true;
+    g_mock_nimble_state.refuseAdvertisingStop = true;
+    client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::HOLD_PROXY_FOR_AUTO_OBD;
+    client.arbitrateProxyRuntime(100);
+    g_mock_nimble_state.refuseAdvertisingStop = false;
+    client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
+    client.arbitrateProxyRuntime(1100);
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_nimble_state.stopAdvertisingCalls);
+    TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
+}
+
+void test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    client.proxyServerInitialized_ = true;
+    client.armProxyFastAdvertisingWindow(100, 100);
+    client.applyProxyAdvertisingCadence(true);
+    g_mock_nimble_state.advertising = true;
+    g_mock_nimble_state.refuseAdvertisingStop = true;
+    client.refreshProxyAdvertisingCadence(200);
+    TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
+    TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
+    g_mock_nimble_state.refuseAdvertisingStop = false;
+    client.refreshProxyAdvertisingCadence(201);
+    TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
+    client.refreshProxyAdvertisingCadence(1200);
+    TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
+    TEST_ASSERT_TRUE(g_mock_nimble_state.advertising);
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_nimble_state.stopAdvertisingCalls);
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_nimble_state.startAdvertisingCalls);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
+    RUN_TEST(test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers);
+    RUN_TEST(test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising);
+    RUN_TEST(test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds);
     RUN_TEST(test_delayed_ack_keeps_notifications_and_loop_work_responsive);
 #ifdef BLE_COMMAND_LATENCY_ONLY
     return UNITY_END();

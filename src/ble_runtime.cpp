@@ -171,9 +171,7 @@ void V1BLEClient::arbitrateProxyRuntime(uint64_t now) {
         obdBleArbitrationRequest_ == ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
     const bool suppressPassiveProxy = holdProxyForAutoObd || preemptProxyForManualScan;
     const bool proxyConnected = proxyRadioOccupied();
-    NimBLEAdvertising* pProxyAdvertising =
-        (proxyEnabled_ && proxyServerInitialized_) ? NimBLEDevice::getAdvertising() : nullptr;
-    const bool proxyAdvertisingActive = pProxyAdvertising && pProxyAdvertising->isAdvertising();
+    const bool proxyAdvertisingActive = isProxyAdvertising();
     const bool proxyAdvertisingAllowed = proxyAdvertisingAllowed_ && isConnected() && proxyEnabled_ &&
                                          proxyServerInitialized_ && !suppressPassiveProxy;
     const bool proxyKeepConnectionAllowed = proxyKeepConnectionAllowed_ && !preemptProxyForManualScan;
@@ -187,8 +185,8 @@ void V1BLEClient::arbitrateProxyRuntime(uint64_t now) {
 
     if (!proxyAdvertisingAllowed) {
         clearProxyAdvertisingSchedule();
-        if (!proxyConnected && proxyAdvertisingActive) {
-            stopProxyAdvertisingFromMainLoop();
+        if (proxyAdvertisingActive) {
+            stopProxyRadioAdvertising(now);
         }
     } else if (!proxyConnected && !proxyAdvertisingActive && proxyAdvertisingStartMs_ == 0) {
         proxyAdvertisingStartMs_ = now + PROXY_STABILIZE_MS;

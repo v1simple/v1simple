@@ -80,6 +80,7 @@ struct MockNimBLEState {
     std::string advertisementName;
     std::string scanResponseName;
     bool advertising = false;
+    bool refuseAdvertisingStop = false;
     uint8_t bondCount = 0;
     bool bonded = false;
     uint32_t deleteBondCalls = 0;
@@ -671,9 +672,11 @@ public:
         g_mock_nimble_state.startAdvertisingCalls++;
         return true;
     }
-    static void stopAdvertising() {
-        g_mock_nimble_state.advertising = false;
+    static bool stopAdvertising() {
         g_mock_nimble_state.stopAdvertisingCalls++;
+        if (g_mock_nimble_state.refuseAdvertisingStop) return false;
+        g_mock_nimble_state.advertising = false;
+        return true;
     }
     static uint8_t getNumBonds() { return g_mock_nimble_state.bondCount; }
     static bool deleteAllBonds() { return true; }

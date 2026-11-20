@@ -885,7 +885,9 @@ class V1BLEClient {
     };
     std::array<DisconnectingPhone, CONFIG_BT_NIMBLE_MAX_CONNECTIONS> disconnectingPhones_{};
     uint64_t nextProxyDisconnectCheckMs_ = 0;
-    static constexpr uint32_t PROXY_DISCONNECT_RETRY_MS = 1000;
+    // A rejected controller stop leaves advertising active. Keep reporting it until stopped.
+    uint64_t nextAdvertisingStopAttemptMs_ = 0;
+    static constexpr uint32_t PROXY_STOP_RETRY_MS = 1000;
     bool proxyAdvertisingAllowed_ = false;
     bool proxyKeepConnectionAllowed_ = false;
     ObdBleArbitrationRequest obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
@@ -945,6 +947,7 @@ class V1BLEClient {
         return proxyClientConnected_.load(std::memory_order_acquire) || (pServer_ && pServer_->getConnectedCount() > 0);
     }
     void clearProxyAdvertisingSchedule();
+    bool stopProxyRadioAdvertising(uint64_t nowMs);
     void stopProxyAdvertisingFromMainLoop();
     void armProxyFastAdvertisingWindow(uint64_t nowMs, uint32_t durationMs);
     bool proxyFastAdvertisingActive(uint64_t nowMs) const;

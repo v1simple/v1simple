@@ -155,20 +155,28 @@ void V1BLEClient::refreshProxyAdvertisingCadence(const uint64_t nowMs) {
     }
 
     // Interval changes take effect on the next advertising start.
-    NimBLEDevice::stopAdvertising();
+    if (!stopProxyRadioAdvertising(nowMs)) return;
     applyProxyAdvertisingCadence(fastCadence);
     if (NimBLEDevice::startAdvertising()) {
         Serial.printf("[BLE] Proxy advertising cadence=%s\n", fastCadence ? "fast" : "slow");
     }
 }
 
+bool V1BLEClient::stopProxyRadioAdvertising(uint64_t nowMs) {
+    if (isProxyAdvertising()) {
+        if (nowMs < nextAdvertisingStopAttemptMs_) return false;
+        if (!NimBLEDevice::stopAdvertising()) {
+            nextAdvertisingStopAttemptMs_ = nowMs + PROXY_STOP_RETRY_MS;
+            return false;
+        }
+    }
+    nextAdvertisingStopAttemptMs_ = 0;
+    return true;
+}
+
 void V1BLEClient::stopProxyAdvertisingFromMainLoop() {
     clearProxyAdvertisingSchedule();
-
-    NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
-    if (pAdv && pAdv->isAdvertising()) {
-        NimBLEDevice::stopAdvertising();
-    }
+    stopProxyRadioAdvertising(proxyUptimeMs());
 }
 
 void V1BLEClient::stopProxyAdvertising() {
@@ -234,7 +242,7 @@ void V1BLEClient::disconnectProxyPhones() {
 
 void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs) {
     if (!pServer_ || nowMs < nextProxyDisconnectCheckMs_) return;
-    nextProxyDisconnectCheckMs_ = nowMs + PROXY_DISCONNECT_RETRY_MS;
+    nextProxyDisconnectCheckMs_ = nowMs + PROXY_STOP_RETRY_MS;
     // NimBLE accepts a termination before the disconnect callback. Retry a
     // refusal only for a still-attached peer, and never replay an accepted
     // termination onto a new session reusing its handle.
@@ -254,9 +262,7 @@ void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs) {
 }
 
 bool V1BLEClient::isProxyFullyStopped() const {
-    NimBLEAdvertising* pAdv = (proxyEnabled_ && proxyServerInitialized_) ? NimBLEDevice::getAdvertising() : nullptr;
-    const bool advertisingActive = pAdv && pAdv->isAdvertising();
-    return !advertisingActive && !proxyRadioOccupied() && proxyAdvertisingStartMs_ == 0;
+    return !isProxyAdvertising() && !proxyRadioOccupied() && proxyAdvertisingStartMs_ == 0;
 }
 
 void V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
@@ -602,7 +608,7 @@ bool V1BLEClient::initProxyServer(const char* deviceName) {
 }
 
 bool V1BLEClient::isProxyAdvertising() const {
-    return proxyEnabled_ && proxyServerInitialized_ && NimBLEDevice::getAdvertising()->isAdvertising();
+    return proxyServerInitialized_ && NimBLEDevice::getAdvertising()->isAdvertising();
 }
 
 void V1BLEClient::startProxyAdvertising() {

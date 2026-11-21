@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from build_context import FlashPolicy, resolve
+from build_context import FlashPolicy, Partition, read_partitions, resolve
 from check_release_firmware_version import require_release_firmware_version
 import stage_release_licenses as licenses
 import stage_release_source as sources
@@ -19,12 +19,7 @@ import write_release_manifests as manifests
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RELEASE_DIR = ROOT / "release"
-RELEASE_IMAGES = (
-    manifests.BOOTLOADER_IMAGE,
-    manifests.PARTITION_TABLE_IMAGE,
-    manifests.APP_IMAGE,
-    "littlefs.bin",
-)
+RELEASE_IMAGES = (manifests.APP_IMAGE, *sources.FRESH_INSTALL_INPUTS)
 
 
 def run_checked(command: list[str]) -> None:
@@ -57,9 +52,8 @@ def merge_fresh_image(
     release_dir: Path,
     *,
     flash: FlashPolicy,
-    partitions_path: Path,
+    partitions: dict[str, Partition],
 ) -> None:
-    partitions = manifests.read_partitions(partitions_path)
     esptool = shutil.which("esptool")
     if esptool is None:
         raise ValueError("esptool is not available on PATH")
@@ -145,11 +139,12 @@ def package_release(
             str(release_dir / manifests.APP_IMAGE),
         ]
     )
-    sources.stage_source(ROOT, build_dir, arduino_source_dir, release_dir, version)
+    partitions = read_partitions(partitions_path)
+    sources.stage_source(ROOT, build_dir, arduino_source_dir, release_dir, version, partitions)
     merge_fresh_image(
         release_dir,
         flash=flash,
-        partitions_path=partitions_path,
+        partitions=partitions,
     )
     run_checked(
         [
@@ -164,7 +159,7 @@ def package_release(
             "--flash-size", flash.size,
         ]
     )
-    manifests.write_manifests(release_dir, version, partitions_path)
+    manifests.write_manifests(release_dir, version, partitions)
     pages_dir = stage_installer(release_dir)
     run_checked(
         [

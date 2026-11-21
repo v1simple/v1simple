@@ -254,7 +254,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 command.assert_not_called()
             self.write_merged_image(release)
             with self.assertRaisesRegex(ValueError, "selected version '2.0.4'"):
-                manifests.write_manifests(release, "v2.0.4", manifests.DEFAULT_PARTITIONS)
+                manifests.write_manifests(release, "v2.0.4", manifests.read_partitions(manifests.DEFAULT_PARTITIONS))
             self.assertFalse((release / manifests.UPDATE_MANIFEST).exists())
 
     def test_corresponding_source_checks_build_receipt_and_full_framework(self) -> None:
@@ -272,7 +272,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 file.write_text(content, encoding="utf-8")
             (project / "scripts").mkdir()
             for name in (
-                "build_production_artifacts.sh", "stage_release_source.py",
+                "build_production_artifacts.sh", "stage_release_source.py", "build_context.py",
                 "check_release_firmware_version.py", "verify_esp32s3_framework.py",
             ):
                 shutil.copyfile(source.ROOT / "scripts" / name, project / "scripts" / name)
@@ -302,8 +302,32 @@ class ReleaseArtifactTests(unittest.TestCase):
             release.mkdir()
             package.copy_build_outputs(build, release)
 
+            partitions = manifests.read_partitions(manifests.DEFAULT_PARTITIONS)
             with mock.patch.object(source, "EXPECTED", expected):
-                source.record_build(project, build, framework, sha, "v2.0.3")
+                source.record_build(project, build, framework, sha, "v2.0.3", partitions)
+                wrong_layout = root / "other.csv"
+                wrong_layout.write_text(
+                    manifests.DEFAULT_PARTITIONS.read_text().replace("0xDA0000,0x250000", "0xDA1000,0x24F000")
+                )
+                with mock.patch.object(package, "ROOT", project), mock.patch.object(package, "run_checked"):
+                    with self.assertRaisesRegex(ValueError, "partition layout"):
+                        package.package_release(
+                            build_dir=build, release_dir=root / "wrong-release", version="v2.0.3",
+                            environment="waveshare-349", partitions_path=wrong_layout,
+                            flash=FlashPolicy("dio", "80m", "16MB"), arduino_source_dir=framework,
+                        )
+                for name in ("bootloader.bin", "partitions.bin", "littlefs.bin"):
+                    with self.subTest(replaced_build_image=name):
+                        image = build / name
+                        original = image.read_bytes()
+                        image.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                        package.copy_build_outputs(build, release)
+                        try:
+                            with self.assertRaisesRegex(ValueError, name):
+                                source.stage_source(project, build, framework, release, "v2.0.3", partitions)
+                        finally:
+                            image.write_bytes(original)
+                            package.copy_build_outputs(build, release)
                 for name in ("src/extra.cpp", "src/captures/extra.cpp"):
                     with self.subTest(untracked_source=name):
                         rogue = project / name
@@ -318,11 +342,11 @@ class ReleaseArtifactTests(unittest.TestCase):
                         self.assertIn("untracked build inputs", build_attempt.stderr)
                         self.assertNotIn("unavailable-fixture-pio", build_attempt.stderr)
                         with self.assertRaisesRegex(ValueError, "untracked build inputs"):
-                            source.record_build(project, build, framework, sha, "v2.0.3")
+                            source.record_build(project, build, framework, sha, "v2.0.3", partitions)
                         with self.assertRaisesRegex(ValueError, "untracked build inputs"):
-                            source.stage_source(project, build, framework, release, "v2.0.3")
+                            source.stage_source(project, build, framework, release, "v2.0.3", partitions)
                         rogue.unlink()
-                source.stage_source(project, build, framework, release, "v2.0.3")
+                source.stage_source(project, build, framework, release, "v2.0.3", partitions)
                 with tarfile.open(release / source.ARCHIVE_NAME) as archive:
                     names = archive.getnames()
                     self.assertNotIn("v1simple/local-note.txt", names)
@@ -338,9 +362,9 @@ class ReleaseArtifactTests(unittest.TestCase):
 
                 extra.write_text("changed after the build\n", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "tree changed"):
-                    source.stage_source(project, build, framework, release, "v2.0.3")
+                    source.stage_source(project, build, framework, release, "v2.0.3", partitions)
                 with self.assertRaisesRegex(ValueError, "receipt disagrees"):
-                    source.stage_source(project, build, framework, release, "v2.0.4")
+                    source.stage_source(project, build, framework, release, "v2.0.4", partitions)
 
     def test_manifest_rejects_nonidentical_or_oversized_update(self) -> None:
         with tempfile.TemporaryDirectory(prefix="release_manifest_") as temporary:

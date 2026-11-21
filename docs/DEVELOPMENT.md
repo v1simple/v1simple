@@ -36,9 +36,10 @@ The same rule applies to the car installation build.
 Run `V1_RELEASE_VERSION=<version> ./scripts/build_production_artifacts.sh`
 on the clean release commit before packaging. Keep untracked files outside the
 checkout and keep ignored build inputs out of source directories. The build
-records the source commit, firmware digest and qualified Arduino inputs. The
-packager checks the firmware's embedded version against the requested release
-tag and uses that record to produce a [corresponding source archive](ARDUINO_ESP32_REBUILD.md).
+records the source commit, hashes of the four flash images, partition offsets
+and sizes, and qualified Arduino inputs. The packager checks the staged images
+and layout against that record, verifies the embedded firmware version, and
+produces a [corresponding source archive](ARDUINO_ESP32_REBUILD.md).
 
 Read-only release packaging can run without PlatformIO when supplied
 `--build-dir`, `--partitions`, `--flash-mode`, `--flash-freq`, `--flash-size`

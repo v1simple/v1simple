@@ -119,7 +119,7 @@ if [[ -n "$RELEASE_SOURCE_SHA" ]]; then
   ARDUINO_SOURCE_DIR="$(python3 scripts/build_context.py --pio "$PIO_CMD" --env "$PIO_ENV" --get arduino_dir)"
   run_step "Record release source identity" python3 scripts/stage_release_source.py \
     --build-dir "$BUILD_DIR" --arduino-source-dir "$ARDUINO_SOURCE_DIR" \
-    --source-sha "$RELEASE_SOURCE_SHA" --tag "v$V1_RELEASE_VERSION"
+    --source-sha "$RELEASE_SOURCE_SHA" --tag "v$V1_RELEASE_VERSION" --partitions "$PARTITION_TABLE"
 fi
 END_TIME="$(date +%s)"
 ELAPSED="$((END_TIME - START_TIME))"

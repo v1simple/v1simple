@@ -128,8 +128,7 @@ def manifest(version: str, image: str, offset: int) -> dict[str, object]:
     }
 
 
-def write_manifests(release_dir: Path, version: str, partitions_path: Path) -> None:
-    partitions = read_partitions(partitions_path)
+def write_manifests(release_dir: Path, version: str, partitions: dict[str, Partition]) -> None:
     validate_release_images(release_dir, partitions)
     require_release_firmware_version(release_dir / APP_IMAGE, version)
 
@@ -154,7 +153,7 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--partitions", type=Path, default=DEFAULT_PARTITIONS)
     args = parser.parse_args()
-    write_manifests(args.release_dir, args.version, args.partitions)
+    write_manifests(args.release_dir, args.version, read_partitions(args.partitions))
     print(
         f"[release] wrote {UPDATE_MANIFEST} at the parsed app offset and "
         f"{FRESH_MANIFEST} for the complete merged image"

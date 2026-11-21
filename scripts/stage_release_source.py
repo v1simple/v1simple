@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from build_context import Partition, read_partitions
 from check_release_firmware_version import require_release_firmware_version
 from verify_esp32s3_framework import EXPECTED, sha256_file
 
@@ -21,6 +22,7 @@ from verify_esp32s3_framework import EXPECTED, sha256_file
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE_NAME = "arduino-esp32-source.tar.gz"
 RECEIPT_NAME = "release_source.json"
+FRESH_INSTALL_INPUTS = ("bootloader.bin", "partitions.bin", "littlefs.bin")
 FRAMEWORK_DIR = "framework-arduinoespressif32"
 LICENSE_NAME = "LGPL-2.1.txt"
 SOURCE_INPUT_ROOTS = ("src", "include", "lib", "interface/src", "interface/static")
@@ -90,7 +92,13 @@ def archived_framework_sha256(path: Path) -> str:
     return inventory_sha256(entries)
 
 
-def record_build(root: Path, build_dir: Path, framework: Path, sha: str, tag: str) -> None:
+def partition_layout(partitions: dict[str, Partition]) -> dict[str, dict[str, int]]:
+    return {name: {"offset": part.offset, "size": part.size} for name, part in partitions.items()}
+
+
+def record_build(
+    root: Path, build_dir: Path, framework: Path, sha: str, tag: str, partitions: dict[str, Partition],
+) -> None:
     if clean_source_sha(root) != sha:
         raise ValueError("source changed during the release build")
     image = build_dir / "firmware.bin"
@@ -104,6 +112,8 @@ def record_build(root: Path, build_dir: Path, framework: Path, sha: str, tag: st
         raise ValueError("release build did not record the qualified Arduino input hashes")
     receipt = {
         "tag": tag, "source_sha": sha, "firmware_sha256": sha256_file(image),
+        "fresh_install_sha256": {name: sha256_file(build_dir / name) for name in FRESH_INSTALL_INPUTS},
+        "partition_layout": partition_layout(partitions),
         "arduino": arduino, "arduino_tree_sha256": framework_tree_sha256(framework),
     }
     (build_dir / RECEIPT_NAME).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -138,7 +148,7 @@ def add_project_source(archive: tarfile.TarFile, root: Path, sha: str) -> None:
 
 
 def stage_source(
-    root: Path, build_dir: Path, framework: Path, release_dir: Path, tag: str,
+    root: Path, build_dir: Path, framework: Path, release_dir: Path, tag: str, partitions: dict[str, Partition],
 ) -> None:
     receipt = json.loads((build_dir / RECEIPT_NAME).read_text(encoding="utf-8"))
     sha = clean_source_sha(root)
@@ -147,6 +157,14 @@ def stage_source(
         or receipt.get("firmware_sha256") != sha256_file(release_dir / "firmware.bin")
     ):
         raise ValueError("corresponding source receipt disagrees with the release tag, checkout or firmware")
+    fresh_hashes = receipt.get("fresh_install_sha256")
+    if not isinstance(fresh_hashes, dict):
+        raise ValueError("release receipt lacks fresh-install image hashes; rebuild the release")
+    for name in FRESH_INSTALL_INPUTS:
+        if fresh_hashes.get(name) != sha256_file(release_dir / name):
+            raise ValueError(f"{name} differs from the qualified release build")
+    if receipt.get("partition_layout") != partition_layout(partitions):
+        raise ValueError("selected partition layout differs from the qualified release build")
     arduino = {path: sha256_file(framework / path) for path in ARDUINO_INPUTS.values()}
     if arduino != receipt.get("arduino") or arduino != {path: EXPECTED[key] for key, path in ARDUINO_INPUTS.items()}:
         raise ValueError("Arduino source disagrees with the qualified release build inputs")
@@ -180,14 +198,15 @@ def main() -> int:
     parser.add_argument("--arduino-source-dir", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--tag")
+    parser.add_argument("--partitions", type=Path)
     args = parser.parse_args()
     try:
         if args.check_source:
             print(clean_source_sha(ROOT))
             return 0
-        if not all((args.build_dir, args.arduino_source_dir, args.source_sha, args.tag)):
-            parser.error("recording a build requires --build-dir, --arduino-source-dir, --source-sha and --tag")
-        record_build(ROOT, args.build_dir, args.arduino_source_dir, args.source_sha, args.tag)
+        if not all((args.build_dir, args.arduino_source_dir, args.source_sha, args.tag, args.partitions)):
+            parser.error("recording a build requires --build-dir, --arduino-source-dir, --source-sha, --tag and --partitions")
+        record_build(ROOT, args.build_dir, args.arduino_source_dir, args.source_sha, args.tag, read_partitions(args.partitions))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"[release-source] {exc}", file=sys.stderr)
         return 1

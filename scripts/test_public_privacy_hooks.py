@@ -103,6 +103,34 @@ def invoke_commit_msg(repo: Path, message: str) -> subprocess.CompletedProcess[s
     return run([str(repo / ".githooks" / "commit-msg"), str(message_file)], cwd=repo)
 
 
+def test_setup_checks_origin_before_changing_the_checkout() -> None:
+    with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
+        repo = make_repo(Path(raw))
+        setup = repo / "scripts" / "setup-hooks.sh"
+        shutil.copy2(ROOT / "scripts" / setup.name, setup)
+        shutil.copy2(ROOT / "scripts/check_local_privacy_setup.py", repo / "scripts")
+        hook = repo / ".githooks" / "pre-commit"
+        hook.chmod(0o644)
+        git(repo, "config", "core.hooksPath", "custom-hooks")
+        git(repo, "remote", "add", "origin", "https://example.invalid/fork.git")
+        initial_config = git(repo, "config", "--local", "--list")
+
+        result = run([str(setup)], cwd=repo)
+        assert result.returncode != 0
+        assert "approved public repository" in result.stderr
+        assert git(repo, "config", "--local", "--list") == initial_config
+        assert not os.access(hook, os.X_OK)
+
+        git(repo, "remote", "set-url", "origin", PUBLIC_REMOTE_URL)
+        terms = Path(raw) / "terms.txt"
+        terms.write_text("temporary-hook-fixture-term\n", encoding="utf-8")
+        terms.chmod(0o600)
+        result = run([str(setup)], cwd=repo, env={**os.environ, "V1SIMPLE_PRIVACY_TERMS": str(terms)})
+        assert result.returncode == 0, result.stderr
+        assert git(repo, "config", "--local", "core.hooksPath") == ".githooks"
+        assert os.access(hook, os.X_OK)
+
+
 def test_commit_msg_accepts_safe_message() -> None:
     with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
         repo = make_repo(Path(raw))
@@ -397,6 +425,7 @@ def test_pre_push_blocks_committed_replay_data_without_echoing_it() -> None:
 
 def main() -> int:
     tests = (
+        test_setup_checks_origin_before_changing_the_checkout,
         test_commit_msg_accepts_safe_message,
         test_commit_msg_blocks_private_text_before_validator_can_echo_it,
         test_pre_commit_accepts_public_identity,

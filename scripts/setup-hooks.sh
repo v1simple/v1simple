@@ -12,6 +12,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# Check the destination before changing this checkout's identity or hooks.
+PUBLIC_REMOTE_HTTPS="https://github.com/v1simple/v1simple.git"
+origin_url="$(git remote get-url origin 2>/dev/null || true)"
+if [[ "$origin_url" != "$PUBLIC_REMOTE_HTTPS" ]]; then
+  echo "ERROR: origin is missing or is not the approved public repository." >&2
+  echo "Fix origin deliberately, then run this setup again." >&2
+  exit 1
+fi
+
 chmod +x .githooks/* 2>/dev/null || true
 git config --local core.hooksPath .githooks
 
@@ -26,21 +35,6 @@ git config --local author.name v1simple
 git config --local author.email noreply@example.invalid
 git config --local committer.name v1simple
 git config --local committer.email noreply@example.invalid
-
-# Keep ordinary `git push` and IDE Sync usable, but make their destination
-# deterministic. The pre-push hook independently verifies this exact public
-# repository before scanning the proposed history range.
-PUBLIC_REMOTE_HTTPS="https://github.com/v1simple/v1simple.git"
-origin_url="$(git remote get-url origin 2>/dev/null || true)"
-case "$origin_url" in
-  "$PUBLIC_REMOTE_HTTPS")
-    ;;
-  *)
-    echo "ERROR: origin is missing or is not the approved public repository." >&2
-    echo "Fix origin deliberately, then run this setup again." >&2
-    exit 1
-    ;;
-esac
 
 git config --local push.default simple
 git config --local push.followTags false

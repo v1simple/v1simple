@@ -147,14 +147,14 @@ describe('same-session editable draft during pending save', () => {
     });
     it('audio preserves a later volume edit through canonical readback', async () => {
         const pending = deferred();
-        let stored = { voiceVolume: 50 };
+        let stored = { ...fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body, voiceVolume: 50 };
         let sent;
         installFixtureFetchMock('audio_settings_success', [
             { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse(stored) },
-            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => { sent = init.body; stored = { voiceVolume: Number(sent.get('voiceVolume')), voiceDirectionEnabled: false }; return pending.promise; } }
+            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => { sent = init.body; stored = { ...stored, voiceVolume: Number(sent.get('voiceVolume')), voiceDirectionEnabled: false }; return pending.promise; } }
         ]);
         render(Audio);
-        const input = await screen.findByRole('slider');
+        const input = await screen.findByRole('slider', { name: /^volume level/i });
         await fireEvent.input(input, { target: { value: '60' } });
         await fireEvent.click(screen.getByRole('button', { name: /save audio settings/i }));
         expect(input).toBeEnabled();
@@ -162,7 +162,8 @@ describe('same-session editable draft during pending save', () => {
         expect(input).toHaveValue('70');
         await fireEvent.click(screen.getByRole('checkbox', { name: /announce bogey count/i }));
         await settle(pending, jsonResponse({ success: true }));
-        expect(await screen.findByRole('slider')).toHaveValue('70');
+        await screen.findByText('Audio settings saved!');
+        expect(screen.getByRole('slider', { name: /^volume level/i })).toHaveValue('70');
         expect(sent.get('voiceVolume')).toBe('60');
         expect(screen.getByRole('checkbox', { name: /announce bogey count/i })).not.toBeChecked();
         expect(screen.getByRole('checkbox', { name: /include direction/i })).not.toBeChecked();

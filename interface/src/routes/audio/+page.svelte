@@ -1,36 +1,29 @@
 <script>
     import { onMount } from 'svelte';
-    import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
+    import { fetchJsonWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
     import PageHeader from '#lib/components/PageHeader.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
 
-    let settings = $state({
-        voiceAlertMode: 3,
-        voiceDirectionEnabled: true,
-        announceBogeyCount: true,
-        muteVoiceIfVolZero: false,
-        voiceVolume: 75,
-        announceSecondaryAlerts: false,
-        secondaryLaser: true,
-        secondaryKa: true,
-        secondaryK: false,
-        secondaryX: false,
-        alertVolumeFadeEnabled: false,
-        alertVolumeFadeDelaySec: 2,
-        alertVolumeFadeVolume: 1,
-        speedMuteEnabled: false,
-        speedMuteThresholdMph: 25,
-        speedMuteHysteresisMph: 3,
-        speedMuteVolume: 0,
-        speedMuteVoice: true,
-        stealthEnabled: false
-    });
+    const booleanFields = [
+        'voiceDirectionEnabled', 'announceBogeyCount', 'muteVoiceIfVolZero', 'announceSecondaryAlerts',
+        'secondaryLaser', 'secondaryKa', 'secondaryK', 'secondaryX', 'alertVolumeFadeEnabled',
+        'speedMuteEnabled', 'speedMuteVoice', 'stealthEnabled'
+    ];
+    const integerFields = [
+        'voiceAlertMode', 'voiceVolume', 'alertVolumeFadeDelaySec', 'alertVolumeFadeVolume',
+        'speedMuteThresholdMph', 'speedMuteHysteresisMph', 'speedMuteVolume'
+    ];
+    let settings = $state(null);
+    let savedSettings = $state(null);
+    let pendingReadback = null;
+    let disposed = false;
 
     let loading = $state(true);
     let saving = $state(false);
-    let settingsLoaded = $state(false);
+    const changes = $derived(savedSettings
+        ? Object.entries(settings).filter(([key, value]) => value !== savedSettings[key]) : []);
     let message = $state(null);
 
     const voiceModes = [
@@ -40,95 +33,72 @@
         { value: 3, label: 'Band + Frequency', desc: '"Ka 34.712"' }
     ];
 
-    onMount(async () => {
-        await fetchSettings();
+    onMount(() => {
+        void fetchSettings();
+        return () => { disposed = true; };
     });
 
-    async function fetchSettings(submitted = null) {
+    async function fetchSettings() {
+        if (disposed) return false;
         loading = true;
-        settingsLoaded = false;
+        savedSettings = null;
         try {
             const res = await fetchJsonWithTimeout('/api/audio/settings');
-            if (!res.ok) {
-                message = { type: 'error', text: 'Failed to load settings' };
-                return;
-            }
+            if (disposed) return false;
             const data = res.data;
-            settings = reconcileSettingsDraft(settings, submitted, {
-                voiceAlertMode: data.voiceAlertMode ?? 3,
-                voiceDirectionEnabled: data.voiceDirectionEnabled ?? true,
-                announceBogeyCount: data.announceBogeyCount ?? true,
-                muteVoiceIfVolZero: data.muteVoiceIfVolZero ?? false,
-                voiceVolume: data.voiceVolume ?? 75,
-                announceSecondaryAlerts: data.announceSecondaryAlerts ?? false,
-                secondaryLaser: data.secondaryLaser ?? true,
-                secondaryKa: data.secondaryKa ?? true,
-                secondaryK: data.secondaryK ?? false,
-                secondaryX: data.secondaryX ?? false,
-                alertVolumeFadeEnabled: data.alertVolumeFadeEnabled ?? false,
-                alertVolumeFadeDelaySec: data.alertVolumeFadeDelaySec ?? 2,
-                alertVolumeFadeVolume: data.alertVolumeFadeVolume ?? 1,
-                speedMuteEnabled: data.speedMuteEnabled ?? false,
-                speedMuteThresholdMph: data.speedMuteThresholdMph ?? 25,
-                speedMuteHysteresisMph: data.speedMuteHysteresisMph ?? 3,
-                speedMuteVolume: data.speedMuteVolume ?? 0,
-                speedMuteVoice: data.speedMuteVoice ?? true,
-                stealthEnabled: data.stealthEnabled ?? false
-            });
-            settingsLoaded = true;
-        } catch (e) {
-            message = { type: 'error', text: 'Failed to load settings' };
+            if (!res.ok || !booleanFields.every((key) => typeof data?.[key] === 'boolean') ||
+                !integerFields.every((key) => Number.isInteger(data?.[key]))) {
+                throw new Error('Incomplete audio settings');
+            }
+            const canonical = Object.fromEntries(
+                [...booleanFields, ...integerFields].map((key) => [key, data[key]])
+            );
+            const submitted = pendingReadback;
+            settings = reconcileSettingsDraft(settings, submitted?.draft, canonical);
+            savedSettings = canonical;
+            pendingReadback = null;
+            if (submitted?.changes.some(([key, value]) => canonical[key] !== value)) {
+                message = { type: 'warning', text: 'The device reports different audio settings. Review the reloaded values.' };
+            } else if (submitted && !submitted.acknowledged) {
+                message = { type: 'warning', text: 'Save reply was lost or unreadable. Current audio settings reloaded.' };
+            } else {
+                message = submitted ? { type: 'success', text: 'Audio settings saved!' } : null;
+            }
+            return true;
+        } catch {
+            if (!disposed) message = { type: 'error', text: pendingReadback
+                ? 'Could not confirm the saved audio settings. Retry to reload them.'
+                : 'Failed to load settings' };
+            return false;
         } finally {
             loading = false;
         }
     }
 
     async function saveSettings() {
-        if (saving) return;
-        if (!settingsLoaded) {
-            message = { type: 'error', text: 'Failed to load settings' };
-            return;
-        }
-        const submitted = { ...settings };
+        if (disposed || saving || !changes.length) return;
         saving = true;
         message = null;
-
+        const submitted = { draft: { ...settings }, changes, acknowledged: false };
         try {
-            const params = new URLSearchParams();
-            params.append('voiceAlertMode', submitted.voiceAlertMode);
-            params.append('voiceDirectionEnabled', submitted.voiceDirectionEnabled);
-            params.append('announceBogeyCount', submitted.announceBogeyCount);
-            params.append('muteVoiceIfVolZero', submitted.muteVoiceIfVolZero);
-            params.append('voiceVolume', submitted.voiceVolume);
-            params.append('announceSecondaryAlerts', submitted.announceSecondaryAlerts);
-            params.append('secondaryLaser', submitted.secondaryLaser);
-            params.append('secondaryKa', submitted.secondaryKa);
-            params.append('secondaryK', submitted.secondaryK);
-            params.append('secondaryX', submitted.secondaryX);
-            params.append('alertVolumeFadeEnabled', submitted.alertVolumeFadeEnabled);
-            params.append('alertVolumeFadeDelaySec', submitted.alertVolumeFadeDelaySec);
-            params.append('alertVolumeFadeVolume', submitted.alertVolumeFadeVolume);
-            params.append('speedMuteEnabled', submitted.speedMuteEnabled);
-            params.append('speedMuteThresholdMph', submitted.speedMuteThresholdMph);
-            params.append('speedMuteHysteresisMph', submitted.speedMuteHysteresisMph);
-            params.append('speedMuteVolume', submitted.speedMuteVolume);
-            params.append('speedMuteVoice', submitted.speedMuteVoice);
-            params.append('stealthEnabled', submitted.stealthEnabled);
-
-            const res = await fetchWithTimeout('/api/audio/settings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: params
-            });
-
-            if (res.ok) {
-                message = { type: 'success', text: 'Audio settings saved!' };
-                await fetchSettings(submitted);
-            } else {
-                message = { type: 'error', text: 'Failed to save settings' };
+            let response;
+            try {
+                response = await fetchJsonWithTimeout('/api/audio/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams(submitted.changes)
+                });
+            } catch {
+                // A lost response can follow a completed write.
             }
-        } catch (e) {
-            message = { type: 'error', text: 'Connection error' };
+            if (disposed) return;
+            if (response && (!response.ok || response.data?.success === false)) {
+                message = { type: 'error', text: 'Failed to save settings' };
+                return;
+            }
+            submitted.acknowledged = response?.data?.success === true;
+            pendingReadback = submitted;
+            await fetchSettings();
         } finally {
             saving = false;
         }
@@ -154,13 +124,15 @@
 
     <StatusAlert {message} fallbackType="success" />
     <p class="copy-caption-soft">
-        Settings save to the device immediately and are live during normal drive mode.
+        Save your changes to use them during normal drive mode.
     </p>
 
     {#if loading}
         <div class="state-loading">
             <span class="loading loading-lg loading-spinner"></span>
         </div>
+    {:else if !settings}
+        <button class="btn btn-outline" onclick={fetchSettings}>Retry audio settings</button>
     {:else}
         <div class="surface-card">
             <div class="card-body">
@@ -607,10 +579,13 @@
             </div>
         </div>
 
+        {#if !savedSettings}
+            <button class="btn btn-outline" onclick={fetchSettings}>Retry audio settings</button>
+        {/if}
         <button
             class="btn btn-block btn-primary"
             onclick={saveSettings}
-            disabled={saving || !settingsLoaded}
+            disabled={saving || !changes.length}
         >
             {#if saving}
                 <span class="loading loading-sm loading-spinner"></span>

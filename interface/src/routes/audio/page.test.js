@@ -2,7 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installFetchMock, installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
+import fixtures from '../../test/fixtures/wifi-api.json';
 import Page from './+page.svelte';
+
+const audio = fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body;
 
 function installDefaultFetch(overrides = []) {
     return installFixtureFetchMock('audio_settings_success', overrides);
@@ -25,7 +28,7 @@ describe('audio route page', () => {
         expect(screen.getByText('72%')).toBeInTheDocument();
         expect(
             screen.getByText(
-                'Settings save to the device immediately and are live during normal drive mode.'
+                'Save your changes to use them during normal drive mode.'
             )
         ).toBeInTheDocument();
 
@@ -63,8 +66,7 @@ describe('audio route page', () => {
         const { unmount } = render(Page);
 
         await screen.findByText('Failed to load settings');
-        const saveButton = await screen.findByRole('button', { name: /save audio settings/i });
-        expect(saveButton).toBeDisabled();
+        expect(screen.queryByRole('button', { name: /save audio settings/i })).not.toBeInTheDocument();
         expect(
             fetchMock.mock.calls.some(
                 ([url, init]) => url === '/api/audio/settings' && init?.method === 'POST'
@@ -73,12 +75,41 @@ describe('audio route page', () => {
         unmount();
     });
 
+    it.each([{ voiceVolume: 72 }, { ...audio, stealthEnabled: 0 }])(
+        'offers retry without showing invented values after an incomplete or invalid initial read', async (invalid) => {
+            let reads = 0;
+            installDefaultFetch([{ method: 'GET', match: '/api/audio/settings',
+                respond: () => jsonResponse(++reads === 1 ? invalid : audio) }]);
+            render(Page);
+            await screen.findByText('Failed to load settings');
+            expect(screen.queryByRole('checkbox', { name: /enable stealth mode/i })).not.toBeInTheDocument();
+            await fireEvent.click(screen.getByRole('button', { name: /retry audio settings/i }));
+            expect(await screen.findByRole('checkbox', { name: /enable stealth mode/i })).toBeChecked();
+        }
+    );
+
+    it('requires all audio settings before confirming a saved volume', async () => {
+        let reads = 0;
+        installDefaultFetch([{ method: 'GET', match: '/api/audio/settings',
+            respond: () => jsonResponse(++reads === 2 ? { voiceVolume: 80 } : { ...audio, voiceVolume: reads === 1 ? 72 : 80 }) }]);
+        render(Page);
+        await fireEvent.input(await screen.findByRole('slider', { name: /^volume level/i }), { target: { value: '80' } });
+        await fireEvent.click(screen.getByRole('button', { name: /save audio settings/i }));
+        await screen.findByText(/could not confirm the saved audio settings/i);
+        expect(screen.getByRole('button', { name: /save audio settings/i })).toBeDisabled();
+        expect(screen.getByRole('checkbox', { name: /enable stealth mode/i })).toBeChecked();
+        await fireEvent.click(screen.getByRole('button', { name: /retry audio settings/i }));
+        await screen.findByText('Audio settings saved!');
+        expect(screen.getByRole('slider', { name: /^volume level/i })).toHaveValue('80');
+    });
+
     it('disables dependent toggles when voice alerts are disabled', async () => {
         installDefaultFetch([
             {
                 method: 'GET',
                 match: '/api/audio/settings',
                 respond: jsonResponse({
+                    ...audio,
                     voiceAlertMode: 0,
                     voiceDirectionEnabled: true,
                     announceBogeyCount: true,
@@ -99,31 +130,68 @@ describe('audio route page', () => {
         unmount();
     });
 
-    it('posts audio settings and shows success feedback on save', async () => {
-        const fetchMock = installDefaultFetch();
-        const { unmount } = render(Page);
-
-        const saveButton = await screen.findByRole('button', { name: /save audio settings/i });
-        await fireEvent.click(saveButton);
-
+    it('keeps a Quiet Screen change from another editor when saving speaker volume', async () => {
+        let stealthEnabled = false;
+        let voiceVolume = 72;
+        let submitted;
+        installDefaultFetch([
+            { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse({ ...audio, stealthEnabled, voiceVolume }) },
+            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => {
+                submitted = init.body;
+                if (submitted.has('stealthEnabled')) stealthEnabled = submitted.get('stealthEnabled') === 'true';
+                if (submitted.has('voiceVolume')) voiceVolume = Number(submitted.get('voiceVolume'));
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        render(Page);
+        const volume = await screen.findByRole('slider', { name: /^volume level/i });
+        expect(screen.getByRole('checkbox', { name: /enable stealth mode/i })).not.toBeChecked();
+        stealthEnabled = true;
+        await fireEvent.input(volume, { target: { value: '80' } });
+        await fireEvent.click(screen.getByRole('button', { name: /save audio settings/i }));
         await screen.findByText('Audio settings saved!');
-        const postCall = fetchMock.mock.calls.find(
-            ([url, init]) => url === '/api/audio/settings' && init?.method === 'POST'
-        );
-        expect(postCall).toBeTruthy();
-        const [, init] = postCall;
-        expect(init.body.get('voiceAlertMode')).toBe('3');
-        expect(init.body.get('voiceVolume')).toBe('72');
-        expect(init.body.get('announceSecondaryAlerts')).toBe('true');
-        expect(init.body.get('alertVolumeFadeEnabled')).toBe('true');
-        expect(init.body.get('speedMuteEnabled')).toBe('true');
-        expect(init.body.get('speedMuteThresholdMph')).toBe('31');
-        expect(init.body.get('speedMuteHysteresisMph')).toBe('6');
-        expect(init.body.get('speedMuteVolume')).toBe('3');
-        expect(init.body.get('speedMuteVoice')).toBe('false');
-        expect(init.body.get('stealthEnabled')).toBe('true');
+        expect(stealthEnabled).toBe(true);
+        expect(voiceVolume).toBe(80);
+        expect([...submitted.entries()]).toEqual([['voiceVolume', '80']]);
+        expect(await screen.findByRole('checkbox', { name: /enable stealth mode/i })).toBeChecked();
+    });
 
-        unmount();
+    it('requires a fresh read after a lost save reply and keeps later edits on retry', async () => {
+        let reads = 0;
+        const writes = [];
+        let voiceVolume = 72;
+        installDefaultFetch([
+            { method: 'GET', match: '/api/audio/settings', respond: () => ++reads === 2
+                ? jsonResponse({ error: 'unavailable' }, 503) : jsonResponse({ ...audio, voiceVolume }) },
+            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => {
+                writes.push([...init.body.entries()]);
+                voiceVolume = Number(init.body.get('voiceVolume'));
+                if (writes.length === 1) throw new Error('lost response');
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        render(Page);
+        await fireEvent.input(await screen.findByRole('slider', { name: /^volume level/i }), { target: { value: '80' } });
+        await fireEvent.click(screen.getByRole('button', { name: /save audio settings/i }));
+        await screen.findByText(/could not confirm the saved audio settings/i);
+        expect(screen.getByRole('button', { name: /save audio settings/i })).toBeDisabled();
+        await fireEvent.input(screen.getByRole('slider', { name: /^volume level/i }), { target: { value: '72' } });
+        await fireEvent.click(screen.getByRole('button', { name: /retry audio settings/i }));
+        await screen.findByText(/save reply was lost or unreadable/i);
+        expect(screen.getByRole('slider', { name: /^volume level/i })).toHaveValue('72');
+        await fireEvent.click(screen.getByRole('button', { name: /save audio settings/i }));
+        await screen.findByText('Audio settings saved!');
+        expect(writes).toEqual([[['voiceVolume', '80']], [['voiceVolume', '72']]]);
+        expect(screen.getByRole('button', { name: /save audio settings/i })).toBeDisabled();
+    });
+
+    it('shows the reported value when an acknowledged write disagrees with readback', async () => {
+        installDefaultFetch();
+        render(Page);
+        await fireEvent.input(await screen.findByRole('slider', { name: /^volume level/i }), { target: { value: '80' } });
+        await fireEvent.click(screen.getByRole('button', { name: /save audio settings/i }));
+        await screen.findByText(/device reports different audio settings/i);
+        expect(screen.getByRole('slider', { name: /^volume level/i })).toHaveValue('72');
     });
 
     it('shows an error message when save fails', async () => {
@@ -137,6 +205,7 @@ describe('audio route page', () => {
         const { unmount } = render(Page);
 
         const saveButton = await screen.findByRole('button', { name: /save audio settings/i });
+        await fireEvent.input(screen.getByRole('slider', { name: /^volume level/i }), { target: { value: '80' } });
         await fireEvent.click(saveButton);
 
         await screen.findByText('Failed to save settings');

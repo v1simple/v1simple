@@ -191,6 +191,13 @@ def test_hosted_browser_checks_consume_the_production_build() -> None:
             "browser checks must run before the failure artifact is collected")
     require("\n        if:" not in step and "continue-on-error:" not in step,
             "browser failures must block a successful hosted gate")
+    cold = (ROOT / "scripts/run_clean_linux_ci.sh").read_text(encoding="utf-8")
+    browser = "./scripts/test_built_pages.sh"
+    full_gate = cold.split('if [[ "$RUN_FULL_GATE" == "true" ]]; then', maxsplit=1)[1].split("    fi", maxsplit=1)[0]
+    require(browser in full_gate and full_gate.index("./scripts/ci-test.sh") < full_gate.index(browser),
+            "cold Linux qualification must run the same browser cases after building")
+    require(browser in step, "hosted Linux and cold qualification must share the browser runner")
+    browser_source = (ROOT / browser).read_text(encoding="utf-8")
     for requirement in (
         './scripts/bench_python.sh --browser',
         '-m playwright install --with-deps --only-shell chromium',
@@ -198,7 +205,7 @@ def test_hosted_browser_checks_consume_the_production_build() -> None:
         'test_behavior_browser.BuiltPageBrowserTests',
         'test_behavior_profiles.BuiltProfilesBrowserTests',
     ):
-        require(step.count(requirement) == 1, f"missing browser gate contract: {requirement}")
+        require(requirement in browser_source, f"missing browser gate contract: {requirement}")
 
 
 def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:

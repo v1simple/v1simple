@@ -123,6 +123,7 @@ echo "[clean-linux] output: $OUTPUT_DIR"
     if [[ "$RUN_FULL_GATE" == "true" ]]; then
       export PATH="$V1_SWIFT_ROOT/usr/bin:$V1_PIO_VENV/bin:$PATH"
       PLATFORMIO_RUN_JOBS=1 ./scripts/ci-test.sh 2>&1 | tee /host-artifacts/ci-test.log
+      ./scripts/test_built_pages.sh 2>&1 | tee /host-artifacts/browser.log
     fi
   '
 

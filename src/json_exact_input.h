@@ -24,10 +24,14 @@ enum class Status : uint8_t {
 // canonical escapes for the five JSON control characters below.  Form/query
 // inputs do not pass through Parser, so mutation endpoints use this helper to
 // reject bytes that could not be serialized back as valid JSON.
-inline bool validSemanticString(const char* data, size_t length) {
+// The optional prefix length allows recovery of a legacy display label whose
+// stored bytes stop partway through a character or contain invalid text.
+inline bool validSemanticString(const char* data, size_t length, size_t* validPrefix = nullptr) {
+    if (validPrefix) *validPrefix = 0;
     if ((!data && length != 0) || (data && std::strlen(data) != length)) return false;
     size_t position = 0;
     while (position < length) {
+        if (validPrefix) *validPrefix = position;
         const uint8_t first = static_cast<uint8_t>(data[position++]);
         if (first < 0x20u) {
             if (first != 0x08u && first != 0x09u && first != 0x0au &&
@@ -62,6 +66,7 @@ inline bool validSemanticString(const char* data, size_t length) {
         if (codePoint < minimum || codePoint > 0x10ffffu ||
             (codePoint >= 0xd800u && codePoint <= 0xdfffu)) return false;
     }
+    if (validPrefix) *validPrefix = length;
     return true;
 }
 

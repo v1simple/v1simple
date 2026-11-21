@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 #include <ArduinoJson.h>
 
@@ -14,8 +15,6 @@
 namespace ObdApiService {
 
 namespace {
-
-constexpr size_t MAX_OBD_DEVICE_NAME_LEN = 32;
 
 bool isHex(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
@@ -44,16 +43,6 @@ String normalizeObdDeviceAddress(const String& rawAddress) {
         }
     }
 
-    return value;
-}
-
-String sanitizeObdDeviceName(const String& raw) {
-    String value = raw;
-    value.trim();
-    if (value.length() > MAX_OBD_DEVICE_NAME_LEN) {
-        value = value.substring(0, MAX_OBD_DEVICE_NAME_LEN);
-        value.trim();
-    }
     return value;
 }
 
@@ -158,9 +147,18 @@ void handleApiDeviceNameSave(WebServer& server, SettingsManager& settings, const
         return;
     }
 
+    String name = server.arg("name");
+    if (!name.c_str()) {
+        server.send(503, "application/json", "{\"error\":\"Adapter name unavailable\"}");
+        return;
+    }
+    if (!ExactJsonInput::validSemanticString(name.c_str(), name.length())) {
+        server.send(400, "application/json", "{\"error\":\"Invalid adapter name\"}");
+        return;
+    }
     ObdSettingsUpdate update;
     update.hasSavedName = true;
-    update.savedName = sanitizeObdDeviceName(server.hasArg("name") ? server.arg("name") : "");
+    update.savedName = std::move(name);
     const SettingsPersistResult result =
         settings.applyObdSettingsUpdate(update, runtime.maintenanceBootActive
                                                     ? SettingsPersistMode::Immediate

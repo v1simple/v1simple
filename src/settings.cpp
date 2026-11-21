@@ -12,6 +12,8 @@
  */
 
 #include "display_visual_contract.h"
+#include "json_exact_input.h"
+#include "utf8_prefix.h"
 #include "settings_internals.h"
 #include "settings_backup_revision.h"
 #include "settings_nvs_reader.h"
@@ -66,10 +68,14 @@ String sanitizeLastV1AddressValue(const String& raw) {
     return value;
 }
 
-String sanitizeObdSavedNameValue(const String& raw) {
-    String value = clampStringLength(raw, MAX_OBD_SAVED_NAME_LEN);
-    value.trim();
-    return value;
+bool prepareObdSavedName(const String& raw, String& output) {
+    if (!raw.c_str() || !ExactJsonInput::validSemanticString(raw.c_str(), raw.length())) return false;
+    String trimmed = raw;
+    if (trimmed.length() != raw.length()) return false;
+    trimmed.trim();
+    if (!copyUtf8Prefix(trimmed, MAX_OBD_SAVED_NAME_LEN, output)) return false;
+    output.trim();
+    return true;
 }
 
 static void migrateLegacyWifiStaSlotNvs(const String& activeNs, const V1Settings& settings, bool legacySsidKeyPresent) {
@@ -497,7 +503,12 @@ void SettingsManager::load() {
         Serial.println("[Settings] WARN: Invalid OBD saved address in NVS — clearing");
         loaded.obdSavedAddress = "";
     }
-    loaded.obdSavedName = loadedText(reader, reader.getString(kNvsObdName, ""), MAX_OBD_SAVED_NAME_LEN, true);
+    // Previous versions accepted invalid label bytes and split UTF-8 at the
+    // 32-byte limit. Retain the complete, exportable prefix on reload.
+    String savedName = loadedText(reader, reader.getString(kNvsObdName, ""), MAX_OBD_SAVED_NAME_LEN);
+    size_t validNameBytes;
+    ExactJsonInput::validSemanticString(savedName.c_str(), savedName.length(), &validNameBytes);
+    loaded.obdSavedName = loadedText(reader, std::move(savedName), validNameBytes, true);
     loaded.obdSavedAddrType = reader.getUChar(kNvsObdAddressType, 0);
     {
         const int rssi = static_cast<int>(reader.getChar(kNvsObdMinRssi, -90));

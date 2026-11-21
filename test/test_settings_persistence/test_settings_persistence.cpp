@@ -4585,6 +4585,80 @@ void test_gps_http_reports_dom_allocation_failure_before_persistence() {
     TEST_ASSERT_FALSE(rebooted.get().gpsEnabled);
 }
 
+void test_obd_adapter_name_survives_utf8_byte_limit_reboot_and_backup() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    SettingsManager manager(storage, profiles);
+    const char* address = "AA:BB:CC:DD:EE:FF";
+    manager.mutableSettings().obdSavedAddress = address;
+    manager.mutableSettings().autoPushProfileSchemaVersion = V1_PROFILE_SCHEMA_VERSION;
+    TEST_ASSERT_TRUE(manager.save());
+
+    const std::string prefix(31, 'a');
+    ObdApiService::Runtime runtime{};
+    runtime.maintenanceBootActive = true;
+    WebServer rename(80);
+    rename.setArg("address", address);
+    rename.setArg("name", String(prefix + u8"é"));
+    ObdApiService::handleApiDeviceNameSave(rename, manager, runtime);
+    TEST_ASSERT_EQUAL_INT(200, rename.lastStatusCode);
+
+    SettingsManager rebooted(storage, profiles);
+    rebooted.load();
+    JsonDocument http;
+    TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
+        http, rebooted.get(), profiles, BackupPayloadBuilder::BackupTransport::HttpDownload, 99).safeToCommit);
+    TEST_ASSERT_EQUAL_STRING(prefix.c_str(), http["obdSavedName"].as<const char*>());
+    TEST_ASSERT_TRUE(rebooted.backupToSD());
+    JsonDocument sd;
+    TEST_ASSERT_TRUE(parseBackupFile(&fs, SETTINGS_BACKUP_PATH, sd, false));
+    TEST_ASSERT_EQUAL_STRING(prefix.c_str(), sd["obdSavedName"].as<const char*>());
+
+    WebServer invalid(80);
+    invalid.setArg("address", address);
+    invalid.setArg("name", "Invalid\x01");
+    ObdApiService::handleApiDeviceNameSave(invalid, rebooted, runtime);
+    TEST_ASSERT_EQUAL_INT(400, invalid.lastStatusCode);
+    TEST_ASSERT_EQUAL_STRING(prefix.c_str(), rebooted.get().obdSavedName.c_str());
+
+    WebServer unavailable(80);
+    const char* replacement = "Replacement adapter";
+    unavailable.setArg("address", address);
+    unavailable.setArg("name", replacement);
+    mockStringConstructorFailureValue = replacement;
+    ObdApiService::handleApiDeviceNameSave(unavailable, rebooted, runtime);
+    mockStringConstructorFailureValue = nullptr;
+    TEST_ASSERT_EQUAL_INT(503, unavailable.lastStatusCode);
+    SettingsManager afterFailure(storage, profiles);
+    afterFailure.load();
+    TEST_ASSERT_EQUAL_STRING(prefix.c_str(), afterFailure.get().obdSavedName.c_str());
+}
+
+void test_legacy_obd_name_retains_complete_characters_and_can_be_backed_up() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    SettingsManager original(storage, profiles);
+    original.mutableSettings().autoPushProfileSchemaVersion = V1_PROFILE_SCHEMA_VERSION;
+    original.mutableSettings().brightness = 75;
+    TEST_ASSERT_TRUE(original.save());
+    const std::string prefix(30, 'a');
+    for (const auto& item : std::vector<std::pair<std::string, std::string>>{
+             {prefix + "\xf0\x9f", prefix}, {prefix + u8"é", prefix + u8"é"},
+             {prefix + u8"🔧", prefix}, {"Garage\x01" "Bay", "Garage"}}) {
+        Preferences installed;
+        TEST_ASSERT_TRUE(installed.begin(activeNamespaceOrEmpty().c_str(), false));
+        TEST_ASSERT_EQUAL_UINT(item.first.size(), installed.putString(kNvsObdName, item.first.c_str()));
+        installed.end();
+        SettingsManager rebooted(storage, profiles);
+        rebooted.load();
+        TEST_ASSERT_EQUAL_STRING(item.second.c_str(), rebooted.get().obdSavedName.c_str());
+        TEST_ASSERT_EQUAL_UINT8(75, rebooted.get().brightness);
+        TEST_ASSERT_TRUE(rebooted.backupToSD());
+    }
+}
+
 void test_obd_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state() {
     fs::FS fs(g_tempRoot);
     storage.setFilesystem(&fs, true);
@@ -8938,6 +9012,8 @@ int main() {
     RUN_TEST(test_gps_http_rejects_actual_nvs_failure_and_skips_live_apply);
     RUN_TEST(test_gps_http_rejects_non_exact_json_before_persistence_and_accepts_valid_body);
     RUN_TEST(test_gps_http_reports_dom_allocation_failure_before_persistence);
+    RUN_TEST(test_obd_adapter_name_survives_utf8_byte_limit_reboot_and_backup);
+    RUN_TEST(test_legacy_obd_name_retains_complete_characters_and_can_be_backed_up);
     RUN_TEST(test_obd_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state);
     RUN_TEST(test_not_ready_profile_catalog_is_unsafe_for_http_and_first_sd_backup);
     RUN_TEST(test_restore_staging_allocation_failure_precedes_new_transaction_mutation);

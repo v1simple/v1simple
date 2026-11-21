@@ -513,6 +513,9 @@ SettingsPersistResult SettingsManager::applyObdSettingsUpdate(const ObdSettingsU
     if (!settings_.hasSameOwnedStrings(before)) return {};
     bool changed = false;
 
+    String preparedName;
+    if (update.hasSavedName && !prepareObdSavedName(update.savedName, preparedName)) return {};
+
     if (update.resetSavedNameOnAddressChange && update.hasSavedAddress &&
         settings_.obdSavedAddress != update.savedAddress && !update.hasSavedName) {
         changed |= assignIfChanged(settings_.obdSavedName, String(""));
@@ -565,8 +568,9 @@ SettingsPersistResult SettingsManager::applyObdSettingsUpdate(const ObdSettingsU
             Serial.println("[Settings] WARN: Rejecting invalid OBD address update");
         }
     }
-    if (update.hasSavedName) {
-        changed |= assignIfChanged(settings_.obdSavedName, sanitizeObdSavedNameValue(update.savedName));
+    if (update.hasSavedName && settings_.obdSavedName != preparedName) {
+        settings_.obdSavedName = std::move(preparedName);
+        changed = true;
     }
     if (update.hasSavedAddrType) {
         changed |= assignIfChanged(settings_.obdSavedAddrType, update.savedAddrType);

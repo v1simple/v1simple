@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ff.h>
+#include "utf8_prefix.h"
 
 inline constexpr size_t MAX_PROFILE_NAME_LEN = 64;
 
@@ -86,22 +87,6 @@ inline bool profileCanonicalNamesCollide(const String& lhs, const String& rhs) {
     return left == lhs.length() && right == rhs.length();
 }
 
-// Copy the longest whole-code-point UTF-8 prefix that fits in maxBytes.
-// Callers use this only after the source has passed the shared UTF-8 validator.
-inline bool copyProfileUtf8Prefix(const String& source, size_t maxBytes, String& output) {
-    size_t retained = source.length();
-    if (retained > maxBytes) {
-        retained = maxBytes;
-        while (retained > 0 &&
-               (static_cast<unsigned char>(source[retained]) & 0xC0u) == 0x80u) {
-            --retained;
-        }
-    }
-    output = source.substring(0, retained);
-    return output.length() == retained &&
-           std::memcmp(output.c_str(), source.c_str(), retained) == 0;
-}
-
 // Deterministic legacy-migration naming shared in shape with usb_profiles.py.
 // fixedSuffix (for example " - Slot 2") and the collision suffix are always
 // retained; only the UTF-8 stem is shortened, and never inside a code point.
@@ -127,7 +112,7 @@ inline bool buildMigratedProfileNameCandidate(const String& rawStem, const char*
     const size_t fixedLength = std::strlen(fixedSuffix);
     if (fixedLength + collisionLength >= MAX_PROFILE_NAME_LEN) return false;
 
-    if (!copyProfileUtf8Prefix(stem, MAX_PROFILE_NAME_LEN - fixedLength - collisionLength, output)) {
+    if (!copyUtf8Prefix(stem, MAX_PROFILE_NAME_LEN - fixedLength - collisionLength, output)) {
         return false;
     }
     const size_t expectedLength = output.length() + fixedLength + collisionLength;

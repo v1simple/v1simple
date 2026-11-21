@@ -48,6 +48,21 @@ class BenchPythonTests(unittest.TestCase):
             PYTHONHOME=str(foreign),
         )
 
+    def test_profile_command_uses_the_prepared_bench_python(self):
+        launcher = self.root / "profiles.sh"
+        shutil.copy2(Path(__file__).resolve().parents[1] / "profiles.sh", launcher)
+        # Exercise interpreter selection without opening a USB port.
+        (self.root / "scripts/usb_profiles.py").write_text(
+            "import serial, sys\nprint(sys.prefix)\n", encoding="utf-8"
+        )
+        env = self.environment.copy()
+        env.pop("PROFILE_PYTHON", None)
+        result = subprocess.run([str(launcher), "status"], env=env,
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout.strip()).resolve(), self.python.parents[1].resolve())
+        self.assertFalse(self.marker.exists())
+
     def test_owned_runtime_ignores_terminal_python_and_import_overrides(self):
         result = subprocess.run(
             ["bash", str(self.launcher)],

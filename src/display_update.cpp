@@ -106,7 +106,7 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
     case RenderFramePrimaryKind::V1_DETAIL_PAUSED:
     case RenderFramePrimaryKind::V1_DISPLAY_RADAR:
         // No row can support a numeric frequency, Photo/Ku identity, or card.
-        update(paint, nullptr, nullptr, 0, frame.primaryState);
+        update(paint, nullptr, nullptr, 0, frame);
         break;
 
     case RenderFramePrimaryKind::V1_LIVE: {
@@ -123,7 +123,7 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
             }
             liveAlerts[liveCount++] = card.v1Alert;
         }
-        update(paint, &frame.v1Priority, liveAlerts.data(), liveCount, frame.primaryState);
+        update(paint, &frame.v1Priority, liveAlerts.data(), liveCount, frame);
         break;
     }
 
@@ -138,7 +138,7 @@ void V1Display::renderFrame(const RenderFrame& frame, const DisplayPaintContext&
         std::array<AlertData, RenderFrame::MAX_CARDS> cardAlerts{};
         const int cardCount = buildV1AlertArrayFromCards(frame, cardAlerts, cardCountLimit);
         const AlertData syntheticAlert = alpEventToSyntheticAlert(frame.alpPrimary);
-        update(paint, &syntheticAlert, cardAlerts.data(), cardCount, frame.primaryState);
+        update(paint, &syntheticAlert, cardAlerts.data(), cardCount, frame);
         break;
     }
     }
@@ -488,9 +488,10 @@ void V1Display::updatePersisted(const ResolvedPaintStatus& paint, const AlertDat
     currentScreen_ = ScreenMode::Persisted;
 }
 
-void V1Display::update(const ResolvedPaintStatus& paint, const AlertData* detail, const AlertData* allAlerts, int alertCount,
-                       const DisplayState& state) {
+void V1Display::update(const ResolvedPaintStatus& paint, const AlertData* detail, const AlertData* visibleAlerts,
+                       int visibleCount, const RenderFrame& frame) {
     persistedMode_ = false;
+    const DisplayState& state = frame.primaryState;
 
     const AlertData priority = detail ? *detail : AlertData{};
     if (detail && (!priority.isValid || priority.band == BAND_NONE)) {
@@ -525,10 +526,11 @@ void V1Display::update(const ResolvedPaintStatus& paint, const AlertData* detail
     drawStatusStrip(paint, state, liveTopCounterChar, state.muted, liveTopCounterDot);
 
     // Photo identity belongs to its K row, not an unrelated priority frequency.
-    // The shared P-counter fallback is valid only for a lone K row.
+    // The shared P-counter fallback is valid only for a lone K row, even when
+    // connection settling temporarily hides all secondary cards.
     const bool isPhotoRadar = (priority.band == BAND_K) &&
                               ((priority.photoType != 0) ||
-                               (alertCount <= 1 && liveTopCounterChar == 'P'));
+                               (frame.cardCount == 0 && liveTopCounterChar == 'P'));
     const uint8_t priorityPhotoType = priority.photoType != 0
                                           ? priority.photoType
                                           : DisplayVisualContract::PHOTO_TYPE_UNSPECIFIED;
@@ -555,7 +557,7 @@ void V1Display::update(const ResolvedPaintStatus& paint, const AlertData* detail
         elementCaches_.cards.invalidate();
     }
 
-    drawSecondaryAlertCards(paint, allAlerts, alertCount, priority, state.muted);
+    drawSecondaryAlertCards(paint, visibleAlerts, visibleCount, priority, state.muted);
 
     // Regional transfers can leave counter/card changes stale on AXS15231B.
     // Transfer the full changed canvas; cache hits still skip the panel push.

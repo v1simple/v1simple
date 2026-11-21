@@ -634,6 +634,10 @@ void test_secondary_photo_does_not_reclassify_ordinary_k_priority_from_shared_p_
     frame.cards[0].v1Alert = AlertData::create(BAND_K, DIR_SIDE, 6, 0, 24125, true, false);
     frame.cards[0].v1Alert.photoType = 1;
 
+    // During connection settling, the pipeline temporarily defers every card.
+    display.renderFrame(frame, testDisplayInputs(settings).context(), 0);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, lastFrequencyPhotoType,
+                                    "deferring the Photo card must leave the ordinary K priority unchanged");
     display.renderFrame(frame, testDisplayInputs(settings).context());
 
     TEST_ASSERT_EQUAL_UINT32(24150, lastFrequencyMHz);
@@ -650,6 +654,12 @@ void test_secondary_photo_does_not_reclassify_ordinary_k_priority_from_shared_p_
         }
     }
     TEST_ASSERT_TRUE_MESSAGE(sawPhotoLabel, "the secondary Photo row must remain identifiable in its card");
+
+    frame.cardCount = 0;
+    frame.primaryState.hasPhotoAlert = false;
+    display.renderFrame(frame, testDisplayInputs(settings).context());
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(DisplayVisualContract::PHOTO_TYPE_UNSPECIFIED, lastFrequencyPhotoType,
+                                    "a lone K priority still supports the P-counter fallback");
 }
 
 void test_photo_priority_owns_primary_color_while_ordinary_alerts_stay_in_cards() {

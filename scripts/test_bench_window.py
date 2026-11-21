@@ -11,8 +11,10 @@ import io
 import itertools
 import json
 import os
+import resource
 import select
 import shlex
+import signal
 import stat
 import struct
 import subprocess
@@ -714,6 +716,31 @@ def test_bench_terminal_filters_show_sanitized_upload_failure() -> None:
         for text in (terminal, combined):
             assert_true("/dev/cu.usbmodemFIXTURE" not in text, text)
             assert_true("/dev/<redacted-device>" in text, text)
+
+
+def test_bench_refuses_incomplete_combined_log() -> None:
+    limit = 1024 * 1024
+
+    def limit_files() -> None:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        combined = root / "combined.log"
+        combined.write_bytes(b"x" * limit)
+        # The per-stream file still fits. Only appending to the full log fails.
+        for size, suffix in ((131072, ""), (131072, "; import time; time.sleep(60)"), (128, "")):
+            child = f"print('x' * {size}, flush=True)" + suffix
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/bench/run_logged.py"),
+                 "--stdout", str(root / "out.log"), "--stderr", str(root / "err.log"),
+                 "--combined", str(combined), "--quiet", "--", sys.executable, "-c", child],
+                preexec_fn=limit_files, capture_output=True, text=True, timeout=10,
+            )
+            assert_true(result.returncode == 3, f"incomplete log returned {result.returncode}")
+            assert_true("incomplete" in result.stderr, result.stderr)
+            assert_true((root / "out.log").stat().st_size == size + 1, "missing child output")
 
 
 def test_raw_bench_refuses_a_failed_git_status_check() -> None:
@@ -1803,6 +1830,7 @@ def main() -> int:
     test_bench_entrypoint_keeps_raw_completion_separate_from_visual_grading()
     test_startup_progress_is_flushed_before_maintenance_usb_and_upload()
     test_bench_terminal_filters_show_sanitized_upload_failure()
+    test_bench_refuses_incomplete_combined_log()
     test_raw_bench_refuses_a_failed_git_status_check()
     test_agent_handoff_requires_local_prompt_before_collection()
     test_source_identity_check_requires_successful_git_inspection()

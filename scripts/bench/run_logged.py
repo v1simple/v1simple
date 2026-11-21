@@ -93,23 +93,26 @@ def main() -> int:
     for raw_path in (args.stdout, args.stderr, args.combined):
         Path(raw_path).resolve().parent.mkdir(parents=True, exist_ok=True)
 
-    interrupted_status = 0
-    interrupted_at = 0.0
+    shutdown_status = 0
+    shutdown_at = 0.0
     termination_forwarded = False
     process: subprocess.Popen[bytes] | None = None
 
-    def handle_signal(signum: int, _frame: object) -> None:
-        nonlocal interrupted_status, interrupted_at, termination_forwarded
-        if interrupted_status:
+    def begin_shutdown(status: int) -> None:
+        nonlocal shutdown_status, shutdown_at, termination_forwarded
+        if shutdown_status:
             return
-        interrupted_status = 128 + signum
-        interrupted_at = time.monotonic()
+        shutdown_status = status
+        shutdown_at = time.monotonic()
         if process is not None and process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
                 termination_forwarded = True
             except OSError:
                 pass
+
+    def handle_signal(signum: int, _frame: object) -> None:
+        begin_shutdown(128 + signum)
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handle_signal)
@@ -137,7 +140,7 @@ def main() -> int:
             combined_log.write(message)
             return 3
 
-        if interrupted_status and not termination_forwarded and process.poll() is None:
+        if shutdown_status and not termination_forwarded and process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
                 termination_forwarded = True
@@ -147,38 +150,36 @@ def main() -> int:
         assert process.stdout is not None
         assert process.stderr is not None
         lock = threading.Lock()
+        capture_failed = threading.Event()
         terminal_prefixes = tuple(prefix.encode("utf-8") for prefix in args.terminal_prefix) if args.quiet else None
+
+        def capture(source: BinaryIO, terminal: BinaryIO, own_log: BinaryIO) -> None:
+            try:
+                with source:
+                    copy_stream(source, terminal, own_log, combined_log, lock, terminal_prefixes)
+            except Exception:
+                # A worker cannot report its exception via the child's exit status.
+                capture_failed.set()
+
         stdout_thread = threading.Thread(
-            target=copy_stream,
-            args=(
-                process.stdout,
-                sys.stdout.buffer,
-                stdout_log,
-                combined_log,
-                lock,
-                terminal_prefixes,
-            ),
+            target=capture,
+            args=(process.stdout, sys.stdout.buffer, stdout_log),
             daemon=True,
         )
         stderr_thread = threading.Thread(
-            target=copy_stream,
-            args=(
-                process.stderr,
-                sys.stderr.buffer,
-                stderr_log,
-                combined_log,
-                lock,
-                terminal_prefixes,
-            ),
+            target=capture,
+            args=(process.stderr, sys.stderr.buffer, stderr_log),
             daemon=True,
         )
         stdout_thread.start()
         stderr_thread.start()
 
         while process.poll() is None:
+            if capture_failed.is_set():
+                begin_shutdown(3)
             if (
-                interrupted_status
-                and time.monotonic() - interrupted_at >= MANAGED_SHUTDOWN_GRACE_SECONDS
+                shutdown_status
+                and time.monotonic() - shutdown_at >= MANAGED_SHUTDOWN_GRACE_SECONDS
             ):
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -191,9 +192,19 @@ def main() -> int:
 
         stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=5)
+        incomplete = stdout_thread.is_alive() or stderr_thread.is_alive() or capture_failed.is_set()
 
-    return interrupted_status or int(process.returncode or 0)
+    if incomplete:
+        print("Managed command output is incomplete.", file=sys.stderr)
+        return shutdown_status or 3
+    return shutdown_status or int(process.returncode or 0)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        status = main()
+    except OSError as exc:
+        # File creation and the final buffered flush run on the main thread.
+        print(f"Managed command output is incomplete ({exc.strerror}).", file=sys.stderr)
+        status = 3
+    raise SystemExit(status)

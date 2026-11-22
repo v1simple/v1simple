@@ -477,6 +477,124 @@ describe('dashboard route page', () => {
     });
 
     it.each([
+        ['Display only', 'Proxy / App', false],
+        ['Proxy / App', 'Display only', true]
+    ])('preserves another editor’s rename when switching %s to %s', async (from, target, proxy) => {
+        const { state, fetchMock } = installModeFetch({ proxy_ble: proxy, proxy_name: 'Garage' });
+        render(Page);
+        await screen.findByText(`${from} saved`);
+        state.proxy_name = 'Road';
+        await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${target}`) }));
+        await fireEvent.click(screen.getByRole('button', { name: /save operating mode/i }));
+        await screen.findByText(`${target} mode saved. Reboot normally to apply.`);
+        const [[, request]] = fetchMock.mock.calls.filter(([url, init]) =>
+            url === '/api/device/settings' && init?.method === 'POST');
+        expect(Object.fromEntries(request.body)).toEqual({ proxy_ble: String(!proxy) });
+        expect(state.proxy_name).toBe('Road');
+        expect(screen.getByLabelText('Proxy Name')).toHaveValue('Road');
+    });
+
+    it('reports the observed mode when another editor changes it before readback', async () => {
+        const readback = Promise.withResolvers();
+        const { state } = installModeFetch({ proxy_ble: false }, [{
+            method: 'GET', match: '/api/device/settings', respond: () => state.proxy_ble
+                ? readback.promise : jsonResponse({ proxy_ble: false, proxy_name: state.proxy_name })
+        }]);
+        render(Page);
+        await screen.findByText('Display only saved');
+        await fireEvent.click(screen.getByRole('button', { name: /^Proxy \/ App/ }));
+        await fireEvent.click(screen.getByRole('button', { name: /save operating mode/i }));
+        await waitFor(() => expect(state.proxy_ble).toBe(true));
+        // The other editor disables proxy before the final device settings read completes.
+        state.proxy_ble = false;
+        readback.resolve(jsonResponse({ proxy_ble: false, proxy_name: state.proxy_name }));
+        await screen.findByText('Display only saved');
+        expect(screen.getByText('The device reports Display only mode.')).toBeInTheDocument();
+        expect(screen.queryByText(/mode saved\. Reboot normally/i)).not.toBeInTheDocument();
+    });
+
+    it.each(['Save operating mode', 'Save proxy name'])(
+        '%s sends the submitted name and keeps newer typing for the next save', async (action) => {
+            const reply = Promise.withResolvers();
+            const { state, fetchMock } = installModeFetch({ proxy_ble: false }, [{
+                method: 'POST', match: '/api/device/settings', respond: ({ init }) => {
+                    if (init.body.has('proxy_ble')) state.proxy_ble = true;
+                    state.proxy_name = init.body.get('proxy_name');
+                    return reply.promise;
+                }
+            }]);
+            render(Page);
+            await screen.findByText('Display only saved');
+            const input = screen.getByLabelText('Proxy Name');
+            await fireEvent.input(input, { target: { value: 'Road' } });
+            if (action === 'Save operating mode') {
+                await fireEvent.click(screen.getByRole('button', { name: /^Proxy \/ App/ }));
+            }
+            await fireEvent.click(screen.getByRole('button', { name: action }));
+            expect(input).toBeEnabled();
+            await fireEvent.input(input, { target: { value: 'Road trip' } });
+            reply.resolve(jsonResponse({ success: true }));
+            await screen.findByText(action === 'Save operating mode'
+                ? 'Proxy / App mode saved. Reboot normally to apply.' : 'Proxy name saved.');
+            expect(input).toHaveValue('Road trip');
+            expect(state.proxy_name).toBe('Road');
+            expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+            await fireEvent.click(screen.getByRole('button', { name: 'Save proxy name' }));
+            await waitFor(() => expect(state.proxy_name).toBe('Road trip'));
+        }
+    );
+
+    it.each(['Save operating mode', 'Save proxy name'])(
+        '%s keeps typing that returns to the old name after a lost reply', async (action) => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const reply = Promise.withResolvers();
+            const { state } = installModeFetch({ proxy_ble: false, proxy_name: 'Garage' }, [{
+                method: 'POST', match: '/api/device/settings', respond: ({ init }) => {
+                    if (init.body.has('proxy_ble')) state.proxy_ble = true;
+                    state.proxy_name = init.body.get('proxy_name');
+                    return reply.promise;
+                }
+            }]);
+            render(Page);
+            await screen.findByText('Display only saved');
+            const input = screen.getByLabelText('Proxy Name');
+            await fireEvent.input(input, { target: { value: 'Road' } });
+            if (action === 'Save operating mode') {
+                await fireEvent.click(screen.getByRole('button', { name: /^Proxy \/ App/ }));
+            }
+            await fireEvent.click(screen.getByRole('button', { name: action }));
+            await fireEvent.input(input, { target: { value: 'Garage' } });
+            reply.reject(new Error('response lost'));
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Save proxy name' })).toBeEnabled());
+            expect(state.proxy_name).toBe('Road');
+            expect(input).toHaveValue('Garage');
+            await screen.findByText(action === 'Save operating mode'
+                ? 'Save response unavailable. The device reports Proxy / App mode.'
+                : 'Save response unavailable. The device reports the submitted proxy name.');
+        }
+    );
+
+    it('uses fresh device values on retry after an acknowledged rename with unreadable readback', async () => {
+        const { state } = installModeFetch({ proxy_ble: false }, [{
+            method: 'GET', match: '/api/device/settings', respond: () => state.proxy_name === ' Road '
+                ? jsonResponse({ error: 'read failed' }, 503)
+                : jsonResponse({ proxy_ble: state.proxy_ble, proxy_name: state.proxy_name })
+        }]);
+        render(Page);
+        await screen.findByText('Display only saved');
+        const input = screen.getByLabelText('Proxy Name');
+        await fireEvent.input(input, { target: { value: ' Road ' } });
+        await fireEvent.click(screen.getByRole('button', { name: /^Proxy \/ App/ }));
+        await fireEvent.click(screen.getByRole('button', { name: 'Save operating mode' }));
+        await screen.findByText('Failed to load operating mode.');
+        expect(state.proxy_name).toBe(' Road ');
+        state.proxy_name = 'From another editor';
+        await fireEvent.click(screen.getByRole('button', { name: /retry operating mode/i }));
+        await screen.findByText('Proxy / App saved');
+        expect(input).toHaveValue('From another editor');
+    });
+
+    it.each([
         ['Proxy / App', { proxy_ble: false, enabled: true }, '/api/device/settings', 'OBD'],
         ['OBD', { proxy_ble: true, enabled: false }, '/api/obd/config', 'Proxy / App']
     ])('retains the saved mode when enabling %s fails', async (target, initial, endpoint, previous) => {
@@ -546,7 +664,7 @@ describe('dashboard route page', () => {
         await screen.findByText('Proxy / App saved');
         await fireEvent.click(screen.getByRole('button', { name: /^OBD/ }));
         await fireEvent.click(screen.getByRole('button', { name: /save operating mode/i }));
-        await screen.findByText('Failed to save operating mode.');
+        await screen.findByText('Save response unavailable. The device reports OBD mode.');
         await screen.findByText('OBD saved');
         expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
         expect(screen.queryByText('OBD mode saved. Reboot normally to apply.')).not.toBeInTheDocument();
@@ -582,10 +700,11 @@ describe('dashboard route page', () => {
         const readsBeforeWrite = countCalls(fetchMock, '/api/device/settings');
         await fireEvent.click(screen.getByRole('button', { name: /^OBD/ }));
         await fireEvent.click(screen.getByRole('button', { name: /save operating mode/i }));
-        await screen.findByText('Failed to save operating mode.');
+        await waitFor(() => expect(state.enabled).toBe(true));
         releaseSettings();
         await pendingPoll;
         await screen.findByText('OBD saved');
+        await screen.findByText('Save response unavailable. The device reports OBD mode.');
         expect(countCalls(fetchMock, '/api/device/settings')).toBeGreaterThan(readsBeforeWrite);
         expect(screen.queryByText('Proxy / App saved')).not.toBeInTheDocument();
         expect(screen.queryByText('OBD mode saved. Reboot normally to apply.')).not.toBeInTheDocument();
@@ -624,10 +743,11 @@ describe('dashboard route page', () => {
         await fireEvent.input(screen.getByLabelText('Proxy Name'), { target: { value: 'Road Proxy' } });
         await fireEvent.click(screen.getByRole('button', { name: /^OBD/ }));
         await fireEvent.click(screen.getByRole('button', { name: /save operating mode/i }));
-        await screen.findByText('Failed to save operating mode.');
+        await waitFor(() => expect(state.proxy_name).toBe('Road Proxy'));
         releaseSettings();
         await pendingPoll;
         await screen.findByText('Proxy / App saved');
+        await screen.findByText('Save response unavailable. The device reports Proxy / App mode.');
         expect(screen.getByLabelText('Proxy Name')).toHaveValue('Road Proxy');
         expect(state).toEqual({ proxy_ble: true, enabled: false, proxy_name: 'Road Proxy' });
         expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
@@ -660,7 +780,7 @@ describe('dashboard route page', () => {
         unmount();
     });
 
-    it('blocks further mode and name changes while the mode write is pending', async () => {
+    it('blocks further writes while the mode write is pending', async () => {
         let finishWrite;
         const response = new Promise((resolve) => { finishWrite = resolve; });
         const { state, fetchMock } = installModeFetch({}, [{
@@ -674,7 +794,6 @@ describe('dashboard route page', () => {
         expect(save).toBeDisabled();
         expect(screen.getByRole('button', { name: /^Proxy \/ App/ })).toBeDisabled();
         expect(screen.getByRole('button', { name: /save proxy name/i })).toBeDisabled();
-        expect(screen.getByLabelText('Proxy Name')).toBeDisabled();
         await fireEvent.click(save);
         expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
         state.enabled = true;

@@ -32,6 +32,9 @@
     let obdEnabled = $state(false);
     let proxyName = $state('V1-Proxy');
     let savedProxyName = 'V1-Proxy';
+    // Only this draft may be replaced by readback, including a later Retry.
+    // A rejected or unacknowledged rename keeps the user's draft.
+    let replaceableNameDraft = savedProxyName;
     let selectedMode = $state('standalone');
     let pendingMode = $state('standalone');
     let proxyNameSaving = $state(false);
@@ -62,12 +65,17 @@
         return pendingMode !== selectedMode;
     }
 
-    async function loadOperatingMode(preserveProxyName = false) {
+    function applyProxyName(observedName) {
+        if (proxyName === replaceableNameDraft) proxyName = observedName;
+        savedProxyName = observedName;
+        replaceableNameDraft = observedName;
+    }
+
+    async function loadOperatingMode({ afterWrite = false } = {}) {
         modeLoading = true;
-        modeLoaded = false;
         try {
             const [deviceSettings, obdRes] = await Promise.all([
-                refreshDeviceSettings(),
+                afterWrite ? invalidateDeviceSettings() : refreshDeviceSettings(),
                 fetchJsonWithTimeout('/api/obd/config')
             ]);
             if (!deviceSettings || typeof deviceSettings.proxy_ble !== 'boolean' ||
@@ -77,35 +85,34 @@
             }
             const obdSettings = obdRes.data;
             proxyEnabled = !!deviceSettings.proxy_ble;
-            savedProxyName = deviceSettings.proxy_name || savedProxyName;
-            if (!preserveProxyName) proxyName = savedProxyName;
+            applyProxyName(deviceSettings.proxy_name);
             obdEnabled = !!obdSettings.enabled;
             selectedMode = resolveMode(proxyEnabled, obdEnabled);
             pendingMode = selectedMode;
             modeLoaded = true;
-            if (modeMessage?.text === 'Failed to load operating mode.') modeMessage = null;
+            if (!afterWrite) modeMessage = null;
+            return true;
         } catch (error) {
             console.error('Failed to load operating mode', error);
+            modeLoaded = false;
             modeMessage = { type: 'error', text: 'Failed to load operating mode.' };
+            return false;
         } finally {
             modeLoading = false;
         }
     }
 
-    async function setProxyEnabled(enabled) {
+    async function setProxyEnabled(enabled, editedName) {
         const formData = new FormData();
         formData.append('proxy_ble', enabled ? 'true' : 'false');
-        if (proxyName) {
-            formData.append('proxy_name', proxyName);
+        if (editedName) {
+            formData.append('proxy_name', editedName);
         }
         const res = await fetchWithTimeout('/api/device/settings', {
             method: 'POST',
             body: formData
         });
-        if (!res.ok) {
-            throw new Error('proxy save failed');
-        }
-        await invalidateDeviceSettings();
+        if (!res.ok) throw res;
     }
 
     async function setObdEnabled(enabled) {
@@ -114,11 +121,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ enabled })
         });
-        if (!res.ok) {
-            throw new Error('obd save failed');
-        }
-        // Enabling OBD also disables proxy mode in the same firmware mutation.
-        await invalidateDeviceSettings();
+        if (!res.ok) throw res;
     }
 
     async function setProxyName(name) {
@@ -128,9 +131,7 @@
             method: 'POST',
             body: formData
         });
-        if (!res.ok) throw new Error('proxy name save failed');
-        savedProxyName = name;
-        await invalidateDeviceSettings();
+        if (!res.ok) throw res;
     }
 
     function selectOperatingMode(mode) {
@@ -140,42 +141,54 @@
     }
 
     async function saveOperatingMode() {
-        if (!modeLoaded || modeLoading || modeSaving || !modeIsDirty()) return;
+        if (!modeLoaded || modeLoading || modeSaving || proxyNameSaving || !modeIsDirty()) return;
 
         const modeToSave = pendingMode;
+        const submittedDraft = proxyName;
+        const editedName = submittedDraft !== savedProxyName ? submittedDraft : '';
         modeSaving = true;
         modeMessage = null;
         let nameSaved = false;
         try {
             if (modeToSave === 'proxy') {
                 // Each firmware enable mutation also disables the competing mode.
-                await setProxyEnabled(true);
+                await setProxyEnabled(true, editedName);
             } else if (modeToSave === 'obd') {
-                if (proxyName && proxyName !== savedProxyName) {
-                    await setProxyName(proxyName);
+                if (editedName) {
+                    await setProxyName(editedName);
                     nameSaved = true;
                 }
                 await setObdEnabled(true);
             } else {
-                await setProxyEnabled(false);
+                await setProxyEnabled(false, editedName);
+                nameSaved = !!editedName;
                 await setObdEnabled(false);
             }
-            modeMessage = {
-                type: 'success',
-                text: `${modeLabel(modeToSave)} mode saved. Reboot normally to apply.`
-            };
-            await loadOperatingMode();
+            replaceableNameDraft = submittedDraft;
+            if (!await loadOperatingMode({ afterWrite: true })) return;
+            if (selectedMode !== modeToSave) {
+                modeMessage = { type: 'warning', text: `The device reports ${modeLabel(selectedMode)} mode.` };
+            } else if (editedName && savedProxyName !== editedName) {
+                modeMessage = { type: 'warning', text: 'The device reports a different proxy name.' };
+            } else {
+                modeMessage = {
+                    type: 'success',
+                    text: `${modeLabel(selectedMode)} mode saved. Reboot normally to apply.`
+                };
+            }
         } catch (error) {
             console.error('Failed to save operating mode', error);
-            modeMessage = {
-                type: 'error',
-                text: nameSaved
-                    ? 'Proxy name saved, but failed to save operating mode.'
-                    : 'Failed to save operating mode.'
-            };
+            replaceableNameDraft = editedName && !nameSaved ? null : submittedDraft;
             // A lost response may follow a committed write; discard older shared reads.
-            await invalidateDeviceSettings();
-            await loadOperatingMode(true);
+            if (await loadOperatingMode({ afterWrite: true })) {
+                if (error instanceof Response) {
+                    modeMessage = { type: 'error', text: nameSaved && savedProxyName === editedName
+                        ? 'Proxy name saved, but failed to save operating mode.' : 'Failed to save operating mode.' };
+                } else {
+                    modeMessage = { type: 'warning',
+                        text: `Save response unavailable. The device reports ${modeLabel(selectedMode)} mode.` };
+                }
+            }
         } finally {
             modeSaving = false;
         }
@@ -186,15 +199,31 @@
 
         proxyNameSaving = true;
         modeMessage = null;
+        const submittedDraft = proxyName;
+        const name = submittedDraft.trim();
         try {
-            await setProxyName(proxyName.trim());
-            proxyName = proxyName.trim();
-            modeMessage = { type: 'success', text: 'Proxy name saved.' };
+            await setProxyName(name);
+            replaceableNameDraft = submittedDraft;
+            const observed = await invalidateDeviceSettings();
+            if (typeof observed?.proxy_name !== 'string') {
+                modeLoaded = false;
+                modeMessage = { type: 'error', text: 'Could not confirm the saved proxy name.' };
+                return;
+            }
+            applyProxyName(observed.proxy_name);
+            modeMessage = savedProxyName === name
+                ? { type: 'success', text: 'Proxy name saved.' }
+                : { type: 'warning', text: 'The device reports a different proxy name.' };
         } catch (error) {
             console.error('Failed to save proxy name', error);
-            modeMessage = { type: 'error', text: 'Failed to save proxy name.' };
-            await invalidateDeviceSettings();
-            await loadOperatingMode(true);
+            replaceableNameDraft = null;
+            if (await loadOperatingMode({ afterWrite: true })) {
+                modeMessage = error instanceof Response
+                    ? { type: 'error', text: 'Failed to save proxy name.' }
+                    : { type: 'warning', text: savedProxyName === name
+                        ? 'Save response unavailable. The device reports the submitted proxy name.'
+                        : 'Save response unavailable. The device reports a different proxy name.' };
+            }
         } finally {
             proxyNameSaving = false;
         }
@@ -432,7 +461,7 @@
                     type="button"
                     class="btn btn-primary"
                     onclick={saveOperatingMode}
-                    disabled={!modeLoaded || modeLoading || modeSaving || !modeIsDirty()}
+                    disabled={!modeLoaded || modeLoading || modeSaving || proxyNameSaving || !modeIsDirty()}
                 >
                     {#if modeSaving}
                         <span class="loading loading-sm loading-spinner"></span>
@@ -465,7 +494,7 @@
                         class="input flex-1"
                         bind:value={proxyName}
                         placeholder="V1C-LE-S3"
-                        disabled={!modeLoaded || modeLoading || modeSaving || proxyNameSaving}
+                        disabled={!modeLoaded}
                     />
                     <button
                         type="button"

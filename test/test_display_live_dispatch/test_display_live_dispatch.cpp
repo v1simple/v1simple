@@ -686,6 +686,23 @@ void test_photo_priority_owns_primary_color_while_ordinary_alerts_stay_in_cards(
     TEST_ASSERT_EQUAL_INT(BAND_KA, display.ut_elementCaches().cards.lastDrawnPositions[1].band);
 }
 
+void test_non_k_priority_ignores_photo_metadata_in_live_and_persisted_frames() {
+    RenderFrame frame;
+    frame.v1Priority = AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700, true, true);
+    frame.v1Priority.photoType = 1;
+    frame.primaryState = stateFor(frame.v1Priority, 'P', 5);
+    frame.primaryState.hasPhotoAlert = true;
+
+    for (auto kind : {RenderFramePrimaryKind::V1_LIVE, RenderFramePrimaryKind::V1_PERSISTED}) {
+        clearObservations();
+        frame.primaryKind = kind;
+        display.renderFrame(frame, testDisplayInputs(settings).context());
+        TEST_ASSERT_EQUAL_UINT32(34700, lastFrequencyMHz);
+        TEST_ASSERT_EQUAL_INT(BAND_KA, lastFrequencyBand);
+        TEST_ASSERT_EQUAL_UINT8(0, lastFrequencyPhotoType);
+    }
+}
+
 void test_persisted_photo_color_follows_the_saved_row_not_the_shared_p_counter() {
     AlertData ordinaryK = AlertData::create(BAND_K, DIR_FRONT, 4, 0, 24150, true, true);
     DisplayState state = stateFor(ordinaryK, 'P', 4);
@@ -1553,6 +1570,7 @@ int main() {
     RUN_TEST(test_secondary_photo_stays_in_its_card_without_recoloring_ka_primary);
     RUN_TEST(test_secondary_photo_does_not_reclassify_ordinary_k_priority_from_shared_p_counter);
     RUN_TEST(test_photo_priority_owns_primary_color_while_ordinary_alerts_stay_in_cards);
+    RUN_TEST(test_non_k_priority_ignores_photo_metadata_in_live_and_persisted_frames);
     RUN_TEST(test_persisted_photo_color_follows_the_saved_row_not_the_shared_p_counter);
     RUN_TEST(test_priority_arrow_disabled_keeps_all_transmitted_directions);
     RUN_TEST(test_priority_arrow_enabled_filters_main_directions_but_keeps_secondary);

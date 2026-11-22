@@ -228,7 +228,7 @@ describe('colors route page', () => {
         unmount();
     });
 
-    it.each(['http', 'network'])(
+    it.each(['http', 'network', 'empty 200', 'partial 200'])(
         'prevents default-color saves after an initial %s failure and preserves colors on retry',
         async (failure) => {
             let displayReads = 0;
@@ -240,6 +240,12 @@ describe('colors route page', () => {
                     respond: () => {
                         if (displayReads++ === 0) {
                             if (failure === 'network') throw new Error('offline');
+                            if (failure === 'empty 200') return jsonResponse({});
+                            if (failure === 'partial 200') {
+                                const partial = { ...savedColors };
+                                delete partial.bogey;
+                                return jsonResponse(partial);
+                            }
                             return jsonResponse({}, 503);
                         }
                         return jsonResponse(savedColors);

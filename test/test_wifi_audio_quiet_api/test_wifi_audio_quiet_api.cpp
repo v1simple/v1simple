@@ -372,6 +372,34 @@ void test_display_reset_reports_persist_failure_without_live_effects() {
     TEST_ASSERT_EQUAL_INT(0, probe.previewCalls);
 }
 
+void test_display_read_rejects_empty_and_partial_documents_on_allocation_failure() {
+    Probe probe;
+    probe.settings.colorFrequency = 0x1234;
+    for (bool persistentFailure : {true, false}) {
+        mock_reset_heap_caps_tracking();
+        // Both heaps refuse the first pool. On the transient path later fields
+        // can still be written, so a nonempty document alone cannot prove success.
+        g_mock_heap_caps_fail_all_allocations = persistentFailure;
+        g_mock_heap_caps_fail_call_mask = 0x3u;
+        WebServer failed(80);
+        WifiDisplayColorsApiService::handleApiGet(failed, makeDisplayRuntime(probe));
+        TEST_ASSERT_EQUAL_INT(503, failed.lastStatusCode);
+        JsonDocument error;
+        TEST_ASSERT_FALSE(deserializeJson(error, failed.lastBody.c_str()));
+        TEST_ASSERT_TRUE(error["error"].is<const char*>());
+        TEST_ASSERT_EQUAL_UINT(1, error.size());
+    }
+
+    mock_reset_heap_caps_tracking();
+    WebServer retry(80);
+    WifiDisplayColorsApiService::handleApiGet(retry, makeDisplayRuntime(probe));
+    TEST_ASSERT_EQUAL_INT(200, retry.lastStatusCode);
+    JsonDocument theme;
+    TEST_ASSERT_FALSE(deserializeJson(theme, retry.lastBody.c_str()));
+    TEST_ASSERT_EQUAL_UINT16(0x1234, theme["freq"].as<uint16_t>());
+    TEST_ASSERT_EQUAL_INT(0, probe.displayApplyCalls);
+}
+
 void test_display_legacy_read_save_preserves_all_six_colors() {
     Probe probe;
     const uint16_t colors[6] = {0xF800, 0x07E0, 0x001F, 0xFFE0, 0xF81F, 0x07FF};
@@ -468,6 +496,7 @@ int main() {
     RUN_TEST(test_shipped_ui_multipart_device_settings_form_remains_compatible);
     RUN_TEST(test_display_save_reports_persist_failure_without_live_effects);
     RUN_TEST(test_display_reset_reports_persist_failure_without_live_effects);
+    RUN_TEST(test_display_read_rejects_empty_and_partial_documents_on_allocation_failure);
     RUN_TEST(test_display_legacy_read_save_preserves_all_six_colors);
     RUN_TEST(test_display_partial_legacy_save_preserves_omitted_colors_and_modern_precedence);
     RUN_TEST(test_display_modern_partial_save_does_not_update_other_bars);

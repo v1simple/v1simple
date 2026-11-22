@@ -281,30 +281,26 @@ export function stopsFromBars(colors) {
     return { bottom, middle, top, exact };
 }
 
-export function normalizeColorPayload(payload, base = cloneDefaultColors()) {
-    const next = { ...base };
-    for (const [key, rawValue] of Object.entries(payload ?? {})) {
-        if (!(key in next)) continue;
+// Save posts every canonical field. Accept only a snapshot that supplies all of
+// them, including zero/false values. Extra compatibility keys are read-only.
+export function normalizeColorPayload(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    const colors = {};
+    for (const key of COLOR_PARAM_ORDER) {
+        const raw = payload[key];
         if (COLOR_BOOLEAN_KEYS.has(key)) {
-            next[key] =
-                rawValue === true ||
-                rawValue === 1 ||
-                rawValue === '1' ||
-                String(rawValue).toLowerCase() === 'true';
-            continue;
-        }
-        if (typeof rawValue === 'number') {
-            next[key] = rawValue;
-            continue;
-        }
-        if (typeof rawValue === 'string') {
-            const parsed = parseInt(rawValue, 10);
-            if (!Number.isNaN(parsed)) {
-                next[key] = parsed;
-            }
+            const value = typeof raw === 'string' ? raw.toLowerCase() : raw;
+            if ([true, 1, '1', 'true'].includes(value)) colors[key] = true;
+            else if ([false, 0, '0', 'false'].includes(value)) colors[key] = false;
+            else return null;
+        } else {
+            const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+            if (!Number.isInteger(value) || value < 0 || value > 0xffff) return null;
+            if (key === 'brightness' && (value < 1 || value > 255)) return null;
+            colors[key] = value;
         }
     }
-    return next;
+    return colors;
 }
 
 export function buildColorParams(colors) {

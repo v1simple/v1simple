@@ -170,9 +170,9 @@
         try {
             const res = await fetchJsonWithTimeout(DISPLAY_SETTINGS_ENDPOINT);
             if (disposed) return false;
-            if (res.ok) {
-                const data = res.data;
-                colors = reconcileSettingsDraft(colors, pendingReadback, normalizeColorPayload(data, colors));
+            const snapshot = res.ok ? normalizeColorPayload(res.data) : null;
+            if (snapshot) {
+                colors = reconcileSettingsDraft(colors, pendingReadback, snapshot);
                 // Auto-detect simple vs advanced only on initial load; refetches
                 // after save/reset must not override an explicit mode choice.
                 syncBarEditorFromColors({ keepMode: !detectMode });

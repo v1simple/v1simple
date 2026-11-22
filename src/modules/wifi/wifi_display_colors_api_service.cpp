@@ -238,6 +238,10 @@ void handleApiGet(WebServer& server, const Runtime& runtime) {
     const auto& brightness = DisplaySettingsContract::kBrightness;
     doc[JsonString(brightness.httpKey, true)] = s.*(brightness.value);
 
+    if (doc.overflowed()) {
+        server.send(503, "application/json", "{\"error\":\"Display settings memory unavailable\"}");
+        return;
+    }
     WifiApiResponse::sendJsonDocument(server, 200, doc);
 }
 

@@ -13,7 +13,7 @@ describe('display settings write/readback authority', () => {
 
     for (const operation of ['reset', 'save']) {
         for (const reply of ['accepted', 'lost']) {
-            it.each(['healthy', 'http', 'network', 'delayed'])(
+            it.each(['healthy', 'http', 'network', 'partial', 'delayed'])(
                 `${operation}, ${reply} reply, %s readback: keeps current saved colors and later edits`,
                 async (readback) => {
                     let stored = { ...cloneDefaultColors(), bogey: 31, brightness: 200 };
@@ -27,6 +27,7 @@ describe('display settings write/readback authority', () => {
                             if (reads === 2) {
                                 if (readback === 'http') return jsonResponse({}, 503);
                                 if (readback === 'network') throw new Error('read lost');
+                                if (readback === 'partial') return jsonResponse({ brightness: stored.brightness });
                                 if (readback === 'delayed') return pendingRead;
                             }
                             return jsonResponse(stored);

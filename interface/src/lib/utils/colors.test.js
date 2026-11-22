@@ -38,6 +38,7 @@ describe('colors utilities', () => {
     it('normalizes booleans and numeric strings from API payloads', () => {
         const normalized = normalizeColorPayload(
             {
+                ...cloneDefaultColors(),
                 bogey: '63488',
                 freqUseBandColor: 'true',
                 hideWifiIcon: 1,
@@ -45,8 +46,7 @@ describe('colors utilities', () => {
                 hideBleIcon: '0',
                 brightness: '123',
                 ignoredKey: '999'
-            },
-            cloneDefaultColors()
+            }
         );
 
         expect(normalized.bogey).toBe(63488);
@@ -56,6 +56,23 @@ describe('colors utilities', () => {
         expect(normalized.hideBleIcon).toBe(false);
         expect(normalized.brightness).toBe(123);
         expect(normalized.ignoredKey).toBeUndefined();
+    });
+
+    it('requires every field that Save sends and uses the canonical values alongside legacy aliases', () => {
+        const full = { ...cloneDefaultColors(), wifiConnected: 0, wifiIcon: 2016, bar1: 31, barS1: 63488 };
+        expect(normalizeColorPayload(full)).toEqual({ ...cloneDefaultColors(), wifiConnected: 0, bar1: 31 });
+        for (const key of COLOR_PARAM_ORDER) {
+            const partial = { ...full };
+            delete partial[key];
+            expect(normalizeColorPayload(partial), key).toBeNull();
+        }
+    });
+
+    it.each([
+        ['bogey', null], ['freq', '123x'], ['bandK', -1], ['bandKa', 65536],
+        ['brightness', 0], ['brightness', 256], ['bar1', 1.5], ['hideWifiIcon', 'unknown']
+    ])('rejects an invalid value for %s (%s)', (key, value) => {
+        expect(normalizeColorPayload({ ...cloneDefaultColors(), [key]: value })).toBeNull();
     });
 
     it('keeps frontend defaults aligned with firmware display defaults', () => {

@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { act, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
@@ -12,12 +13,11 @@ function installPage(overrides = []) {
     return installFixtureFetchMock(['frontend_core_routes', 'v1_profile_routes'], [
         ...overrides,
         { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse(catalog()) },
-        { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse({
+        { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse(savedProfileBody({
             schemaVersion: 4, name: existingName, description: 'Original description',
-            editRevision: '0123456789abcdef',
             detector: { userSettings: 'value', customFrequencies: { policy: 'unchanged' } },
             inTheBox: createDefaultInTheBoxSettings(), settings: { xBand: true, customFreqs: false }
-        }) }
+        })) }
     ]);
 }
 

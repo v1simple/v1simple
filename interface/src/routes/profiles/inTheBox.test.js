@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
@@ -10,11 +11,11 @@ function profileWithBoxes() {
     inTheBox.bands.ka.unmuteInside = true;
     inTheBox.boxes.kaMid.enabled = false;
     inTheBox.boxes.k.lowerMHz = 24060;
-    return {
-        schemaVersion: 4, name: 'Boxes', editRevision: '0123456789abcdef', description: 'Existing box choices', inTheBox,
+    return savedProfileBody({
+        schemaVersion: 4, name: 'Boxes', description: 'Existing box choices', inTheBox,
         detector: { userSettings: 'unchanged', customFrequencies: { policy: 'unchanged' } },
         settings: { customFreqs: false }
-    };
+    });
 }
 
 function installPage(overrides = [], profile = profileWithBoxes()) {

@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
@@ -47,9 +48,9 @@ function installProfiles(overrides) {
         { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse({
             schemaVersion: 4, profiles: [{ name: 'No X', description: '' }]
         }) },
-        { method: 'GET', match: '/api/v1/profile?name=No%20X', respond: jsonResponse({
-            schemaVersion: 4, name: 'No X', editRevision: '0123456789abcdef', settings: { xBand: false }
-        }) }
+        { method: 'GET', match: '/api/v1/profile?name=No%20X', respond: jsonResponse(savedProfileBody({
+            schemaVersion: 4, name: 'No X', settings: { xBand: false }
+        })) }
     ]);
 }
 

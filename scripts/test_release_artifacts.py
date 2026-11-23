@@ -132,6 +132,14 @@ class ReleaseArtifactTests(unittest.TestCase):
                 (package.ROOT / "interface" / "static" / "first-use.html").read_bytes(),
             )
             installer_html = (release / "pages" / "index.html").read_text(encoding="utf-8")
+            # Owners need the edition guidance before either serial action.
+            intro = installer_html[
+                installer_html.index('id="install"'):installer_html.index('class="install-options"')
+            ]
+            self.assertIn("standard firmware", intro.lower())
+            self.assertIn("soldered power button", intro.lower())
+            self.assertIn("<code>./build.sh --car --upload</code>", intro)
+            self.assertIn('href="https://github.com/v1simple/v1simple/blob/main/docs/INSTALLATION.md#car-install-update"', intro)
             self.assertIn('href="first-use.html"', installer_html)
             self.assertNotIn('../interface/static/first-use.html', installer_html)
             self.assertEqual(calls[0][1:3], ["scripts/generate_web_bundle.py", "verify-firmware"])

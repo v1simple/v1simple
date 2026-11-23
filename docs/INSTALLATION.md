@@ -49,8 +49,9 @@ does not verify thermal behavior in any configuration.
 
 ## Install and configure
 
-Follow the browser installer's preparation and flashing steps, then reset the
-board.
+For the standard firmware, follow the browser installer's preparation and
+flashing steps, then reset the board. For a device running the car-install
+edition, follow the [car-install update instructions](#car-install-update).
 
 On a normal boot, the firmware starts scanning for the detector. Hold and
 release **BOOT** after about four seconds to reboot into maintenance mode. Join
@@ -68,6 +69,10 @@ press **BOOT** to open the touchscreen sliders; press it again to save and close
 A live alert can close the sliders so the alert remains visible.
 
 ## Upgrading existing device data
+
+Both browser options install the standard firmware, including its automatic
+shutdown behavior. If you use the car-install edition for a soldered power
+button, use the [car-install update](#car-install-update).
 
 - **Update and preserve data:** updates firmware and the maintenance web
   interface together while preserving settings, WiFi networks, profiles, and
@@ -95,10 +100,29 @@ upgrade instructions; this installer does not migrate partition tables.
 If power or the USB connection is lost during an update, the device may not
 start until the update is retried. There is one application slot and no automatic
 rollback. Reconnect in bootloader mode by holding **Power + GEAR** while
-connecting USB-C, then choose **Update and preserve data** again. Do not choose
-**Fresh install** to recover: it erases saved device data. After the retry
-completes, restart, reopen maintenance mode, and check your settings and profiles.
+connecting USB-C. For standard firmware, choose **Update and preserve data**
+again. For car-install firmware, repeat the car-install command below. Do not
+choose **Fresh install** for recovery because it erases saved device data. After the
+retry completes, restart, reopen maintenance mode, and check your settings and
+profiles.
 
 See [USB profile backup and restore](USB_PROFILES.md#upgrading-existing-device-data)
 for migration and recovery details. Storage migration does not prove that the
 detector received or applied a profile.
+
+### Car-install update
+
+The car-install edition keeps software shutdown disabled for a soldered power
+button. Check out the release tag you want and install the [build
+prerequisites](DEVELOPMENT.md#build-from-source). Connect the board with a
+USB-C data cable. Run this command from the root of that checkout.
+
+```sh
+./build.sh --car --upload
+```
+
+The build selects `esp32-s3-car-install` and uploads firmware with its embedded
+web interface. On the supported partition layout, NVS settings, LittleFS files
+(including internal profiles and audio), and SD-card contents survive the update. Use
+this command as written for an update. The `--all` option also writes the
+filesystem, and `--reset` erases flash.

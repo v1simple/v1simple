@@ -4,14 +4,16 @@ A free, customizable touchscreen for your **Valentine One Gen 2**. See alerts,
 save detector profiles, and adjust colors and audio. V1Simple connects over
 Bluetooth and runs on the **Waveshare ESP32-S3-Touch-LCD-3.49**, revision V1 or V2.
 
-**[Install V1Simple →](https://www.v1simple.com/)** — use a desktop browser and a
-USB-C data cable. No programming or build tools needed.
+**[Install standard V1Simple →](https://www.v1simple.com/)** — use a desktop browser
+and a USB-C data cable. No programming or build tools needed.
+For the soldered-power-button edition, follow the
+[car-install update instructions](docs/INSTALLATION.md#car-install-update).
 
 ## Get started
 
-1. **Install.** Open the [browser installer](https://www.v1simple.com/) and follow
+1. **Install standard firmware.** Open the [browser installer](https://www.v1simple.com/) and follow
    its preparation steps. For a new device, choose **Erase and fresh install**.
-   For an existing V1Simple device, choose **Update and preserve data**.
+   For an existing standard installation, choose **Update and preserve data**.
 2. **Start the display.** Press **RESET** after installation. Power on your V1
    Gen 2 with Bluetooth enabled; V1Simple scans for it automatically.
 3. **Customize.** Hold **BOOT** for about four seconds, then release. The device
@@ -35,12 +37,13 @@ your actual display.
 
 ## Updating
 
-**Update and preserve data** updates both firmware and the web interface while
+For the car-install edition, use the [car-install update instructions](docs/INSTALLATION.md#car-install-update).
+For standard firmware, **Update and preserve data** updates both firmware and the web interface while
 keeping settings, WiFi networks, profiles, and stored audio on supported existing
 installations. **Fresh install erases internal saved data**, even with the
 optional erase checkbox off. SD-card contents remain intact.
 
-If an update is interrupted, retry **Update and preserve data**. See
+If a browser update is interrupted, retry **Update and preserve data**. See
 [installation and recovery](docs/INSTALLATION.md) for the button sequence,
 board identification, and upgrade details.
 

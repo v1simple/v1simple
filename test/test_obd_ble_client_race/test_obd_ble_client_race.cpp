@@ -68,9 +68,27 @@ struct ControlRequest {
 void completeControl(ObdTransportControlDispatch<ControlRequest>& dispatch, QueueHandle_t controlQueue,
                      QueueHandle_t requestQueue, Fixture& fixture, uint32_t& acknowledgements) {
     auto acknowledge = [&](const ControlRequest&, bool, bool, bool, bool) { acknowledgements++; };
+    // Repeated transport passes cannot substitute for a BLE host turn.
+    auto* host = nimble_port_get_dflt_eventq();
+    host->q = xQueueCreate(1, sizeof(ble_npl_event*));
+    ble_npl_event* placeholder = nullptr;
+    TEST_ASSERT_EQUAL(pdTRUE, xQueueSend(host->q, &placeholder, 0));
     fixture.nimble->emitDisconnect(534);
     TEST_ASSERT_TRUE(dispatch.service(controlQueue, requestQueue, fixture.client, acknowledge));
+    TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(host->q, &placeholder, 0));
     TEST_ASSERT_TRUE(dispatch.service(controlQueue, requestQueue, fixture.client, acknowledge));
+    TEST_ASSERT_TRUE(dispatch.service(controlQueue, requestQueue, fixture.client, acknowledge));
+    TEST_ASSERT_EQUAL_UINT32(0, acknowledgements);
+
+    ble_npl_event* returned = nullptr;
+    TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(host->q, &returned, 0));
+    TEST_ASSERT_NOT_NULL(returned);
+    returned->queued = false;
+    returned->fn(returned);
+    TEST_ASSERT_TRUE(dispatch.service(controlQueue, requestQueue, fixture.client, acknowledge));
+    TEST_ASSERT_TRUE(dispatch.service(controlQueue, requestQueue, fixture.client, acknowledge));
+    vQueueDelete(host->q);
+    host->q = nullptr;
 }
 
 } // namespace

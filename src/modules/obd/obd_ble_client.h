@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 
+#include "obd_host_return.h"
 #include "obd_transport_link_fence.h"
 
 class ObdRuntimeModule;
@@ -62,11 +63,15 @@ class ObdBleClient {
     bool disconnect();
 
     uint32_t activeLinkGeneration() const { return activeLinkGeneration_.load(std::memory_order_acquire); }
-    bool linkDownConfirmed(uint32_t generation) const {
+    bool linkDownConfirmed(uint32_t generation) {
         if (confirmedDownGeneration_.load(std::memory_order_acquire) != generation) {
             return false;
         }
-        return !pClient_ || (!pClient_->isConnected() && pClient_->getConnHandle() == static_cast<uint16_t>(-1));
+        if (pClient_ && (pClient_->isConnected() || pClient_->getConnHandle() != static_cast<uint16_t>(-1))) {
+            return false;
+        }
+        // Generation zero precedes the first connection request.
+        return generation == 0 || hostReturn_.passed(generation);
     }
 
     /// True if GATT client is connected.
@@ -120,6 +125,7 @@ class ObdBleClient {
     ObdClientCallback clientCallback_;
 
     ObdTransportLinkFence linkDownFence_;
+    ObdHostReturn hostReturn_;
     std::atomic<uint32_t> activeLinkGeneration_{0};
     std::atomic<uint32_t> confirmedDownGeneration_{0};
     int8_t cachedRssi_ = 0;

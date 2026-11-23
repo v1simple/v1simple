@@ -31,8 +31,8 @@ class ObdTransportRequestEpoch {
 // work, optionally deletes the bond while connection identity is available,
 // and then retries disconnect initiation until accepted. Completion is not
 // acknowledged until the client reports fully disconnected on two service
-// passes; the transport task delays between passes so NimBLE can finish its
-// callback bookkeeping after publishing link-down.
+// passes; the low-level client confirms the BLE host has returned from
+// its terminal callback before these settling passes can complete.
 template <typename Request> class ObdTransportControlDispatch {
   public:
     static constexpr uint8_t MAX_COMMAND_ATTEMPTS = 3;

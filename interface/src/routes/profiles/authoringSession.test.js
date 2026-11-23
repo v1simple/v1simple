@@ -6,7 +6,7 @@ import AutoPush from '../autopush/+page.svelte';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import fixtures from '../../test/fixtures/wifi-api.json';
 
-const EDIT_REVISION = '0123456789abcdef';
+const EDIT_REVISION = savedProfileBody().editRevision;
 const NEXT_REVISION = '0123456789abcde0';
 const savedEdit = () => jsonResponse({ success: true, editRevision: NEXT_REVISION });
 

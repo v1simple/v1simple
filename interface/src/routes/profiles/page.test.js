@@ -11,7 +11,7 @@ import {
 import Page from './+page.svelte';
 import wifiApiFixtures from '../../test/fixtures/wifi-api.json';
 
-const EDIT_REVISION = '0123456789abcdef';
+const EDIT_REVISION = savedProfileBody().editRevision;
 const NEXT_REVISION = '0123456789abcde0';
 
 function installDefaultFetch(overrides = []) {

@@ -843,6 +843,7 @@ class V1BLEClient {
     static uint64_t proxyUptimeMs();
     void serviceProxyDisconnects(uint64_t nowMs);
     void dispatchConnectionState(uint32_t now);
+    bool startV1Scan(NimBLEScan& scan, uint32_t now);
     int enqueueCurrentBondBackupSnapshot(); // Non-blocking handoff to Core-0 writer
     SubscribeStepResult executeSubscribeStep();
 

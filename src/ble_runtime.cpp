@@ -226,18 +226,8 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
         }
 
         if (!pScan->isScanning() && (now - lastScanStart_ >= RECONNECT_DELAY)) {
-            lastScanStart_ = now;
             pScan->clearResults();
-            // Re-assert scan-callback ownership: another subsystem (e.g. the
-            // OBD pair scan) may have swapped the shared scan object's
-            // callbacks; without this the V1 could never be rediscovered.
-            if (pScanCallbacks_) {
-                pScan->setScanCallbacks(pScanCallbacks_.get());
-            }
-            bool started = pScan->start(SCAN_DURATION, false, false);
-            if (started) {
-                setBLEState(BLEState::SCANNING);
-            }
+            startV1Scan(*pScan, now);
         }
         break;
     }
@@ -374,21 +364,40 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
     }
 }
 
+bool V1BLEClient::begin(StorageManager& storage, bool enableProxy, const char* proxyName) {
+    if (!initBLE(storage, enableProxy, proxyName)) {
+        return false;
+    }
+    pScanCallbacks_.reset(new ScanCallbacks(this));
+    return startV1Scan(*NimBLEDevice::getScan(), static_cast<uint32_t>(millis()));
+}
+
+bool V1BLEClient::startV1Scan(NimBLEScan& scan, uint32_t now) {
+    lastScanStart_ = now;
+    if (!pScanCallbacks_) {
+        return false;
+    }
+    // OBD shares this scanner. Restore the V1 profile before each attempt.
+    // Request repeated reports so a later name or service can identify the peer.
+    scan.setScanCallbacks(pScanCallbacks_.get(), /*wantDuplicates=*/true);
+    scan.setActiveScan(true);
+    scan.setInterval(160); // ms
+    scan.setWindow(120);   // ms, 75% duty cycle
+    scan.setMaxResults(0); // Deliver through callbacks without retaining results.
+    if (!scan.start(SCAN_DURATION, false, false)) {
+        return false;
+    }
+    setBLEState(BLEState::SCANNING);
+    return true;
+}
+
 void V1BLEClient::startScanning() {
     if (!isConnected() && bleState_ == BLEState::DISCONNECTED &&
         !discoveryTaskRunning_.load(std::memory_order_acquire)) {
         NimBLEScan* pScan = NimBLEDevice::getScan();
         if (!pScan->isScanning()) {
-            lastScanStart_ = static_cast<uint32_t>(millis());
             pScan->clearResults();
-            // Re-assert scan-callback ownership (see state-machine scan start).
-            if (pScanCallbacks_) {
-                pScan->setScanCallbacks(pScanCallbacks_.get());
-            }
-            bool started = pScan->start(SCAN_DURATION, false, false);
-            if (started) {
-                setBLEState(BLEState::SCANNING);
-            }
+            startV1Scan(*pScan, static_cast<uint32_t>(millis()));
         }
     }
 }

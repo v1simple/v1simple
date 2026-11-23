@@ -1369,8 +1369,17 @@ void test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds
     TEST_ASSERT_EQUAL_UINT(1, g_mock_nimble_state.startAdvertisingCalls);
 }
 
+void test_v1_reapplies_its_scan_settings_on_timed_retry();
+void test_v1_reclaims_scanner_after_obd_on_timed_retry();
+void test_v1_reclaims_scanner_after_obd_on_explicit_restart();
+void test_refused_scan_start_waits_for_next_retry();
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_refused_scan_start_waits_for_next_retry);
+    RUN_TEST(test_v1_reapplies_its_scan_settings_on_timed_retry);
+    RUN_TEST(test_v1_reclaims_scanner_after_obd_on_timed_retry);
+    RUN_TEST(test_v1_reclaims_scanner_after_obd_on_explicit_restart);
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
     RUN_TEST(test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers);
     RUN_TEST(test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising);

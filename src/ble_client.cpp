@@ -284,36 +284,6 @@ bool V1BLEClient::initBLE(StorageManager& storage, bool enableProxy, const char*
     return true;
 }
 
-bool V1BLEClient::begin(StorageManager& storage, bool enableProxy, const char* proxyName) {
-    if (!initBLE(storage, enableProxy, proxyName)) {
-        return false;
-    }
-
-    NimBLEScan* pScan = NimBLEDevice::getScan();
-
-    // Replace scan callbacks atomically; previous handler is released automatically.
-    pScanCallbacks_.reset(new ScanCallbacks(this));
-    pScan->setScanCallbacks(pScanCallbacks_.get());
-    pScan->setActiveScan(true); // Request scan response to get device names
-    // ESP32-S3 WiFi coexistence: use 75% duty cycle for reliable V1 discovery
-    // Higher duty = more BLE radio time = faster discovery, but less WiFi throughput
-    pScan->setInterval(160); // 100ms interval
-    pScan->setWindow(120);   // 75ms window - 75% duty cycle (was 50%)
-    pScan->setMaxResults(0); // Unlimited results
-    // Reliability first: allow duplicate reports so we don't miss a late name/scan-response
-    // update under WiFi coexistence stress.
-    pScan->setDuplicateFilter(false);
-
-    lastScanStart_ = static_cast<uint32_t>(millis());
-    bool started = pScan->start(SCAN_DURATION, false, false); // duration, isContinuous, restart
-
-    if (started) {
-        setBLEState(BLEState::SCANNING);
-    }
-
-    return started;
-}
-
 bool V1BLEClient::isConnected() {
     // Acquire ordering ensures that when we observe connected_==false, we also
     // see the null characteristic pointers written before it (release) in cleanup.

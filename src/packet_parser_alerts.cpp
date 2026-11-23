@@ -31,6 +31,7 @@ void PacketParser::markAlertStreamDiscontinuous() {
 
 void PacketParser::resetAlertState() {
     ++alertLifetime_;
+    ++manualMuteLifetime_;
     lastRenderableAlert_ = AlertData{};
     clearedAlert_.alert = AlertData{};
     ++clearedAlert_.revision;

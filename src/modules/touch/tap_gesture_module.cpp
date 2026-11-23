@@ -19,7 +19,7 @@ void TapGestureModule::begin(TouchHandler* touchHandler, SettingsManager* settin
     displayMode_ = displayModePtr;
     quiet_ = quietCoordinator;
     callbacks_ = callbacks;
-    observedAlertLifetime_ = parser_ ? parser_->alertLifetime() : 0;
+    observedMuteLifetime_ = parser_ ? parser_->manualMuteLifetime() : 0;
 }
 
 void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
@@ -27,11 +27,11 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
         return;
     }
 
-    const uint32_t lifetime = parser_->alertLifetime();
-    if (lifetime != observedAlertLifetime_) {
+    const uint32_t lifetime = parser_->manualMuteLifetime();
+    if (lifetime != observedMuteLifetime_) {
         // One captured lifetime owns both pending mute and partial idle taps.
         // Check before poll throttling so even a brief episode cancels them.
-        observedAlertLifetime_ = lifetime;
+        observedMuteLifetime_ = lifetime;
         tapCount_ = 0;
         if (ble_->commandInFlight(V1CommandOwner::TapGesture))
             ble_->cancelCommand(V1CommandOwner::TapGesture);
@@ -53,7 +53,7 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
         // parser already reflects the desired state.
         const bool desiredStateAlreadyCommitted = parser_->getDisplayState().softMuted == pendingMuteValue_;
         const bool inFlight = ble_->commandInFlight(V1CommandOwner::TapGesture);
-        if (!parser_->hasAlerts() || !quiet_) {
+        if (!parser_->hasManualMuteTarget() || !quiet_) {
             if (inFlight) ble_->cancelCommand(V1CommandOwner::TapGesture);
             pendingMuteCommand_ = false;
         } else if (desiredStateAlreadyCommitted && !inFlight) {
@@ -71,12 +71,6 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
     int16_t touchX, touchY;
 
     auto performMuteToggle = [&](const char* reason) {
-        const bool hasActiveAlert = parser_->hasAlerts();
-        if (!hasActiveAlert) {
-            Serial.println("MUTE BLOCKED: No active alert to mute");
-            return;
-        }
-
         DisplayState state = parser_->getDisplayState();
         bool currentMuted = state.softMuted;
         bool newMuted = !currentMuted;
@@ -122,7 +116,7 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
     const bool newTapEdge = touch_->getTouchPoint(touchX, touchY);
 
     if (newTapEdge) {
-        const bool hasActiveAlert = parser_->hasAlerts();
+        const bool hasActiveAlert = parser_->hasManualMuteTarget();
         if (!hasActiveAlert && !profileCycleAllowed) {
             return;
         }

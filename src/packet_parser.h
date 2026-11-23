@@ -81,9 +81,14 @@ class PacketParser {
     // InfDisplayData even when the table has zero rows.
     bool hasAlerts() const { return alertCount_ > 0 || hasDisplayLaserAlert(); }
 
-    // Visual evidence has no authority to mute, write to the V1, or publish rows.
+    // Lamps are presentation evidence. Frequency-based audio policy requires a fresh table.
     bool hasDisplayRadar() const { return displayRadarActive_; }
     bool canPresentRadarTable() const { return !radarTableContradicted_; }
+    // A user's tap can target a lamp-only V1 encounter. Ignore rows the V1 display
+    // already contradicted, even if the last complete table is still retained.
+    bool hasManualMuteTarget() const {
+        return hasDisplayRadar() || hasDisplayLaserAlert() || (canPresentRadarTable() && alertCount_ > 0);
+    }
     bool hasLiveAlertPresentation() const {
         AlertData priority;
         return hasDisplayRadar() || hasDisplayLaserAlert() ||
@@ -93,6 +98,8 @@ class PacketParser {
     // Changes on aggregate alert start/end and session reset, including when
     // multiple publications occur before a consumer next observes the parser.
     uint32_t alertLifetime() const { return alertLifetime_; }
+    // The touch episode also spans lamp-only radar and handover to matching rows.
+    uint32_t manualMuteLifetime() const { return manualMuteLifetime_; }
     const ClearedV1Alert& clearedAlert() const { return clearedAlert_; }
 
     bool supportsVolume() const {
@@ -144,6 +151,7 @@ class PacketParser {
     std::array<AlertData, MAX_ALERTS> alerts_;
     size_t alertCount_;
     uint32_t alertLifetime_ = 0;
+    uint32_t manualMuteLifetime_ = 0;
     AlertData lastRenderableAlert_;
     ClearedV1Alert clearedAlert_;
     bool displayRadarActive_ = false;

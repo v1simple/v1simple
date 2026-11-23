@@ -267,8 +267,11 @@ screen immediately, including Quiet Screen. The live painter follows the
 transmitted bands, arrows, strength, counter, mute and blink images. With no
 supported row it paints `--.---` and clears secondary cards. All transmitted
 arrows remain visible when the priority direction is unknown. Live ALP and V1
-laser retain their existing precedence. A display-only radar indication supplies
-no frequency for voice, no alert-table publication, and no authority to mute.
+laser retain their existing precedence. During lamp-only radar a screen tap
+toggles V1 audio mute. Frequency-based mute and voice still require detailed
+evidence. The lamps never publish an alert table. The parser tracks the manual
+mute target across packets so a clear and reappearance between touch polls, or
+a detector session reset, cancels a pending tap.
 
 A newer positive display whose lamps exclude the detailed priority's band
 withdraws the table from presentation, including its frequency and display

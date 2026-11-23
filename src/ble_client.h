@@ -592,8 +592,9 @@ class V1BLEClient {
     static constexpr size_t PROXY_PACKET_MAX = 512; // Max packet size for proxy (handles full V1 packets)
     // Local recovery budget from enqueue, not an external client's request deadline.
     static constexpr uint32_t PROXY_NOTIFY_RETRY_MAX_AGE_MS = 100;
-    struct ProxyPacket {
-        uint8_t data[PROXY_PACKET_MAX];
+    template <size_t Capacity>
+    struct QueuePacket {
+        uint8_t data[Capacity];
         size_t length;
         uint16_t charUUID;
         uint32_t tsMs;
@@ -601,6 +602,8 @@ class V1BLEClient {
         uint32_t phoneSessionGeneration; // And to one phone connection.
         bool notifyRetryPending;
     };
+    using ProxyPacket = QueuePacket<PROXY_PACKET_MAX>;
+    using PhoneCommand = QueuePacket<BleProxyQueueLifetime::kMaxPhoneCommandSize>;
     ProxyPacket* proxyQueue_ = nullptr;
     portMUX_TYPE proxyQueueMux_ = portMUX_INITIALIZER_UNLOCKED;
     // Distinguishes a copied head from a slot evicted/reused during notify().
@@ -608,7 +611,7 @@ class V1BLEClient {
 
     static constexpr size_t PHONE_CMD_QUEUE_SIZE = 16; // Small burst-tolerant queue for phone commands
     static constexpr size_t MAX_PHONE_CMDS_PER_LOOP = 4;
-    ProxyPacket* phone2v1Queue_ = nullptr;
+    PhoneCommand* phone2v1Queue_ = nullptr;
     // Owns bounded ring copies/inspection and detach, never BLE transport.
     portMUX_TYPE phoneQueueMux_ = portMUX_INITIALIZER_UNLOCKED;
     bool proxyQueuesInPsram_ = false;
@@ -647,7 +650,7 @@ class V1BLEClient {
         std::array<uint8_t, 7> alertPartSizes{};
         size_t alertSize = 0;
         bool malformedAlert = false;
-        uint8_t collectAlertRequest(const ProxyPacket& packet, uint16_t chunkBit);
+        uint8_t collectAlertRequest(const PhoneCommand& packet, uint16_t chunkBit);
     } phoneLongCommandOwner_;
     std::atomic<size_t> proxyQueueHead_{0};  // Next write position
     std::atomic<size_t> proxyQueueTail_{0};  // Next read position

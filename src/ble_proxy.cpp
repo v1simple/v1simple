@@ -428,11 +428,10 @@ bool V1BLEClient::allocateProxyQueues() {
     bool proxyQueueAllocatedInPsram = false;
     bool phoneQueueAllocatedInPsram = false;
 
-    auto allocateBuffer = [&](size_t count, const char* label, bool& allocatedInPsram) -> ProxyPacket* {
-        const size_t bytes = sizeof(ProxyPacket) * count;
+    auto allocateBuffer = [&](size_t bytes, const char* label, bool& allocatedInPsram) -> void* {
         allocatedInPsram = false;
 
-        ProxyPacket* buffer = static_cast<ProxyPacket*>(heap_caps_malloc(bytes, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM));
+        void* buffer = heap_caps_malloc(bytes, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
         if (buffer) {
             allocatedInPsram = true;
             memset(buffer, 0, bytes);
@@ -441,15 +440,17 @@ bool V1BLEClient::allocateProxyQueues() {
 
         Serial.printf("[BLE] WARN: %s PSRAM allocation failed (%lu bytes), falling back to internal SRAM\n", label,
                       static_cast<unsigned long>(bytes));
-        buffer = static_cast<ProxyPacket*>(heap_caps_malloc(bytes, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL));
+        buffer = heap_caps_malloc(bytes, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
         if (buffer) {
             memset(buffer, 0, bytes);
         }
         return buffer;
     };
 
-    proxyQueue_ = allocateBuffer(PROXY_QUEUE_SIZE, "proxyQueue_", proxyQueueAllocatedInPsram);
-    phone2v1Queue_ = allocateBuffer(PHONE_CMD_QUEUE_SIZE, "phone2v1Queue_", phoneQueueAllocatedInPsram);
+    proxyQueue_ = static_cast<ProxyPacket*>(
+        allocateBuffer(sizeof(*proxyQueue_) * PROXY_QUEUE_SIZE, "proxyQueue_", proxyQueueAllocatedInPsram));
+    phone2v1Queue_ = static_cast<PhoneCommand*>(
+        allocateBuffer(sizeof(*phone2v1Queue_) * PHONE_CMD_QUEUE_SIZE, "phone2v1Queue_", phoneQueueAllocatedInPsram));
 
     if (!proxyQueue_ || !phone2v1Queue_) {
         Serial.println("[BLE] ERROR: Proxy queue allocation failed; disabling proxy");
@@ -517,7 +518,7 @@ bool V1BLEClient::tryFinalizeProxyQueueRelease() {
     proxyQueueTail_ = 0;
     proxyQueueCount_ = 0;
     taskENTER_CRITICAL(&phoneQueueMux_);
-    ProxyPacket* const phoneQueue = phone2v1Queue_;
+    PhoneCommand* const phoneQueue = phone2v1Queue_;
     phone2v1Queue_ = nullptr;
     phone2v1QueueHead_ = 0;
     phone2v1QueueTail_ = 0;
@@ -795,7 +796,7 @@ bool V1BLEClient::enqueuePhoneCommandForEpoch(const uint8_t* data, size_t length
         phone2v1QueueCount_--;
     }
 
-    ProxyPacket& pkt = phone2v1Queue_[phone2v1QueueHead_];
+    PhoneCommand& pkt = phone2v1Queue_[phone2v1QueueHead_];
     memcpy(pkt.data, data, length);
     pkt.length = length;
     pkt.charUUID = sourceCharUUID;
@@ -808,7 +809,7 @@ bool V1BLEClient::enqueuePhoneCommandForEpoch(const uint8_t* data, size_t length
     return true;
 }
 
-uint8_t V1BLEClient::PhoneLongCommandOwner::collectAlertRequest(const ProxyPacket& packet, uint16_t chunkBit) {
+uint8_t V1BLEClient::PhoneLongCommandOwner::collectAlertRequest(const PhoneCommand& packet, uint16_t chunkBit) {
     if (malformedAlert || destination != 0xDA ||
         (requestId != PACKET_ID_REQ_START_ALERT && requestId != PACKET_ID_REQ_STOP_ALERT)) return 0;
     const size_t size = packet.length - 1;
@@ -851,7 +852,7 @@ int V1BLEClient::processPhoneCommandQueue() {
         return 0;
     }
 
-    ProxyPacket pktCopy;
+    PhoneCommand pktCopy;
     uint16_t charUUID = 0;
     bool hasPacket = false;
 
@@ -868,7 +869,7 @@ int V1BLEClient::processPhoneCommandQueue() {
         // Discard retired sessions under the queue lock before selecting the
         // next command. At most PHONE_CMD_QUEUE_SIZE entries can be visited.
         while (phone2v1Queue_ && phone2v1QueueCount_ > 0) {
-            ProxyPacket& pkt = phone2v1Queue_[phone2v1QueueTail_];
+            PhoneCommand& pkt = phone2v1Queue_[phone2v1QueueTail_];
             phone2v1QueueTail_ = (phone2v1QueueTail_ + 1) % PHONE_CMD_QUEUE_SIZE;
             phone2v1QueueCount_--;
             if (!acceptsProxySessions(pkt.sessionGeneration, pkt.phoneSessionGeneration)) {
@@ -902,7 +903,7 @@ int V1BLEClient::processPhoneCommandQueue() {
     bool hasHeader = true;
     uint16_t chunkBit = 0;
     if (charUUID == V1_SHORT_UUID_COMMAND_LONG) {
-        const auto isRawFrame = [](const ProxyPacket& packet) {
+        const auto isRawFrame = [](const PhoneCommand& packet) {
             // 0xAA is also index 10/count 10. A complete raw ESP envelope
             // distinguishes the compatibility path from that continuation.
             return packet.length >= 6 && packet.data[0] == ESP_PACKET_START &&
@@ -927,7 +928,7 @@ int V1BLEClient::processPhoneCommandQueue() {
                 uint16_t seen = 0;
                 bool boundary = false;
                 bool otherCommandQueued = false;
-                const auto inspect = [&](const ProxyPacket& chunk) {
+                const auto inspect = [&](const PhoneCommand& chunk) {
                     const uint8_t part = chunk.data[0] >> 4;
                     const uint16_t bit = part ? uint16_t{1} << (part - 1) : 0;
                     if (chunk.length < 2 || chunk.length > 20 || part == 0 || part > count ||
@@ -944,7 +945,7 @@ int V1BLEClient::processPhoneCommandQueue() {
                 inspect(pktCopy);
                 taskENTER_CRITICAL(&phoneQueueMux_);
                 for (size_t n = 0; phone2v1Queue_ && n < phone2v1QueueCount_ && !boundary; ++n) {
-                    const ProxyPacket& queued = phone2v1Queue_[(phone2v1QueueTail_ + n) % PHONE_CMD_QUEUE_SIZE];
+                    const PhoneCommand& queued = phone2v1Queue_[(phone2v1QueueTail_ + n) % PHONE_CMD_QUEUE_SIZE];
                     if (queued.sessionGeneration != pktCopy.sessionGeneration ||
                         queued.phoneSessionGeneration != pktCopy.phoneSessionGeneration) continue;
                     if (queued.charUUID == V1_SHORT_UUID_COMMAND_LONG) inspect(queued);

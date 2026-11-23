@@ -161,6 +161,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic*, c
 void V1BLEClient::cancelCommand(V1CommandOwner) {}
 
 #include "../mocks/discovery_radio_host.h"
+#include "../../src/client_scan_grant.cpp"
 #include "../../src/ble_proxy.cpp"
 #include "../../src/ble_connection.cpp"
 

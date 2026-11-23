@@ -208,6 +208,7 @@ static void exitWithProxyNotificationHook(portMUX_TYPE* mux) {
 #define taskEXIT_CRITICAL(mux) exitWithProxyNotificationHook(mux)
 
 #include "../mocks/discovery_radio_host.h"
+#include "../../src/client_scan_grant.cpp"
 #include "../../src/ble_proxy.cpp"
 #undef xSemaphoreTake
 #undef taskENTER_CRITICAL

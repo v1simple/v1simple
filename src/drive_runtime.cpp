@@ -540,9 +540,7 @@ bool DriveRuntime::bleQueueBackpressured() const {
 void DriveRuntime::observeAlpProductState(uint32_t nowMs) {
     const AlpStatus status = alp_.snapshot();
     AlpProductObservation observation{};
-    observation.connected = alp_.isEnabled() && status.uartActive && status.lastHeartbeatMs != 0 &&
-                            static_cast<uint32_t>(nowMs - status.lastHeartbeatMs) <=
-                                AlpRuntimeModule::HEARTBEAT_TIMEOUT_MS;
+    observation.connected = alp_.hasRecentValidFrame(nowMs);
     observation.active = status.hasLaserEvent;
     observation.state = productAlpState(status.lastHbByte1);
     observation.direction = static_cast<uint8_t>(status.laserDirection);
@@ -628,10 +626,7 @@ void DriveRuntime::processAlpPresentationAndPower(uint32_t nowMs) {
     if (alpLiveAlert && preview_.isRunning()) {
         preview_.cancel();
     }
-    const AlpStatus alpStatus = alp_.snapshot();
-    const bool alpSignalActive =
-        alp_.isEnabled() && alpStatus.uartActive && alpStatus.lastHeartbeatMs != 0 &&
-        static_cast<uint32_t>(nowMs - alpStatus.lastHeartbeatMs) <= AlpRuntimeModule::HEARTBEAT_TIMEOUT_MS;
+    const bool alpSignalActive = alp_.hasRecentValidFrame(nowMs);
     if (alpSignalActive != state_.alpSignalActive) {
         power_.onAlpSignalChange(alpSignalActive);
         state_.alpSignalActive = alpSignalActive;

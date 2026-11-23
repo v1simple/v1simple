@@ -234,6 +234,60 @@ static void observeUart(DriveRuntime& runtime, uint32_t ms, std::initializer_lis
     runtime.observeAlpProductState(ms);
 }
 
+void test_valid_alp_frame_cancels_expiring_power_timer_at_rollover() {
+    for (uint32_t frameAt : {UINT32_MAX, 1u, 0u}) {
+        DriveRuntime runtime;
+        mockMillis = frameAt - 60000u;
+        runtime.power_.onV1DataReceived();
+        runtime.power_.onV1ConnectionChange(false);
+        runtime.tick(frameAt - 1u);
+        TEST_ASSERT_TRUE(runtime.power_.autoPowerOffTimerRunningForTest());
+
+        runtime.tick(frameAt, true);
+        TEST_ASSERT_EQUAL_UINT8(3, runtime.alp_.snapshot().lastHbByte1);
+        TEST_ASSERT_EQUAL_INT(0, runtime.battery_.powerOffCalls);
+        TEST_ASSERT_TRUE(runtime.state_.alpSignalActive);
+        TEST_ASSERT_FALSE(runtime.power_.autoPowerOffTimerRunningForTest());
+    }
+}
+
+void test_alp_power_and_log_follow_valid_frames_across_rollover() {
+    DriveRuntime runtime;
+    observeUart(runtime, UINT32_MAX - 2u, {0xB0, 3, 0, 0x33});
+    observeUart(runtime, UINT32_MAX - 1u, {0x98, 0, 0xE3, 0x7B, 0xC8, 0, 0xD5, 0x1D});
+    TEST_ASSERT_TRUE(runtime.alp_.currentEvent().active);
+    runtime.tick(UINT32_MAX, true);
+    const auto eventsWhileConnected = runtime.records.size();
+    runtime.tick(0, true);
+    runtime.tick(1, true);
+    TEST_ASSERT_EQUAL_UINT(eventsWhileConnected, runtime.records.size());
+
+    // Raw bytes continue while the active encounter's last valid frame ages.
+    const uint32_t deadline = 1u + AlpRuntimeModule::HEARTBEAT_TIMEOUT_MS;
+    observeUart(runtime, deadline, {0xB0, 3, 0, 0xFF});
+    runtime.tick(deadline);
+    TEST_ASSERT_TRUE(runtime.state_.alpSignalActive);
+    TEST_ASSERT_EQUAL_UINT(eventsWhileConnected, runtime.records.size());
+    runtime.tick(deadline + 1u);
+    TEST_ASSERT_FALSE(runtime.state_.alpSignalActive);
+    TEST_ASSERT_EQUAL_UINT(eventsWhileConnected + 1, runtime.records.size());
+    TEST_ASSERT_EQUAL(ProductEventKind::LINK_LOST, runtime.records.back().kind);
+
+    runtime.tick(deadline + 2u, true);
+    TEST_ASSERT_TRUE(runtime.state_.alpSignalActive);
+    TEST_ASSERT_EQUAL_UINT(eventsWhileConnected + 2, runtime.records.size());
+    TEST_ASSERT_EQUAL(ProductEventKind::LINK_RESTORED, runtime.records.back().kind);
+}
+
+void test_alp_noise_at_zero_does_not_arm_portable_power() {
+    DriveRuntime runtime;
+    observeUart(runtime, 0, {0xB0, 3, 0, 0xFF});
+    runtime.tick(0);
+    TEST_ASSERT_TRUE(runtime.alp_.snapshot().uartActive);
+    TEST_ASSERT_FALSE(runtime.state_.alpSignalActive);
+    TEST_ASSERT_FALSE(runtime.power_.autoPowerOffArmedForTest());
+}
+
 static std::vector<ProductEvent> encounterEdges(const DriveRuntime& runtime) {
     std::vector<ProductEvent> edges;
     for (const auto& record : runtime.records) {
@@ -308,6 +362,9 @@ void test_short_eligible_alp_event_logs_once_and_warmup_stays_silent() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_valid_alp_frame_cancels_expiring_power_timer_at_rollover);
+    RUN_TEST(test_alp_power_and_log_follow_valid_frames_across_rollover);
+    RUN_TEST(test_alp_noise_at_zero_does_not_arm_portable_power);
     RUN_TEST(test_adjacent_alp_encounters_log_distinct_ids_and_ordered_boundaries);
     RUN_TEST(test_short_eligible_alp_event_logs_once_and_warmup_stays_silent);
     RUN_TEST(test_two_alp_ends_in_one_drain_both_reach_the_writer);

@@ -207,6 +207,11 @@ class AlpRuntimeModule {
     /** Is module enabled? */
     bool isEnabled() const { return enabled_; }
 
+    /** A valid frame keeps the link present through the heartbeat deadline. */
+    bool hasRecentValidFrame(uint32_t nowMs) const {
+        return heartbeatTimeoutArmed_ && nowMs - lastHeartbeatMs_ <= HEARTBEAT_TIMEOUT_MS;
+    }
+
     /**
      * millis() timestamp of the last raw byte read from the ALP UART.
      * 0 if no byte has ever been received since module begin(). Used by

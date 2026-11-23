@@ -1,4 +1,5 @@
 #pragma once
+#include "scan_commands.h"
 
 /// @file obd_ble_client.h
 /// OBD-owned BLE client and scan callback, fully independent of ble_client.cpp.
@@ -17,6 +18,9 @@ class ObdRuntimeModule;
 class ObdScanCallback : public NimBLEScanCallbacks {
   public:
     void configure(ObdRuntimeModule* parent, int8_t minRssi);
+        bool bindOnHost(ScanToken token,ObdRuntimeModule* parent,int8_t minRssi);
+        void publishOnHost(ScanToken token,const CopiedTarget* target);
+        ScanToken scanToken_{};
     void onResult(const NimBLEAdvertisedDevice* device) override;
     void onScanEnd(const NimBLEScanResults& results, int reason) override;
 
@@ -49,6 +53,10 @@ class ObdBleClient {
     /// Start a BLE scan filtered for OBDLink devices. Returns false if scanner busy.
     /// @param parent Callback target for device discovery events.
     bool startScan(ObdRuntimeModule* parent, int8_t minRssi);
+    ScanCommands::Result scanOutcome(){ scanCommands_.retryCancel(); return scanCommands_.take(); }
+    bool scanPending() const { return scanCommands_.inFlight(); }
+    bool startOnHost(ScanToken token,ObdRuntimeModule* parent,int8_t minRssi);
+    ScanCommands scanCommands_;
 
     /// Stop any in-progress OBD scan.
     void stopScan();
@@ -57,6 +65,7 @@ class ObdBleClient {
     /// the actual connection completes asynchronously.
     bool connect(const char* address, uint8_t addrType, uint32_t timeoutMs, bool preferCachedAttributes);
 
+    bool connectWithGrant(ScanToken token,const char* address,uint8_t addrType,uint32_t timeoutMs,bool preferCachedAttributes);
     /// Request a graceful disconnect. Returns false only when NimBLE rejects
     /// the terminate/cancel command; callers must still wait for the active
     /// link generation to be confirmed down.

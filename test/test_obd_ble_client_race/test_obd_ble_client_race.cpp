@@ -6,6 +6,8 @@
 #include <unity.h>
 
 #include "../mocks/Arduino.h"
+#include "../mocks/discovery_radio_host.h"
+#include "../../src/client_scan_grant.cpp"
 #ifndef V1_LINKED_TEST_OBD_BLE_CLIENT
 #define V1_LINKED_TEST_OBD_BLE_CLIENT
 #define V1_INLINE_TEST_OBD_BLE_CLIENT
@@ -30,7 +32,7 @@ extern "C" int ble_hs_pvcy_set_resolve_enabled(int) {
     return 0;
 }
 
-void ObdRuntimeModule::onDeviceFound(const char*, const char*, int, uint8_t) {}
+void ObdRuntimeModule::onDeviceFound(const char*, const char*, int, uint8_t, uint32_t, uint32_t) {}
 void ObdRuntimeModule::onBleDisconnect(int) {}
 
 namespace {

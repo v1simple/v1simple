@@ -1,3 +1,4 @@
+#include "client_scan_grant.h"
 // Connection transitions, target selection and per-state handlers dispatched
 // by ObdRuntimeModule::update().
 
@@ -25,6 +26,12 @@ using ObdStringUtils::copyString;
 void ObdRuntimeModule::transitionTo(ObdConnectionState newState, uint32_t nowMs) {
     if (newState == ObdConnectionState::POLLING) {
         commitManualScanCandidate();
+    }
+    if (newState!=ObdConnectionState::CONNECTING) {
+        obdClientGrant().abandon(connectGrant_); connectGrant_={};
+    }
+    if (newState!=ObdConnectionState::SCANNING) {
+        obdClientGrant().abandon(foundGrant_); foundGrant_={};
     }
     state_ = newState;
     stateEnteredMs_ = nowMs;

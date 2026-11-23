@@ -160,6 +160,7 @@ SendResult V1BLEClient::sendCommandWithResult(const uint8_t*, size_t) { return S
 SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic*, const uint8_t* data, size_t length, bool, uint32_t, uint8_t) { return sendCommandWithResult(data, length); }
 void V1BLEClient::cancelCommand(V1CommandOwner) {}
 
+#include "../mocks/discovery_radio_host.h"
 #include "../../src/ble_proxy.cpp"
 #include "../../src/ble_connection.cpp"
 

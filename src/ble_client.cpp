@@ -98,7 +98,7 @@ void V1BLEClient::completeHardResetBLEClient() {
 
     NimBLEScan* pScan = NimBLEDevice::getScan();
     if (pScan && pScan->isScanning()) {
-        pScan->stop();
+        requestV1ScanStop();
     }
 
     // Reuse the client; dropping its pointer would leak a fixed NimBLE slot.

@@ -140,6 +140,8 @@ int V1BLEClient::enqueueCurrentBondBackupSnapshot() {
     return NimBLEDevice::getNumBonds();
 }
 bool bleBondRecoveryPending() { return bondRecoveryPending; }
+#include "../mocks/discovery_radio_host.h"
+#include "../../src/client_scan_grant.cpp"
 #include "../../src/ble_proxy.cpp"
 #include "../../src/ble_connection.cpp"
 #ifndef BLE_COMMAND_SOURCE
@@ -162,6 +164,7 @@ bool bleBondRecoveryPending() { return bondRecoveryPending; }
 bool V1BLEClient::isProxyClientConnected() { return proxyClientConnected_.load(); }
 
 void setUp() {
+    resetProxyHost();
     mockMillis = 100;
     mockMicros = 0;
     mock_reset_task_create_state();
@@ -1310,20 +1313,31 @@ void test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers() 
     client.proxyEnabled_ = true;
     client.proxyServerInitialized_ = true;
     const uint64_t start = client.proxyUptimeMs();
-    g_mock_nimble_state.advertising = true;
+    client.hostAdvertising_.allow(true);
+    client.hostAdvertising_.request(client, HostAdvertising::Action::Start, true);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    g_mock_nimble_state.startAdvertisingCalls = 0;
     g_mock_nimble_state.refuseAdvertisingStop = true;
     TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.isProxyAdvertising());
     TEST_ASSERT_FALSE(client.isProxyFullyStopped());
     for (uint32_t elapsed = 1; elapsed <= 2100; ++elapsed) {
-        client.arbitrateProxyRuntime(start + elapsed);
+        mockMillis = start + elapsed;
+        client.arbitrateProxyRuntime(mockMillis);
+        drainProxyHost();
     }
     TEST_ASSERT_EQUAL_UINT(3, g_mock_nimble_state.stopAdvertisingCalls);
     g_mock_nimble_state.refuseAdvertisingStop = false;
-    client.arbitrateProxyRuntime(start + 3000);
+    mockMillis = start + 3000;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_FALSE(g_mock_nimble_state.advertising);
     TEST_ASSERT_TRUE(client.isProxyFullyStopped());
-    client.arbitrateProxyRuntime(start + 4000);
+    mockMillis = start + 4000;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_EQUAL_UINT(4, g_mock_nimble_state.stopAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
 }
@@ -1331,18 +1345,28 @@ void test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers() 
 void test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising() {
     CommandFixture fixture;
     auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
     client.proxyServerInitialized_ = true;
     client.proxyEnabled_ = true;
     client.proxyAdvertisingAllowed_ = true;
     client.armProxyFastAdvertisingWindow(100, 30000);
     client.applyProxyAdvertisingCadence(true);
-    g_mock_nimble_state.advertising = true;
+    client.hostAdvertising_.allow(true);
+    client.hostAdvertising_.request(client, HostAdvertising::Action::Start, true);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    g_mock_nimble_state.startAdvertisingCalls = 0;
     g_mock_nimble_state.refuseAdvertisingStop = true;
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::HOLD_PROXY_FOR_AUTO_OBD;
-    client.arbitrateProxyRuntime(100);
+    mockMillis = 100;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     g_mock_nimble_state.refuseAdvertisingStop = false;
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
-    client.arbitrateProxyRuntime(1100);
+    mockMillis = 1100;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.isProxyAdvertising());
     TEST_ASSERT_EQUAL_UINT(1, g_mock_nimble_state.stopAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
@@ -1351,18 +1375,30 @@ void test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising() {
 void test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds() {
     CommandFixture fixture;
     auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
     client.proxyServerInitialized_ = true;
     client.armProxyFastAdvertisingWindow(100, 100);
     client.applyProxyAdvertisingCadence(true);
-    g_mock_nimble_state.advertising = true;
+    client.hostAdvertising_.allow(true);
+    client.hostAdvertising_.request(client, HostAdvertising::Action::Start, true);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    g_mock_nimble_state.startAdvertisingCalls = 0;
     g_mock_nimble_state.refuseAdvertisingStop = true;
-    client.refreshProxyAdvertisingCadence(200);
+    mockMillis = 200;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
     g_mock_nimble_state.refuseAdvertisingStop = false;
-    client.refreshProxyAdvertisingCadence(201);
+    mockMillis = 201;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
-    client.refreshProxyAdvertisingCadence(1200);
+    mockMillis = 1200;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
     TEST_ASSERT_TRUE(g_mock_nimble_state.advertising);
     TEST_ASSERT_EQUAL_UINT(2, g_mock_nimble_state.stopAdvertisingCalls);

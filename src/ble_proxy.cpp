@@ -9,6 +9,81 @@
 #include <cctype>
 #include <cstring>
 
+extern "C" uint32_t currentHostEpoch();
+uint32_t advertisingGrant(uint32_t controller);
+void requestAdvertisingBaseline(uint32_t controller);
+
+bool hostAdvertisingQuiet() {
+    return !instancePtr || instancePtr->isProxyRadioQuiet();
+}
+
+void HostAdvertising::allow(bool allowed) {
+    if (allowed_ != allowed) {
+        allowed_ = allowed;
+        policy_.fetch_add(1, std::memory_order_release);
+    }
+}
+
+void HostAdvertising::request(V1BLEClient& client, Action action, bool fast) {
+    if (pending()) return;
+    const uint32_t epoch = currentHostEpoch();
+    const uint32_t grant = advertisingGrant(epoch);
+    if (!epoch || (action != Action::Stop && !allowed_)) return;
+    if (action != Action::Stop && !grant) {
+        requestAdvertisingBaseline(epoch);
+        return;
+    }
+    if (action == Action::Stop && !client.isProxyAdvertising()) return;
+    auto* queue = nimble_port_get_dflt_eventq();
+    if (!queue || !queue->q) return;
+    command_ = {&client, action, fast, epoch, grant, policy_.load(std::memory_order_acquire), activeId_};
+    ble_npl_event_init(&event_, dispatch, this);
+    auto* entry = &event_;
+    pending_.store(true, std::memory_order_release);
+    event_.queued = true;
+    if (xQueueSend(queue->q, &entry, 0) != pdTRUE) {
+        event_.queued = false;
+        pending_.store(false, std::memory_order_release);
+    }
+}
+
+void HostAdvertising::dispatch(ble_npl_event* event) {
+    auto* self = static_cast<HostAdvertising*>(ble_npl_event_get_arg(event));
+    self->apply(self->command_);
+    self->pending_.store(false, std::memory_order_release);
+}
+
+bool HostAdvertising::mayStart(const Command& c) const {
+    return c.controller == currentHostEpoch() && c.grant && c.grant == advertisingGrant(c.controller) &&
+           c.policy == policy_.load(std::memory_order_acquire) && !c.client->pServer_->getConnectedCount();
+}
+
+void HostAdvertising::apply(const Command& c) {
+    if (c.controller != currentHostEpoch() || c.policy != policy_.load(std::memory_order_acquire)) return;
+    if (c.action != Action::Start) {
+        if (ownerEpoch_ != c.controller || !activeId_ || c.activeId != activeId_ ||
+            !c.client->isProxyAdvertising()) return;
+        if (c.action == Action::Retune && !mayStart(c)) return;
+        const uint64_t now = c.client->proxyUptimeMs();
+        if (now < retryStopAt_) return;
+        if (!NimBLEDevice::stopAdvertising()) {
+            retryStopAt_ = now + V1BLEClient::PROXY_STOP_RETRY_MS;
+            return;
+        }
+        retryStopAt_ = 0;
+        activeId_ = 0;
+    }
+    // A cadence stop can complete while its former grant is being retired.
+    if (c.action == Action::Stop || !mayStart(c) || c.client->isProxyAdvertising()) return;
+    c.client->applyProxyAdvertisingCadence(c.fast);
+    if (NimBLEDevice::startAdvertising()) {
+        ownerEpoch_ = c.controller;
+        activeId_ = ++sequence_;
+        if (!activeId_) activeId_ = ++sequence_;
+        retryStopAt_ = 0;
+    }
+}
+
 void V1BLEClient::ProxyServerCallbacks::onConnect(NimBLEServer* pServer_, NimBLEConnInfo& connInfo) {
     // NimBLE callback: enqueue state and return.
     if (!bleClient) {
@@ -154,24 +229,13 @@ void V1BLEClient::refreshProxyAdvertisingCadence(const uint64_t nowMs) {
         return;
     }
 
-    // Interval changes take effect on the next advertising start.
-    if (!stopProxyRadioAdvertising(nowMs)) return;
-    applyProxyAdvertisingCadence(fastCadence);
-    if (NimBLEDevice::startAdvertising()) {
-        Serial.printf("[BLE] Proxy advertising cadence=%s\n", fastCadence ? "fast" : "slow");
-    }
+    hostAdvertising_.request(*this, HostAdvertising::Action::Retune, fastCadence);
 }
 
-bool V1BLEClient::stopProxyRadioAdvertising(uint64_t nowMs) {
-    if (isProxyAdvertising()) {
-        if (nowMs < nextAdvertisingStopAttemptMs_) return false;
-        if (!NimBLEDevice::stopAdvertising()) {
-            nextAdvertisingStopAttemptMs_ = nowMs + PROXY_STOP_RETRY_MS;
-            return false;
-        }
-    }
-    nextAdvertisingStopAttemptMs_ = 0;
-    return true;
+bool V1BLEClient::stopProxyRadioAdvertising(uint64_t) {
+    hostAdvertising_.allow(false);
+    hostAdvertising_.request(*this, HostAdvertising::Action::Stop);
+    return isProxyRadioQuiet();
 }
 
 void V1BLEClient::stopProxyAdvertisingFromMainLoop() {
@@ -254,7 +318,7 @@ void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs) {
 }
 
 bool V1BLEClient::isProxyFullyStopped() const {
-    return !isProxyAdvertising() && !proxyRadioOccupied() && proxyAdvertisingStartMs_ == 0;
+    return isProxyRadioQuiet() && !proxyRadioOccupied() && proxyAdvertisingStartMs_ == 0;
 }
 
 void V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
@@ -611,19 +675,7 @@ void V1BLEClient::startProxyAdvertising() {
         proxyFastStartWindowArmed_ = true;
         armProxyFastAdvertisingWindow(nowMs, PROXY_FAST_START_WINDOW_MS);
     }
-    applyProxyAdvertisingCadence(proxyFastAdvertisingActive(nowMs));
-
-    // An active app connection already owns the server.
-    if (pServer_->getConnectedCount() > 0) {
-        return;
-    }
-
-    // Advertising starts inline because this path performs no blocking work.
-    if (!NimBLEDevice::getAdvertising()->isAdvertising()) {
-        if (NimBLEDevice::startAdvertising()) {
-            Serial.printf("Proxy advertising started (%s)\n", proxyAdvertisingFastCadence_ ? "fast" : "slow");
-        }
-    }
+    hostAdvertising_.request(*this, HostAdvertising::Action::Start, proxyFastAdvertisingActive(nowMs));
 }
 
 void V1BLEClient::forwardToProxy(const uint8_t* data, size_t length, uint16_t sourceCharUUID) {

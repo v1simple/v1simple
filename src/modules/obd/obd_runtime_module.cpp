@@ -1,4 +1,6 @@
+#include "client_scan_grant.h"
 #include "obd_runtime_module.h"
+#include "scan_host_port.h"
 
 #include <algorithm>
 #include <cctype>
@@ -303,6 +305,16 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
 
     if (justEntered) {
         bleDisconnectReason_ = 0;
+#if !defined(UNIT_TEST) || defined(V1_LINKED_TEST_OBD_BLE_CLIENT)
+        const auto ready=obdClientGrant().prepare(connectGrant_,RadioOwner::ObdDirect,connectAddress_[0]?connectAddress_:savedAddress_,connectAddress_[0]?connectAddrType_:savedAddrType_);
+        obdClientGrant().pump();
+        if (ready!=ClientScanGrant::Ready::Yes) {
+            if (ready==ClientScanGrant::Ready::Waiting && (nowMs-stateEnteredMs_)<obd::CONNECT_TIMEOUT_MS)
+                stateEntryPending_=true;
+            else handleConnectFailure(nowMs,ObdFailureReason::CONNECT_START);
+            return;
+        }
+#endif
         lastConnectStartMs_ = nowMs;
         const bool preferCachedAttributes = preferWarmReconnect_ && savedAddress_[0] != '\0';
         if (!beginTransportRequest(ObdTransportOp::CONNECT, nowMs, obd::CONNECT_TIMEOUT_MS, nullptr, false,
@@ -412,6 +424,9 @@ void ObdRuntimeModule::updateDisconnected(uint32_t nowMs, bool justEntered, bool
             transitionTo(ObdConnectionState::SCANNING, nowMs);
             return;
         }
+#if !defined(UNIT_TEST) || defined(V1_LINKED_TEST_OBD_BLE_CLIENT)
+        if (bleClient_ && bleClient_->scanPending()) return;
+#endif
     }
     if (obdRetryAllowed || connectTargetFromManualCandidate_) {
         if (connectTargetFromManualCandidate_ && manualCandidateValid_) {
@@ -431,6 +446,24 @@ void ObdRuntimeModule::updateDisconnected(uint32_t nowMs, bool justEntered, bool
 }
 
 void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyContext) {
+    obdClientGrant().pump();
+    discoveryHost().pumpFromLoop();
+#if !defined(UNIT_TEST) || defined(V1_LINKED_TEST_OBD_BLE_CLIENT)
+    if (bleClient_ && bleClient_->scanOutcome()==ScanCommands::Result::Started) {
+        const bool admitted=enabled_ && scanRequested_ && (manualScanPending_ || bootReadyContext.obdScanAllowed) &&
+            !bootReadyContext.v1ConnectInProgress && !bootReadyContext.proxyClientConnected &&
+            !(manualScanPending_ && bootReadyContext.proxyAdvertising) && !transportDisconnectPending_ &&
+            (state_==ObdConnectionState::IDLE || state_==ObdConnectionState::DISCONNECTED);
+        if (admitted) {
+            setScanAttempt(bleClient_->scanCommands_.attempt());
+            scanRequested_=false;
+            transitionTo(ObdConnectionState::SCANNING,nowMs);
+        } else {
+            setScanAttempt(0);
+            bleClient_->stopScan();
+        }
+    }
+#endif
     // Disconnect acknowledgements must drain even while OBD is disabled;
     // otherwise re-enabling could inherit a permanently closed transport gate.
     pumpTransportResults();
@@ -529,6 +562,7 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
                 savedAddrType_ = pendingAddrType_;
                 setConnectTargetFromSaved();
             }
+            connectGrant_=foundGrant_; foundGrant_={};
             transitionTo(ObdConnectionState::CONNECTING, nowMs);
             break;
         }

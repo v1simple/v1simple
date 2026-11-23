@@ -10,6 +10,8 @@
 #include <string>
 
 #include "../mocks/Arduino.h"
+#include "../mocks/discovery_radio_host.h"
+#include "../../src/client_scan_grant.cpp"
 #include "../../src/modules/gps/gps_runtime_status.h"
 #define private public
 #include "../../src/modules/obd/obd_runtime_module.h"
@@ -67,6 +69,13 @@ struct Fixture {
     }
 
     void advance(uint32_t deltaMs = 1) { update(nowMs + deltaMs); }
+
+    void foundDuringScan(const char* name, const char* address, int rssi, uint8_t type = 0) {
+        const uint32_t attempt = runtime.getStartScanCallCountForTest();
+        TEST_ASSERT_NOT_EQUAL(0, attempt);
+        runtime.setScanAttempt(attempt);
+        runtime.onDeviceFound(name, address, rssi, type, attempt, currentHostEpoch());
+    }
 
     void connectThroughDiscovery() {
         TEST_ASSERT_EQUAL(ObdConnectionState::WAIT_BOOT, runtime.getState());
@@ -232,6 +241,22 @@ void test_manual_scan_times_out_to_idle_and_discards_candidate_session() {
     TEST_ASSERT_FALSE(status.savedAddressValid);
 }
 
+void test_previous_scan_or_controller_cannot_select_a_device() {
+    Fixture fixture;
+    fixture.begin(true, "");
+    TEST_ASSERT_TRUE(fixture.runtime.requestManualPairScan(fixture.nowMs));
+    fixture.advance();
+    fixture.runtime.setScanAttempt(4);
+    fixture.runtime.onDeviceFound(obd::DEVICE_NAME_CX, kSavedAddress, -50, 0, 3, currentHostEpoch());
+    fixture.runtime.onDeviceFound(obd::DEVICE_NAME_CX, kSavedAddress, -50, 0, 4, currentHostEpoch() + 2);
+    fixture.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::SCANNING, fixture.runtime.getState());
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.runtime.getConnectCallCountForTest());
+    fixture.runtime.onDeviceFound(obd::DEVICE_NAME_CX, kSavedAddress, -50, 0, 4, currentHostEpoch());
+    fixture.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+}
+
 void test_manual_scan_honors_persisted_minus_100_dbm_threshold() {
     Fixture fixture;
     fixture.begin(true, "", -100);
@@ -240,7 +265,7 @@ void test_manual_scan_honors_persisted_minus_100_dbm_threshold() {
     fixture.advance();
     TEST_ASSERT_EQUAL(ObdConnectionState::SCANNING, fixture.runtime.getState());
 
-    fixture.runtime.onDeviceFound(obd::DEVICE_NAME_CX, kSavedAddress, -95);
+    fixture.foundDuringScan(obd::DEVICE_NAME_CX, kSavedAddress, -95);
     fixture.advance();
 
     TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
@@ -778,7 +803,7 @@ static void checkManualPairQualification(bool savedAdapter, bool discoveryDiscon
     TEST_ASSERT_TRUE(fixture.runtime.requestManualPairScan(fixture.nowMs));
     fixture.advance();
     TEST_ASSERT_EQUAL(ObdConnectionState::SCANNING, fixture.runtime.getState());
-    fixture.runtime.onDeviceFound("OBDLink CX", candidate, -55, 0);
+    fixture.foundDuringScan("OBDLink CX", candidate, -55, 0);
     fixture.advance();
     TEST_ASSERT_EQUAL_STRING(candidate, fixture.runtime.connectAddress_);
     fixture.advance();
@@ -829,7 +854,7 @@ void test_cancelled_pair_candidate_cannot_reconnect_or_qualify_after_late_comple
         fixture.begin(true, savedAdapter ? kSavedAddress : "");
         TEST_ASSERT_TRUE(fixture.runtime.requestManualPairScan(fixture.nowMs));
         fixture.advance();
-        fixture.runtime.onDeviceFound("OBDLink CX", "A4:C1:38:00:33:44", -55, 0);
+        fixture.foundDuringScan("OBDLink CX", "A4:C1:38:00:33:44", -55, 0);
         fixture.advance();
         fixture.advance();
         TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
@@ -992,6 +1017,7 @@ int main() {
     RUN_TEST(test_manual_replacement_without_failure_qualifies_candidate);
     RUN_TEST(test_due_speed_poll_waits_for_rssi_without_write_errors);
     RUN_TEST(test_manual_scan_times_out_to_idle_and_discards_candidate_session);
+    RUN_TEST(test_previous_scan_or_controller_cannot_select_a_device);
     RUN_TEST(test_manual_scan_honors_persisted_minus_100_dbm_threshold);
     RUN_TEST(test_connection_timeout_disconnects_and_enters_retry_state);
     RUN_TEST(test_discovery_transport_timeout_is_classified_as_discovery_failure);

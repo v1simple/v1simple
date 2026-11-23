@@ -20,6 +20,7 @@ static constexpr int BLE_ERR_CONN_SPVN_TMO      = 0x08;
 static constexpr int BLE_ERR_REM_USER_CONN_TERM = 0x13;
 static constexpr int BLE_ERR_CONN_TERM_LOCAL    = 0x16;
 constexpr int BLE_HS_HCI_ERR(int status) { return status ? 0x200 + status : 0; }
+static constexpr int BLE_HS_ENOTSYNCED           = 22;
 static constexpr int BLE_HS_ENOTCONN             = 7;
 static constexpr uint16_t BLE_HS_CONN_HANDLE_NONE = 0xFFFF;
 static constexpr int BLE_SM_IO_CAP_NO_IO        = 3;
@@ -652,7 +653,7 @@ public:
         g_mock_nimble_state.scanning = g_mock_nimble_state.scanStartResult;
         return g_mock_nimble_state.scanStartResult;
     }
-    void stop() { g_mock_nimble_state.scanning = false; }
+    bool stop() { g_mock_nimble_state.scanning = false; return true; }
     bool isScanning() const { return g_mock_nimble_state.scanning; }
 };
 

@@ -13,6 +13,9 @@ from unittest.mock import patch
 import usb_profiles as usb
 
 
+PROFILE_FIXTURES = Path(__file__).resolve().parents[1] / "test/fixtures/usb_profiles"
+
+
 def bundle():
     return {"format": "v1simple-profiles", "version": 1, "autoPushEnabled": True,
         "activeSlot": 1, "slots": [
@@ -592,6 +595,36 @@ class USBProfilesTests(unittest.TestCase):
         changed["profiles"][0]["inTheBox"]["bands"]["k"]["unmuteInside"] = False
         self.assertFalse(usb.same_bundle(changed, expected))
         self.assertEqual(json.loads(args.backup_before.read_bytes()), current)
+
+    def test_historical_restores_upload_the_expected_post_reboot_bundles(self):
+        for version in range(1, 5):
+            with self.subTest(version=version):
+                stem = f"v{version}"
+                args = self.args("restore", file=PROFILE_FIXTURES / f"{stem}.input.json")
+                args.backup_before = self.directory / f"{stem}.before.json"
+                result = usb.perform(args, self.device, announce=lambda _: None)
+                self.assertTrue(result["readback_verified"])
+                self.assertTrue(result["normal_consumer_verified"])
+                expected = json.loads((PROFILE_FIXTURES / f"{stem}.after-reboot.json").read_bytes())
+                uploaded = json.loads(self.peer.upload)
+                # Only catalog order is immaterial. Serialized comparison distinguishes
+                # numeric and boolean values, including zero and false.
+                for document in (expected, uploaded):
+                    document["profiles"].sort(key=lambda profile: profile["name"])
+                self.assertEqual(json.dumps(expected, sort_keys=True),
+                                 json.dumps(uploaded, sort_keys=True))
+
+    def test_shared_invalid_restores_send_no_usb_request(self):
+        paths = sorted((PROFILE_FIXTURES / "rejected").glob("*.json"))
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(file=path.name):
+                args = self.args("restore", file=path)
+                args.backup_before = self.directory / "before.json"
+                with self.assertRaises(usb.ProfileError):
+                    usb.perform(args, self.device, announce=lambda _: None)
+                self.assertEqual(self.peer.history, [])
+                self.assertFalse(args.backup_before.exists())
 
     def test_old_bundles_default_to_no_app_audio_actions(self):
         for original in (bundle(), bundle_v3(), bundle_v4()):

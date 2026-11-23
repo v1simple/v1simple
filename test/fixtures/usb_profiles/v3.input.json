@@ -1,0 +1,30 @@
+{
+  "format": "v1simple-profiles",
+  "version": 3,
+  "autoPushEnabled": true,
+  "activeSlot": 1,
+  "slots": [
+    {"name": "DEFAULT", "profile": "Road", "color": 100, "alertPersist": 1, "priorityArrowOnly": false},
+    {"name": "HIGHWAY", "profile": "Road", "color": 101, "alertPersist": 5, "priorityArrowOnly": true},
+    {"name": "CITY", "profile": "", "color": 102, "alertPersist": 0, "priorityArrowOnly": false}
+  ],
+  "profiles": [
+    {
+      "schemaVersion": 3,
+      "name": "Road",
+      "description": "Frequency policy",
+      "rawBytes": [191, 225, 146, 115, 165, 90],
+      "detector": {
+        "userSettings": "value",
+        "mode": {"policy": "value", "value": 2},
+        "display": "off",
+        "volume": {"policy": "temporary", "main": 7, "muted": 2, "feedback": "changed_only", "disconnect": "keep_current"},
+        "bluetoothLed": "on",
+        "customFrequencies": {
+          "policy": "value",
+          "definitions": [{"index": 0, "lowerMHz": 24000, "upperMHz": 24100}, {"index": 1, "lowerMHz": 0, "upperMHz": 0}]
+        }
+      }
+    }
+  ]
+}

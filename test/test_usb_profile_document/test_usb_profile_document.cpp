@@ -998,6 +998,128 @@ void test_invalid_complete_bundle_never_mutates_settings_profiles_or_credentials
     }
 }
 
+namespace {
+const std::filesystem::path usbFixtures = std::filesystem::path(PROJECT_DIR) / "test/fixtures/usb_profiles";
+
+std::string fixtureBytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+bool applyUsbFixture(const std::string& payload, String& error) {
+    UsbProfileJson::ParseStatus status;
+    return UsbProfileJson::parseAndConsume(
+        reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), status,
+        [&](const JsonDocument& parsed) {
+            const auto result = applyUsbProfileDocument(*manager, *profileManager, parsed, error);
+            return result.success && !result.migrationPending;
+        });
+}
+
+// ArduinoJson's numeric equality also accepts false == 0. Keep JSON scalar
+// types exact when matching an export against the independent format example.
+bool sameFixtureValue(JsonVariantConst wanted, JsonVariantConst actual) {
+    if (wanted.is<JsonObjectConst>()) {
+        if (!actual.is<JsonObjectConst>() || wanted.size() != actual.size()) return false;
+        for (JsonPairConst field : wanted.as<JsonObjectConst>()) {
+            const auto other = actual[field.key()];
+            if (other.isUnbound() || !sameFixtureValue(field.value(), other)) return false;
+        }
+        return true;
+    }
+    if (wanted.is<JsonArrayConst>()) {
+        if (!actual.is<JsonArrayConst>() || wanted.size() != actual.size()) return false;
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            if (!sameFixtureValue(wanted[i], actual[i])) return false;
+        }
+        return true;
+    }
+    const auto integer = [](JsonVariantConst value) { return value.is<JsonInteger>() || value.is<JsonUInt>(); };
+    return wanted.is<bool>() == actual.is<bool>() && integer(wanted) == integer(actual) && wanted == actual;
+}
+
+// Storage can enumerate a catalog in a different order. Keep every profile
+// and field, comparing slots and frequency definitions in their original order.
+void indexCatalogByExactName(JsonDocument& document) {
+    JsonDocument byName;
+    byName.to<JsonObject>();
+    for (JsonObjectConst profile : document["profiles"].as<JsonArrayConst>()) {
+        const char* name = profile["name"].as<const char*>();
+        TEST_ASSERT_NOT_NULL(name);
+        TEST_ASSERT_TRUE(byName[name].isUnbound());
+        TEST_ASSERT_TRUE(byName[name].set(profile));
+    }
+    TEST_ASSERT_TRUE(document["profiles"].set(byName));
+}
+} // namespace
+
+void test_profile_fixture_comparison_distinguishes_boolean_integer_and_float() {
+    JsonDocument expected, actual;
+    TEST_ASSERT_FALSE(deserializeJson(expected, R"({"slots":[{"volumeOverride":false,"volume":0}]})"));
+    actual.set(expected);
+    TEST_ASSERT_TRUE(sameFixtureValue(expected.as<JsonVariantConst>(), actual.as<JsonVariantConst>()));
+    actual["slots"][0]["volumeOverride"] = 0;
+    TEST_ASSERT_FALSE(sameFixtureValue(expected.as<JsonVariantConst>(), actual.as<JsonVariantConst>()));
+    actual["slots"][0]["volumeOverride"] = false;
+    actual["slots"][0]["volume"] = 0.0;
+    TEST_ASSERT_FALSE(sameFixtureValue(expected.as<JsonVariantConst>(), actual.as<JsonVariantConst>()));
+}
+
+void test_historical_usb_inputs_export_the_expected_bundles_after_reboot() {
+    useTargetProfileFilesystems();
+    seed();
+    for (int version = 1; version <= 4; ++version) {
+        const auto stem = "v" + std::to_string(version);
+        setSlotModifiers(1, 8, 4, true); // Detect inheritance from the recipient.
+        const std::string bytes = fixtureBytes(usbFixtures / (stem + ".input.json"));
+        TEST_ASSERT_FALSE_MESSAGE(bytes.empty(), stem.c_str());
+        String error;
+        TEST_ASSERT_TRUE_MESSAGE(applyUsbFixture(bytes, error), (stem + ": " + error.c_str()).c_str());
+        reboot();
+        JsonDocument actual, expected;
+        TEST_ASSERT_TRUE_MESSAGE(buildUsbProfileDocument(actual, *manager, *profileManager, error), error.c_str());
+        const std::string wanted = fixtureBytes(usbFixtures / (stem + ".after-reboot.json"));
+        TEST_ASSERT_FALSE_MESSAGE(deserializeJson(expected, wanted), stem.c_str());
+        indexCatalogByExactName(actual);
+        indexCatalogByExactName(expected);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(expected.size(), actual.size(), stem.c_str());
+        for (JsonPairConst field : expected.as<JsonObjectConst>()) {
+            const auto key = field.key().c_str();
+            TEST_ASSERT_TRUE_MESSAGE(sameFixtureValue(field.value(), actual[key]), (stem + "." + key).c_str());
+        }
+    }
+}
+
+void test_shared_invalid_usb_inputs_are_rejected_before_storage_changes() {
+    useTargetProfileFilesystems();
+    seed();
+    const String before = snapshot();
+    const auto filesBefore = filesSnapshot();
+    const auto prefsBefore = mock_preferences::store();
+    const auto renamesBefore = fs::g_mock_fs_rename_state.renameCalls;
+    size_t checked = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(usbFixtures / "rejected")) {
+        if (entry.path().extension() != ".json") continue;
+        const std::string name = entry.path().filename().string();
+        const std::string bytes = fixtureBytes(entry.path());
+        TEST_ASSERT_FALSE_MESSAGE(bytes.empty(), name.c_str());
+        size_t puts = 0;
+        mock_preferences::afterWrite() = [&](const char*) { ++puts; };
+        String error;
+        const bool accepted = applyUsbFixture(bytes, error);
+        mock_preferences::afterWrite() = {};
+        TEST_ASSERT_FALSE_MESSAGE(accepted, name.c_str());
+        TEST_ASSERT_GREATER_THAN_UINT_MESSAGE(0, error.length(), name.c_str());
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(0, puts, name.c_str());
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(renamesBefore, fs::g_mock_fs_rename_state.renameCalls, name.c_str());
+        TEST_ASSERT_TRUE_MESSAGE(preferencesEqual(prefsBefore), name.c_str());
+        TEST_ASSERT_TRUE_MESSAGE(filesBefore == filesSnapshot(), name.c_str());
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(before.c_str(), snapshot().c_str(), name.c_str());
+        ++checked;
+    }
+    TEST_ASSERT_GREATER_THAN_UINT(0, checked);
+}
+
 void test_v3_export_refuses_noncanonical_zero_slot_color() {
     seed();
     manager->mutableSettings().slot1Color = 0;
@@ -1923,6 +2045,9 @@ int main() {
     RUN_TEST(test_v1_usb_expansion_over_catalog_cap_is_rejected_before_any_commit);
     RUN_TEST(test_v1_usb_reports_pending_migration_and_reboot_recovers_pre_authority_state);
     RUN_TEST(test_invalid_complete_bundle_never_mutates_settings_profiles_or_credentials);
+    RUN_TEST(test_profile_fixture_comparison_distinguishes_boolean_integer_and_float);
+    RUN_TEST(test_historical_usb_inputs_export_the_expected_bundles_after_reboot);
+    RUN_TEST(test_shared_invalid_usb_inputs_are_rejected_before_storage_changes);
     RUN_TEST(test_v3_export_refuses_noncanonical_zero_slot_color);
     RUN_TEST(test_nvs_failure_rolls_back_created_deleted_profiles_and_settings);
     RUN_TEST(test_profile_storage_failure_during_replacement_rolls_back_catalog);

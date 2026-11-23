@@ -1,0 +1,136 @@
+{
+  "format": "v1simple-profiles",
+  "version": 5,
+  "autoPushEnabled": true,
+  "activeSlot": 1,
+  "slots": [
+    {
+      "name": "DEFAULT",
+      "profile": "École\u00a0",
+      "color": 16394,
+      "alertPersist": 1,
+      "priorityArrowOnly": false,
+      "volumeOverride": false,
+      "volume": 255,
+      "muteVolume": 255,
+      "darkModeOverride": false,
+      "darkMode": false
+    },
+    {
+      "name": "HIGHWAY",
+      "profile": "École\u00a0 - Slot 2 #2",
+      "color": 2016,
+      "alertPersist": 4,
+      "priorityArrowOnly": true,
+      "volumeOverride": false,
+      "volume": 255,
+      "muteVolume": 255,
+      "darkModeOverride": false,
+      "darkMode": false
+    },
+    {
+      "name": "CITY",
+      "profile": "École\u00a0",
+      "color": 33808,
+      "alertPersist": 5,
+      "priorityArrowOnly": false,
+      "volumeOverride": false,
+      "volume": 255,
+      "muteVolume": 255,
+      "darkModeOverride": false,
+      "darkMode": false
+    }
+  ],
+  "profiles": [
+    {
+      "schemaVersion": 4,
+      "name": "École\u00a0",
+      "description": "Shared detector settings",
+      "rawBytes": [191, 225, 146, 115, 165, 90],
+      "detector": {
+        "userSettings": "value",
+        "mode": {"policy": "value", "value": 1},
+        "display": "on",
+        "volume": {"policy": "unchanged"},
+        "bluetoothLed": "unchanged",
+        "customFrequencies": {"policy": "unchanged"}
+      },
+      "inTheBox": {
+        "bands": {
+          "x": {"muteOutside": false, "unmuteInside": false},
+          "ku": {"muteOutside": false, "unmuteInside": false},
+          "k": {"muteOutside": false, "unmuteInside": false},
+          "ka": {"muteOutside": false, "unmuteInside": false}
+        },
+        "boxes": {
+          "x": {"enabled": true, "lowerMHz": 10500, "upperMHz": 10550},
+          "ku": {"enabled": true, "lowerMHz": 13400, "upperMHz": 13500},
+          "k": {"enabled": true, "lowerMHz": 24050, "upperMHz": 24250},
+          "kaLow": {"enabled": true, "lowerMHz": 33700, "upperMHz": 33900},
+          "kaMid": {"enabled": true, "lowerMHz": 34600, "upperMHz": 34800},
+          "kaHigh": {"enabled": true, "lowerMHz": 35400, "upperMHz": 35600}
+        }
+      }
+    },
+    {
+      "schemaVersion": 4,
+      "name": "école\u00a0 - Slot 2",
+      "description": "Unassigned",
+      "rawBytes": [1, 17, 33, 65, 129, 255],
+      "detector": {
+        "userSettings": "value",
+        "mode": {"policy": "unchanged"},
+        "display": "unchanged",
+        "volume": {"policy": "unchanged"},
+        "bluetoothLed": "unchanged",
+        "customFrequencies": {"policy": "unchanged"}
+      },
+      "inTheBox": {
+        "bands": {
+          "x": {"muteOutside": false, "unmuteInside": false},
+          "ku": {"muteOutside": false, "unmuteInside": false},
+          "k": {"muteOutside": false, "unmuteInside": false},
+          "ka": {"muteOutside": false, "unmuteInside": false}
+        },
+        "boxes": {
+          "x": {"enabled": true, "lowerMHz": 10500, "upperMHz": 10550},
+          "ku": {"enabled": true, "lowerMHz": 13400, "upperMHz": 13500},
+          "k": {"enabled": true, "lowerMHz": 24050, "upperMHz": 24250},
+          "kaLow": {"enabled": true, "lowerMHz": 33700, "upperMHz": 33900},
+          "kaMid": {"enabled": true, "lowerMHz": 34600, "upperMHz": 34800},
+          "kaHigh": {"enabled": true, "lowerMHz": 35400, "upperMHz": 35600}
+        }
+      }
+    },
+    {
+      "schemaVersion": 4,
+      "name": "École\u00a0 - Slot 2 #2",
+      "description": "Shared detector settings",
+      "rawBytes": [175, 225, 146, 115, 165, 90],
+      "detector": {
+        "userSettings": "value",
+        "mode": {"policy": "value", "value": 2},
+        "display": "off",
+        "volume": {"policy": "temporary", "main": 0, "muted": 0, "feedback": "none", "disconnect": "restore_saved"},
+        "bluetoothLed": "off",
+        "customFrequencies": {"policy": "unchanged"}
+      },
+      "inTheBox": {
+        "bands": {
+          "x": {"muteOutside": false, "unmuteInside": false},
+          "ku": {"muteOutside": false, "unmuteInside": false},
+          "k": {"muteOutside": false, "unmuteInside": false},
+          "ka": {"muteOutside": false, "unmuteInside": false}
+        },
+        "boxes": {
+          "x": {"enabled": true, "lowerMHz": 10500, "upperMHz": 10550},
+          "ku": {"enabled": true, "lowerMHz": 13400, "upperMHz": 13500},
+          "k": {"enabled": true, "lowerMHz": 24050, "upperMHz": 24250},
+          "kaLow": {"enabled": true, "lowerMHz": 33700, "upperMHz": 33900},
+          "kaMid": {"enabled": true, "lowerMHz": 34600, "upperMHz": 34800},
+          "kaHigh": {"enabled": true, "lowerMHz": 35400, "upperMHz": 35600}
+        }
+      }
+    }
+  ]
+}

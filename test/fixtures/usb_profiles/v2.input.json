@@ -1,0 +1,27 @@
+{
+  "format": "v1simple-profiles",
+  "version": 2,
+  "autoPushEnabled": true,
+  "activeSlot": 1,
+  "slots": [
+    {"name": "DEFAULT", "profile": "Road", "color": 0, "alertPersist": 1, "priorityArrowOnly": false},
+    {"name": "HIGHWAY", "profile": "Road", "color": 123, "alertPersist": 5, "priorityArrowOnly": true},
+    {"name": "CITY", "profile": "", "color": 0, "alertPersist": 0, "priorityArrowOnly": false}
+  ],
+  "profiles": [
+    {
+      "schemaVersion": 2,
+      "name": "Road",
+      "description": "Legacy saved volume",
+      "rawBytes": [191, 225, 146, 115, 165, 90],
+      "detector": {
+        "userSettings": "value",
+        "mode": {"policy": "value", "value": 2},
+        "display": "off",
+        "volume": {"policy": "saved", "main": 6, "muted": 0},
+        "bluetoothLed": "unchanged",
+        "customFrequencies": "unchanged"
+      }
+    }
+  ]
+}

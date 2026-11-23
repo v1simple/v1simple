@@ -1,0 +1,65 @@
+{
+  "format": "v1simple-profiles",
+  "version": 1,
+  "autoPushEnabled": true,
+  "activeSlot": 1,
+  "slots": [
+    {
+      "name": "DEFAULT",
+      "profile": "École\u00a0",
+      "color": 0,
+      "alertPersist": 1,
+      "priorityArrowOnly": false,
+      "mode": 1,
+      "volumeConfigured": false,
+      "volume": 0,
+      "muteVolume": 0,
+      "darkMode": false,
+      "muteToZero": false
+    },
+    {
+      "name": "HIGHWAY",
+      "profile": "École\u00a0",
+      "color": 0,
+      "alertPersist": 4,
+      "priorityArrowOnly": true,
+      "mode": 2,
+      "volumeConfigured": true,
+      "volume": 0,
+      "muteVolume": 0,
+      "darkMode": true,
+      "muteToZero": true
+    },
+    {
+      "name": "CITY",
+      "profile": "École\u00a0",
+      "color": 0,
+      "alertPersist": 5,
+      "priorityArrowOnly": false,
+      "mode": 1,
+      "volumeConfigured": false,
+      "volume": 0,
+      "muteVolume": 0,
+      "darkMode": false,
+      "muteToZero": false
+    }
+  ],
+  "profiles": [
+    {
+      "name": "École\u00a0",
+      "description": "Shared detector settings",
+      "rawBytes": [191, 225, 146, 115, 165, 90],
+      "displayOn": false,
+      "mainVolume": 9,
+      "mutedVolume": 0
+    },
+    {
+      "name": "école\u00a0",
+      "description": "Unassigned",
+      "rawBytes": [1, 17, 33, 65, 129, 255],
+      "displayOn": false,
+      "mainVolume": 9,
+      "mutedVolume": 0
+    }
+  ]
+}

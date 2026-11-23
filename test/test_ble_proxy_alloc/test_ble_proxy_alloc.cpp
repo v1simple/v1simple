@@ -333,6 +333,9 @@ void test_allocateProxyQueues_prefers_psram_for_both_buffers() {
     TEST_ASSERT_TRUE(client.proxyQueuesInPsram_);
     TEST_ASSERT_EQUAL_UINT32(2, g_mock_heap_caps_malloc_calls);
     TEST_ASSERT_EQUAL_UINT32_ARRAY(expectedCaps, g_mock_heap_caps_malloc_caps_history, 2);
+    TEST_ASSERT_EQUAL_UINT32(BleProxyQueueLifetime::kMaxPhoneCommandSize, sizeof(client.phone2v1Queue_[0].data));
+    TEST_ASSERT_EQUAL_UINT32(sizeof(*client.phone2v1Queue_) * client.PHONE_CMD_QUEUE_SIZE,
+                             g_mock_heap_caps_last_malloc_size);
     TEST_ASSERT_EQUAL_UINT32(0, client.proxyQueueCount_);
     TEST_ASSERT_EQUAL_UINT32(0, client.phone2v1QueueCount_);
 }
@@ -347,6 +350,9 @@ void test_allocateProxyQueues_falls_back_to_internal_when_second_psram_allocatio
     TEST_ASSERT_TRUE(client.allocateProxyQueues());
     TEST_ASSERT_EQUAL_UINT32(3, g_mock_heap_caps_malloc_calls);
     TEST_ASSERT_EQUAL_UINT32_ARRAY(expectedCaps, g_mock_heap_caps_malloc_caps_history, 3);
+    TEST_ASSERT_EQUAL_UINT32(BleProxyQueueLifetime::kMaxPhoneCommandSize, sizeof(client.phone2v1Queue_[0].data));
+    TEST_ASSERT_EQUAL_UINT32(sizeof(*client.phone2v1Queue_) * client.PHONE_CMD_QUEUE_SIZE,
+                             g_mock_heap_caps_last_malloc_size);
     TEST_ASSERT_NOT_NULL(client.proxyQueue_);
     TEST_ASSERT_NOT_NULL(client.phone2v1Queue_);
     TEST_ASSERT_FALSE(client.proxyQueuesInPsram_);
@@ -598,10 +604,22 @@ void test_initProxyServer_partial_failure_frees_partial_allocation_and_resets_st
     TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.createServerCalls);
 }
 
-void test_phone_command_rejects_invalid_input() {
+void test_phone_command_checks_length_before_admission() {
     V1BLEClient client;
 
     TEST_ASSERT_FALSE(client.enqueuePhoneCommand(nullptr, 0, 0xB2CE));
+
+    TEST_ASSERT_TRUE(client.allocateProxyQueues());
+    admitPhoneCommands(client);
+    uint8_t data[BleProxyQueueLifetime::kMaxPhoneCommandSize + 1];
+    for (size_t i = 0; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(i + 1);
+    TEST_ASSERT_FALSE(client.enqueuePhoneCommand(data, sizeof(data), 0xB2CE));
+    TEST_ASSERT_EQUAL_UINT32(0, client.phone2v1QueueCount_);
+    const size_t limit = BleProxyQueueLifetime::kMaxPhoneCommandSize;
+    TEST_ASSERT_TRUE(client.enqueuePhoneCommand(data, limit, 0xB2CE));
+    TEST_ASSERT_EQUAL_INT(1, client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT32(limit, g_lastSentCommand.size());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(data, g_lastSentCommand.data(), limit);
 
 }
 
@@ -1805,7 +1823,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_runtime_disable_closes_epoch_admission_before_queue_release);
     RUN_TEST(test_initProxyServer_full_allocation_failure_disables_proxy_before_server_creation);
     RUN_TEST(test_initProxyServer_partial_failure_frees_partial_allocation_and_resets_state);
-    RUN_TEST(test_phone_command_rejects_invalid_input);
+    RUN_TEST(test_phone_command_checks_length_before_admission);
     RUN_TEST(test_phone_command_overflow_drops_oldest_and_keeps_newest);
     RUN_TEST(test_phone_command_reports_ble_failure);
     RUN_TEST(test_proxy_app_connect_defers_conn_param_update_until_drained);

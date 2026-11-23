@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
@@ -5,15 +6,14 @@ import { createDefaultInTheBoxSettings } from '#lib/features/profiles/inTheBoxSe
 import Page from './+page.svelte';
 
 function savedProfile(name) {
-    return {
+    return savedProfileBody({
         schemaVersion: 4,
-        editRevision: '0123456789abcdef',
         name,
         description: `${name} description`,
         detector: { userSettings: 'value', customFrequencies: { policy: 'unchanged' } },
         inTheBox: createDefaultInTheBoxSettings(),
         settings: { xBand: true, customFreqs: false }
-    };
+    });
 }
 
 function pendingResponse(ok = true) {

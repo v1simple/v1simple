@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from './+page.svelte';
@@ -5,7 +6,7 @@ import AutoPush from '../autopush/+page.svelte';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import fixtures from '../../test/fixtures/wifi-api.json';
 
-const EDIT_REVISION = '0123456789abcdef';
+const EDIT_REVISION = savedProfileBody().editRevision;
 const NEXT_REVISION = '0123456789abcde0';
 const savedEdit = () => jsonResponse({ success: true, editRevision: NEXT_REVISION });
 
@@ -14,9 +15,9 @@ function install(overrides = []) {
         ...overrides,
         { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, maintenanceBootUptimeMs: 9000 }) },
         { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse({ schemaVersion: 4, profiles: [{ name: 'Daily' }] }) },
-        { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse({
-            schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION, settings: { bytes: [255,255,255,255,255,255], xBand: true }
-        }) },
+        { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse(savedProfileBody({
+            schemaVersion: 4, name: 'Daily', description: 'Original', settings: { bytes: [255,255,255,255,255,255], xBand: true }
+        })) },
         { method: 'GET', match: '/api/autopush/slots', respond: jsonResponse({
             ...fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body, schemaVersion: 4
         }) }
@@ -54,8 +55,8 @@ describe('mounted authoring session boundaries', () => {
         'retains acknowledged fields on the next description-only save after %s', async (transition) => {
             const save = pending();
             let saves = 0;
-            let stored = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION,
-                settings: { bytes: [255,255,255,255,255,255], xBand: true } };
+            let stored = savedProfileBody({ schemaVersion: 4, name: 'Daily', description: 'Original',
+                settings: { bytes: [255,255,255,255,255,255], xBand: true } });
             const mock = install([
                 { method: 'GET', match: '/api/v1/profile?name=Daily', respond: () => jsonResponse(stored) },
                 { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
@@ -118,8 +119,8 @@ describe('mounted authoring session boundaries', () => {
     );
 
     it.each([false, true])('reloads an uncertain saved profile before a later edit (read fails first: %s)', async (readFails) => {
-        let stored = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION,
-            settings: { bytes: [255,255,255,255,255,255], xBand: true } };
+        let stored = savedProfileBody({ schemaVersion: 4, name: 'Daily', description: 'Original',
+            settings: { bytes: [255,255,255,255,255,255], xBand: true } });
         let writes = 0;
         let reads = 0;
         const mock = install([
@@ -174,8 +175,8 @@ describe('mounted authoring session boundaries', () => {
     });
 
     it('keeps the stale draft through a conflict and a failed reopen, then edits the current profile', async () => {
-        let stored = { schemaVersion: 4, name: 'Daily', description: 'Original',
-            editRevision: EDIT_REVISION, settings: { bytes: [255,255,255,255,255,255], xBand: true } };
+        let stored = savedProfileBody({ schemaVersion: 4, name: 'Daily', description: 'Original',
+            settings: { bytes: [255,255,255,255,255,255], xBand: true } });
         let failRead = false;
         const mock = install([
             { method: 'GET', match: '/api/v1/profile?name=Daily', respond: () =>
@@ -230,11 +231,11 @@ describe('mounted authoring session boundaries', () => {
         } finally { view.unmount(); }
     });
 
-    it('declines to open Edit when the saved profile has no edit revision', async () => {
+    it.each([undefined, '0123456789abcdeg', '0123456789abcde', 123])('declines to open Edit for an unusable saved revision %s', async (editRevision) => {
         const mock = install([
-            { method: 'GET', match: '/api/v1/profile?name=Daily', respond: jsonResponse({
-                schemaVersion: 4, name: 'Daily', description: 'Original', settings: { xBand: true }
-            }) }
+            { method: 'GET', match: '/api/v1/profile?name=Daily', respond: jsonResponse(savedProfileBody({
+                schemaVersion: 4, name: 'Daily', editRevision, settings: { xBand: true }
+            })) }
         ]);
         const view = render(Page);
         try {
@@ -251,7 +252,7 @@ describe('mounted authoring session boundaries', () => {
         const obsoleteRead = pending();
         let saves = 0;
         let dailyReads = 0;
-        const daily = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION, settings: { xBand: true } };
+        const daily = savedProfileBody({ schemaVersion: 4, name: 'Daily', description: 'Original', settings: { xBand: true } });
         const mock = install([
             { method: 'GET', match: '/api/v1/profiles', respond: jsonResponse({
                 schemaVersion: 4, profiles: [{ name: 'Daily' }, { name: 'Night' }]
@@ -298,7 +299,7 @@ describe('mounted authoring session boundaries', () => {
         const olderRead = pending();
         let saves = 0;
         let reads = 0;
-        const original = { schemaVersion: 4, name: 'Daily', description: 'Original', editRevision: EDIT_REVISION, settings: { xBand: true } };
+        const original = savedProfileBody({ schemaVersion: 4, name: 'Daily', description: 'Original', settings: { xBand: true } });
         let stored = original;
         const finishOlderRead = async () => {
             const json = vi.fn(async () => original);

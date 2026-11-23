@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from './+page.svelte';
@@ -13,14 +14,13 @@ function deferred() {
     return { promise, resolve, reject };
 }
 function installCatalog({ commitDelete = true, readCatalog = (data) => json(data) } = {}) {
-    let durable = {
+    let durable = savedProfileBody({
         name: 'Daily', description: 'original', schemaVersion: 4,
-        editRevision: '0123456789abcdef',
         settings: { xBand: true, kBand: true, kaBand: true, laser: true },
         detector: { userSettings: 'value', mode: { policy: 'unchanged' }, display: 'unchanged',
             volume: { policy: 'unchanged' }, customFrequencies: { policy: 'unchanged' } },
         inTheBox: createDefaultInTheBoxSettings()
-    };
+    });
     const pending = [];
     let catalogReads = 0;
     vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {

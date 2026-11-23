@@ -1,3 +1,4 @@
+import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,7 +11,7 @@ import {
 import Page from './+page.svelte';
 import wifiApiFixtures from '../../test/fixtures/wifi-api.json';
 
-const EDIT_REVISION = '0123456789abcdef';
+const EDIT_REVISION = savedProfileBody().editRevision;
 const NEXT_REVISION = '0123456789abcde0';
 
 function installDefaultFetch(overrides = []) {
@@ -101,8 +102,7 @@ describe('profiles route page', () => {
         installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({
-                    editRevision: EDIT_REVISION,
+                respond: jsonResponse(savedProfileBody({
                     schemaVersion: 3, name: 'Daily Drive', description: 'Existing metadata',
                     detector: {
                         userSettings: 'value', mode: { policy: 'value', value: 2 },
@@ -110,7 +110,7 @@ describe('profiles route page', () => {
                         customFrequencies: { policy: 'unchanged' }
                     },
                     settings: { xBand: true }
-                })
+                }))
             },
             {
                 method: 'POST', match: '/api/v1/profile',
@@ -161,8 +161,7 @@ describe('profiles route page', () => {
             {
                 method: 'GET',
                 match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({
-                    editRevision: EDIT_REVISION,
+                respond: jsonResponse(savedProfileBody({
                     schemaVersion: 3,
                     name: 'Daily Drive',
                     description: 'Existing metadata',
@@ -181,7 +180,7 @@ describe('profiles route page', () => {
                         customFrequencies: { policy: 'unchanged' }
                     },
                     settings: { xBand: true }
-                })
+                }))
             },
             {
                 method: 'POST',
@@ -236,8 +235,7 @@ describe('profiles route page', () => {
         installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({
-                    editRevision: EDIT_REVISION,
+                respond: jsonResponse(savedProfileBody({
                     schemaVersion: 3, name: 'Daily Drive', description: 'Night drive',
                     detector: {
                         userSettings: 'unchanged', mode: { policy: 'value', value: 2 },
@@ -246,7 +244,7 @@ describe('profiles route page', () => {
                         customFrequencies: { policy: 'value', definitions: [{ index: 0, lowerMHz: 24050, upperMHz: 24100 }] }
                     },
                     settings: { xBand: false, kBand: true }
-                })
+                }))
             },
             {
                 method: 'POST', match: '/api/v1/profile',
@@ -278,13 +276,12 @@ describe('profiles route page', () => {
         installDefaultFetch([{
             method: 'GET',
             match: '/api/v1/profile?name=Daily%20Drive',
-            respond: jsonResponse({
-                editRevision: EDIT_REVISION,
+            respond: jsonResponse(savedProfileBody({
                 schemaVersion: 3,
                 name: 'Daily Drive',
                 detector: { customFrequencies: { policy: 'unchanged' } },
                 settings: { customFreqs: true }
-            })
+            }))
         }]);
         const { unmount } = render(Page);
 
@@ -323,8 +320,8 @@ describe('profiles route page', () => {
     it.each(['another profile', 'the same profile'])(
         'keeps newer edits to %s when a previous save completes',
         async (nextEditor) => {
-            const profiles = ['Alpha', 'Beta'].map((name) => ({
-                name, description: `${name} original`, displayOn: true, editRevision: EDIT_REVISION,
+            const profiles = ['Alpha', 'Beta'].map((name) => savedProfileBody({
+                name, description: `${name} original`, displayOn: true,
                 settings: { xBand: true }
             }));
             let finishSave;
@@ -396,7 +393,7 @@ describe('profiles route page', () => {
         installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
+                respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } }))
             },
             {
                 method: 'POST', match: '/api/v1/profile',
@@ -457,8 +454,7 @@ describe('profiles route page', () => {
         installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({
-                    editRevision: EDIT_REVISION,
+                respond: jsonResponse(savedProfileBody({
                     name: 'Daily Drive',
                     description: 'Detector draft',
                     detector: {
@@ -479,7 +475,7 @@ describe('profiles route page', () => {
                         }
                     },
                     settings: { xBand: true }
-                })
+                }))
             },
             {
                 method: 'POST', match: '/api/v1/profile',
@@ -548,7 +544,7 @@ describe('profiles route page', () => {
         let body;
         installDefaultFetch([{
             method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-            respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
+            respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } }))
         }, {
             method: 'POST', match: '/api/v1/profile',
             respond: ({ init }) => {
@@ -755,7 +751,7 @@ describe('profiles route page', () => {
             respond: () => new Promise((resolve) => { finishSave = resolve; })
         }, {
             method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-            respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
+            respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } }))
         }]);
         const { unmount } = render(Page);
         try {
@@ -1113,8 +1109,7 @@ describe('profiles route page', () => {
     it.each([false, true])('validates range ownership for a lights-only profile (authored: %s)', async (authored) => {
         const fetchMock = installDefaultFetch([{
             method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-            respond: jsonResponse({
-                editRevision: EDIT_REVISION,
+            respond: jsonResponse(savedProfileBody({
                 name: 'Daily Drive', settings: { xBand: true, customFreqs: true },
                 detector: {
                     userSettings: 'unchanged', display: 'unchanged', bluetoothLed: 'unchanged',
@@ -1123,7 +1118,7 @@ describe('profiles route page', () => {
                         policy: 'value', definitions: [{ index: 0, lowerMHz: 25000, upperMHz: 26000 }]
                     } : { policy: 'unchanged' }
                 }
-            })
+            }))
         }]);
         const { unmount } = render(Page);
         const row = (await screen.findByText('Daily Drive')).closest('.surface-panel');
@@ -1228,7 +1223,7 @@ describe('profiles route page', () => {
         const fetchMock = installDefaultFetch([
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
+                respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } }))
             },
             {
                 method: 'POST', match: '/api/v1/apply', respond: ({ init }) => {
@@ -1268,7 +1263,7 @@ describe('profiles route page', () => {
             },
             {
                 method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse({ editRevision: EDIT_REVISION, name: 'Daily Drive', settings: { xBand: true } })
+                respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } }))
             },
             {
                 method: 'POST', match: '/api/v1/apply',
@@ -1523,10 +1518,9 @@ describe('profiles route page', () => {
     ])('preserves the $entry save error body presentation', async ({ entry, error }) => {
         installDefaultFetch([
             { method: 'POST', match: '/api/v1/profile', respond: jsonResponse({ error: 'Profile busy' }, 409) },
-            { method: 'GET', match: '/api/v1/profile?name=Daily%20Drive', respond: jsonResponse({
-                editRevision: EDIT_REVISION,
+            { method: 'GET', match: '/api/v1/profile?name=Daily%20Drive', respond: jsonResponse(savedProfileBody({
                 name: 'Daily Drive', settings: { kBand: true }
-            }) }
+            })) }
         ]);
         const { unmount } = render(Page);
         try {

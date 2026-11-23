@@ -68,6 +68,8 @@ struct MockScanSettings {
 struct MockNimBLEState {
     uint32_t createServerCalls = 0;
     uint32_t createServiceCalls = 0;
+    uint32_t registerServerCalls = 0;
+    bool registerServerResult = true;
     uint32_t createCharacteristicCalls = 0;
     uint32_t updateConnParamsCalls = 0;
     uint32_t serverDisconnectCalls = 0;
@@ -463,6 +465,10 @@ class NimBLEServerCallbacks;
 
 class NimBLEServer {
 public:
+    bool start() {
+        ++g_mock_nimble_state.registerServerCalls;
+        return g_mock_nimble_state.registerServerResult;
+    }
     NimBLEService* createService(const char* uuid) {
         g_mock_nimble_state.createServiceCalls++;
         services_.push_back(std::make_unique<NimBLEService>(uuid));

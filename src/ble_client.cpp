@@ -242,20 +242,21 @@ bool V1BLEClient::initBLE(StorageManager& storage, bool enableProxy, const char*
     }
     lastBondBackupCount_ = static_cast<uint8_t>(NimBLEDevice::getNumBonds());
 
-    // Create and briefly advertise the proxy GATT server before scanning, even
-    // when proxy mode is disabled. First advertising resets NimBLE GATT and
-    // must not occur after scan/connect. Runtime toggles reuse this server.
-    // Recovery must finish reading the fresh NVS table before advertising can
-    // admit a pairing that changes it.
+    // Register even when proxy mode is off, while boot has exclusive BLE use.
+    // Runtime enable reuses the database without interrupting V1 or OBD.
     const bool requestedProxyEnabled = proxyEnabled_;
-    proxyServerInitAttempted_ = true;
     proxyServerInitialized_ = initProxyServer(proxyName_.c_str());
+    if (!proxyServerInitialized_ && !proxyServerInitAttempted_) {
+        // Queue allocation failed before NimBLE was touched. A partial GATT
+        // registration, in contrast, must wait for a fresh host at next boot.
+        proxyServerInitialized_ = initProxyServer(proxyName_.c_str());
+    }
     if (!proxyServerInitialized_) {
         Serial.println("[BLE] Proxy server unavailable during init");
         proxyEnabled_ = false;
-    } else if (!requestedProxyEnabled) {
-        releaseProxyQueues();
-        proxyEnabled_ = false;
+    } else {
+        proxyEnabled_ = requestedProxyEnabled;
+        if (!requestedProxyEnabled) releaseProxyQueues();
     }
 
     // Reuse one client across attempts; runtime deletion invalidates NimBLE's

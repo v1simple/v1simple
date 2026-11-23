@@ -565,6 +565,38 @@ void test_runtime_disable_closes_epoch_admission_before_queue_release() {
     TEST_ASSERT_FALSE(client.proxyEnabled_);
 }
 
+void test_registration_reuses_six_characteristics_without_an_advertising_pulse() {
+    V1BLEClient client;
+    TEST_ASSERT_FALSE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.createServerCalls);
+    client.proxyServerInitialized_ = client.initProxyServer("Proxy");
+    TEST_ASSERT_TRUE(client.proxyServerInitialized_);
+    TEST_ASSERT_EQUAL_UINT32(6, g_mock_nimble_state.createCharacteristicCalls);
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.registerServerCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.startAdvertisingCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.stopAdvertisingCalls);
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_TRUE(client.proxyEnabled_);
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.registerServerCalls);
+    client.startProxyAdvertising();
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.startAdvertisingCalls);
+}
+
+void test_failed_registration_releases_queues_and_defers_enable_until_fresh_boot() {
+    V1BLEClient client;
+    g_mock_nimble_state.registerServerResult = false;
+    TEST_ASSERT_FALSE(client.initProxyServer("Proxy"));
+    TEST_ASSERT_NULL(client.proxyQueue_);
+    TEST_ASSERT_NULL(client.phone2v1Queue_);
+    g_mock_nimble_state.registerServerResult = true;
+    TEST_ASSERT_FALSE(client.initProxyServer("Proxy"));
+    TEST_ASSERT_FALSE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_FALSE(client.proxyEnabled_);
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.registerServerCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.startAdvertisingCalls);
+}
+
 void test_initProxyServer_full_allocation_failure_disables_proxy_before_server_creation() {
     V1BLEClient client;
     client.proxyEnabled_ = true;
@@ -1803,6 +1835,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_reallocation_skips_reserved_and_zero_epochs_at_wrap);
     RUN_TEST(test_missing_phone_queue_rejects_command);
     RUN_TEST(test_runtime_disable_closes_epoch_admission_before_queue_release);
+    RUN_TEST(test_registration_reuses_six_characteristics_without_an_advertising_pulse);
+    RUN_TEST(test_failed_registration_releases_queues_and_defers_enable_until_fresh_boot);
     RUN_TEST(test_initProxyServer_full_allocation_failure_disables_proxy_before_server_creation);
     RUN_TEST(test_initProxyServer_partial_failure_frees_partial_allocation_and_resets_state);
     RUN_TEST(test_phone_command_rejects_invalid_input);

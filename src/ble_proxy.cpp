@@ -190,19 +190,11 @@ bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
 
     if (enabled) {
         if (!proxyServerInitialized_) {
-            if (proxyServerInitAttempted_) {
-                Serial.println("[BLE] ERROR: Proxy server unavailable; runtime enable requires reboot");
-                proxyEnabled_ = false;
-                return false;
-            }
-            proxyEnabled_ = true;
-            proxyServerInitialized_ = initProxyServer(proxyName_.c_str());
-            proxyServerInitAttempted_ = true;
-            if (!proxyServerInitialized_) {
-                proxyEnabled_ = false;
-                return false;
-            }
-            return true;
+            // Registration resets the shared GATT database. Only startup owns
+            // the idle host; a settings change cannot establish that boundary.
+            Serial.println("[BLE] Proxy registration deferred until next boot");
+            proxyEnabled_ = false;
+            return false;
         }
 
         if (!allocateProxyQueues()) {
@@ -539,10 +531,14 @@ bool V1BLEClient::tryFinalizeProxyQueueRelease() {
 }
 
 bool V1BLEClient::initProxyServer(const char* deviceName) {
+    if (proxyServerInitAttempted_) {
+        return proxyServerInitialized_ && (!proxyEnabled_ || allocateProxyQueues());
+    }
     if (!allocateProxyQueues()) {
         return false;
     }
 
+    proxyServerInitAttempted_ = true;
     pServer_ = NimBLEDevice::createServer();
 
     pProxyService_ = pServer_->createService(V1_SERVICE_UUID);
@@ -585,25 +581,18 @@ bool V1BLEClient::initProxyServer(const char* deviceName) {
     pWriteLong->setCallbacks(pProxyWriteCallbacks_.get());
     pWriteAlt->setCallbacks(pProxyWriteCallbacks_.get());
 
-    // NimBLE starts the service when advertising; do not call deprecated start().
-
     // Install server callbacks only after all characteristics exist.
     pProxyServerCallbacks_.reset(new ProxyServerCallbacks(this));
     pServer_->setCallbacks(pProxyServerCallbacks_.get());
 
+    // Server::start resets GATT and stops any active advertiser. Register
+    // during idle boot before either client can own the controller.
+    if (!pServer_->start()) {
+        releaseProxyQueues();
+        return false;
+    }
     configureProxyAdvertisingPayload(deviceName);
-    NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
-
-    // Start with fast discovery; runtime downshifts to slow advertising after
-    // the user-facing launch window expires.
     applyProxyAdvertisingCadence(true);
-
-    // Start/stop advertising to initialize the stack cleanly before scanning
-    pAdvertising->start();
-    delay(25);
-    NimBLEDevice::stopAdvertising();
-    delay(25);
-
     return true;
 }
 

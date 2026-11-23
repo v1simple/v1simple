@@ -1224,15 +1224,27 @@ def test_native_usb_reset_refuses_other_ports_before_control_changes() -> None:
 def test_explicit_reset_records_request_before_control_and_never_completes_failure() -> None:
     for fail in (False, True):
         events = []
+        clock = FakeClock()
+
+        def read(size):
+            clock.now += 0.1
+            assert_true(clock.now < 8.2, "continuous traffic prevented the control reset")
+            return b"fixture-attach-payload"[:size]
+
         observer = run_window_module.BenchSerial.__new__(run_window_module.BenchSerial)
-        observer.ser = SimpleNamespace(reset_input_buffer=lambda: events.append("drain"))
+        observer.ser = SimpleNamespace(in_waiting=100, read=read,
+                                       reset_input_buffer=lambda: events.append("drain"))
         observer.identity_tracker = RuntimeIdentityTracker()
         observer.identity_tracker.identity = dict(RUNTIME_IDENTITY)
         observer._pending_lines = ["BOOT stale pre-reset fragment"]
 
-        def record(event, **_fields):
+        def record(event, **fields):
             events.append(event)
-            return {"host_monotonic_ns": 1_000_000_000}
+            if event == "serial_attach_settled":
+                assert_true(fields["bytes_observed"] > 0 and fields["quiet_observed"] is False, str(fields))
+                assert_true(8 <= fields["duration_seconds"] < 8.2, str(fields))
+                assert_true("fixture-attach-payload" not in str(fields), "attach payload leaked into the timeline")
+            return {"host_monotonic_ns": int(clock.now * 1e9)}
 
         observer.timeline = SimpleNamespace(record=record)
 
@@ -1242,16 +1254,105 @@ def test_explicit_reset_records_request_before_control_and_never_completes_failu
                 raise OSError("unsupported RTS")
 
         try:
-            observer.reset_for_boot(reset_factory=lambda _: (reset, {"strategy": "fixture"}))
+            observer.reset_for_boot(reset_factory=lambda _: (reset, {"strategy": "fixture"}),
+                                    monotonic=clock.monotonic)
         except OSError:
             assert_true(fail, "successful reset raised")
-        expected = ["drain", "serial_reset_requested", "control_reset"]
+        expected = ["serial_attach_settled", "drain", "serial_reset_requested", "control_reset"]
         if not fail:
             expected.append("serial_reset_completed")
         assert_true(events == expected, str(events))
         assert_true(observer.reset_performed is not fail, "reset failure acquired a completed anchor")
         assert_true(observer.runtime_identity is None, "pre-reset identity survived")
         assert_true(observer._pending_lines == [], "pre-reset line fragment survived")
+
+
+def test_attach_banner_remains_outside_requested_reset_evidence() -> None:
+    rom = b"ESP-ROM:esp32s3-20210327\n"
+    build = b"Build:Mar 27 2021\n"
+    fresh = (rom + build + b"rst:0x15 (USB_UART_CHIP_RESET),boot:0xa (SPI_FAST_FLASH_BOOT)\n"
+             b"BOOT bootId=4 uptimeMs=2053 reset=USB git=2f32dda image=04904e028\n"
+             b"[Boot] Ready gate opened at 2380 ms\n[Boot] setup total: 2262 ms\n")
+    for post_reset_duplicate in (False, True):
+        clock = FakeClock()
+        # Native USB can deliver its port-open banner after the input buffer was flushed.
+        # If control pulses immediately, the two ROM banners arrive in one receive window.
+        attach_at = 0.04
+        attach = rom + build
+        buffered = bytearray()
+        events = []
+
+        def release_attach() -> None:
+            nonlocal attach
+            if clock.now >= attach_at and attach:
+                buffered.extend(attach)
+                attach = b""
+
+        class Port:
+            timeout = 0.25
+
+            @property
+            def in_waiting(self):
+                release_attach()
+                return len(buffered)
+
+            def read(self, size):
+                release_attach()
+                if not buffered:
+                    clock.now += self.timeout
+                    release_attach()
+                chunk = bytes(buffered[:size])
+                del buffered[:size]
+                return chunk
+
+            def readline(self):
+                release_attach()
+                end = buffered.find(b"\n") + 1
+                return self.read(end or 1)
+
+            def reset_input_buffer(self):
+                release_attach()
+                buffered.clear()
+
+            def pulse(self):
+                clock.now += 0.1
+                release_attach()
+                buffered.extend((rom if post_reset_duplicate else b"") + fresh)
+
+        def record(event, **fields):
+            events.append((event, fields))
+            return {"host_monotonic_ns": int(clock.now * 1e9)}
+
+        port = Port()
+        observer = run_window_module.BenchSerial.__new__(run_window_module.BenchSerial)
+        observer.ser = port
+        observer.log = io.StringIO()
+        observer.timeline = SimpleNamespace(record=record)
+        observer.identity_tracker = RuntimeIdentityTracker()
+        observer.line_count = 0
+        observer._pending_lines = []
+        observer.reset_for_boot(reset_factory=lambda _: (port.pulse, {"strategy": "fixture"}),
+                                monotonic=clock.monotonic)
+        assert_true([name for name, _ in events] == ["serial_attach_settled", "serial_reset_requested",
+                                                     "serial_reset_completed"], str(events))
+        summary = events[0][1]
+        assert_true(summary["bytes_observed"] == len(rom + build) and summary["rom_banners_observed"] == 1,
+                    "split attach banner was not accounted for")
+        assert_true(summary["quiet_observed"] and 2 <= summary["duration_seconds"] < 8, str(summary))
+
+        def qualify():
+            return establish_serial_boundary(observer, 5, monotonic=clock.monotonic,
+                                             require_explicit_reset=True)
+        if post_reset_duplicate:
+            assert_identity_failure(qualify, "repeated ROM start")
+            assert_true(all(event != "serial_boundary_established" for event, _ in events),
+                        "duplicate post-reset boot acquired a runtime identity")
+        else:
+            result = qualify()
+            assert_true(result["reset_anchored"] and result["runtime_identity"]["boot_id"] == 4,
+                        "requested boot failed qualification")
+            assert_true(observer.log.getvalue().encode() == fresh,
+                        "attach-time output entered the requested boot log")
 
 
 def test_explicit_boundary_requires_fresh_usb_reset_and_refuses_intervening_failure() -> None:
@@ -1847,6 +1948,7 @@ def main() -> int:
     test_serial_boundary_fails_if_detected_startup_never_reaches_boot_identity()
     test_native_usb_reset_refuses_other_ports_before_control_changes()
     test_explicit_reset_records_request_before_control_and_never_completes_failure()
+    test_attach_banner_remains_outside_requested_reset_evidence()
     test_explicit_boundary_requires_fresh_usb_reset_and_refuses_intervening_failure()
     test_serial_carriage_return_framing_preserves_reset_evidence_and_failures()
     test_serial_interrupted_loader_framing_requires_one_exact_rom_banner()

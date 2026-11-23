@@ -1215,7 +1215,6 @@ class BenchSerial:
         self.ser.rts = False
         self.ser.exclusive = True
         self.ser.open()
-        self.ser.reset_input_buffer()
         self.timeline = timeline
         self.identity_tracker = RuntimeIdentityTracker()
         self.line_count = 0
@@ -1225,9 +1224,36 @@ class BenchSerial:
         self.auto_push_selection: dict[str, Any] | None = None
         self._pending_lines: list[str] = []
 
-    def reset_for_boot(self, *, reset_factory: Callable[..., Any] | None = None) -> None:
+    def _settle_after_open(self, monotonic: Callable[[], float]) -> None:
+        # Opening the native USB port can start the ROM before our measured
+        # reset. A single flush misses bytes still in flight. Read on the same
+        # open handle until traffic settles, with a cap for a verbose runtime.
+        started = last_rx = now = monotonic()
+        deadline = started + 8.0
+        byte_count = banner_count = 0
+        banner = b"ESP-ROM:esp32s3-20210327"
+        overlap = b""
+        while now < deadline and (now - started < 2.0 or now - last_rx < 0.7):
+            self.ser.timeout = min(0.25, deadline - now)
+            chunk = self.ser.read(max(1, min(self.ser.in_waiting, 4096)))
+            now = monotonic()
+            if chunk:
+                last_rx = now
+                byte_count += len(chunk)
+                data = overlap + chunk
+                banner_count += data.count(banner)
+                overlap = data[-(len(banner) - 1):]
+        # Attachment bytes may contain private device settings. Keep a summary
+        # outside the post-reset serial stream and its identity/selection state.
+        self.timeline.record("serial_attach_settled", bytes_observed=byte_count,
+                             rom_banners_observed=banner_count, duration_seconds=now - started,
+                             quiet_observed=now - last_rx >= 0.7)
+
+    def reset_for_boot(self, *, reset_factory: Callable[..., Any] | None = None,
+                       monotonic: Callable[[], float] = time.monotonic) -> None:
         strategy, metadata = (reset_factory or native_usb_reset_strategy)(self.ser)
         self.reset_performed = False
+        self._settle_after_open(monotonic)
         self.ser.reset_input_buffer()
         self._pending_lines = []
         self.identity_tracker = RuntimeIdentityTracker()

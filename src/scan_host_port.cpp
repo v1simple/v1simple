@@ -131,8 +131,17 @@ bool scanClientOwns(ScanToken token) {
 bool scanClientTerminalOnHost(ScanToken token) {
     if (!scanClientOwns(token) || !operation.matches(token))
         return false;
-    if (!enableResolution(scanTicket))
+    const uint32_t epoch = currentHostEpoch();
+    if (!radio.authorizesRestore(scanTicket, epoch))
         return false;
-    leaseAttempt[static_cast<unsigned>(token.owner)].store(0);
-    return true;
+    const int status = ble_hs_pvcy_set_resolve_enabled(1);
+    const bool forV1 = token.owner == RadioOwner::V1 || token.owner == RadioOwner::V1Direct;
+    auto& client = forV1 ? v1ClientGrant() : obdClientGrant();
+    return client.publishReturn(token, [&] {
+        const auto now = currentHostEpoch();
+        if (!radio.restored(scanTicket, now, status, now != epoch))
+            return false;
+        leaseAttempt[static_cast<unsigned>(token.owner)].store(0);
+        return true;
+    });
 }

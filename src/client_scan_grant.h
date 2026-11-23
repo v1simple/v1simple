@@ -112,6 +112,18 @@ class ClientScanGrant {
         if (phase_ == Phase::Waiting)
             phase_ = Phase::Returning;
     }
+    // A foreground disconnect can take ownership while the host waits for
+    // the HCI reply. Publish and retire under the same short lock as that
+    // transfer. The supplied operation only updates in-memory grant state.
+    template <typename Publish> bool publishReturn(ScanToken token, Publish publish) {
+        Guard guard(mux_);
+        if (phase_ != Phase::Returning || !token_.matches(token) || fenced_)
+            return false;
+        if (!publish())
+            return false;
+        reset();
+        return true;
+    }
     void pump() {
         Guard guard(mux_);
         dropReset();

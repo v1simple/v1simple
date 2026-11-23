@@ -68,7 +68,7 @@ class ConnectionCycleCoordinatorModule {
     bool proxyAdvertisingAllowed() const;
     bool proxyKeepConnectionAllowed() const;
 
-    ObdBleArbitrationRequest arbitrationRequest() const;
+    ObdBleArbitrationRequest arbitrationRequest(bool manualObdScanPending) const;
 
     CycleState state() const { return state_; }
     uint32_t totalTransitionCount() const { return totalTransitionCount_; }

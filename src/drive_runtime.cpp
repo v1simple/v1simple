@@ -584,10 +584,7 @@ void DriveRuntime::processConnectionCycle(uint32_t nowMs, bool bleConnectedNow) 
         obdStatus.manualScanPending,
     };
     connectionCycle_.update(cycleContext);
-    ObdBleArbitrationRequest arbitration = connectionCycle_.arbitrationRequest();
-    if (obdStatus.manualScanPending) {
-        arbitration = ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
-    }
+    const auto arbitration = connectionCycle_.arbitrationRequest(cycleContext.manualObdScanPending);
     const bool proxyModeEnabled = currentSettings.proxyBLE && ble_.isProxyEnabled();
     ble_.setConnectionCycleProxyPolicy(proxyModeEnabled && connectionCycle_.proxyAdvertisingAllowed(),
                                        proxyModeEnabled && connectionCycle_.proxyKeepConnectionAllowed());

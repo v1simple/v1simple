@@ -255,7 +255,10 @@ bool ConnectionCycleCoordinatorModule::proxyKeepConnectionAllowed() const {
     return state_ == CycleState::PROXY_OPEN;
 }
 
-ObdBleArbitrationRequest ConnectionCycleCoordinatorModule::arbitrationRequest() const {
+ObdBleArbitrationRequest ConnectionCycleCoordinatorModule::arbitrationRequest(bool manualObdScanPending) const {
+    if (manualObdScanPending) {
+        return ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
+    }
     switch (state_) {
     case CycleState::V1_SETTLING:
     case CycleState::OBD_SCAN:

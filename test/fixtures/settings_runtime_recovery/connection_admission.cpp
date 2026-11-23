@@ -278,17 +278,40 @@ void test_unpaired_recovery_does_not_start_automatic_scan_or_connect() {
     TEST_ASSERT_EQUAL_UINT32(0, fixture.drive.obd_.getStartScanCallCountForTest());
 }
 
+void startManualPairingWithAttachedPhone(RecoveryFixture& fixture) {
+    auto& drive = fixture.drive;
+    drive.settings_.value.obdEnabled = true;
+    drive.settings_.value.proxyBLE = true;
+    drive.settings_.value.obdScanWindowMs = 1000;
+    drive.obd_.setEnabled(true);
+    drive.ble_.phoneConnected = true;
+    drive.ble_.delayDisconnect = true;
+    TEST_ASSERT_TRUE(drive.obd_.requestManualPairScan(fixture.now));
+}
+
+void test_v1_loss_keeps_manual_preemption_for_the_teardown_entry_tick() {
+    RecoveryFixture fixture;
+    auto& drive = fixture.drive;
+    startManualPairingWithAttachedPhone(fixture);
+    fixture.runTo(20000);
+    TEST_ASSERT_EQUAL(CycleState::PROXY_OPEN, drive.connectionCycle_.state());
+    TEST_ASSERT_TRUE(drive.obd_.snapshot(fixture.now).manualScanPending);
+
+    drive.ble_.connected = false;
+    fixture.step();
+    TEST_ASSERT_EQUAL(CycleState::TEARDOWN, drive.connectionCycle_.state());
+    TEST_ASSERT_FALSE(drive.obd_.snapshot(fixture.now).manualScanPending);
+    TEST_ASSERT_EQUAL(ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN, drive.ble_.arbitration);
+    fixture.step();
+    TEST_ASSERT_EQUAL(ObdBleArbitrationRequest::NONE, drive.ble_.arbitration);
+    TEST_ASSERT_EQUAL_UINT32(0, drive.obd_.getStartScanCallCountForTest());
+}
+
 void test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_cancelled() {
     for (bool cancel : {false, true}) {
         RecoveryFixture fixture;
         auto& drive = fixture.drive;
-        drive.settings_.value.obdEnabled = true;
-        drive.settings_.value.proxyBLE = true;
-        drive.settings_.value.obdScanWindowMs = 1000;
-        drive.obd_.setEnabled(true);
-        drive.ble_.phoneConnected = true;
-        drive.ble_.delayDisconnect = true;
-        TEST_ASSERT_TRUE(drive.obd_.requestManualPairScan(fixture.now));
+        startManualPairingWithAttachedPhone(fixture);
         fixture.runTo(20000);
         TEST_ASSERT_EQUAL(CycleState::PROXY_OPEN, drive.connectionCycle_.state());
         TEST_ASSERT_TRUE(drive.obd_.snapshot(fixture.now).manualScanPending);
@@ -305,12 +328,17 @@ void test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_canc
             fixture.step();
             TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, drive.obd_.getState());
             TEST_ASSERT_FALSE(drive.obd_.snapshot(fixture.now).manualScanPending);
+            TEST_ASSERT_EQUAL(ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN, drive.ble_.arbitration);
+            fixture.step();
+            TEST_ASSERT_EQUAL(ObdBleArbitrationRequest::NONE, drive.ble_.arbitration);
+            TEST_ASSERT_EQUAL_UINT32(1, drive.obd_.getStartScanCallCountForTest());
         }
     }
 }
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_v1_loss_keeps_manual_preemption_for_the_teardown_entry_tick);
     RUN_TEST(test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_cancelled);
     RUN_TEST(test_late_recovery_admits_saved_obd_without_restarting_v1);
     RUN_TEST(test_recovery_after_steady_admits_saved_obd);

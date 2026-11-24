@@ -1567,6 +1567,120 @@ void test_different_detector_retires_pending_speed_restore_control() {
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
+void activeReductionThenReconnect(SpeedFadeRuntime& runtime, const char* address = "AA:BB:CC:DD:EE:01") {
+    volume(6, 2, 9500);
+    runtime.step(10000, 0, false);
+    TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, parser.getDisplayState().muteVolume);
+    closeSession(2, 11000);
+    openSession(3, 15000, address);
+    TEST_ASSERT_FALSE(parser.getDisplayState().hasVolumeData);
+}
+
+void test_reconnect_alert_before_pair_waits_for_the_detector() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime);
+    const int before = ble.setVolumeCalls;
+    runtime.step(15100, 50, true, false);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls, "An alert packet has no volume: do not restore yet");
+    volume(3, 4, 15200);
+    runtime.step(15200, 50, true, false);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls, "Preserve the driver's fresh pair after reconnect");
+}
+
+void test_reconnect_exit_with_changed_pair_keeps_manual_volume() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime);
+    volume(3, 4, 15100);
+    const int before = ble.setVolumeCalls;
+    runtime.step(15100, 50, false, false);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls, "Do not overwrite the first fresh manual pair");
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
+void test_reconnect_exit_with_reduced_pair_recovers_original() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime);
+    volume(0, 2, 15100);
+    const int before = ble.setVolumeCalls;
+    runtime.step(15100, 50, false, false);
+    TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    volume(6, 2, 15200);
+    runtime.step(15200, 50, false, false);
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
+void test_reconnect_continued_low_speed_then_restores_new_manual_baseline() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime);
+    volume(3, 4, 15100);
+    runtime.step(15100, 0, false);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(4, ble.lastMuteVolume);
+    runtime.step(15500, 50, false);
+    TEST_ASSERT_EQUAL_UINT8(3, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(4, ble.lastMuteVolume);
+}
+
+void test_changed_detector_never_inherits_active_reduction() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime, "AA:BB:CC:DD:EE:02");
+    volume(0, 2, 15100);
+    const int before = ble.setVolumeCalls;
+    runtime.step(15100, 50, false, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
+void test_reconnect_continued_reduction_remembers_original_pair() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime);
+    volume(0, 2, 15100);
+    runtime.step(15100, 0, false);
+    runtime.step(15500, 50, false);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+}
+
+void test_reconnect_proxy_before_pair_cancels_carried_reduction() {
+    SpeedFadeRuntime runtime;
+    activeReductionThenReconnect(runtime);
+    const int before = ble.setVolumeCalls;
+    ble.setProxyConnected(true);
+    quiet.syncProxyVolumeOwnership(&fade);
+    ble.setProxyConnected(false);
+    volume(0, 2, 15100);
+    runtime.step(15100, 50, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
+void test_speed_and_fade_reconnect_clear_recovers_the_underlying_pair() {
+    SpeedFadeRuntime runtime;
+    runtime.dropDuringFade();
+    closeSession(2, 15200);
+    openSession(3, 18000);
+    volume(0, 2, 18100);
+    runtime.step(18100, 50, false, false);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+}
+
+void test_speed_and_fade_reconnect_clear_yields_to_new_driver_pair() {
+    SpeedFadeRuntime runtime;
+    runtime.dropDuringFade();
+    closeSession(2, 15200);
+    openSession(3, 18000);
+    volume(3, 4, 18100);
+    const int before = ble.setVolumeCalls;
+    runtime.step(18100, 50, false, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+    TEST_ASSERT_FALSE(fade.hasActiveVolumeOverride());
+}
+
 void test_same_detector_reconnect_preserves_recovery_control() {
     SpeedFadeRuntime runtime;
     pendingSpeedRestore();
@@ -1695,6 +1809,15 @@ int main() {
     RUN_TEST(test_confirmed_speed_restore_leaves_later_manual_pair_control);
     RUN_TEST(test_phone_takeover_retires_pending_speed_restore_control);
     RUN_TEST(test_different_detector_retires_pending_speed_restore_control);
+    RUN_TEST(test_reconnect_alert_before_pair_waits_for_the_detector);
+    RUN_TEST(test_reconnect_exit_with_changed_pair_keeps_manual_volume);
+    RUN_TEST(test_reconnect_exit_with_reduced_pair_recovers_original);
+    RUN_TEST(test_reconnect_continued_low_speed_then_restores_new_manual_baseline);
+    RUN_TEST(test_changed_detector_never_inherits_active_reduction);
+    RUN_TEST(test_reconnect_continued_reduction_remembers_original_pair);
+    RUN_TEST(test_reconnect_proxy_before_pair_cancels_carried_reduction);
+    RUN_TEST(test_speed_and_fade_reconnect_clear_recovers_the_underlying_pair);
+    RUN_TEST(test_speed_and_fade_reconnect_clear_yields_to_new_driver_pair);
     RUN_TEST(test_same_detector_reconnect_preserves_recovery_control);
     RUN_TEST(test_stale_baseline_does_not_acknowledge_pending_restore_control);
     RUN_TEST(test_low_speed_standing_choice_continues_control);

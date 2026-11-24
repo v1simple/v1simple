@@ -14,6 +14,12 @@ void QuietCoordinatorModule::beginDetectorVolumeSession(const char* canonicalAdd
         inTheBoxRecoveryPending_ = false;
         resetVolumeState();
         if (volumeFade) volumeFade->reset();
+    } else if (speedVolActive_) {
+        // Re-evaluate a carried reduction against this connection's first
+        // canonical pair before either restoring it or starting a new drop.
+        setPendingSpeedRestore(speedVolSavedOriginal_, speedVolSavedMuteVol_);
+        speedVolActive_ = false;
+        speedVolSavedOriginal_ = 0xFF;
     }
     if (known) std::memcpy(volumeDetectorAddress_, canonicalAddress, sizeof(volumeDetectorAddress_));
     else volumeDetectorAddress_[0] = '\0';

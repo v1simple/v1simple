@@ -1,3 +1,4 @@
+#include "client_scan_grant.h"
 // FreeRTOS transport task, request queues and BLE callbacks. Callbacks enqueue
 // events; the main loop applies them. applyBleEvent fills bleBuf_ for the
 // command parser to drain.
@@ -55,6 +56,7 @@ constexpr size_t OBD_TRANSPORT_CMD_BUF_LEN = 16;
 // TRANSPORT INFRASTRUCTURE — FreeRTOS task, queues, anonymous namespace state
 
 struct ObdTransportRequest {
+    ScanToken token{};
     ObdTransportOp op = ObdTransportOp::NONE;
     uint32_t requestId = 0;
     uint32_t timeoutMs = 0;
@@ -147,6 +149,7 @@ void obdTransportTaskEntry(void* param) {
         // The local request is intentionally dropped with the old session.
         context->bleClient->serviceDeferredLinkState();
         if (serviceObdTransportControl(context)) {
+            if (request.op==ObdTransportOp::CONNECT) obdClientGrant().abandon(request.token);
             vTaskDelay(OBD_TRANSPORT_CONTROL_RETRY_TICKS);
             continue;
         }
@@ -161,12 +164,13 @@ void obdTransportTaskEntry(void* param) {
         // advanced the epoch first drops this stale request; a disconnect
         // that advances it afterward waits for this one in-flight call.
         if (!sObdTransport.requestEpoch.tryClaim(request.dispatchEpoch)) {
+            if (request.op==ObdTransportOp::CONNECT) obdClientGrant().abandon(request.token);
             continue;
         }
 
         switch (request.op) {
         case ObdTransportOp::CONNECT:
-            result.success = context->bleClient->connect(request.address, request.addrType, request.timeoutMs,
+            result.success = context->bleClient->connectWithGrant(request.token,request.address, request.addrType, request.timeoutMs,
                                                          request.preferCachedAttributes);
             result.bleError = context->bleClient->getLastBleError();
             break;
@@ -268,6 +272,7 @@ bool ensureObdTransportRuntime(ObdBleClient* bleClient, ObdRuntimeModule* runtim
 // BLE EVENT QUEUE — enqueue / drain / apply BLE events from callbacks
 
 bool ObdRuntimeModule::enqueueBleEvent(const BleEvent& event) {
+    ScanToken evicted{};
     taskENTER_CRITICAL(&bleEventQueueMux_);
     if (bleEventQueueCount_ >= BLE_EVENT_QUEUE_DEPTH) {
         const BleEvent& dropped = bleEventQueue_[bleEventQueueHead_];
@@ -276,6 +281,7 @@ bool ObdRuntimeModule::enqueueBleEvent(const BleEvent& event) {
             taskEXIT_CRITICAL(&bleEventQueueMux_);
             return false;
         }
+        if (dropped.type==BleEventType::DEVICE_FOUND) evicted={RadioOwner::Obd,dropped.epoch,dropped.attempt};
         if (dropped.type == BleEventType::DATA) {
             bleEventQueueLostData_ = true;
         }
@@ -287,6 +293,7 @@ bool ObdRuntimeModule::enqueueBleEvent(const BleEvent& event) {
     bleEventQueue_[tail] = event;
     bleEventQueueCount_++;
     taskEXIT_CRITICAL(&bleEventQueueMux_);
+    if(evicted.attempt) obdClientGrant().abandon(evicted);
     return true;
 }
 
@@ -312,15 +319,23 @@ bool ObdRuntimeModule::popBleEvent(BleEvent& event) {
 
 void ObdRuntimeModule::applyBleEvent(const BleEvent& event) {
     switch (event.type) {
-    case BleEventType::DEVICE_FOUND:
+    case BleEventType::DEVICE_FOUND: {
+        const ScanToken carried{RadioOwner::Obd,event.epoch,event.attempt};
+        if (!event.epoch || !event.attempt || event.epoch!=currentHostEpoch() || event.attempt!=scanAttempt_.load()) {
+            obdClientGrant().abandon(carried);
+            return;
+        }
         if (state_ != ObdConnectionState::SCANNING || event.address[0] == '\0' || event.rssi < minRssi_) {
+            obdClientGrant().abandon(carried);
             return;
         }
         copyString(pendingAddress_, sizeof(pendingAddress_), event.address);
         pendingRssi_ = event.rssi;
         pendingAddrType_ = event.addrType;
         pendingDeviceFound_ = true;
+        foundGrant_=carried;
         return;
+    }
 
     case BleEventType::DISCONNECT:
         bleDisconnected_ = true;
@@ -378,7 +393,8 @@ void ObdRuntimeModule::clearBleResponseState() {
 
 bool ObdRuntimeModule::startBleScan() {
 #ifndef UNIT_TEST
-    return bleClient_ ? bleClient_->startScan(this, minRssi_) : false;
+    if (bleClient_) bleClient_->startScan(this, minRssi_);
+    return false; // Runtime consumes the host start receipt in update().
 #else
     testStartScanCalls_++;
     return true;
@@ -389,7 +405,7 @@ bool ObdRuntimeModule::connectBle(uint32_t timeoutMs, bool preferCachedAttribute
     const char* const address = connectAddress_[0] != '\0' ? connectAddress_ : savedAddress_;
     const uint8_t addrType = connectAddress_[0] != '\0' ? connectAddrType_ : savedAddrType_;
 #ifndef UNIT_TEST
-    const bool connected = bleClient_->connect(address, addrType, timeoutMs, preferCachedAttributes);
+    const bool connected = bleClient_->connectWithGrant(connectGrant_,address, addrType, timeoutMs, preferCachedAttributes);
     return connected;
 #else
     (void)address;
@@ -546,6 +562,7 @@ bool ObdRuntimeModule::disconnectBle(bool deleteBond) {
         return queuePendingTransportDisconnect();
     }
 
+    disconnectGrant_=obdClientGrant().holdControl();
     sObdTransport.requestEpoch.cancelQueuedWork();
     transportDisconnectPending_ = true;
     transportDisconnectQueued_ = false;
@@ -586,8 +603,9 @@ bool ObdRuntimeModule::disconnectForShutdown(uint32_t timeoutMs) {
 }
 
 void ObdRuntimeModule::stopBleScan() {
-#ifndef UNIT_TEST
-    bleClient_->stopScan();
+#if !defined(UNIT_TEST) || defined(V1_LINKED_TEST_OBD_BLE_CLIENT)
+    setScanAttempt(0);
+    if (bleClient_) bleClient_->stopScan();
 #endif
 }
 
@@ -629,6 +647,7 @@ bool ObdRuntimeModule::beginTransportRequest(ObdTransportOp op, uint32_t nowMs, 
 
     ObdTransportRequest request{};
     request.op = op;
+    if(op==ObdTransportOp::CONNECT) request.token=connectGrant_;
     request.requestId = ++nextTransportRequestId_;
     request.timeoutMs = timeoutMs;
     request.nowMs = nowMs;
@@ -764,6 +783,8 @@ void ObdRuntimeModule::pumpTransportResults() {
                     continue;
                 }
 
+                obdClientGrant().controlConfirmed(disconnectGrant_);
+                disconnectGrant_={};
                 transportDisconnectPending_ = false;
                 pendingDisconnectDeleteBond_ = false;
                 pendingDisconnectRequestId_ = 0;
@@ -798,7 +819,7 @@ bool ObdRuntimeModule::takeTransportResult(ObdTransportOp op, ObdTransportResult
 
 // BLE CALLBACKS FROM CLIENT — device discovery, disconnect, notify
 
-void ObdRuntimeModule::onDeviceFound(const char* name, const char* address, int rssi, uint8_t addrType) {
+void ObdRuntimeModule::onDeviceFound(const char* name, const char* address, int rssi, uint8_t addrType,uint32_t attempt,uint32_t epoch) {
     if (!address || address[0] == '\0') {
         return;
     }
@@ -808,10 +829,11 @@ void ObdRuntimeModule::onDeviceFound(const char* name, const char* address, int 
 
     BleEvent event{};
     event.type = BleEventType::DEVICE_FOUND;
+    event.attempt=attempt; event.epoch=epoch;
     event.rssi = static_cast<int8_t>(rssi);
     event.addrType = addrType;
     copyString(event.address, sizeof(event.address), address);
-    enqueueBleEvent(event);
+    if (!enqueueBleEvent(event)) obdClientGrant().abandon({RadioOwner::Obd,epoch,attempt});
 }
 
 void ObdRuntimeModule::onBleDisconnect(int reason) {

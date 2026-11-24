@@ -98,7 +98,7 @@ void V1BLEClient::completeHardResetBLEClient() {
 
     NimBLEScan* pScan = NimBLEDevice::getScan();
     if (pScan && pScan->isScanning()) {
-        pScan->stop();
+        requestV1ScanStop();
     }
 
     // Reuse the client; dropping its pointer would leak a fixed NimBLE slot.
@@ -242,20 +242,21 @@ bool V1BLEClient::initBLE(StorageManager& storage, bool enableProxy, const char*
     }
     lastBondBackupCount_ = static_cast<uint8_t>(NimBLEDevice::getNumBonds());
 
-    // Create and briefly advertise the proxy GATT server before scanning, even
-    // when proxy mode is disabled. First advertising resets NimBLE GATT and
-    // must not occur after scan/connect. Runtime toggles reuse this server.
-    // Recovery must finish reading the fresh NVS table before advertising can
-    // admit a pairing that changes it.
+    // Register even when proxy mode is off, while boot has exclusive BLE use.
+    // Runtime enable reuses the database without interrupting V1 or OBD.
     const bool requestedProxyEnabled = proxyEnabled_;
-    proxyServerInitAttempted_ = true;
     proxyServerInitialized_ = initProxyServer(proxyName_.c_str());
+    if (!proxyServerInitialized_ && !proxyServerInitAttempted_) {
+        // Queue allocation failed before NimBLE was touched. A partial GATT
+        // registration, in contrast, must wait for a fresh host at next boot.
+        proxyServerInitialized_ = initProxyServer(proxyName_.c_str());
+    }
     if (!proxyServerInitialized_) {
         Serial.println("[BLE] Proxy server unavailable during init");
         proxyEnabled_ = false;
-    } else if (!requestedProxyEnabled) {
-        releaseProxyQueues();
-        proxyEnabled_ = false;
+    } else {
+        proxyEnabled_ = requestedProxyEnabled;
+        if (!requestedProxyEnabled) releaseProxyQueues();
     }
 
     // Reuse one client across attempts; runtime deletion invalidates NimBLE's
@@ -282,36 +283,6 @@ bool V1BLEClient::initBLE(StorageManager& storage, bool enableProxy, const char*
     initialized = true;
     Serial.printf(" OK proxy=%s\n", proxyEnabled_ ? "on" : "off");
     return true;
-}
-
-bool V1BLEClient::begin(StorageManager& storage, bool enableProxy, const char* proxyName) {
-    if (!initBLE(storage, enableProxy, proxyName)) {
-        return false;
-    }
-
-    NimBLEScan* pScan = NimBLEDevice::getScan();
-
-    // Replace scan callbacks atomically; previous handler is released automatically.
-    pScanCallbacks_.reset(new ScanCallbacks(this));
-    pScan->setScanCallbacks(pScanCallbacks_.get());
-    pScan->setActiveScan(true); // Request scan response to get device names
-    // ESP32-S3 WiFi coexistence: use 75% duty cycle for reliable V1 discovery
-    // Higher duty = more BLE radio time = faster discovery, but less WiFi throughput
-    pScan->setInterval(160); // 100ms interval
-    pScan->setWindow(120);   // 75ms window - 75% duty cycle (was 50%)
-    pScan->setMaxResults(0); // Unlimited results
-    // Reliability first: allow duplicate reports so we don't miss a late name/scan-response
-    // update under WiFi coexistence stress.
-    pScan->setDuplicateFilter(false);
-
-    lastScanStart_ = static_cast<uint32_t>(millis());
-    bool started = pScan->start(SCAN_DURATION, false, false); // duration, isContinuous, restart
-
-    if (started) {
-        setBLEState(BLEState::SCANNING);
-    }
-
-    return started;
 }
 
 bool V1BLEClient::isConnected() {

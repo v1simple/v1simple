@@ -1,3 +1,4 @@
+#include "client_scan_grant.h"
 #include "ble_client.h"
 #include "ble_bond_backup_store.h"
 
@@ -10,6 +11,24 @@
 #include "ble_internals.h"
 
 void V1BLEClient::process(SettingsManager& settings) {
+    if (bleState_!=BLEState::SCAN_STOPPING && bleState_!=BLEState::CONNECTING && connectGrant_.attempt) {
+        v1ClientGrant().abandon(connectGrant_);
+        connectGrant_={};
+    }
+    v1ClientGrant().pump();
+    scanCommands_.retryCancel();
+    const auto scanResult=scanCommands_.take();
+    if (bootScanWaiting_ && scanResult==ScanCommands::Result::Refused && vendorStartRefused_.load()) {
+        bootScanWaiting_=false;
+        delayedBootFailure_=true;
+        return;
+    }
+    if (scanResult==ScanCommands::Result::Started && bleState_==BLEState::DISCONNECTED) {
+        bootScanWaiting_=false;
+        activeScanAttempt_.store(scanCommands_.attempt());
+        setBLEState(BLEState::SCANNING);
+    }
+    discoveryHost().pumpFromLoop();
     applyDeferredRuntimeEvents(settings);
     serviceCommandWrite();
     drainCommandAndFollowupWork();
@@ -95,7 +114,7 @@ void V1BLEClient::applyDeferredRuntimeEvents(SettingsManager& settings) {
         SemaphoreGuard lock(bleMutex_, 0);
         if (lock.locked()) {
             pendingScanEndUpdate_ = false;
-            if (bleState_ == BLEState::SCANNING && !pendingScanTargetUpdate_.load(std::memory_order_acquire)) {
+            if (pendingEndEpoch_.load()==currentHostEpoch() && pendingEndAttempt_.load()==activeScanAttempt_.load() && bleState_ == BLEState::SCANNING && !pendingScanTargetUpdate_.load(std::memory_order_acquire)) {
                 setBLEState(BLEState::DISCONNECTED);
             }
         }
@@ -107,6 +126,8 @@ void V1BLEClient::applyDeferredRuntimeEvents(SettingsManager& settings) {
         SemaphoreGuard lock(bleMutex_, 0);
         if (lock.locked()) {
             char addrCopy[sizeof(pendingScanTargetAddress_)] = {0};
+            ScanToken observed{};
+            char observedName[33]{};
             uint8_t addrTypeCopy = BLE_ADDR_PUBLIC;
             bool havePending = false;
             portENTER_CRITICAL(&pendingAddrMux);
@@ -114,15 +135,21 @@ void V1BLEClient::applyDeferredRuntimeEvents(SettingsManager& settings) {
                 pendingScanTargetUpdate_ = false;
                 memcpy(addrCopy, pendingScanTargetAddress_, sizeof(pendingScanTargetAddress_));
                 addrCopy[sizeof(addrCopy) - 1] = '\0';
+                observed=pendingScanToken_;
+                memcpy(observedName,pendingScanName_,sizeof(observedName));
                 addrTypeCopy = pendingScanTargetAddressType_;
                 havePending = true;
             }
             portEXIT_CRITICAL(&pendingAddrMux);
-            if (havePending && bleState_ == BLEState::SCANNING) {
+            if (havePending && bleState_ == BLEState::SCANNING && observed.controller == currentHostEpoch() && observed.attempt==activeScanAttempt_.load()) {
+                connectGrant_=observed;
+                deferLastV1Address(addrCopy,observedName);
                 targetAddress_ = NimBLEAddress(std::string(addrCopy), addrTypeCopy);
                 shouldConnect_ = true;
                 scanStopRequestedMs_ = static_cast<uint32_t>(millis());
                 setBLEState(BLEState::SCAN_STOPPING);
+            } else if(havePending) {
+                v1ClientGrant().abandon(observed);
             }
         }
     }
@@ -174,6 +201,7 @@ void V1BLEClient::arbitrateProxyRuntime(uint64_t now) {
     const bool proxyAdvertisingActive = isProxyAdvertising();
     const bool proxyAdvertisingAllowed = proxyAdvertisingAllowed_ && isConnected() && proxyEnabled_ &&
                                          proxyServerInitialized_ && !suppressPassiveProxy;
+    hostAdvertising_.allow(proxyAdvertisingAllowed && !proxyConnected);
     const bool proxyKeepConnectionAllowed = proxyKeepConnectionAllowed_ && !preemptProxyForManualScan;
 
     if (proxyConnected && (!proxyKeepConnectionAllowed || !proxyEnabled_)) {
@@ -226,18 +254,8 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
         }
 
         if (!pScan->isScanning() && (now - lastScanStart_ >= RECONNECT_DELAY)) {
-            lastScanStart_ = now;
-            pScan->clearResults();
-            // Re-assert scan-callback ownership: another subsystem (e.g. the
-            // OBD pair scan) may have swapped the shared scan object's
-            // callbacks; without this the V1 could never be rediscovered.
-            if (pScanCallbacks_) {
-                pScan->setScanCallbacks(pScanCallbacks_.get());
-            }
-            bool started = pScan->start(SCAN_DURATION, false, false);
-            if (started) {
-                setBLEState(BLEState::SCANNING);
-            }
+            // Results are cleared only by the next host acquisition.
+            startV1Scan(*pScan, now);
         }
         break;
     }
@@ -254,7 +272,7 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
 
         if (wantConnect) {
             if (pScan->isScanning()) {
-                pScan->stop();
+                requestV1ScanStop();
                 scanStopRequestedMs_ = now;
                 setBLEState(BLEState::SCAN_STOPPING);
             } else {
@@ -278,13 +296,13 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
 
         if (pScan->isScanning()) {
             if (elapsed > 1000) { // Force stop if taking too long
-                pScan->stop();
+                requestV1ScanStop();
             }
             return; // Wait more
         }
 
         if (!scanStopResultsCleared_ && elapsed > 100) { // Clear after brief delay
-            pScan->clearResults();
+            // Results are cleared only by the next host acquisition.
             scanStopResultsCleared_ = true;
         }
 
@@ -374,21 +392,68 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
     }
 }
 
+bool V1BLEClient::begin(StorageManager& storage, bool enableProxy, const char* proxyName) {
+    bootScanWaiting_=false;
+    delayedBootFailure_=false;
+    if (!initBLE(storage, enableProxy, proxyName)) {
+        return false;
+    }
+    pScanCallbacks_.reset(new ScanCallbacks(this));
+    return startV1Scan(*NimBLEDevice::getScan(), static_cast<uint32_t>(millis()),true);
+}
+
+bool V1BLEClient::startV1Scan(NimBLEScan&,uint32_t now,bool boot) {
+    lastScanStart_=now;
+    if (!pScanCallbacks_) return false;
+    if (!scanCommands_.submit(RadioOwner::V1,this,
+        [](void* c,ScanToken token,void*,int){return static_cast<V1BLEClient*>(c)->startOnHost(token);})) {
+        if (boot) bootScanWaiting_=true;
+        return false;
+    }
+    if (!boot) return false; // Foreground process consumes the real outcome.
+    for (unsigned ticks=0; ticks<=pdMS_TO_TICKS(250); ++ticks) {
+        const auto result=scanCommands_.take();
+        if (result==ScanCommands::Result::Started) {activeScanAttempt_.store(scanCommands_.attempt()); setBLEState(BLEState::SCANNING);return true;}
+        if (result!=ScanCommands::Result::Pending) {
+            bootScanWaiting_=!vendorStartRefused_.load();
+            return false;
+        }
+        if (ticks!=pdMS_TO_TICKS(250)) vTaskDelay(1);
+    }
+    // The host can acknowledge this same request in process(). A backed-up
+    // queue alone does not indicate a rejected controller scan.
+    bootScanWaiting_=true;
+    return false;
+}
+bool V1BLEClient::startOnHost(ScanToken token) {
+    vendorStartRefused_.store(false);
+    auto& scan=*NimBLEDevice::getScan();
+    if (scan.isScanning() || !pScanCallbacks_->bindOnHost(token)) {
+        return false;
+    }
+    scan.clearResults();
+    // OBD shares this scanner. Restore the V1 profile before each attempt.
+    // Request repeated reports so a later name or service can identify the peer.
+    scan.setScanCallbacks(pScanCallbacks_.get(), /*wantDuplicates=*/true);
+    scan.setActiveScan(true);
+    scan.setInterval(160); // ms
+    scan.setWindow(120);   // ms, 75% duty cycle
+    scan.setMaxResults(0); // Deliver through callbacks without retaining results.
+    if (!scan.start(SCAN_DURATION, false, false)) {
+        vendorStartRefused_.store(true);
+        discoveryHost().ended(token,false);
+        return false;
+    }
+    return true;
+}
+
 void V1BLEClient::startScanning() {
     if (!isConnected() && bleState_ == BLEState::DISCONNECTED &&
         !discoveryTaskRunning_.load(std::memory_order_acquire)) {
         NimBLEScan* pScan = NimBLEDevice::getScan();
         if (!pScan->isScanning()) {
-            lastScanStart_ = static_cast<uint32_t>(millis());
-            pScan->clearResults();
-            // Re-assert scan-callback ownership (see state-machine scan start).
-            if (pScanCallbacks_) {
-                pScan->setScanCallbacks(pScanCallbacks_.get());
-            }
-            bool started = pScan->start(SCAN_DURATION, false, false);
-            if (started) {
-                setBLEState(BLEState::SCANNING);
-            }
+            // Results are cleared only by the next host acquisition.
+            startV1Scan(*pScan, static_cast<uint32_t>(millis()));
         }
     }
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include "host_discovery.h"
+#include <atomic>
 
 #include <array>
 #include <cstddef>
@@ -169,6 +171,7 @@ class ObdRuntimeModule {
     uint8_t getSavedAddrType() const { return savedAddrType_; }
 
     void stopActiveScan();
+    void cancelOwnedScanForShutdown(){stopBleScan();}
     bool requestManualPairScan(uint32_t nowMs);
     void cancelPendingConnect();
     bool disconnectForShutdown(uint32_t timeoutMs);
@@ -176,7 +179,8 @@ class ObdRuntimeModule {
     bool isScanStopped() const;
     bool isConnectIdle() const;
 
-    void onDeviceFound(const char* name, const char* address, int rssi, uint8_t addrType = 0);
+    void onDeviceFound(const char* name, const char* address, int rssi, uint8_t addrType = 0, uint32_t attempt=0,uint32_t epoch=0);
+    void setScanAttempt(uint32_t id){ scanAttempt_.store(id); }
     void onBleDisconnect(int reason = 0);
     void onBleData(const uint8_t* data, size_t len);
 
@@ -293,7 +297,9 @@ class ObdRuntimeModule {
         DATA = 2,
     };
 
+    std::atomic<uint32_t> scanAttempt_{0};
     struct BleEvent {
+        uint32_t attempt=0,epoch=0;
         BleEventType type = BleEventType::DATA;
         size_t dataLen = 0;
         uint32_t receivedMs = 0;
@@ -327,6 +333,7 @@ class ObdRuntimeModule {
     char savedAddress_[ADDR_BUF_LEN] = {};
     char connectAddress_[ADDR_BUF_LEN] = {};
     char manualCandidateAddress_[ADDR_BUF_LEN] = {};
+    ScanToken connectGrant_{}, foundGrant_{}, disconnectGrant_{};
     char pendingAddress_[ADDR_BUF_LEN] = {};
     int8_t minRssi_ = -80;
     int8_t rssi_ = 0;

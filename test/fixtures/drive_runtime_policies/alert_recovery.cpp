@@ -22,6 +22,7 @@ enum class Presentation { Normal, Sliders, Preview, Power };
 struct RecoveryRuntime {
     StreamFixture& fixture;
     V1BLEClient& ble_;
+    V1Display& display_ = fixture.display;
     SettingsManager& settings_;
     RuntimePresentationSource presentation_{settings_};
     ConnectionStateModule& connectionState_;
@@ -35,6 +36,16 @@ struct RecoveryRuntime {
     int volumeFade_ = 0;
     bool powerOwned = false;
     unsigned presentationCalls = 0;
+    unsigned bootFailures = 0;
+
+    void fatalBootError(V1Display& display, RuntimePresentationSource& presentation,
+                        const char* message, bool displayAvailable) {
+        TEST_ASSERT_EQUAL_PTR(&display_, &display);
+        TEST_ASSERT_EQUAL_PTR(&presentation_, &presentation);
+        TEST_ASSERT_NOT_NULL(message);
+        TEST_ASSERT_TRUE(displayAvailable);
+        ++bootFailures;
+    }
 
     explicit RecoveryRuntime(StreamFixture& f)
         : fixture(f), ble_(f.client), settings_(f.settings), connectionState_(f.connection) {
@@ -226,8 +237,19 @@ void test_live_alert_still_preempts_sliders_after_recovery() {
     TEST_ASSERT_GREATER_THAN_UINT32(0, runtime.presentationCalls);
 }
 
+void test_deferred_initial_scan_failure_reaches_boot_error_owner() {
+    StreamFixture fixture;
+    RecoveryRuntime runtime(fixture);
+    runtime.processBleRuntime();
+    TEST_ASSERT_EQUAL_UINT(0, runtime.bootFailures);
+    fixture.client.delayedBootFailure_ = true;
+    runtime.processBleRuntime();
+    TEST_ASSERT_EQUAL_UINT(1, runtime.bootFailures);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_deferred_initial_scan_failure_reaches_boot_error_owner);
     RUN_TEST(test_acknowledged_recovery_completes_in_normal_view);
     RUN_TEST(test_acknowledged_recovery_completes_under_real_sliders);
     RUN_TEST(test_acknowledged_recovery_completes_under_preview);

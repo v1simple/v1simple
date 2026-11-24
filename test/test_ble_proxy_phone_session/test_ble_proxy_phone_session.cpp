@@ -114,6 +114,8 @@ static void exitWithPhoneArrival(portMUX_TYPE* mux) {
 #undef taskEXIT_CRITICAL
 #define taskENTER_CRITICAL(mux) enterWithPhoneArrival(mux)
 #define taskEXIT_CRITICAL(mux) exitWithPhoneArrival(mux)
+V1BLEClient* instancePtr = nullptr;
+#include "../mocks/proxy_radio_host.h"
 #include "../../src/ble_proxy.cpp"
 #undef taskENTER_CRITICAL
 #undef taskEXIT_CRITICAL

@@ -1,3 +1,4 @@
+#include "client_scan_grant.h"
 #include "ble_client.h"
 #include "ble_log_rate_limit.h"
 #include "ble_internals.h"
@@ -40,33 +41,41 @@ void V1BLEClient::ScanCallbacks::onResult(const NimBLEAdvertisedDevice* advertis
 
     int advAddrType = advertisedDevice->getAddressType();
 
-    // Record the discovered address as runtime/backup compatibility state and
-    // adopt the advertised name for proxy identity (deferred to main loop).
-    bleClient->deferLastV1Address(addrStr.c_str(), nameLooksV1 ? name.c_str() : nullptr);
+    discoveryHost().offer(scanToken_,addrStr.c_str(),static_cast<uint8_t>(advAddrType),
+                          nameLooksV1?name.c_str():nullptr,advertisedDevice->getRSSI());
+}
+void V1BLEClient::ScanCallbacks::onScanEnd(const NimBLEScanResults&,int reason) {
+    if (reason==BLE_HS_ENOTSYNCED) discoveryHost().hostLost(scanToken_);
+    else discoveryHost().ended(scanToken_,reason==0);
+}
+bool V1BLEClient::ScanCallbacks::bindOnHost(ScanToken token) {
+    if (token.owner!=RadioOwner::V1 || !discoveryHost().acquire(token,this,
+        [](void* c,ScanToken t,const CopiedTarget* p){ static_cast<ScanCallbacks*>(c)->publishOnHost(t,p); })) return false;
+    scanToken_=token;
 
+    return true;
+}
+void V1BLEClient::ScanCallbacks::publishOnHost(ScanToken token,const CopiedTarget* target) {
+    if (!token.matches(scanToken_)) return;
+    if (!target) {
+        bleClient->pendingEndEpoch_.store(token.controller);
+        bleClient->pendingEndAttempt_.store(token.attempt);
+        bleClient->pendingScanEndUpdate_.store(true,std::memory_order_release);
+        return;
+    }
+
+
+    if (!v1ClientGrant().offer(token,target->address,target->addressType)) return;
     // Publish an immutable address only; the main loop admits it in SCANNING.
     // Copying NimBLEAdvertisedDevice would allocate in callback context.
     portENTER_CRITICAL(&pendingAddrMux);
-    snprintf(bleClient->pendingScanTargetAddress_, sizeof(bleClient->pendingScanTargetAddress_), "%s", addrStr.c_str());
-    bleClient->pendingScanTargetAddressType_ = static_cast<uint8_t>(advAddrType);
+    snprintf(bleClient->pendingScanTargetAddress_, sizeof(bleClient->pendingScanTargetAddress_), "%s", target->address);
+    bleClient->pendingScanTargetAddressType_ = target->addressType;
+    bleClient->pendingScanToken_=token;
+    snprintf(bleClient->pendingScanName_,sizeof(bleClient->pendingScanName_),"%s",target->name);
     bleClient->pendingScanTargetUpdate_.store(true, std::memory_order_release);
     portEXIT_CRITICAL(&pendingAddrMux);
 
-    // Publish the target before requesting stop so scan-end handling cannot
-    // retire SCANNING first, even if NimBLE changes callback scheduling.
-    NimBLEScan* pScan = NimBLEDevice::getScan();
-    if (pScan->isScanning()) {
-        pScan->stop();
-    }
-}
-
-void V1BLEClient::ScanCallbacks::onScanEnd(const NimBLEScanResults& scanResults, int reason) {
-    (void)scanResults;
-    (void)reason;
-    // The main loop owns scan-end transitions and checks pending target updates.
-    if (instancePtr) {
-        instancePtr->pendingScanEndUpdate_.store(true, std::memory_order_release);
-    }
 }
 
 void V1BLEClient::ClientCallbacks::onPhyUpdate(NimBLEClient* pClient_, uint8_t txPhy, uint8_t rxPhy) {
@@ -74,6 +83,7 @@ void V1BLEClient::ClientCallbacks::onPhyUpdate(NimBLEClient* pClient_, uint8_t t
 }
 
 void V1BLEClient::ClientCallbacks::onConnect(NimBLEClient* pClient_) {
+    v1ClientGrant().terminal(v1ClientGrant().capture(pClient_));
     // NimBLE callback: publish state only and avoid blocking work.
     if (instancePtr) {
         const uint32_t callbackGeneration = instancePtr->sessionGeneration_.load(std::memory_order_acquire);
@@ -103,6 +113,7 @@ void V1BLEClient::ClientCallbacks::onConnect(NimBLEClient* pClient_) {
 }
 
 void V1BLEClient::ClientCallbacks::onConnectFail(NimBLEClient* pClient_, int reason) {
+    v1ClientGrant().terminal(v1ClientGrant().capture(pClient_));
     (void)pClient_;
     (void)reason;
     if (!instancePtr) {
@@ -131,6 +142,7 @@ void V1BLEClient::ClientCallbacks::onDisconnect(NimBLEClient* pClient_, int reas
         }
     }
 
+    v1ClientGrant().terminal(v1ClientGrant().capture(pClient_));
     // Only an explicit missing key makes the bond suspect. Ordinary controller
     // disconnects include supervision timeout and local or peer termination.
     // Defer the NVS change to the main loop.
@@ -177,7 +189,7 @@ bool V1BLEClient::connectToServer() {
 
     NimBLEScan* pScan = NimBLEDevice::getScan();
     if (pScan && pScan->isScanning()) {
-        pScan->stop();
+        requestV1ScanStop();
         scanStopRequestedMs_ = static_cast<uint32_t>(millis());
         setBLEState(BLEState::SCAN_STOPPING);
         return false;
@@ -213,16 +225,26 @@ bool V1BLEClient::startAsyncConnect() {
         return false;
     }
 
-    connectAttemptNumber_++;
-
-    // Stop proxy advertising before using the radio for the client connection.
-    if (proxyEnabled_ && NimBLEDevice::getAdvertising()->isAdvertising()) {
-        NimBLEDevice::stopAdvertising();
+    if (!isProxyRadioQuiet()) {
+        stopProxyAdvertisingFromMainLoop();
+        return false;
     }
+    const auto ready=v1ClientGrant().prepare(connectGrant_,RadioOwner::V1Direct,targetAddress_.toString().c_str(),targetAddress_.getType());
+    v1ClientGrant().pump();
+    if (ready!=ClientScanGrant::Ready::Yes) {
+        if (ready==ClientScanGrant::Ready::Invalid) {
+            v1ClientGrant().abandon(connectGrant_);
+            connectGrant_={};
+            connectInProgress_=false;
+            setBLEState(BLEState::DISCONNECTED);
+        }
+        return false;
+    }
+    connectAttemptNumber_++;
 
     NimBLEScan* pScan = NimBLEDevice::getScan();
     if (pScan && pScan->isScanning()) {
-        pScan->stop();
+        requestV1ScanStop();
     }
 
     // Reuse the client because runtime deletion corrupts NimBLE bookkeeping.
@@ -265,7 +287,12 @@ bool V1BLEClient::startAsyncConnect() {
     asyncConnectSuccess_ = false;
 
     // Async connect returns before completion: (address, deleteAttributes, asyncConnect, exchangeMTU).
-    bool initiated = pClient_->connect(targetAddress_, true, true);
+    const ScanToken issuedToken=connectGrant_;
+    connectGrant_={};
+    const bool claimed=v1ClientGrant().claim(issuedToken,pClient_,sessionGeneration_.load(),targetAddress_.toString().c_str(),targetAddress_.getType());
+    bool initiated=claimed && pClient_->connect(targetAddress_,true,true);
+    if (claimed) v1ClientGrant().issued(issuedToken,initiated);
+    else v1ClientGrant().abandon(issuedToken);
 
     if (!initiated) {
         int err = pClient_->getLastError();
@@ -385,6 +412,7 @@ void V1BLEClient::beginClientQuiesce(bool requestHardReset) {
     hardResetPending_ = hardResetPending_ || requestHardReset;
 
     if (bleState_ != BLEState::QUIESCING) {
+        quiescingGrant_=v1ClientGrant().holdControl();
         // Invalidate every task/result/pointer published for the outgoing
         // session before asking NimBLE to cancel work on that session.
         acceptClientCallbacks_.store(false, std::memory_order_release);
@@ -413,10 +441,7 @@ void V1BLEClient::beginClientQuiesce(bool requestHardReset) {
         quiescingConnectionHandle_.store(outgoingHandle, std::memory_order_release);
         setBLEState(BLEState::QUIESCING);
 
-        NimBLEScan* scan = NimBLEDevice::getScan();
-        if (scan && scan->isScanning()) {
-            scan->stop();
-        }
+        requestV1ScanStop();
     }
 
     if (pClient_ && asyncConnectPending_.load(std::memory_order_acquire)) {
@@ -535,6 +560,8 @@ void V1BLEClient::processClientQuiesce() {
         return;
     }
 
+    v1ClientGrant().controlConfirmed(quiescingGrant_);
+    quiescingGrant_={};
     // No task can mutate NimBLE's attribute cache beyond this point. It is now
     // safe for the main-loop owner to retire all outgoing remote handles.
     cleanupConnection();

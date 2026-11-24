@@ -63,6 +63,8 @@ bool V1BLEClient::isConnectBurstSettling() const {
 void V1BLEClient::beginClientQuiesce(bool) { connected_.store(false); bleState_ = BLEState::QUIESCING; sessionPublicationGate_.close(); }
 
 #include "../../src/ble_commands.cpp"
+V1BLEClient* instancePtr = nullptr;
+#include "../mocks/proxy_radio_host.h"
 #include "../../src/ble_proxy.cpp"
 
 void setUp() {

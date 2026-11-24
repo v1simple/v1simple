@@ -120,7 +120,8 @@ constexpr int NIMBLE_CONN_INTERVAL_MIN = 12, NIMBLE_CONN_INTERVAL_MAX = 24;
 constexpr int NIMBLE_CONN_LATENCY = 0, NIMBLE_CONN_SUPERVISION_TIMEOUT = 400;
 constexpr int NIMBLE_CONNECT_TIMEOUT_INIT_MS = 5000;
 int bondRecoveryCallbacks = 0;
-int advertisingCalls = 0, clientCalls = 0, clearCalls = 0;
+std::string scenario;
+int registrationCalls = 0, clientCalls = 0, clearCalls = 0;
 bool initFails = false, partialClear = false;
 struct ClientCallbacks {};
 struct TestBleClient {
@@ -170,13 +171,20 @@ class V1BLEClient {
     uint8_t lastBondBackupCount_ = 0;
     TestBleClient* pClient_ = nullptr;
     std::unique_ptr<ClientCallbacks> pClientCallbacks_;
-    bool initProxyServer(const char*) { ++advertisingCalls; return true; }
+    bool initProxyServer(const char*) {
+        ++registrationCalls;
+        if (scenario == "proxy-allocation" && registrationCalls == 1) {
+            proxyEnabled_ = false;
+            return false;
+        }
+        proxyServerInitAttempted_ = true;
+        return scenario != "proxy-registration";
+    }
     void releaseProxyQueues() {}
 };
 #include "ble_init.inc"
 
 int scenarioType = 0, scenarioIndex = 0;
-std::string scenario;
 std::string readBackupBytes() {
     std::ifstream input(bondPath(), std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
@@ -204,7 +212,7 @@ void test_bootstrap_admission_and_recovery() {
         schema.end();
         initFails = scenario == "init-failure";
         TEST_ASSERT_FALSE(client.initBLE(storage, true, "Test"));
-        TEST_ASSERT_EQUAL_INT(0, advertisingCalls);
+        TEST_ASSERT_EQUAL_INT(0, registrationCalls);
         TEST_ASSERT_EQUAL_INT(0, clientCalls);
         TEST_ASSERT_EQUAL_INT(0, clearCalls);
         TEST_ASSERT_EQUAL_UINT(0, bleBondBackupQueueDepthForTest());
@@ -225,7 +233,8 @@ void test_bootstrap_admission_and_recovery() {
     }
     TEST_ASSERT_TRUE(client.initBLE(storage, true, "Test"));
     TEST_ASSERT_EQUAL_INT(0, v1simple_nimble_bond_bootstrap_status());
-    TEST_ASSERT_EQUAL_INT(1, advertisingCalls);
+    TEST_ASSERT_EQUAL_INT(scenario == "proxy-allocation" ? 2 : 1, registrationCalls);
+    TEST_ASSERT_EQUAL(scenario != "proxy-registration", client.proxyEnabled_);
     TEST_ASSERT_EQUAL_INT(1, clientCalls);
     if (bleBondBackupQueueDepthForTest() != 0) TEST_ASSERT_TRUE(runBleBondBackupWriterOnceForTest());
     if (scenario != "empty" && scenario != "our-only" && scenario != "peer-only") {
@@ -295,7 +304,7 @@ void test_incomplete_migration_preserves_original_archive_until_restored() {
         TEST_ASSERT_EQUAL_UINT32(1, PinnedNimble::durableOur.size());
         TEST_ASSERT_EQUAL_UINT32(2, PinnedNimble::durablePeer.size());
         TEST_ASSERT_EQUAL_UINT32(0, bleBondBackupQueueDepthForTest());
-        TEST_ASSERT_EQUAL_INT(0, advertisingCalls);
+        TEST_ASSERT_EQUAL_INT(0, registrationCalls);
         TEST_ASSERT_EQUAL_INT(0, clientCalls);
         TEST_ASSERT_TRUE(original == readBackupBytes());
         TEST_ASSERT_TRUE(schema.begin(BleFreshFlashPolicy::kNamespace, false));
@@ -320,7 +329,7 @@ void test_incomplete_migration_preserves_original_archive_until_restored() {
         gFailBondWriteCall = 2;
         TEST_ASSERT_FALSE(client.initBLE(storage, true, "Test"));
         TEST_ASSERT_EQUAL_INT(2, clearCalls);
-        TEST_ASSERT_EQUAL_INT(0, advertisingCalls);
+        TEST_ASSERT_EQUAL_INT(0, registrationCalls);
         TEST_ASSERT_EQUAL_INT(0, clientCalls);
         TEST_ASSERT_TRUE(original == readBackupBytes());
         TEST_ASSERT_TRUE(schema.begin(BleFreshFlashPolicy::kNamespace, false));
@@ -334,7 +343,7 @@ void test_incomplete_migration_preserves_original_archive_until_restored() {
 
     TEST_ASSERT_TRUE(client.initBLE(storage, true, "Test"));
     TEST_ASSERT_EQUAL_INT(emptyArchive ? 1 : 2, clearCalls);
-    TEST_ASSERT_EQUAL_INT(1, advertisingCalls);
+    TEST_ASSERT_EQUAL_INT(1, registrationCalls);
     TEST_ASSERT_EQUAL_INT(1, clientCalls);
     TEST_ASSERT_EQUAL_UINT32(emptyArchive ? 0 : 2, gOurSecs.size());
     TEST_ASSERT_EQUAL_UINT32(emptyArchive ? 0 : 2, gPeerSecs.size());

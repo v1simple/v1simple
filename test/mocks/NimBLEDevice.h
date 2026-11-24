@@ -20,6 +20,7 @@ static constexpr int BLE_ERR_CONN_SPVN_TMO      = 0x08;
 static constexpr int BLE_ERR_REM_USER_CONN_TERM = 0x13;
 static constexpr int BLE_ERR_CONN_TERM_LOCAL    = 0x16;
 constexpr int BLE_HS_HCI_ERR(int status) { return status ? 0x200 + status : 0; }
+static constexpr int BLE_HS_ENOTSYNCED           = 22;
 static constexpr int BLE_HS_ENOTCONN             = 7;
 static constexpr uint16_t BLE_HS_CONN_HANDLE_NONE = 0xFFFF;
 static constexpr int BLE_SM_IO_CAP_NO_IO        = 3;
@@ -54,9 +55,22 @@ struct MockNotifyAttempt {
     bool accepted;
 };
 
+class NimBLEScanCallbacks;
+
+struct MockScanSettings {
+    NimBLEScanCallbacks* callbacks = nullptr;
+    uint16_t intervalMs = 0;
+    uint16_t windowMs = 0;
+    uint8_t maxResults = 0xFF;
+    bool active = false;
+    uint8_t filterDuplicates = 1;
+};
+
 struct MockNimBLEState {
     uint32_t createServerCalls = 0;
     uint32_t createServiceCalls = 0;
+    uint32_t registerServerCalls = 0;
+    bool registerServerResult = true;
     uint32_t createCharacteristicCalls = 0;
     uint32_t updateConnParamsCalls = 0;
     uint32_t serverDisconnectCalls = 0;
@@ -71,7 +85,8 @@ struct MockNimBLEState {
     uint32_t setScanCallbacksCalls = 0;
     bool scanStartResult = true;
     bool scanning = false;
-    const void* scanCallbacks = nullptr;
+    MockScanSettings scanSettings;
+    MockScanSettings scanAtStart;
     std::string lastNotifyUuid;
     std::vector<uint8_t> lastNotifyData;
     uint16_t lastNotifyConnHandle = BLE_HS_CONN_HANDLE_NONE;
@@ -451,6 +466,10 @@ class NimBLEServerCallbacks;
 
 class NimBLEServer {
 public:
+    bool start() {
+        ++g_mock_nimble_state.registerServerCalls;
+        return g_mock_nimble_state.registerServerResult;
+    }
     NimBLEService* createService(const char* uuid) {
         g_mock_nimble_state.createServiceCalls++;
         services_.push_back(std::make_unique<NimBLEService>(uuid));
@@ -614,26 +633,27 @@ public:
     bool isAdvertising() const { return g_mock_nimble_state.advertising; }
 };
 
-class NimBLEScanCallbacks;
-
 class NimBLEScan {
 public:
-    void setActiveScan(bool) {}
-    void setScanCallbacks(NimBLEScanCallbacks* callbacks) {
-        g_mock_nimble_state.scanCallbacks = callbacks;
+    void setActiveScan(bool active) { g_mock_nimble_state.scanSettings.active = active; }
+    void setScanCallbacks(NimBLEScanCallbacks* callbacks, bool wantDuplicates = false) {
+        // NimBLE-Arduino updates the controller duplicate filter when it installs callbacks.
+        setDuplicateFilter(!wantDuplicates);
+        g_mock_nimble_state.scanSettings.callbacks = callbacks;
         g_mock_nimble_state.setScanCallbacksCalls++;
     }
-    void setInterval(uint16_t) {}
-    void setWindow(uint16_t) {}
-    void setMaxResults(uint16_t) {}
-    void setDuplicateFilter(bool) {}
+    void setInterval(uint16_t ms) { g_mock_nimble_state.scanSettings.intervalMs = ms; }
+    void setWindow(uint16_t ms) { g_mock_nimble_state.scanSettings.windowMs = ms; }
+    void setMaxResults(uint8_t limit) { g_mock_nimble_state.scanSettings.maxResults = limit; }
+    void setDuplicateFilter(uint8_t enabled) { g_mock_nimble_state.scanSettings.filterDuplicates = enabled; }
     void clearResults() {}
     bool start(uint32_t, bool, bool) {
+        g_mock_nimble_state.scanAtStart = g_mock_nimble_state.scanSettings;
         g_mock_nimble_state.scanStartCalls++;
         g_mock_nimble_state.scanning = g_mock_nimble_state.scanStartResult;
         return g_mock_nimble_state.scanStartResult;
     }
-    void stop() { g_mock_nimble_state.scanning = false; }
+    bool stop() { g_mock_nimble_state.scanning = false; return true; }
     bool isScanning() const { return g_mock_nimble_state.scanning; }
 };
 

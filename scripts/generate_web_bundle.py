@@ -7,6 +7,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -192,11 +193,14 @@ def build(root: Path) -> dict:
     if stamp.is_symlink() or stamp.parent.is_symlink():
         raise ValueError("refusing symlink build stamp")
     stamp.unlink(missing_ok=True)
-    subprocess.run(["vite", "build"], cwd=root / "interface", check=True)
+    env = {**os.environ, "V1SIMPLE_WEB_VERSION": source_digest}
+    subprocess.run(["vite", "build"], cwd=root / "interface", env=env, check=True)
     subprocess.run(["bash", str(root / "tools/compress_web_assets.sh")], cwd=root, check=True)
-    record, _ = snapshot(root)
+    record, assets = snapshot(root)
     if record["inputs_sha256"] != source_digest:
         raise ValueError("frontend inputs changed during build; run npm run build again")
+    if json.loads(assets["/_app/version.json"]) != {"version": source_digest}:
+        raise ValueError("generated frontend version does not match its build inputs")
     write_changed(stamp, (json.dumps(record, sort_keys=True, indent=2) + "\n").encode())
     return record
 

@@ -64,7 +64,14 @@ class WebBundleTests(unittest.TestCase):
     def stamp(self):
         # Vite/gzip are the only substituted boundaries. The production build,
         # fingerprint, validation, selection and generation owners run below.
-        with patch.object(bundle.subprocess, 'run') as run:
+        def build_frontend(command, **options):
+            if command == ['vite', 'build']:
+                version = options['env']['V1SIMPLE_WEB_VERSION']
+                data = json.dumps({'version': version}).encode()
+                self.write('interface/build/_app/version.json', data)
+                self.write('interface/build/_app/version.json.gz', gzip.compress(data, mtime=0))
+
+        with patch.object(bundle.subprocess, 'run', side_effect=build_frontend) as run:
             record = bundle.build(self.root)
         self.assertEqual(run.call_count, 2)
         return record
@@ -335,6 +342,12 @@ class WebBundleTests(unittest.TestCase):
         self.stamp()
         with patch.object(bundle.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'vite')):
             with self.assertRaises(subprocess.CalledProcessError):
+                bundle.build(self.root)
+        self.assertFalse((self.root / bundle.STAMP).exists())
+
+    def test_build_rejects_a_frontend_version_unrelated_to_its_inputs(self):
+        with patch.object(bundle.subprocess, 'run'):
+            with self.assertRaisesRegex(ValueError, 'frontend version'):
                 bundle.build(self.root)
         self.assertFalse((self.root / bundle.STAMP).exists())
 

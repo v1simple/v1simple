@@ -22,6 +22,7 @@ export default defineConfig({
                 relative: false
             },
             version: {
+                name: process.env.V1SIMPLE_WEB_VERSION,
                 pollInterval: 0 // Preserve the absence of interval polling.
             }
         }),

@@ -27,6 +27,7 @@ public:
     AlertData priorityAlert;
     bool hasAlertsFlag = false;
     uint32_t alertLifetimeValue = 0;
+    uint32_t manualMuteLifetimeValue = 0;
     bool freshAlertTable = true;
     int parseCalls = 0;
     bool parseReturnValue = true;
@@ -54,6 +55,7 @@ public:
         priorityAlert = AlertData();
         hasAlertsFlag = false;
         alertLifetimeValue = 0;
+        manualMuteLifetimeValue = 0;
         freshAlertTable = true;
         parseCalls = 0;
         parseReturnValue = true;
@@ -84,6 +86,7 @@ public:
     // Test helpers — set state
     void setAlerts(const std::vector<AlertData>& a) {
         const bool hadAlerts = hasAlerts();
+        const bool hadManualMuteTarget = hasManualMuteTarget();
         alerts = a;
         hasAlertsFlag = !alerts.empty();
         if (hasAlertsFlag) {
@@ -94,14 +97,21 @@ public:
         if (hadAlerts != hasAlerts()) {
             ++alertLifetimeValue;
         }
+        if (hadManualMuteTarget != hasManualMuteTarget()) {
+            ++manualMuteLifetimeValue;
+        }
     }
 
     void setMuted(bool m)              { state.muted = m; }
     void setActiveBands(uint8_t bands) {
         const bool hadAlerts = hasAlerts();
+        const bool hadManualMuteTarget = hasManualMuteTarget();
         state.activeBands = bands;
         if (hadAlerts != hasAlerts()) {
             ++alertLifetimeValue;
+        }
+        if (hadManualMuteTarget != hasManualMuteTarget()) {
+            ++manualMuteLifetimeValue;
         }
     }
     void setMainVolume(uint8_t vol)    { state.mainVolume = vol; state.hasVolumeData = true; }
@@ -122,6 +132,7 @@ public:
     bool hasDisplayLaserAlert() const { return (state.activeBands & BAND_LASER) != 0; }
     bool hasAlerts()     const { return hasAlertsFlag || hasDisplayLaserAlert(); }
     uint32_t alertLifetime() const { return alertLifetimeValue; }
+    uint32_t manualMuteLifetime() const { return manualMuteLifetimeValue; }
     const ClearedV1Alert& clearedAlert() const { return clearedAlertValue; }
     ClearedV1Alert clearedAlertValue;
     uint32_t alertTableRevision() const { return 0; }
@@ -143,6 +154,7 @@ public:
                (state.activeBands & (BAND_K | BAND_KA | BAND_X));
     }
     bool canPresentRadarTable() const { return true; }
+    bool hasManualMuteTarget() const { return hasDisplayRadar() || hasAlerts(); }
     bool hasLiveAlertPresentation() const {
         AlertData priority;
         return hasDisplayRadar() || (hasAlerts() && getRenderablePriorityAlert(priority));
@@ -244,6 +256,7 @@ public:
     int resetAlertStateCalls = 0;
     void resetAlertState() {
         ++alertLifetimeValue;
+        ++manualMuteLifetimeValue;
         resetAlertStateCalls++;
         alerts.clear();
         priorityAlert = AlertData();

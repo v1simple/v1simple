@@ -91,6 +91,12 @@ void setV1Display(bool laser, bool muted = false, int softMuted = -1) {
     parseV1Packet(0x31, {0x06, 0x06, 0x03, image, image, audio, 0, 0x73});
 }
 
+void setV1KLamps(bool active, bool softMuted = false) {
+    const uint8_t image = active ? 0x24 : 0x20; // Front arrow, with or without K.
+    const uint8_t audio = softMuted ? 0x05 : 0x04;
+    parseV1Packet(0x31, {0x06, 0x06, 0x03, image, image, audio, 0, 0x73});
+}
+
 void requestMaintenanceBoot(void*) { ++maintenanceBootRequests; }
 
 void processInput(unsigned long nowMs, bool bootPressed = false) {
@@ -323,6 +329,136 @@ void test_empty_radar_table_does_not_cancel_live_laser_mute() {
     pollTouch(1025, false);
     TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls);
     TEST_ASSERT_TRUE(ble.lastMuteValue);
+}
+
+void test_tap_toggles_lamp_only_k_once_using_detector_audio_state() {
+    for (bool softMuted : {false, true}) {
+        setUp();
+        setV1Alert(false);
+        const uint32_t tableLifetime = parser.alertLifetime();
+        setV1KLamps(true, softMuted);
+        TEST_ASSERT_TRUE(parser.hasDisplayRadar());
+        TEST_ASSERT_EQUAL_UINT(0, parser.getAlertCount());
+        TEST_ASSERT_FALSE(parser.hasAlerts());
+        TEST_ASSERT_EQUAL_UINT32(tableLifetime, parser.alertLifetime());
+        profileCycleAllowed = false; // Runtime also blocks idle gestures during live V1 radar.
+        pollTouch(1000, false);
+        TEST_ASSERT_EQUAL_INT(0, ble.setMuteCalls);
+        pollTouch(1250, true);
+        TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+        TEST_ASSERT_EQUAL(!softMuted, ble.lastMuteValue);
+        pollTouch(1500, true);
+        TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+        TEST_ASSERT_EQUAL_UINT8(0, settings.get().activeSlot);
+    }
+}
+
+void test_pending_tap_survives_lamps_to_matching_detail_without_a_clear() {
+    setV1Alert(false);
+    setV1KLamps(true);
+    ble.nextMuteSendResult = SendResult::NOT_YET;
+    pollTouch(1000, true);
+    parseV1Packet(0x43, {0x11, 0x5E, 0x56, 0xB0, 0, 0x24, 0x80}); // Matching 24.150 GHz K row.
+    ble.nextMuteSendResult = SendResult::NOT_YET;
+    pollTouch(1025, false);
+    TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls);
+    setV1KLamps(false);
+    pollTouch(1050, false);
+    TEST_ASSERT_EQUAL_INT(3, ble.setMuteCalls);
+    TEST_ASSERT_TRUE(ble.lastMuteValue);
+    pollTouch(1075, false);
+    TEST_ASSERT_EQUAL_INT(3, ble.setMuteCalls);
+}
+
+void test_lamp_encounter_end_cancels_deferred_and_inflight_taps_before_reappearance() {
+    enum class End { DisplayClear, EmptyTable, SessionReset };
+    for (End end : {End::DisplayClear, End::EmptyTable, End::SessionReset}) {
+        for (SendResult admission : {SendResult::NOT_YET, SendResult::IN_FLIGHT}) {
+            setUp();
+            setV1Alert(false);
+            setV1KLamps(true);
+            ble.nextMuteSendResult = admission;
+            pollTouch(1000, true);
+            TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+            if (end == End::SessionReset) parser.resetAlertState();
+            else if (end == End::EmptyTable) setV1Alert(false);
+            else setV1KLamps(false);
+            setV1KLamps(true); // The old and new K encounters look identical at the next poll.
+            processInput(1010); // Cancellation must precede reader throttling.
+            TEST_ASSERT_FALSE(ble.commandInFlight(V1CommandOwner::TapGesture));
+            TEST_ASSERT_EQUAL_INT(admission == SendResult::IN_FLIGHT ? 1 : 0, ble.cancelCommandCalls);
+            pollTouch(1025, false);
+            TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+            pollTouch(1250, true);
+            TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls);
+            TEST_ASSERT_TRUE(ble.lastMuteValue);
+        }
+    }
+}
+
+void test_lamps_authorize_no_frequency_mute_until_a_matching_outside_row_arrives() {
+    setV1Alert(false);
+    setV1KLamps(true);
+    V1InTheBoxSettings box;
+    box.bands[2].muteOutside = true;
+    quiet.setInTheBoxSettings(box, ble.sessionGeneration());
+    quiet.processInTheBox(0);
+    TEST_ASSERT_EQUAL_INT(0, ble.setMuteCalls);
+    parseV1Packet(0x43, {0x11, 0x5D, 0xE8, 0xB0, 0, 0x24, 0x80}); // 24.040 GHz, outside K box.
+    quiet.processInTheBox(0);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    TEST_ASSERT_TRUE(ble.lastMuteValue);
+}
+
+void test_manual_lamp_unmute_survives_matching_outside_row_until_next_encounter() {
+    V1InTheBoxSettings box;
+    box.bands[2].muteOutside = true;
+    quiet.setInTheBoxSettings(box, ble.sessionGeneration());
+    setV1KLamps(true, true);
+    quiet.processInTheBox(0);
+    setV1Alert(false);
+    setV1KLamps(true, true); // New lamp-only episode before the policy's next tick.
+    pollTouch(1000, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    TEST_ASSERT_FALSE(ble.lastMuteValue);
+    setV1KLamps(true, false);
+    quiet.processInTheBox(1000);
+    const std::vector<uint8_t> outsideK{0x11, 0x5D, 0xE8, 0xB0, 0, 0x24, 0x80};
+    parseV1Packet(0x43, outsideK);
+    quiet.processInTheBox(1000);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    setV1Alert(false);
+    parseV1Packet(0x43, outsideK); // Same frequency in a newly published encounter.
+    quiet.processInTheBox(1000);
+    TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls);
+    TEST_ASSERT_TRUE(ble.lastMuteValue);
+}
+
+void test_cleared_lamps_cannot_retry_using_a_contradicted_old_row() {
+    setV1KLamps(true); // The K display contradicts the setup's retained Ka row.
+    TEST_ASSERT_FALSE(parser.canPresentRadarTable());
+    ble.nextMuteSendResult = SendResult::NOT_YET;
+    pollTouch(1000, true);
+    setV1KLamps(false);
+    TEST_ASSERT_EQUAL_UINT(1, parser.getAlertCount());
+    TEST_ASSERT_FALSE(parser.hasLiveAlertPresentation());
+    pollTouch(1025, false);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    pollTouch(1250, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+}
+
+void test_lamp_only_encounter_between_idle_taps_cancels_partial_profile_gesture() {
+    setV1Alert(false);
+    pollTouch(1000, true);
+    pollTouch(1050, false);
+    pollTouch(1250, true);
+    pollTouch(1300, false);
+    setV1KLamps(true);
+    setV1KLamps(false);
+    pollTouch(1500, true);
+    TEST_ASSERT_EQUAL_UINT8(0, settings.get().activeSlot);
+    TEST_ASSERT_EQUAL_INT(0, ble.setMuteCalls);
 }
 
 void test_confirmed_mute_state_stops_pending_retry() {
@@ -562,6 +698,13 @@ void test_inflight_tap_is_cancelled_on_alert_end_and_presentation_suspension() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_tap_toggles_lamp_only_k_once_using_detector_audio_state);
+    RUN_TEST(test_pending_tap_survives_lamps_to_matching_detail_without_a_clear);
+    RUN_TEST(test_lamp_encounter_end_cancels_deferred_and_inflight_taps_before_reappearance);
+    RUN_TEST(test_cleared_lamps_cannot_retry_using_a_contradicted_old_row);
+    RUN_TEST(test_lamps_authorize_no_frequency_mute_until_a_matching_outside_row_arrives);
+    RUN_TEST(test_manual_lamp_unmute_survives_matching_outside_row_until_next_encounter);
+    RUN_TEST(test_lamp_only_encounter_between_idle_taps_cancels_partial_profile_gesture);
     RUN_TEST(test_inflight_tap_is_harvested_after_early_audio_feedback);
     RUN_TEST(test_inflight_tap_is_cancelled_on_alert_end_and_presentation_suspension);
 

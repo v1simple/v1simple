@@ -185,7 +185,7 @@ SendResult QuietCoordinatorModule::sendMuteResult(QuietOwner owner, bool muted) 
             // Never release a later manual mute as though it were our own.
             inTheBoxOwnsMute_ = false;
             inTheBoxMuteConfirmed_ = false;
-            inTheBoxManualOverride_ = true;
+            recordInTheBoxManualOverride();
             inTheBoxInsidePending_ = false;
             inTheBoxCommandPending_ = false;
             inTheBoxAttempted_ = false;
@@ -193,6 +193,13 @@ SendResult QuietCoordinatorModule::sendMuteResult(QuietOwner owner, bool muted) 
         }
     }
     return result;
+}
+
+void QuietCoordinatorModule::recordInTheBoxManualOverride() {
+    // Capture the target at the decision, even if both the tap and a clear
+    // arrive between policy ticks. Matching detail may follow a lamp-only tap.
+    inTheBoxManualOverride_ = parser_ && parser_->hasManualMuteTarget();
+    if (inTheBoxManualOverride_) inTheBoxManualOverrideLifetime_ = parser_->manualMuteLifetime();
 }
 
 void QuietCoordinatorModule::cancelInTheBoxCommand() {
@@ -251,7 +258,7 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
         inTheBoxOwnsMute_ = false;
         inTheBoxInsidePending_ = false;
         inTheBoxCommandPending_ = false;
-        inTheBoxManualOverride_ = true;
+        recordInTheBoxManualOverride();
         inTheBoxAttempted_ = false;
         if (presentation_.activeMuteOwner == QuietOwner::InTheBox)
             presentation_.activeMuteOwner = QuietOwner::None;
@@ -262,13 +269,15 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
     const auto& observation = parser_->displayOnObservation();
     if (!observation.available) return;
 
+    if (inTheBoxManualOverride_ && inTheBoxManualOverrideLifetime_ != parser_->manualMuteLifetime()) {
+        inTheBoxManualOverride_ = false;
+    }
     const uint32_t lifetime = parser_->alertLifetime();
     const bool lifetimeChanged = inTheBoxLifetimeKnown_ && lifetime != inTheBoxLifetime_;
     if (lifetimeChanged) {
         // The queue can deliver a clear and a new encounter in one drain.
-        // Do not carry an old manual override or inside-seen identity across it.
+        // A detailed-table boundary retires the old inside-seen identity.
         inTheBox_.reset();
-        inTheBoxManualOverride_ = false;
         inTheBoxInsidePending_ = false;
         if (ble_->commandInFlight(V1CommandOwner::InTheBox)) {
             cancelInTheBoxCommand();
@@ -305,7 +314,7 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
         // either would override newly observed detector behavior.
         inTheBoxOwnsMute_ = false;
         inTheBoxMuteConfirmed_ = false;
-        inTheBoxManualOverride_ = true;
+        recordInTheBoxManualOverride();
         if (presentation_.activeMuteOwner == QuietOwner::InTheBox)
             presentation_.activeMuteOwner = QuietOwner::None;
     }
@@ -318,7 +327,6 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
         decision = inTheBox_.process(inTheBoxSettings_, alerts.data(),
                                      static_cast<size_t>(parser_->getAlertCount()),
                                      (state.activeBands & BAND_LASER) != 0);
-        if (!parser_->hasAlerts()) inTheBoxManualOverride_ = false;
         inTheBoxInsidePending_ = decision.anyInsideUnmuteEligible &&
                                 (inTheBoxInsidePending_ || decision.newInsideUnmute);
     } else {

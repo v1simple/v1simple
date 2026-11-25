@@ -171,6 +171,7 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
             return false;
         }
         const bool hadAlerts = hasAlerts();
+        const bool hadManualMuteTarget = hasManualMuteTarget();
         const bool parsed = parseDisplayData(payload, payloadLen);
         if (parsed) {
             const uint32_t sequence = ++settingsObservationSequence_;
@@ -233,6 +234,9 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         if (hadAlerts != hasAlerts()) {
             ++alertLifetime_;
         }
+        if (hadManualMuteTarget != hasManualMuteTarget()) {
+            ++manualMuteLifetime_;
+        }
         return parsed;
     }
     case PACKET_ID_ALERT_DATA: {
@@ -246,11 +250,15 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
             return false;
         }
         const bool hadAlerts = hasAlerts();
+        const bool hadManualMuteTarget = hasManualMuteTarget();
         const uint32_t alertNowMs = hasNowMs ? nowMs : static_cast<uint32_t>(millis());
         const bool parsed = parseAlertData(payload, payloadLen, alertNowMs);
         if (parsed) retainAlertPresentation(hasNowMs ? nowMs : static_cast<uint32_t>(millis()));
         if (hadAlerts != hasAlerts()) {
             ++alertLifetime_;
+        }
+        if (hadManualMuteTarget != hasManualMuteTarget()) {
+            ++manualMuteLifetime_;
         }
         return parsed;
     }

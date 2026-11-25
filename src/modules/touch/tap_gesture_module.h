@@ -50,7 +50,7 @@ class TapGestureModule {
 
     uint32_t nextTouchPollMs_ = 0;
     bool touchPollScheduled_ = false;
-    uint32_t observedAlertLifetime_ = 0;
+    uint32_t observedMuteLifetime_ = 0;
     bool pendingMuteCommand_ = false;
     bool pendingMuteValue_ = false;
     unsigned long pendingMuteLastAttemptMs_ = 0;

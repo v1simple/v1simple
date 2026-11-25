@@ -255,7 +255,8 @@ inline void mock_reset_task_delete_state() {
 }
 
 // Task stubs
-inline void vTaskDelay(TickType_t) {}
+inline void (*mockTaskDelayHook)() = nullptr;
+inline void vTaskDelay(TickType_t) { if (mockTaskDelayHook) mockTaskDelayHook(); }
 inline TaskHandle_t xTaskGetCurrentTaskHandle() { return nullptr; }
 
 // taskENTER/EXIT_CRITICAL convenience aliases used by some IDF headers

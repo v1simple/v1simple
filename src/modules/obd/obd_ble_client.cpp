@@ -1,3 +1,4 @@
+#include "client_scan_grant.h"
 /// @file obd_ble_client.cpp
 /// OBD-owned BLE client implementation. Fully independent of ble_client.cpp.
 
@@ -71,12 +72,23 @@ void ObdScanCallback::onResult(const NimBLEAdvertisedDevice* device) {
         addrType = addrType & 0x01; // PUBLIC_ID→PUBLIC, RANDOM_ID→RANDOM
     }
 
-    parent_->onDeviceFound(name.c_str(), addr.toString().c_str(), rssi, addrType);
-    NimBLEDevice::getScan()->stop();
+    discoveryHost().offer(scanToken_,addr.toString().c_str(),addrType,name.c_str(),rssi);
 }
+void ObdScanCallback::onScanEnd(const NimBLEScanResults&,int reason) {
+    if (reason==BLE_HS_ENOTSYNCED) discoveryHost().hostLost(scanToken_);
+    else discoveryHost().ended(scanToken_,reason==0);
+}
+bool ObdScanCallback::bindOnHost(ScanToken token, ObdRuntimeModule* parent,int8_t minRssi) {
+    if (!parent || token.owner!=RadioOwner::Obd || !discoveryHost().acquire(token,this,
+        [](void* c,ScanToken t,const CopiedTarget* p){ static_cast<ObdScanCallback*>(c)->publishOnHost(t,p); })) return false;
+    scanToken_=token;
+    configure(parent,minRssi);
 
-void ObdScanCallback::onScanEnd(const NimBLEScanResults& /*results*/, int /*reason*/) {
-    ble_hs_pvcy_set_resolve_enabled(1);
+    return true;
+}
+void ObdScanCallback::publishOnHost(ScanToken token,const CopiedTarget* target) {
+    if (target && scanToken_.matches(token) && obdClientGrant().offer(token,target->address,target->addressType))
+        parent_->onDeviceFound(target->name,target->address,target->rssi,target->addressType,token.attempt,token.controller);
 }
 
 void ObdClientCallback::configure(ObdBleClient* owner, ObdRuntimeModule* parent) {
@@ -84,13 +96,15 @@ void ObdClientCallback::configure(ObdBleClient* owner, ObdRuntimeModule* parent)
     parent_ = parent;
 }
 
-void ObdClientCallback::onConnect(NimBLEClient* /*client*/) {
+void ObdClientCallback::onConnect(NimBLEClient* client) {
+    obdClientGrant().terminal(obdClientGrant().capture(client));
     if (owner_) {
         owner_->handleConnected();
     }
 }
 
-void ObdClientCallback::onConnectFail(NimBLEClient* /*client*/, int reason) {
+void ObdClientCallback::onConnectFail(NimBLEClient* client, int reason) {
+    obdClientGrant().terminal(obdClientGrant().capture(client));
     if (owner_) {
         owner_->handleDisconnected(reason);
     }
@@ -99,7 +113,8 @@ void ObdClientCallback::onConnectFail(NimBLEClient* /*client*/, int reason) {
     }
 }
 
-void ObdClientCallback::onDisconnect(NimBLEClient* /*client*/, int reason) {
+void ObdClientCallback::onDisconnect(NimBLEClient* client, int reason) {
+    obdClientGrant().terminal(obdClientGrant().capture(client));
     if (owner_) {
         owner_->handleDisconnected(reason);
     }
@@ -220,13 +235,20 @@ void ObdBleClient::init(ObdRuntimeModule* parent) {
 }
 
 bool ObdBleClient::startScan(ObdRuntimeModule* parent, int8_t minRssi) {
+    return scanCommands_.submit(RadioOwner::Obd,this,
+        [](void* self,ScanToken t,void* p,int limit) {
+            return static_cast<ObdBleClient*>(self)->startOnHost(t,static_cast<ObdRuntimeModule*>(p),limit);
+        },parent,minRssi);
+}
+bool ObdBleClient::startOnHost(ScanToken token,ObdRuntimeModule* parent,int8_t minRssi) {
     NimBLEScan* pScan = NimBLEDevice::getScan();
-    if (pScan->isScanning())
+    if (pScan->isScanning() || !scanCallback_.bindOnHost(token,parent,minRssi))
         return false;
 
-    ble_hs_pvcy_set_resolve_enabled(0);
-
-    scanCallback_.configure(parent, minRssi);
+    if (ble_hs_pvcy_set_resolve_enabled(0)!=0) {
+        discoveryHost().ended(token,false);
+        return false;
+    }
     pScan->setScanCallbacks(&scanCallback_);
     pScan->setActiveScan(true);
     pScan->setInterval(100);
@@ -236,19 +258,13 @@ bool ObdBleClient::startScan(ObdRuntimeModule* parent, int8_t minRssi) {
 
     const bool started = pScan->start(obd::SCAN_DURATION_MS, false, false);
     if (!started) {
-        // Failed start means onScanEnd will never fire: re-enable RPA
-        // resolution here instead of leaking it disabled stack-wide.
-        ble_hs_pvcy_set_resolve_enabled(1);
+        discoveryHost().ended(token,false);
     }
     return started;
 }
 
 void ObdBleClient::stopScan() {
-    NimBLEScan* pScan = NimBLEDevice::getScan();
-    if (pScan->isScanning()) {
-        pScan->stop();
-    }
-    ble_hs_pvcy_set_resolve_enabled(1);
+    scanCommands_.cancel();
 }
 
 bool ObdBleClient::connect(const char* address, uint8_t addrType, uint32_t timeoutMs, bool preferCachedAttributes) {
@@ -282,6 +298,19 @@ bool ObdBleClient::connect(const char* address, uint8_t addrType, uint32_t timeo
     return ok;
 }
 
+bool ObdBleClient::connectWithGrant(ScanToken token,const char* address,uint8_t type,uint32_t timeout,bool cached) {
+    if (!pClient_ || !address || !*address || pClient_->isConnected()) {
+        obdClientGrant().abandon(token);
+        return pClient_ && address && *address && pClient_->isConnected() &&
+               pClient_->getPeerAddress()==NimBLEAddress(std::string(address),type);
+    }
+    uint32_t generation=activeLinkGeneration_.load()+1;
+    if (!generation) generation=1;
+    if (!obdClientGrant().claim(token,pClient_,generation,address,type)) {obdClientGrant().abandon(token);return false;}
+    const bool started=connect(address,type,timeout,cached);
+    obdClientGrant().issued(token,started);
+    return started;
+}
 bool ObdBleClient::disconnect() {
     serviceDeferredLinkState();
     if (!pClient_) {

@@ -140,6 +140,10 @@ int V1BLEClient::enqueueCurrentBondBackupSnapshot() {
     return NimBLEDevice::getNumBonds();
 }
 bool bleBondRecoveryPending() { return bondRecoveryPending; }
+#include "../mocks/discovery_radio_host.h"
+#include "../../src/modules/obd/obd_ble_client.h"
+#include "../../src/modules/obd/obd_runtime_module.h"
+#include "../../src/client_scan_grant.cpp"
 #include "../../src/ble_proxy.cpp"
 #include "../../src/ble_connection.cpp"
 #ifndef BLE_COMMAND_SOURCE
@@ -162,6 +166,7 @@ bool bleBondRecoveryPending() { return bondRecoveryPending; }
 bool V1BLEClient::isProxyClientConnected() { return proxyClientConnected_.load(); }
 
 void setUp() {
+    resetProxyHost();
     mockMillis = 100;
     mockMicros = 0;
     mock_reset_task_create_state();
@@ -1250,35 +1255,49 @@ void test_manual_obd_gets_one_turn_after_an_empty_v1_scan() {
     client.setBootReady(true);
     client.pScanCallbacks_.reset(new V1BLEClient::ScanCallbacks(&client));
     auto* scan = NimBLEDevice::getScan();
-    auto expireV1Scan = [&] {
-        TEST_ASSERT_EQUAL_PTR(client.pScanCallbacks_.get(), g_mock_nimble_state.scanCallbacks);
+    auto runV1 = [&] {
+        client.process(settings);
+        drainProxyHost();
+        client.process(settings);
+        TEST_ASSERT_EQUAL(BLEState::SCANNING, client.getBLEState());
+        TEST_ASSERT_EQUAL_PTR(client.pScanCallbacks_.get(), g_mock_nimble_state.scanAtStart.callbacks);
+    };
+    auto endV1 = [&] {
         mockMillis += SCAN_DURATION;
         scan->stop();
         client.pScanCallbacks_->onScanEnd({}, 0);
-        client.process(settings);
+        drainProxyHost();
     };
 
-    client.process(settings);
-    expireV1Scan();
-    TEST_ASSERT_TRUE(scan->isScanning()); // Ordinary V1 retries immediately.
+    runV1();
+    endV1();
+    runV1(); // Ordinary V1 retries on the pass consuming the empty end.
 
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
-    expireV1Scan();
+    endV1();
+    client.process(settings);
+    drainProxyHost();
     TEST_ASSERT_FALSE(scan->isScanning());
-    client.process(settings); // OBD could not start on the preceding turn.
-    TEST_ASSERT_TRUE(scan->isScanning());
+    runV1(); // OBD could not start on the preceding turn.
 
-    expireV1Scan();
-    TEST_ASSERT_FALSE(scan->isScanning());
-    NimBLEScanCallbacks obdCallbacks;
-    scan->setScanCallbacks(&obdCallbacks);
-    TEST_ASSERT_TRUE(scan->start(SCAN_DURATION, false, false));
+    endV1();
     client.process(settings);
-    TEST_ASSERT_EQUAL_PTR(&obdCallbacks, g_mock_nimble_state.scanCallbacks);
-    scan->stop();
+    ObdBleClient obd;
+    ObdRuntimeModule runtime;
+    TEST_ASSERT_TRUE(obd.startScan(&runtime, -80));
+    drainProxyHost();
+    TEST_ASSERT_EQUAL(ScanCommands::Result::Started, obd.scanOutcome());
+    auto* obdCallbacks = g_mock_nimble_state.scanAtStart.callbacks;
+    TEST_ASSERT_NOT_EQUAL(client.pScanCallbacks_.get(), obdCallbacks);
     client.process(settings);
-    TEST_ASSERT_TRUE(scan->isScanning());
-    TEST_ASSERT_EQUAL_PTR(client.pScanCallbacks_.get(), g_mock_nimble_state.scanCallbacks);
+    drainProxyHost();
+    TEST_ASSERT_EQUAL_PTR(obdCallbacks, g_mock_nimble_state.scanSettings.callbacks);
+    obd.stopScan();
+    drainProxyHost();
+    discoveryHost().pumpFromLoop();
+    drainProxyHost();
+    runV1();
+    endV1();
     vSemaphoreDelete(client.bleMutex_);
 }
 
@@ -1293,11 +1312,10 @@ void test_manual_obd_waits_for_an_already_matched_v1_target() {
     client.process(settings);
     TEST_ASSERT_FALSE(client.isConnectInProgress());
 
-    // The radio callback publishes its target before stopping discovery.
-    std::strcpy(client.pendingScanTargetAddress_, "AA:BB:CC:DD:EE:FF");
-    client.pendingScanTargetUpdate_ = true;
-    NimBLEDevice::getScan()->stop();
-    client.pScanCallbacks_->onScanEnd({}, 0);
+    drainProxyHost();
+    client.process(settings);
+    discoveryHost().offer(client.pScanCallbacks_->scanToken_, "AA:BB:CC:DD:EE:FF", BLE_ADDR_PUBLIC, "V1G2", -55);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.isConnectInProgress());
     // A delayed foreground pass can reach the scan watchdog before it can
     // acquire the mutex to drain the target.
@@ -1320,6 +1338,9 @@ void test_manual_obd_waits_for_an_already_matched_v1_target() {
     TEST_ASSERT_EQUAL(BLEState::CONNECTING, client.getBLEState());
     TEST_ASSERT_TRUE(client.isConnectInProgress());
     TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.scanStartCalls);
+    v1ClientGrant().abandon(client.connectGrant_);
+    v1ClientGrant().pump();
+    drainProxyHost();
     vSemaphoreDelete(client.bleMutex_);
 }
 
@@ -1390,20 +1411,31 @@ void test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers() 
     client.proxyEnabled_ = true;
     client.proxyServerInitialized_ = true;
     const uint64_t start = client.proxyUptimeMs();
-    g_mock_nimble_state.advertising = true;
+    client.hostAdvertising_.allow(true);
+    client.hostAdvertising_.request(client, HostAdvertising::Action::Start, true);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    g_mock_nimble_state.startAdvertisingCalls = 0;
     g_mock_nimble_state.refuseAdvertisingStop = true;
     TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.isProxyAdvertising());
     TEST_ASSERT_FALSE(client.isProxyFullyStopped());
     for (uint32_t elapsed = 1; elapsed <= 2100; ++elapsed) {
-        client.arbitrateProxyRuntime(start + elapsed);
+        mockMillis = start + elapsed;
+        client.arbitrateProxyRuntime(mockMillis);
+        drainProxyHost();
     }
     TEST_ASSERT_EQUAL_UINT(3, g_mock_nimble_state.stopAdvertisingCalls);
     g_mock_nimble_state.refuseAdvertisingStop = false;
-    client.arbitrateProxyRuntime(start + 3000);
+    mockMillis = start + 3000;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_FALSE(g_mock_nimble_state.advertising);
     TEST_ASSERT_TRUE(client.isProxyFullyStopped());
-    client.arbitrateProxyRuntime(start + 4000);
+    mockMillis = start + 4000;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_EQUAL_UINT(4, g_mock_nimble_state.stopAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
 }
@@ -1411,18 +1443,28 @@ void test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers() 
 void test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising() {
     CommandFixture fixture;
     auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
     client.proxyServerInitialized_ = true;
     client.proxyEnabled_ = true;
     client.proxyAdvertisingAllowed_ = true;
     client.armProxyFastAdvertisingWindow(100, 30000);
     client.applyProxyAdvertisingCadence(true);
-    g_mock_nimble_state.advertising = true;
+    client.hostAdvertising_.allow(true);
+    client.hostAdvertising_.request(client, HostAdvertising::Action::Start, true);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    g_mock_nimble_state.startAdvertisingCalls = 0;
     g_mock_nimble_state.refuseAdvertisingStop = true;
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::HOLD_PROXY_FOR_AUTO_OBD;
-    client.arbitrateProxyRuntime(100);
+    mockMillis = 100;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     g_mock_nimble_state.refuseAdvertisingStop = false;
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::NONE;
-    client.arbitrateProxyRuntime(1100);
+    mockMillis = 1100;
+    client.arbitrateProxyRuntime(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.isProxyAdvertising());
     TEST_ASSERT_EQUAL_UINT(1, g_mock_nimble_state.stopAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
@@ -1431,28 +1473,49 @@ void test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising() {
 void test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds() {
     CommandFixture fixture;
     auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
     client.proxyServerInitialized_ = true;
     client.armProxyFastAdvertisingWindow(100, 100);
     client.applyProxyAdvertisingCadence(true);
-    g_mock_nimble_state.advertising = true;
+    client.hostAdvertising_.allow(true);
+    client.hostAdvertising_.request(client, HostAdvertising::Action::Start, true);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    g_mock_nimble_state.startAdvertisingCalls = 0;
     g_mock_nimble_state.refuseAdvertisingStop = true;
-    client.refreshProxyAdvertisingCadence(200);
+    mockMillis = 200;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_nimble_state.startAdvertisingCalls);
     g_mock_nimble_state.refuseAdvertisingStop = false;
-    client.refreshProxyAdvertisingCadence(201);
+    mockMillis = 201;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
-    client.refreshProxyAdvertisingCadence(1200);
+    mockMillis = 1200;
+    client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
     TEST_ASSERT_TRUE(g_mock_nimble_state.advertising);
     TEST_ASSERT_EQUAL_UINT(2, g_mock_nimble_state.stopAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT(1, g_mock_nimble_state.startAdvertisingCalls);
 }
 
+void test_v1_reapplies_its_scan_settings_on_timed_retry();
+void test_v1_reclaims_scanner_after_obd_on_timed_retry();
+void test_v1_reclaims_scanner_after_obd_on_explicit_restart();
+void test_refused_scan_start_waits_for_next_retry();
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_manual_obd_gets_one_turn_after_an_empty_v1_scan);
     RUN_TEST(test_manual_obd_waits_for_an_already_matched_v1_target);
+    RUN_TEST(test_refused_scan_start_waits_for_next_retry);
+    RUN_TEST(test_v1_reapplies_its_scan_settings_on_timed_retry);
+    RUN_TEST(test_v1_reclaims_scanner_after_obd_on_timed_retry);
+    RUN_TEST(test_v1_reclaims_scanner_after_obd_on_explicit_restart);
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
     RUN_TEST(test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers);
     RUN_TEST(test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising);

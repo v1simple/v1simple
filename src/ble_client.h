@@ -1,7 +1,9 @@
 #pragma once
+#include "scan_commands.h"
 #ifndef BLE_CLIENT_H
 #define BLE_CLIENT_H
 
+#include "ble_host_advertising.h"
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <array>
@@ -125,6 +127,7 @@ class V1BLEClient {
     bool setProxyRuntimeEnabled(bool enabled, const char* proxyName = nullptr);
 
     bool isProxyAdvertising() const;
+    bool isProxyRadioQuiet() const { return !hostAdvertising_.pending() && !isProxyAdvertising(); }
     void stopProxyAdvertising();
     void disconnectProxyPhones();
     bool isProxyFullyStopped() const;
@@ -424,6 +427,9 @@ class V1BLEClient {
     void serviceDeferredBondBackup(uint32_t nowMs);
 
     void startScanning();
+    bool bootScanAwaitingHost() const { return bootScanWaiting_; }
+    bool bootScanFailed() const { return delayedBootFailure_; }
+    void cancelOwnedScan(){requestV1ScanStop();}
 
     bool isScanning();
 
@@ -521,6 +527,9 @@ class V1BLEClient {
     class ScanCallbacks : public NimBLEScanCallbacks {
       public:
         ScanCallbacks(V1BLEClient* client) : bleClient(client) {}
+        bool bindOnHost(ScanToken token);
+        void publishOnHost(ScanToken token,const CopiedTarget* target);
+        ScanToken scanToken_{};
         void onResult(const NimBLEAdvertisedDevice* advertisedDevice) override;
         void onScanEnd(const NimBLEScanResults& scanResults, int reason) override;
 
@@ -731,6 +740,10 @@ class V1BLEClient {
     static constexpr uint32_t QUIESCE_RETRY_MS = 250;
     static constexpr uint32_t QUIESCE_FATAL_TIMEOUT_MS = 15000;
 
+    ScanToken pendingScanToken_{};
+    std::atomic<uint32_t> activeScanAttempt_{0};
+    std::atomic<uint32_t> pendingEndEpoch_{0},pendingEndAttempt_{0};
+    char pendingScanName_[33]{};
     char pendingScanTargetAddress_[18] = {0}; // "AA:BB:CC:DD:EE:FF" + null
     uint8_t pendingScanTargetAddressType_ = BLE_ADDR_PUBLIC;
     NimBLEAddress targetAddress_;
@@ -850,6 +863,14 @@ class V1BLEClient {
     static uint64_t proxyUptimeMs();
     void serviceProxyDisconnects(uint64_t nowMs);
     void dispatchConnectionState(uint32_t now);
+    ScanToken connectGrant_{}, quiescingGrant_{};
+    ScanCommands scanCommands_;
+    bool bootScanWaiting_{};
+    bool delayedBootFailure_{};
+    std::atomic<bool> vendorStartRefused_{false};
+    bool startV1Scan(NimBLEScan& scan,uint32_t now,bool boot=false);
+    bool startOnHost(ScanToken token);
+    void requestV1ScanStop(){activeScanAttempt_.store(0); scanCommands_.cancel();}
     int enqueueCurrentBondBackupSnapshot(); // Non-blocking handoff to Core-0 writer
     SubscribeStepResult executeSubscribeStep();
 
@@ -886,7 +907,9 @@ class V1BLEClient {
     static constexpr uint16_t PROXY_ADV_SLOW_MAX_INTERVAL = 0x0C80;   // ~2 seconds
     uint64_t proxyFastAdvertisingUntilMs_ = 0;
     bool proxyFastStartWindowArmed_ = false;
-    bool proxyAdvertisingFastCadence_ = true;
+    friend class HostAdvertising;
+    HostAdvertising hostAdvertising_;
+    std::atomic<bool> proxyAdvertisingFastCadence_{true};
     bool proxyClientConnectedOnceThisBoot_ = false;
     struct DisconnectingPhone {
         uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
@@ -895,7 +918,7 @@ class V1BLEClient {
     std::array<DisconnectingPhone, CONFIG_BT_NIMBLE_MAX_CONNECTIONS> disconnectingPhones_{};
     uint64_t nextProxyDisconnectCheckMs_ = 0;
     // A rejected controller stop leaves advertising active. Keep reporting it until stopped.
-    uint64_t nextAdvertisingStopAttemptMs_ = 0;
+
     static constexpr uint32_t PROXY_STOP_RETRY_MS = 1000;
     bool proxyAdvertisingAllowed_ = false;
     bool proxyKeepConnectionAllowed_ = false;

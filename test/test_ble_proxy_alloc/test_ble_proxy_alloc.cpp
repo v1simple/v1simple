@@ -207,6 +207,8 @@ static void exitWithProxyNotificationHook(portMUX_TYPE* mux) {
 #define taskENTER_CRITICAL(mux) enterWithProxyNotificationHook(mux)
 #define taskEXIT_CRITICAL(mux) exitWithProxyNotificationHook(mux)
 
+#include "../mocks/discovery_radio_host.h"
+#include "../../src/client_scan_grant.cpp"
 #include "../../src/ble_proxy.cpp"
 #undef xSemaphoreTake
 #undef taskENTER_CRITICAL
@@ -216,6 +218,7 @@ static void exitWithProxyNotificationHook(portMUX_TYPE* mux) {
 #include "../../src/ble_connection.cpp"
 
 void setUp() {
+    resetProxyHost();
     proxyNotificationTakeHook = nullptr;
     proxyCriticalDepth = 0;
     mock_reset_heap_caps();
@@ -571,6 +574,65 @@ void test_runtime_disable_closes_epoch_admission_before_queue_release() {
     TEST_ASSERT_FALSE(client.proxyEnabled_);
 }
 
+void test_proxy_host_revalidates_grant_on_dispatch_and_preserves_new_controller() {
+    V1BLEClient client;
+    client.proxyServerInitialized_ = client.initProxyServer("Proxy");
+    TEST_ASSERT_TRUE(client.proxyServerInitialized_);
+    client.hostAdvertising_.allow(true);
+    client.startProxyAdvertising();
+    TEST_ASSERT_FALSE(client.isProxyRadioQuiet());
+    TEST_ASSERT_FALSE(client.isProxyAdvertising());
+    ++mockProxyGrant;
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyRadioQuiet());
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.startAdvertisingCalls);
+
+    client.startProxyAdvertising();
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    client.stopProxyAdvertising();
+    ++mockProxyController;
+    // Controller reset and a successor advertiser before old work is dispatched.
+    g_mock_nimble_state.advertising = true;
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.stopAdvertisingCalls);
+}
+
+void test_registration_reuses_six_characteristics_without_an_advertising_pulse() {
+    V1BLEClient client;
+    TEST_ASSERT_FALSE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.createServerCalls);
+    client.proxyServerInitialized_ = client.initProxyServer("Proxy");
+    TEST_ASSERT_TRUE(client.proxyServerInitialized_);
+    TEST_ASSERT_EQUAL_UINT32(6, g_mock_nimble_state.createCharacteristicCalls);
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.registerServerCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.startAdvertisingCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.stopAdvertisingCalls);
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_TRUE(client.proxyEnabled_);
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.registerServerCalls);
+    client.hostAdvertising_.allow(true);
+    client.startProxyAdvertising();
+    drainProxyHost();
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.startAdvertisingCalls);
+}
+
+void test_failed_registration_releases_queues_and_defers_enable_until_fresh_boot() {
+    V1BLEClient client;
+    g_mock_nimble_state.registerServerResult = false;
+    TEST_ASSERT_FALSE(client.initProxyServer("Proxy"));
+    TEST_ASSERT_NULL(client.proxyQueue_);
+    TEST_ASSERT_NULL(client.phone2v1Queue_);
+    g_mock_nimble_state.registerServerResult = true;
+    TEST_ASSERT_FALSE(client.initProxyServer("Proxy"));
+    TEST_ASSERT_FALSE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_FALSE(client.proxyEnabled_);
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.registerServerCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_nimble_state.startAdvertisingCalls);
+}
+
 void test_initProxyServer_full_allocation_failure_disables_proxy_before_server_creation() {
     V1BLEClient client;
     client.proxyEnabled_ = true;
@@ -717,7 +779,9 @@ void test_proxy_advertising_downshifts_from_fast_to_slow_cadence() {
     mockMillis = 1000;
 
     TEST_ASSERT_FALSE(g_mock_nimble_state.advertising);
+    client.hostAdvertising_.allow(true);
     client.startProxyAdvertising();
+    drainProxyHost();
 
     TEST_ASSERT_TRUE(g_mock_nimble_state.advertising);
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
@@ -730,6 +794,7 @@ void test_proxy_advertising_downshifts_from_fast_to_slow_cadence() {
     const uint32_t stopsBeforeDownshift = g_mock_nimble_state.stopAdvertisingCalls;
     mockMillis = client.proxyFastAdvertisingUntilMs_ + 1;
     client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
 
     TEST_ASSERT_TRUE(g_mock_nimble_state.advertising);
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
@@ -748,15 +813,21 @@ void test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed
     client.connected_.store(true);
     // A deadline of exactly 2^32 used to look like an unarmed window.
     mockMillis = (1ULL << 32) - client.PROXY_FAST_START_WINDOW_MS;
+    client.hostAdvertising_.allow(true);
     client.startProxyAdvertising();
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
     client.stopProxyAdvertising();
+    drainProxyHost();
     mockMillis += (1ULL << 32) * 3 + client.PROXY_FAST_START_WINDOW_MS + 1;
+    client.hostAdvertising_.allow(true);
     client.startProxyAdvertising();
+    drainProxyHost();
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
     TEST_ASSERT_EQUAL_UINT16(client.PROXY_ADV_SLOW_MIN_INTERVAL, g_mock_nimble_state.minInterval);
     mockMillis += (1ULL << 31);
     client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
 
     V1BLEClient::ProxyServerCallbacks callbacks(&client);
@@ -765,10 +836,12 @@ void test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed
     callbacks.onDisconnect(client.pServer_, phone, 0);
     client.drainProxyCallbackEvents();
     client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_TRUE(client.proxyAdvertisingFastCadence_);
     TEST_ASSERT_EQUAL_UINT16(client.PROXY_ADV_FAST_MIN_INTERVAL, g_mock_nimble_state.minInterval);
     mockMillis += client.PROXY_FAST_RECONNECT_WINDOW_MS;
     client.refreshProxyAdvertisingCadence(mockMillis);
+    drainProxyHost();
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
 }
 
@@ -1821,6 +1894,9 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_reallocation_skips_reserved_and_zero_epochs_at_wrap);
     RUN_TEST(test_missing_phone_queue_rejects_command);
     RUN_TEST(test_runtime_disable_closes_epoch_admission_before_queue_release);
+    RUN_TEST(test_proxy_host_revalidates_grant_on_dispatch_and_preserves_new_controller);
+    RUN_TEST(test_registration_reuses_six_characteristics_without_an_advertising_pulse);
+    RUN_TEST(test_failed_registration_releases_queues_and_defers_enable_until_fresh_boot);
     RUN_TEST(test_initProxyServer_full_allocation_failure_disables_proxy_before_server_creation);
     RUN_TEST(test_initProxyServer_partial_failure_frees_partial_allocation_and_resets_state);
     RUN_TEST(test_phone_command_checks_length_before_admission);

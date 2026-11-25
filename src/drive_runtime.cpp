@@ -138,6 +138,10 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
                   static_cast<unsigned long>(millis() - setupStartMs));
     const uint32_t scanStartedMs = millis();
     if (!ble_.begin(storage_, scanSettings.proxyBLE, scanSettings.proxyName.c_str())) {
+        if (ble_.bootScanAwaitingHost()) {
+            Serial.println("BLE discovery awaiting host");
+            return;
+        }
         Serial.println("BLE scan failed to start!");
         fatalBootError(display_, presentation_, "BLE scan failed", true);
     }
@@ -326,6 +330,7 @@ void DriveRuntime::finalizeBoot(uint32_t setupStartMs, uint32_t& stageStartedMs)
 
     const uint32_t absorbStartedMs = millis();
     ble_.process(settings_);
+    if (ble_.bootScanFailed()) fatalBootError(display_,presentation_,"BLE scan failed",true);
     Serial.printf("[BootTiming] ble_absorb_ms=%lu\n", static_cast<unsigned long>(millis() - absorbStartedMs));
     Serial.println("BLE scan active from setup path");
     logBootStage("core_pipeline", setupStartMs, stageStartedMs);
@@ -497,6 +502,7 @@ void DriveRuntime::openBootReadyGate(uint32_t nowMs) {
 
 void DriveRuntime::processBleRuntime() {
     ble_.process(settings_);
+    if (ble_.bootScanFailed()) fatalBootError(display_,presentation_,"BLE scan failed",true);
     // A completed recovery write still owns the command slot until polled.
     // Sliders, preview and power warnings suppress connection rendering only.
     connectionState_.servicePendingAlertRecovery(millis());
@@ -789,10 +795,8 @@ void DriveRuntime::disconnectDriveObdForShutdown() {
 }
 
 void DriveRuntime::stopDriveBleScanForShutdown() {
-    NimBLEScan* scan = NimBLEDevice::getScan();
-    if (scan && scan->isScanning()) {
-        scan->stop();
-    }
+    ble_.cancelOwnedScan();
+    obd_.cancelOwnedScanForShutdown();
 }
 
 void DriveRuntime::settleDriveShutdownTransport() {

@@ -428,7 +428,11 @@ class V1BLEClient {
     bool isScanning();
 
     BLEState getBLEState() const { return bleState_; }
-    bool isConnectInProgress() const { return connectInProgress_; }
+    bool isConnectInProgress() const {
+        // A V1 match owns the idle scanner while its target drains and settles.
+        return connectInProgress_ || bleState_ == BLEState::SCAN_STOPPING ||
+               (bleState_ == BLEState::SCANNING && pendingScanTargetUpdate_.load(std::memory_order_acquire));
+    }
     NimBLEAddress getConnectedAddress() const;
 
     // Forward data to proxy clients (queues data for async send)

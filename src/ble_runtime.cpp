@@ -10,12 +10,20 @@
 #include "ble_internals.h"
 
 void V1BLEClient::process(SettingsManager& settings) {
+    const bool manualPairWaitingOnV1Scan =
+        bleState_ == BLEState::SCANNING &&
+        obdBleArbitrationRequest_ == ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
     applyDeferredRuntimeEvents(settings);
     serviceCommandWrite();
     drainCommandAndFollowupWork();
 
     const uint64_t now = proxyUptimeMs();
     arbitrateProxyRuntime(now);
+    // OBD runs later in this loop. Let it use an empty V1 scan's completion
+    // before we retry. If OBD cannot start, V1 retries on the next pass.
+    if (manualPairWaitingOnV1Scan && bleState_ == BLEState::DISCONNECTED) {
+        return;
+    }
     dispatchConnectionState(static_cast<uint32_t>(now));
 }
 
@@ -265,7 +273,7 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
         // Watchdog: if the scan ended but our onScanEnd never advanced the
         // state machine (missed or foreign scan-callback edge), force
         // recovery instead of wedging in SCANNING forever.
-        if (!wantConnect && !pScan->isScanning() &&
+        if (!wantConnect && !pScan->isScanning() && !pendingScanTargetUpdate_.load(std::memory_order_acquire) &&
             (now - lastScanStart_) > (SCAN_DURATION + 5000u)) { // scan length + settle margin
             setBLEState(BLEState::DISCONNECTED);
         }
@@ -299,10 +307,11 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
             {
                 // HOT PATH: try-lock only, skip if busy
                 SemaphoreGuard lock(bleMutex_, 0);
-                if (lock.locked()) {
-                    wantConnect = shouldConnect_;
-                    shouldConnect_ = false; // Clear flag
+                if (!lock.locked()) {
+                    break; // The matched target is still waiting for this handoff.
                 }
+                wantConnect = shouldConnect_;
+                shouldConnect_ = false;
             }
 
             if (wantConnect) {

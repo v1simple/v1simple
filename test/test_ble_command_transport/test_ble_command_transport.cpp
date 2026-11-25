@@ -1243,6 +1243,86 @@ void test_v1_missing_key_deletion_waits_for_bond_recovery() {
     checkDisconnectBond(BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING), true, true);
 }
 
+void test_manual_obd_gets_one_turn_after_an_empty_v1_scan() {
+    V1BLEClient client;
+    SettingsManager settings;
+    client.bleMutex_ = xSemaphoreCreateMutex();
+    client.setBootReady(true);
+    client.pScanCallbacks_.reset(new V1BLEClient::ScanCallbacks(&client));
+    auto* scan = NimBLEDevice::getScan();
+    auto expireV1Scan = [&] {
+        TEST_ASSERT_EQUAL_PTR(client.pScanCallbacks_.get(), g_mock_nimble_state.scanCallbacks);
+        mockMillis += SCAN_DURATION;
+        scan->stop();
+        client.pScanCallbacks_->onScanEnd({}, 0);
+        client.process(settings);
+    };
+
+    client.process(settings);
+    expireV1Scan();
+    TEST_ASSERT_TRUE(scan->isScanning()); // Ordinary V1 retries immediately.
+
+    client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
+    expireV1Scan();
+    TEST_ASSERT_FALSE(scan->isScanning());
+    client.process(settings); // OBD could not start on the preceding turn.
+    TEST_ASSERT_TRUE(scan->isScanning());
+
+    expireV1Scan();
+    TEST_ASSERT_FALSE(scan->isScanning());
+    NimBLEScanCallbacks obdCallbacks;
+    scan->setScanCallbacks(&obdCallbacks);
+    TEST_ASSERT_TRUE(scan->start(SCAN_DURATION, false, false));
+    client.process(settings);
+    TEST_ASSERT_EQUAL_PTR(&obdCallbacks, g_mock_nimble_state.scanCallbacks);
+    scan->stop();
+    client.process(settings);
+    TEST_ASSERT_TRUE(scan->isScanning());
+    TEST_ASSERT_EQUAL_PTR(client.pScanCallbacks_.get(), g_mock_nimble_state.scanCallbacks);
+    vSemaphoreDelete(client.bleMutex_);
+}
+
+void test_manual_obd_waits_for_an_already_matched_v1_target() {
+    V1BLEClient client;
+    SettingsManager settings;
+    mock_enforce_semaphore_ownership();
+    client.bleMutex_ = xSemaphoreCreateMutex();
+    client.setBootReady(true);
+    client.pScanCallbacks_.reset(new V1BLEClient::ScanCallbacks(&client));
+    client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
+    client.process(settings);
+    TEST_ASSERT_FALSE(client.isConnectInProgress());
+
+    // The radio callback publishes its target before stopping discovery.
+    std::strcpy(client.pendingScanTargetAddress_, "AA:BB:CC:DD:EE:FF");
+    client.pendingScanTargetUpdate_ = true;
+    NimBLEDevice::getScan()->stop();
+    client.pScanCallbacks_->onScanEnd({}, 0);
+    TEST_ASSERT_TRUE(client.isConnectInProgress());
+    // A delayed foreground pass can reach the scan watchdog before it can
+    // acquire the mutex to drain the target.
+    mockMillis += SCAN_DURATION + 5001;
+    TEST_ASSERT_EQUAL(pdTRUE, xSemaphoreTake(client.bleMutex_, 0));
+    client.process(settings);
+    TEST_ASSERT_EQUAL(BLEState::SCANNING, client.getBLEState());
+    TEST_ASSERT_TRUE(client.isConnectInProgress());
+    xSemaphoreGive(client.bleMutex_);
+    client.process(settings);
+    TEST_ASSERT_EQUAL(BLEState::SCAN_STOPPING, client.getBLEState());
+    TEST_ASSERT_TRUE(client.isConnectInProgress());
+    mockMillis += client.SCAN_STOP_SETTLE_FRESH_MS;
+    TEST_ASSERT_EQUAL(pdTRUE, xSemaphoreTake(client.bleMutex_, 0));
+    client.process(settings);
+    TEST_ASSERT_EQUAL(BLEState::SCAN_STOPPING, client.getBLEState());
+    TEST_ASSERT_TRUE(client.isConnectInProgress());
+    xSemaphoreGive(client.bleMutex_);
+    client.process(settings);
+    TEST_ASSERT_EQUAL(BLEState::CONNECTING, client.getBLEState());
+    TEST_ASSERT_TRUE(client.isConnectInProgress());
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_nimble_state.scanStartCalls);
+    vSemaphoreDelete(client.bleMutex_);
+}
+
 void test_proxy_disconnect_retries_only_rejected_current_peers() {
     CommandFixture fixture;
     auto& client = fixture.client;
@@ -1371,6 +1451,8 @@ void test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_manual_obd_gets_one_turn_after_an_empty_v1_scan);
+    RUN_TEST(test_manual_obd_waits_for_an_already_matched_v1_target);
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
     RUN_TEST(test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers);
     RUN_TEST(test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising);

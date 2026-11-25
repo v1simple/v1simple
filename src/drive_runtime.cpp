@@ -318,31 +318,6 @@ void DriveRuntime::initializeRuntimeModules() {
     observedSettingsRecoveryRevision_ = settings_.recoveryRevision();
 }
 
-void DriveRuntime::syncRecoveredSettings() {
-    const uint32_t revision = settings_.recoveryRevision();
-    if (revision == observedSettingsRecoveryRevision_) return;
-    const V1Settings& recovered = settings_.get();
-    // These owners were initialized from provisional defaults when NVS was
-    // unavailable. Adopt the recovered configuration before runtime-to-settings
-    // synchronization can mistake an empty OBD address for a user change.
-    gps_.setEnabled(false);
-    gps_.begin(recovered.gpsEnabled, recovered.gpsBaud);
-    obd_.begin(&obdBle_, recovered.obdEnabled, recovered.obdSavedAddress.c_str(),
-               recovered.obdSavedAddrType, recovered.obdMinRssi);
-    obdSettingsSync_.begin(&settings_, &obd_);
-    speed_.syncEnabledInputs(recovered.obdEnabled, recovered.gpsEnabled);
-    alp_.begin(recovered.alpEnabled);
-    const bool applyBrightness = !power_.ownsDisplayPresentation();
-    const bool slidersActive = touchUi_.syncRecoveredSliderSettings(applyBrightness);
-    if (!slidersActive) audio_set_volume(recovered.voiceVolume);
-    display_.updateColorTheme(makeDisplayStyleView(settings_));
-    display_.forceNextRedraw();
-    if (applyBrightness && !slidersActive) display_.setBrightness(recovered.brightness);
-    ble_.setProxyRuntimeEnabled(recovered.proxyBLE, recovered.proxyName.c_str());
-    connectionCycle_.requestRecoveredSettingsAdmission();
-    observedSettingsRecoveryRevision_ = revision;
-}
-
 void DriveRuntime::finalizeBoot(uint32_t setupStartMs, uint32_t& stageStartedMs) {
     state_.bootReady = true;
     ble_.setBootReady(true);
@@ -553,65 +528,6 @@ void DriveRuntime::observeAlpProductState(uint32_t nowMs) {
     observation.ended = alp_.endedEvent();
     observation.endedRevision = alp_.endedEventRevision();
     events_.observeAlp(observation, nowMs);
-}
-
-void DriveRuntime::processConnectionCycle(uint32_t nowMs, bool bleConnectedNow) {
-    const ObdRuntimeStatus obdStatus = obd_.snapshot(nowMs);
-    const V1Settings& currentSettings = settings_.get();
-    const bool v1GattReady = bleConnectedNow && ble_.getBLEState() == BLEState::CONNECTED;
-    const CycleContext cycleContext{
-        nowMs,
-        state_.bootReady,
-        v1GattReady,
-        currentSettings.autoPushEnabled,
-        ble_.consumeVerifyPushMatchEdge(),
-        ble_.lastV1ConnectionEventMs(),
-        obdStatus.enabled,
-        obdStatus.savedAddressValid,
-        obdStatus.connected,
-        obdStatus.state,
-        obdStatus.speedValid,
-        currentSettings.proxyBLE && ble_.isProxyEnabled(),
-        ble_.isProxyAdvertising(),
-        ble_.isProxyClientConnected(),
-        ble_.hasProxyClientConnectedThisBoot(),
-        currentSettings.obdScanWindowMs,
-        currentSettings.obdRetryIntervalMs,
-        currentSettings.proxyOpenWindowMs,
-        currentSettings.v1SettleQuietMs,
-        currentSettings.v1SettleFallbackMs,
-        currentSettings.cycleTeardownAckTimeoutMs,
-        obdStatus.manualScanPending,
-    };
-    connectionCycle_.update(cycleContext);
-    const auto arbitration = connectionCycle_.arbitrationRequest(cycleContext.manualObdScanPending);
-    const bool proxyModeEnabled = currentSettings.proxyBLE && ble_.isProxyEnabled();
-    ble_.setConnectionCycleProxyPolicy(proxyModeEnabled && connectionCycle_.proxyAdvertisingAllowed(),
-                                       proxyModeEnabled && connectionCycle_.proxyKeepConnectionAllowed());
-    ble_.setObdBleArbitrationRequest(arbitration);
-}
-
-void DriveRuntime::processObd(uint32_t nowMs, bool bleConnectedNow) {
-    const ObdConnectionState stateBefore = obd_.getState();
-    const bool retryAllowed = connectionCycle_.obdRetryAllowed(nowMs);
-    const ObdBleContext context{
-        state_.bootReady,
-        bleConnectedNow,
-        !ble_.isScanning(),
-        ble_.isConnectBurstSettling(),
-        ble_.isProxyAdvertising(),
-        ble_.isProxyClientConnected(),
-        ble_.isConnectInProgress(),
-        connectionCycle_.obdScanAllowed(),
-        connectionCycle_.obdConnectAllowed(),
-        retryAllowed,
-    };
-    obd_.update(nowMs, context);
-    const ObdConnectionState stateAfter = obd_.getState();
-    if (retryAllowed && (stateBefore == ObdConnectionState::DISCONNECTED || stateBefore == ObdConnectionState::ECU_IDLE) &&
-        stateAfter == ObdConnectionState::CONNECTING) {
-        connectionCycle_.recordObdRetryAttempt(nowMs);
-    }
 }
 
 void DriveRuntime::processAlp(uint32_t nowMs) {

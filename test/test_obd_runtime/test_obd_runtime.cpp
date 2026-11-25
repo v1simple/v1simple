@@ -11,9 +11,7 @@
 
 #include "../mocks/Arduino.h"
 #include "../../src/modules/gps/gps_runtime_status.h"
-#define private public
-#include "../../src/modules/obd/obd_runtime_module.h"
-#undef private
+#include "obd_runtime_fixture.h"
 #include "../../src/modules/obd/obd_elm327_parser.cpp"
 #include "../../src/modules/obd/obd_runtime_module.cpp"
 #include "../../src/modules/obd/obd_runtime_state_machine.cpp"

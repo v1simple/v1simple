@@ -2,8 +2,9 @@
 """Exercise settings recovery through the actual periodic runtime owners.
 
 One fixture exercises the real settings store, NVS recovery and synchronizer.
-The other carries the real recovery/dispatch methods through the connection
-coordinator and OBD runtime, with BLE links and peripheral replies scripted.
+Both link the production Drive recovery source. The connection fixture also
+links Drive admission and exercises the coordinator and OBD runtime with
+scripted BLE links and peripheral replies.
 Maintenance also follows the real restore API through its post-restore callback,
 periodic display application and a settings reload; panel writes are recorded.
 Saved WiFi actions exercise HTTP and manager admission against the settings
@@ -31,15 +32,9 @@ def between(source: str, start: str, end: str) -> str:
 
 def build_and_run(build: Path) -> None:
     source = (ROOT / "src/drive_runtime.cpp").read_text(encoding="utf-8")
-    recovery = between(source, "void DriveRuntime::syncRecoveredSettings()",
-                       "void DriveRuntime::finalizeBoot(")
-    owner = recovery
-    owner += between(source, "void DriveRuntime::processPeriodicMaintenance(",
-                     "void DriveRuntime::logDisplayConfiguration(")
-    (build / "runtime_recovery.inc").write_text(owner, encoding="utf-8")
-    connection = recovery + between(source, "void DriveRuntime::processConnectionCycle(",
-                                    "void DriveRuntime::processAlp(")
-    (build / "connection_recovery.inc").write_text(connection, encoding="utf-8")
+    periodic = between(source, "void DriveRuntime::processPeriodicMaintenance(",
+                       "void DriveRuntime::logDisplayConfiguration(")
+    (build / "runtime_recovery.inc").write_text(periodic, encoding="utf-8")
     maintenance = (ROOT / "src/maintenance_runtime.cpp").read_text(encoding="utf-8")
     maintenance_owner = between(maintenance,
                                 "void MaintenanceRuntime::initializeTouchAndDisplayControls()",
@@ -74,15 +69,19 @@ def build_and_run(build: Path) -> None:
         "-fno-omit-frame-pointer", "-g", *["-I" + str(path) for path in includes],
     ]
     fixtures = {
-        "recovery": [ROOT / "test/test_settings_persistence/display_nvs_persistence_tests.cpp"],
-        "connection_admission": [],
+        "recovery": [ROOT / "src/drive_recovered_settings.cpp",
+                     ROOT / "test/test_settings_persistence/display_nvs_persistence_tests.cpp"],
+        "connection_admission": [ROOT / "src/drive_connection_admission.cpp",
+                                 ROOT / "src/drive_recovered_settings.cpp"],
         "maintenance": [ROOT / "test/test_settings_persistence/display_nvs_persistence_tests.cpp"],
         "wifi_credentials": [ROOT / "test/test_settings_persistence/display_nvs_persistence_tests.cpp"],
         "bootstrap": [],
     }
     for name, support in fixtures.items():
         executable = build / name
-        subprocess.run(compiler + flags + [str(FIXTURE / f"{name}.cpp"),
+        # Each Drive fixture and its production sources share the same native adapters.
+        adapter = ["-I" + str(FIXTURE / name)] if name in ("recovery", "connection_admission") else []
+        subprocess.run(compiler + adapter + flags + [str(FIXTURE / f"{name}.cpp"),
             *[str(path) for path in support], "-x", "c++", str(deps / "Unity/src/unity.c"),
             "-o", str(executable)], check=True)
         editor_slot = build / "wifi_editor_slot.json"

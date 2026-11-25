@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import runpy
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, patch
 import subprocess
 import sys
 import tempfile
@@ -265,13 +265,19 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not an ancestor", result.stderr)
 
+    def run_build_hook(self, root: Path, version: str = "", epoch: str | None = None):
+        env = MagicMock()
+        compiler_env = {} if epoch is None else {"SOURCE_DATE_EPOCH": epoch}
+        env.__getitem__.side_effect = {"ENV": compiler_env}.__getitem__
+        env.subst.return_value = str(root)
+        with patch.dict(os.environ, {"V1_RELEASE_VERSION": version}):
+            values = runpy.run_path(str(SCRIPT.with_name("get_git_sha.py")),
+                                    init_globals={"Import": lambda _: None, "env": env})
+        return env, values
+
     def test_build_hook_labels_exact_tags_dirty_sources_and_archives(self) -> None:
         def read_identity(root: Path, override: str = "") -> tuple[str, str]:
-            env = Mock()
-            env.subst.return_value = str(root)
-            with patch.dict(os.environ, {"V1_RELEASE_VERSION": override}):
-                values = runpy.run_path(str(SCRIPT.with_name("get_git_sha.py")),
-                                        init_globals={"Import": lambda _: None, "env": env})
+            env, values = self.run_build_hook(root, override)
             defines = dict(env.Append.call_args.kwargs["CPPDEFINES"]) if env.Append.called else {}
             return defines.get("FIRMWARE_VERSION", "").strip(chr(92) + '"'), values["sha"]
 
@@ -292,6 +298,27 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertEqual(read_identity(archive, "2.7.1"), ("2.7.1", "unknown"))
         self.assertEqual(read_identity(self.repo.root, "9.1.0"), ("9.1.0", sha))
 
+    def test_build_hook_sets_compiler_epoch_and_invalidates_timestamped_core_objects(self) -> None:
+        self.repo.commit_all("source")
+        commit_time = self.repo.git("show", "-s", "--format=%ct", "HEAD")
+        archive = self.repo.root / "unpacked-source"
+        archive.mkdir()
+        self.assertEqual(self.repo.git("-C", str(archive), "rev-parse", "--show-toplevel"),
+                         str(self.repo.root.resolve()))
+        for root, override, expected in ((self.repo.root, None, commit_time),
+                                         (self.repo.root, "0", "0"),
+                                         (archive, None, None),
+                                         (archive, "0", "0")):
+            with self.subTest(root=root, override=override):
+                env, _ = self.run_build_hook(root, epoch=override)
+                self.assertEqual(env["ENV"].get("SOURCE_DATE_EPOCH"), expected)
+                if expected is None:
+                    env.Depends.assert_not_called()
+                    continue
+                env.Value.assert_called_once_with(expected)
+                env.Depends.assert_called_once_with(
+                    ["$BUILD_DIR/FrameworkArduino/chip-debug-report.cpp.o",
+                     "$BUILD_DIR/FrameworkArduino/firmware_msc_fat.c.o"], env.Value.return_value)
 
     def test_latest_tag_reports_highest_strict_semver(self) -> None:
         self.repo.commit_all("baseline")

@@ -27,10 +27,13 @@ def project_git(*args):
 
 version = release_version or "0.0.0-dev"
 sha = "unknown"
+epoch = env["ENV"].get("SOURCE_DATE_EPOCH")
 try:
     # Source archives may have been unpacked under a different Git project.
     if (source / ".git").exists() and Path(project_git("rev-parse", "--show-toplevel")).resolve() == source:
         sha = project_git("rev-parse", "--short=7", "HEAD")
+        if epoch is None:
+            epoch = project_git("show", "-s", "--format=%ct", "HEAD")
         if not release_version:
             tags = project_git("tag", "--points-at", "HEAD", "--sort=-v:refname").splitlines()
             exact = next((t[1:] for t in tags if t.startswith("v") and STABLE_VERSION.fullmatch(t[1:])), None)
@@ -38,6 +41,12 @@ try:
                 version = exact
 except (OSError, subprocess.CalledProcessError):
     pass
+if epoch is not None:
+    env["ENV"]["SOURCE_DATE_EPOCH"] = epoch
+    # GCC expands __DATE__ and __TIME__ in these Arduino core objects.
+    # SCons does not include the subprocess environment in their build signatures.
+    env.Depends(["$BUILD_DIR/FrameworkArduino/chip-debug-report.cpp.o",
+                 "$BUILD_DIR/FrameworkArduino/firmware_msc_fat.c.o"], env.Value(epoch))
 env.Append(CPPDEFINES=[("FIRMWARE_VERSION", '\\"' + version + '\\"')])
 
 

@@ -901,6 +901,7 @@ struct CycleFixture : ConnectionCycleLifecycle {
         cycle.obdConnected = status.connected;
         cycle.obdState = status.state;
         cycle.obdHasValidSpeedSample = status.speedValid;
+        cycle.obdPollingLinkEstablished = status.pollingLinkEstablished;
         coordinator.update(cycle);
 
         const auto before = runtime.getState();
@@ -946,14 +947,19 @@ void test_initial_no_data_recovers_after_ecu_idle_under_cycle_retry_policy() {
     TEST_ASSERT_GREATER_THAN_UINT32(1, fixture.runtime.getConnectCallCountForTest());
 }
 
-void test_cycle_cancellation_disconnects_saved_adapter_but_allows_later_recovery() {
+void test_v1_drop_disconnects_obd_in_error_backoff_but_allows_later_recovery() {
     CycleFixture fixture;
     fixture.validSpeed = true;
     fixture.runTo(10000);
     TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.now).speedValid);
+    fixture.validSpeed = false;
+    while (fixture.now < 20000 && fixture.runtime.getState() != ObdConnectionState::ERROR_BACKOFF) {
+        fixture.step();
+    }
+    TEST_ASSERT_EQUAL(ObdConnectionState::ERROR_BACKOFF, fixture.runtime.getState());
     const uint32_t connections = fixture.runtime.getConnectCallCountForTest();
     fixture.v1Connected = false;
-    fixture.runTo(11000);
+    fixture.step();
     TEST_ASSERT_EQUAL_UINT32(1, fixture.cancellationCount);
     TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
     TEST_ASSERT_FALSE(fixture.runtime.snapshot(fixture.now).connected);
@@ -961,9 +967,27 @@ void test_cycle_cancellation_disconnects_saved_adapter_but_allows_later_recovery
     fixture.runTo(20000);
     TEST_ASSERT_EQUAL_UINT32(connections, fixture.runtime.getConnectCallCountForTest());
     fixture.v1Connected = true;
+    fixture.validSpeed = true;
     fixture.runTo(150000);
     TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.now).speedValid);
     TEST_ASSERT_GREATER_THAN_UINT32(connections, fixture.runtime.getConnectCallCountForTest());
+}
+
+void test_v1_drop_does_not_retain_a_lost_or_disconnecting_obd_link() {
+    for (bool disconnectPending : {false, true}) {
+        CycleFixture fixture;
+        fixture.validSpeed = true;
+        fixture.runTo(10000);
+        TEST_ASSERT_EQUAL(ObdConnectionState::POLLING, fixture.runtime.getState());
+        if (disconnectPending) {
+            fixture.runtime.transportDisconnectPending_ = true;
+        } else {
+            fixture.runtime.setTestBleConnected(false);
+        }
+        fixture.v1Connected = false;
+        fixture.step();
+        TEST_ASSERT_EQUAL_UINT32(1, fixture.cancellationCount);
+    }
 }
 
 void test_cycle_valid_speed_and_later_no_data_recovery_controls() {
@@ -984,7 +1008,8 @@ int main() {
     RUN_TEST(test_cancelled_pair_candidate_cannot_reconnect_or_qualify_after_late_completion);
     RUN_TEST(test_initial_no_data_recovers_without_cancelling_established_obd);
     RUN_TEST(test_initial_no_data_recovers_after_ecu_idle_under_cycle_retry_policy);
-    RUN_TEST(test_cycle_cancellation_disconnects_saved_adapter_but_allows_later_recovery);
+    RUN_TEST(test_v1_drop_disconnects_obd_in_error_backoff_but_allows_later_recovery);
+    RUN_TEST(test_v1_drop_does_not_retain_a_lost_or_disconnecting_obd_link);
     RUN_TEST(test_cycle_valid_speed_and_later_no_data_recovery_controls);
     RUN_TEST(test_initial_connection_runs_discovery_init_and_acquires_speed);
     RUN_TEST(test_manual_replacement_retry_qualifies_candidate_not_saved_adapter);

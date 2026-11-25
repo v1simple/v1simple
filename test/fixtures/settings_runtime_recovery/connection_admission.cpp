@@ -204,6 +204,59 @@ void test_early_recovery_keeps_original_settling_deadline() {
     fixture.assertConnectedOnce();
 }
 
+void test_established_obd_keeps_polling_across_v1_reconnect() {
+    RecoveryFixture fixture;
+    fixture.recover();
+    fixture.runTo(20000);
+    fixture.assertConnectedOnce();
+    auto& drive = fixture.drive;
+    const auto before = drive.obd_.snapshot(fixture.now);
+    const uint32_t dropped = fixture.now;
+    drive.proxyStopAcknowledged = false;
+    drive.ble_.connected = false;
+    fixture.step();
+    TEST_ASSERT_EQUAL(ObdConnectionState::POLLING, drive.obd_.getState());
+    fixture.step();
+    fixture.step();
+    TEST_ASSERT_EQUAL(CycleState::TEARDOWN, drive.connectionCycle_.state());
+    drive.proxyStopAcknowledged = true;
+    fixture.step();
+    TEST_ASSERT_EQUAL(CycleState::SCAN_V1, drive.connectionCycle_.state());
+    fixture.runTo(dropped + obd::SPEED_MAX_AGE_MS + 1);
+    const auto retained = drive.obd_.snapshot(fixture.now);
+    TEST_ASSERT_TRUE(retained.speedValid);
+    TEST_ASSERT_GREATER_THAN_UINT32(dropped, retained.speedSampleTsMs);
+    TEST_ASSERT_GREATER_THAN_UINT32(before.pollCount, retained.pollCount);
+    drive.ble_.connected = true;
+    fixture.step();
+    TEST_ASSERT_EQUAL(CycleState::V1_SETTLING, drive.connectionCycle_.state());
+    fixture.runTo(40000);
+    fixture.assertConnectedOnce();
+    TEST_ASSERT_EQUAL_UINT32(0, drive.obd_.getStartScanCallCountForTest());
+}
+
+void test_lost_obd_does_not_compete_with_v1_reconnection() {
+    RecoveryFixture fixture;
+    fixture.recover();
+    fixture.runTo(20000);
+    fixture.assertConnectedOnce();
+    auto& drive = fixture.drive;
+    drive.ble_.connected = false;
+    fixture.step();
+    drive.obd_.setTestBleConnected(false);
+    drive.obd_.onBleDisconnect(13);
+    fixture.runTo(60000);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, drive.obd_.getState());
+    TEST_ASSERT_FALSE(drive.obd_.snapshot(fixture.now).speedValid);
+    TEST_ASSERT_EQUAL_UINT32(1, drive.obd_.getConnectCallCountForTest());
+    drive.ble_.connected = true;
+    fixture.step();
+    TEST_ASSERT_EQUAL(CycleState::V1_SETTLING, drive.connectionCycle_.state());
+    fixture.runTo(61000);
+    TEST_ASSERT_EQUAL_UINT32(1, drive.obd_.getConnectCallCountForTest());
+    TEST_ASSERT_EQUAL_UINT32(0, drive.obd_.getStartScanCallCountForTest());
+}
+
 void test_disconnected_recovery_waits_for_v1_before_obd() {
     RecoveryFixture fixture;
     fixture.drive.ble_.connected = false;
@@ -338,6 +391,8 @@ void test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_canc
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_established_obd_keeps_polling_across_v1_reconnect);
+    RUN_TEST(test_lost_obd_does_not_compete_with_v1_reconnection);
     RUN_TEST(test_v1_loss_keeps_manual_preemption_for_the_teardown_entry_tick);
     RUN_TEST(test_manual_pairing_waits_for_phone_across_automatic_window_and_can_be_cancelled);
     RUN_TEST(test_late_recovery_admits_saved_obd_without_restarting_v1);

@@ -625,7 +625,8 @@ ObdRuntimeStatus ObdRuntimeModule::snapshot(uint32_t nowMs) const {
     ObdRuntimeStatus status;
     status.enabled = enabled_;
     status.state = state_;
-    status.connected = isBleConnected() || state_ == ObdConnectionState::DISCOVERING ||
+    const bool linkConnected = isBleConnected();
+    status.connected = linkConnected || state_ == ObdConnectionState::DISCOVERING ||
                        state_ == ObdConnectionState::AT_INIT || state_ == ObdConnectionState::POLLING ||
                        state_ == ObdConnectionState::ERROR_BACKOFF;
     status.securityReady = isBleSecurityReady();
@@ -643,6 +644,9 @@ ObdRuntimeStatus ObdRuntimeModule::snapshot(uint32_t nowMs) const {
     status.scanInProgress = (state_ == ObdConnectionState::SCANNING);
     status.manualScanPending = manualScanPending_;
     status.savedAddressValid = savedAddress_[0] != '\0';
+    status.pollingLinkEstablished = state_ == ObdConnectionState::POLLING && linkConnected &&
+                                   enabled_ && status.savedAddressValid && !manualScanPending_ &&
+                                   !bleDisconnected_ && !transportDisconnectPending_;
     status.initRetries = initRetries_;
     status.pollCount = pollCount_;
     status.pollErrors = pollErrors_;

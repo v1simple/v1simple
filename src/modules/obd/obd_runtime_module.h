@@ -117,6 +117,7 @@ struct ObdRuntimeStatus {
     bool scanInProgress = false;
     bool manualScanPending = false;
     bool savedAddressValid = false;
+    bool pollingLinkEstablished = false;
     uint8_t initRetries = 0;
 
     uint32_t pollCount = 0;

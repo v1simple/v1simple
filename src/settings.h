@@ -282,7 +282,7 @@ class SettingsManager {
     bool resolveProfileDeleteTransaction(bool apply = true);
     bool prepareBackupSnapshot();
     bool persistSettingsAtomically();
-    bool writeSettingsToNamespace(const char* ns, uint32_t generation);
+    bool writeSettingsToNamespace(const char* ns, uint32_t generation, bool allowReuse);
     bool persistLastV1AddressFallbackNow(const String& addr);
     void serviceLastV1AddressFallbackPersist(uint32_t nowMs);
     String getActiveNamespace(uint32_t* activeGeneration = nullptr, bool* namespacePresent = nullptr,

@@ -7,6 +7,7 @@
 #include <string>
 #include <unordered_map>
 #include <cstring>
+#include <new>
 #include "Preferences.h"
 
 using esp_err_t = int;
@@ -37,6 +38,11 @@ using esp_err_t = int;
 #define ESP_ERR_NO_MEM 0x101
 #endif
 using nvs_type_t = PreferenceType;
+inline constexpr nvs_type_t NVS_TYPE_ANY = static_cast<nvs_type_t>(0xff);
+struct MockNvsIterator {
+    size_t remaining;
+};
+using nvs_iterator_t = MockNvsIterator*;
 using nvs_handle_t = uint32_t;
 enum nvs_open_mode_t : uint8_t {
     NVS_READONLY,
@@ -298,6 +304,27 @@ inline esp_err_t nvs_get_u8(nvs_handle_t h, const char* k, uint8_t* v) { return 
 inline esp_err_t nvs_get_u16(nvs_handle_t h, const char* k, uint16_t* v) { return mock_nvs_get_scalar(h, k, v, PT_U16); }
 inline esp_err_t nvs_get_i32(nvs_handle_t h, const char* k, int32_t* v) { return mock_nvs_get_scalar(h, k, v, PT_I32); }
 inline esp_err_t nvs_get_i64(nvs_handle_t h, const char* k, int64_t* v) { return mock_nvs_get_scalar(h, k, v, PT_I64); }
+
+inline esp_err_t nvs_entry_find(const char* partition, const char* name, nvs_type_t type,
+                               nvs_iterator_t* iterator) {
+    if (!partition || !name || type != NVS_TYPE_ANY || !iterator) return ESP_ERR_INVALID_ARG;
+    if (std::strcmp(partition, "nvs") != 0) return ESP_ERR_NVS_NOT_FOUND;
+    const auto* entries = mock_preferences::findNamespace(name);
+    *iterator = nullptr;
+    if (!entries || entries->empty()) return ESP_ERR_NVS_NOT_FOUND;
+    *iterator = new (std::nothrow) MockNvsIterator{entries->size()};
+    return *iterator ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+inline void nvs_release_iterator(nvs_iterator_t iterator) { delete iterator; }
+
+inline esp_err_t nvs_entry_next(nvs_iterator_t* iterator) {
+    if (!iterator || !*iterator) return ESP_ERR_INVALID_ARG;
+    if (--(*iterator)->remaining > 0) return ESP_OK;
+    nvs_release_iterator(*iterator);
+    *iterator = nullptr;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
 
 inline const char* esp_err_to_name(esp_err_t error) {
     if (error == ESP_OK) return "ESP_OK";

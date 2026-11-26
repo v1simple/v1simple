@@ -1896,7 +1896,19 @@ String SettingsManager::getStagingNamespace(const String& activeNamespace) {
     return String(SETTINGS_NS_A);
 }
 
-bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generation) {
+static bool hasExactSettingsKeyCount(const char* ns, size_t expected) {
+    nvs_iterator_t iterator = nullptr;
+    esp_err_t status = nvs_entry_find("nvs", ns, NVS_TYPE_ANY, &iterator);
+    size_t count = 0;
+    while (status == ESP_OK && count <= expected) {
+        ++count;
+        status = nvs_entry_next(&iterator);
+    }
+    nvs_release_iterator(iterator);
+    return status == ESP_ERR_NVS_NOT_FOUND && count == expected;
+}
+
+bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generation, bool allowReuse) {
     String encodedApPassword;
     if (!encodeObfuscatedForStorage(settings_.apPassword, encodedApPassword)) {
         Serial.println("[Settings] ERROR: AP password encoding memory unavailable");
@@ -1910,20 +1922,30 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
         return false;
     }
 
-    // Clear old keys in this namespace to avoid stale data from previous versions.
-    // If clear fails, retaining a previous validity marker could make a partial
-    // rewrite look complete.
-    if (!prefs.clear()) {
+    uint32_t oldGeneration = 0;
+    if (allowReuse && prefs.getInt(kNvsValid, 0) == SETTINGS_VERSION &&
+        prefs.getInt(kNvsSettingsVer, 0) == SETTINGS_VERSION) {
+        oldGeneration = prefs.getUInt(kNvsSettingsGeneration, 0);
+    }
+    const bool reuse = oldGeneration != 0 && oldGeneration < generation &&
+                       prefs.getUInt(kNvsCommittedGeneration, 0) == oldGeneration;
+    // NVS skips flash updates for equal values. Retain them only in a committed
+    // staging copy. Remove both old markers before making any payload change.
+    const bool prepared = reuse ? prefs.remove(kNvsValid) && prefs.remove(kNvsCommittedGeneration)
+                                : prefs.clear();
+    if (!prepared) {
         prefs.end();
-        Serial.printf("[Settings] ERROR: Failed to clear namespace %s\n", ns);
+        Serial.printf("[Settings] ERROR: Failed to prepare staging namespace %s\n", ns);
         return false;
     }
 
     struct NvsWriteTracker {
         size_t bytes = 0;
         size_t failures = 0;
+        size_t keys = 0;
 
         NvsWriteTracker& operator+=(size_t result) {
+            ++keys;
             bytes += result;
             if (result == 0) {
                 ++failures;
@@ -1932,18 +1954,18 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
         }
 
         void putString(Preferences& target, const char* key, const String& value) {
+            ++keys;
             const size_t result = target.putString(key, value);
             bytes += result;
-            // Preferences::putString legitimately returns zero for an empty
-            // string, so key presence distinguishes success from failure.
-            if (result != value.length() || !target.isKey(key)) {
+            // An empty successful write also returns zero. Require a stored
+            // empty string so a failed write cannot leave an older value.
+            if (result != value.length() || target.getStringLength(key) != value.length() + 1u) {
                 ++failures;
             }
         }
     } written;
 
-    // The payload generation is staged now. Clearing the namespace removed any
-    // old commitGen; a new one is written only after every payload field and
+    // A new commit generation is written only after every payload field and
     // the validity marker have been verified.
     written += prefs.putUInt(kNvsSettingsGeneration, generation);
 
@@ -2085,6 +2107,13 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
         Serial.printf("[Settings] ERROR: %d settings writes failed in %s\n", (int)written.failures, ns);
         return false;
     }
+    // The writer supplies every payload key exactly once. Additional keys
+    // belong to an older layout or a previous restore and require a clean pass.
+    if (reuse && !hasExactSettingsKeyCount(ns, written.keys)) {
+        prefs.end();
+        Serial.printf("[Settings] Staging namespace %s requires a clean rewrite\n", ns);
+        return false;
+    }
     written += prefs.putInt(kNvsValid, SETTINGS_VERSION);
 
     // Verify the marker was actually persisted.  If NVS ran out of
@@ -2130,12 +2159,12 @@ bool SettingsManager::persistSettingsAtomically() {
         }
     };
 
-    if (!writeSettingsToNamespace(stagingNs.c_str(), nextGeneration)) {
+    if (!writeSettingsToNamespace(stagingNs.c_str(), nextGeneration, activeGeneration != 0)) {
         // First attempt failed - try NVS recovery and retry once
         Serial.println("[Settings] First write attempt failed, trying NVS recovery...");
         attemptNvsRecovery(activeNs.c_str());
 
-        if (!writeSettingsToNamespace(stagingNs.c_str(), nextGeneration)) {
+        if (!writeSettingsToNamespace(stagingNs.c_str(), nextGeneration, false)) {
             Serial.println("[Settings] ERROR: Failed to write staging settings_ even after recovery");
             return false;
         }

@@ -3592,6 +3592,89 @@ void test_failed_commit_generation_write_preserves_last_committed_settings() {
     TEST_ASSERT_EQUAL_UINT8(52, rebooted.get().brightness);
 }
 
+void seedTwoCommittedSettingsCopies(SettingsManager& manager) {
+    manager.mutableSettings().brightness = 90;
+    manager.mutableSettings().obdSavedName = "Saved adapter";
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+    manager.mutableSettings().brightness = 91;
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+}
+
+void test_reused_settings_copy_preserves_commit_authority_at_each_save_boundary() {
+    struct SimulatedReset {};
+    for (const char* boundary : {kNvsSettingsGeneration, kNvsBrightness, kNvsValid,
+                                kNvsMetaActive, kNvsCommittedGeneration}) {
+        resetRuntimeState();
+        SettingsManager manager(storage, profiles);
+        seedTwoCommittedSettingsCopies(manager);
+        const auto starting = activeNamespaceOrEmpty();
+        const auto staging = stagingNamespaceFor(starting);
+
+        unsigned stagingWrites = 0;
+        bool keptExistingPayload = false;
+        mock_preferences::afterWrite() = [&](const char* key) {
+            if (std::strcmp(key, kNvsSettingsGeneration) == 0) {
+                ++stagingWrites;
+                keptExistingPayload = mock_preferences::namespaceHasKey(staging.c_str(), kNvsObdName);
+            }
+            if (std::strcmp(key, boundary) == 0) throw SimulatedReset{};
+        };
+        bool interrupted = false;
+        try {
+            manager.saveLocalSliderAdjustments(92, std::nullopt, false);
+        } catch (const SimulatedReset&) { interrupted = true; }
+        mock_preferences::afterWrite() = {};
+
+        TEST_ASSERT_TRUE(interrupted);
+        TEST_ASSERT_TRUE(keptExistingPayload);
+        TEST_ASSERT_EQUAL_UINT(1, stagingWrites);
+        const bool committed = boundary == kNvsCommittedGeneration;
+        SettingsManager rebooted(storage, profiles);
+        rebooted.load();
+        TEST_ASSERT_EQUAL_STRING(committed ? staging.c_str() : starting.c_str(), activeNamespaceOrEmpty().c_str());
+        TEST_ASSERT_EQUAL_UINT8(committed ? 92 : 91, rebooted.get().brightness);
+        TEST_ASSERT_EQUAL_STRING("Saved adapter", rebooted.get().obdSavedName.c_str());
+    }
+}
+
+void test_settings_reuse_falls_back_to_clear_when_old_keys_would_survive() {
+    SettingsManager manager(storage, profiles);
+    seedTwoCommittedSettingsCopies(manager);
+    const auto staging = stagingNamespaceFor(activeNamespaceOrEmpty());
+    Preferences previous;
+    TEST_ASSERT_TRUE(previous.begin(staging.c_str(), false));
+    TEST_ASSERT_GREATER_THAN(0, previous.putString(kNvsWifiClientSsid, "Obsolete network"));
+    TEST_ASSERT_GREATER_THAN(0, previous.putBool(kNvsRestorePending, true));
+    previous.end();
+
+    TEST_ASSERT_TRUE(manager.saveLocalSliderAdjustments(92, std::nullopt, false));
+    TEST_ASSERT_EQUAL_STRING(staging.c_str(), activeNamespaceOrEmpty().c_str());
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(staging.c_str(), kNvsWifiClientSsid));
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(staging.c_str(), kNvsRestorePending));
+    SettingsManager rebooted(storage, profiles);
+    rebooted.load();
+    TEST_ASSERT_EQUAL_UINT8(92, rebooted.get().brightness);
+    TEST_ASSERT_EQUAL_STRING("Saved adapter", rebooted.get().obdSavedName.c_str());
+}
+
+void test_settings_reuse_cannot_acknowledge_a_failed_empty_string_write() {
+    SettingsManager manager(storage, profiles);
+    seedTwoCommittedSettingsCopies(manager);
+    manager.mutableSettings().obdSavedName = "";
+    mock_preferences::set_fail_writes_for_key(kNvsObdName);
+    TEST_ASSERT_FALSE(manager.saveDeferredBackup());
+    mock_preferences::set_fail_writes_for_key(nullptr);
+
+    SettingsManager rebooted(storage, profiles);
+    rebooted.load();
+    TEST_ASSERT_EQUAL_STRING("Saved adapter", rebooted.get().obdSavedName.c_str());
+    rebooted.mutableSettings().obdSavedName = "";
+    TEST_ASSERT_TRUE(rebooted.saveDeferredBackup());
+    SettingsManager saved(storage, profiles);
+    saved.load();
+    TEST_ASSERT_EQUAL_STRING("", saved.get().obdSavedName.c_str());
+}
+
 void test_equal_committed_generations_do_not_make_selector_authoritative() {
     SettingsManager manager(storage, profiles);
     manager.mutableSettings().brightness = 41;
@@ -8973,6 +9056,9 @@ int main() {
     RUN_TEST(test_failed_legacy_generation_completion_remains_committed_and_allows_save);
     RUN_TEST(test_generation_read_errors_do_not_reclassify_settings_or_promote_staging);
     RUN_TEST(test_failed_commit_generation_write_preserves_last_committed_settings);
+    RUN_TEST(test_reused_settings_copy_preserves_commit_authority_at_each_save_boundary);
+    RUN_TEST(test_settings_reuse_falls_back_to_clear_when_old_keys_would_survive);
+    RUN_TEST(test_settings_reuse_cannot_acknowledge_a_failed_empty_string_write);
     RUN_TEST(test_equal_committed_generations_do_not_make_selector_authoritative);
     RUN_TEST(test_stale_known_selector_is_repaired_to_newest_committed_generation);
     RUN_TEST(test_partial_wifi_password_edit_recovers_after_failed_compensation);

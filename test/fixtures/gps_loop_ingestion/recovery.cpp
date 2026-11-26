@@ -179,7 +179,51 @@ static void checkDetectionStartBoundaries() {
     }
 }
 
+static void checkBurstAcrossDriveServiceGap() {
+    const std::string gga = "$GPGGA,123520,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*4D\r\n";
+    const std::string rmc = "$GPRMC,123519,A,4807.038,N,01131.000,E,010.0,084.4,230394,003.1,W*6F\r\n";
+    constexpr unsigned pairs = 8;
+    constexpr unsigned gapMs = 150;
+    std::string burst;
+    for (unsigned pair = 0; pair < pairs; ++pair) burst += gga + rmc;
+
+    for (const uint32_t baud : {9600u, 38400u, 115200u}) {
+        Serial1.reset();
+        mockMillis = 1;
+        GpsRuntimeModule gps;
+        gps.begin(true, baud);
+        SpeedSourceSelector selector;
+        selector.begin(nullptr, false, &gps, true);
+        SpeedMuteModule mute;
+        mute.begin(true, 25, 3, 0);
+        SensorDriveRuntime drive{gps, selector, mute};
+        drive.inSettings = true;
+        // 8N1 admits one byte per ten line bits while Drive is busy.
+        const size_t bytesPerGap = baud * gapMs / 10000;
+        for (size_t offset = 0; offset < burst.size(); offset += bytesPerGap) {
+            Serial1.receive(burst.substr(offset, bytesPerGap));
+            mockMillis += gapMs;
+            DriveLoopCoordinator::tick(drive);
+        }
+        // The normal per-tick budget may leave part of a full burst for the next tick.
+        ++mockMillis;
+        DriveLoopCoordinator::tick(drive);
+        const auto status = gps.snapshot(mockMillis);
+        const auto selected = selector.selectedSpeed();
+        std::fprintf(stderr, "GPS burst at %u baud: parsed %u/%u sentences, read %u/%zu bytes\n",
+                     baud, status.sentencesParsed, 2 * pairs, status.bytesRead, burst.size());
+        assert(status.bytesRead == burst.size() && status.sentencesParsed == 2 * pairs);
+        assert(status.hardwareSamples == pairs && status.qualityFresh && status.satellites == 8);
+        assert(selected.valid && selected.source == SpeedSource::GPS && std::abs(selected.speedMph - 11.50779f) < .01f);
+        mockMillis += GpsRuntimeModule::SAMPLE_MAX_AGE_MS + 1;
+        DriveLoopCoordinator::tick(drive);
+        assert(!selector.selectedSpeed().valid);
+        gps.setEnabled(false);
+    }
+}
+
 int main() {
+    checkBurstAcrossDriveServiceGap();
     checkDetectionStartBoundaries();
     checkIndependentQualityFreshness();
     checkIndependentSpeedExpiry();

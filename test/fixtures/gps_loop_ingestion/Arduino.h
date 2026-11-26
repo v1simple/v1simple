@@ -9,10 +9,11 @@ inline unsigned long mockMillis = 1;
 inline unsigned long millis() { return mockMillis; }
 class FakeUart {
     std::deque<char> queue_;
+    size_t capacity_ = 256;
 
   public:
     bool enabled = false;
-    void setRxBufferSize(size_t) {}
+    void setRxBufferSize(size_t bytes) { capacity_ = bytes; }
     void begin(uint32_t, int, int, int) { enabled = true; }
     void end() {
         enabled = false;
@@ -27,8 +28,10 @@ class FakeUart {
         return static_cast<unsigned char>(c);
     }
     void receive(const std::string &data) {
-        for (char c : data)
+        for (char c : data) {
+            if (queue_.size() == capacity_) break;
             queue_.push_back(c);
+        }
     }
     void reset() { queue_.clear(); }
 };

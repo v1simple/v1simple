@@ -35,8 +35,12 @@ void GpsRuntimeModule::setEnabled(bool enabled) {
         // EN is not driven; the module stays powered via its internal pull-up.
     } else {
         // EN not driven — module defaults ON via internal pull-up
-        Serial1.setRxBufferSize(
-            256); // 256 B covers worst-case NMEA burst at 9600 baud; 2048 was over-provisioned and consumed DMA DRAM
+        // Allow at least 150 ms of 8N1 input between Drive service calls.
+        // Keep the smaller allocation at the default baud.
+        size_t rxBufferBytes = 256;
+        if (baud_ == 38400) rxBufferBytes = 1024;
+        if (baud_ == 115200) rxBufferBytes = 2048;
+        Serial1.setRxBufferSize(rxBufferBytes);
         Serial1.begin(baud_, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
     }
 #endif

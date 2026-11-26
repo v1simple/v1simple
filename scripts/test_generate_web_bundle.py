@@ -4,6 +4,7 @@
 import gzip
 import json
 from pathlib import Path
+import py_compile
 import runpy
 import subprocess
 import sys
@@ -158,6 +159,17 @@ class WebBundleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'stale or modified|branding differs'):
                     bundle.validate(self.root)
                 path.write_bytes(old)
+
+    def test_compiling_a_frontend_helper_preserves_its_web_build_stamp(self):
+        helper = self.write('interface/scripts/littlefs-capacity.py', b'capacity = 1\n')
+        self.stamp()
+        with patch.object(sys, 'pycache_prefix', None):
+            py_compile.compile(str(helper), doraise=True)
+        bundle.validate(self.root)
+
+        helper.write_bytes(b'capacity = 2\n')
+        with self.assertRaisesRegex(ValueError, 'stale or modified'):
+            bundle.validate(self.root)
 
     def test_frontend_host_tool_values_invalidate_stamp(self):
         path = self.root / 'config/host_tools.json'

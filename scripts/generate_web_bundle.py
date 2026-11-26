@@ -89,8 +89,12 @@ def tree(directory: Path, excluded: frozenset[str] = frozenset()) -> dict[str, b
 
 
 def inputs(root: Path) -> dict[str, bytes]:
-    files = {"interface/" + name: data
-             for name, data in tree(root / "interface", EXCLUDED_INPUT_DIRS).items()}
+    # Importing a build helper can create machine-local bytecode beside its source.
+    files = {
+        "interface/" + name: data
+        for name, data in tree(root / "interface", EXCLUDED_INPUT_DIRS).items()
+        if not (name.startswith("scripts/") and "/__pycache__/" in name and name.endswith(".pyc"))
+    }
     for name in ("tools/compress_web_assets.sh", "scripts/generate_web_bundle.py",
                  "scripts/embed_web_assets.py", "scripts/host_tools.py", PAGE_INVENTORY):
         path = root / name

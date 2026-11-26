@@ -26,7 +26,7 @@ EXPECTED = {
     "esp_system_archive_sha256": "3fa34619defd0e4718dac29a93673652a3ad495b2d5551f381d1c78af92c9d38",
     "versions_sha256": "083d859455541382c25ef9d84a8db0264f3a81842f95c0b9f5a0f2e2ac9c0ae8",
     "webserver_parsing_sha256": "2fc6f58cf8f1a6c099a1865cc1c530327a69ab9e2804afaa04694f78abb21452",
-    "network_client_sha256": "cd81a93a1531db0c85f3f99db7f7d5a96ec1e5c7bc2c5d0476886710257fdbba",
+    "network_client_sha256": "4deb1310896246766005ac7660cf6c3950c4c010f1b90d87c3d34f3ca55c9658",
     "fs_header_sha256": "53c9bb70cf573010434c05a546131f7831b448f51797a0c2badaec1c92b7784c",
     "ipc_stack_bytes": 2048,
 }

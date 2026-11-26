@@ -12,6 +12,10 @@
 #include "wifi_maintenance_interface_policy.h"
 #include "wifi_exact_body_length_policy.h"
 
+// Defined by the pinned NetworkClient patch. Only this task's scoped writes
+// use the local-control poll; other clients retain the regular transport.
+extern "C" void v1simpleSetNetworkWritePoll(bool (*poll)(void*), void* context);
+
 // Project-owned ingress seam in front of Arduino WebServer. Its fixed peek
 // buffer validates every body-bearing request before WebServer::_parseRequest
 // can allocate a body-sized buffer or enter multipart form parsing.
@@ -34,6 +38,29 @@ class WifiMaintenanceWebServer final : public WebServer {
     void setWriteAdmission(std::function<bool()> admission) { writeAdmission_ = std::move(admission); }
     void setMaintenanceApIp(const IPAddress& apIp) { maintenanceApIp_ = static_cast<uint32_t>(apIp); }
     void setLiveStaIp(std::function<uint32_t()> provider) { liveStaIp_ = std::move(provider); }
+    void setReadOnlyDownloadPoll(bool (*poll)(void*), void* context) {
+        downloadPoll_ = poll;
+        downloadPollContext_ = context;
+    }
+
+    class ReadOnlyDownload final {
+      public:
+        explicit ReadOnlyDownload(bool (*poll)(void*), void* context) : installed_(poll != nullptr) {
+            if (installed_) v1simpleSetNetworkWritePoll(poll, context);
+        }
+        ReadOnlyDownload(const ReadOnlyDownload&) = delete;
+        ReadOnlyDownload& operator=(const ReadOnlyDownload&) = delete;
+        ~ReadOnlyDownload() {
+            if (installed_) v1simpleSetNetworkWritePoll(nullptr, nullptr);
+        }
+
+      private:
+        bool installed_;
+    };
+
+    [[nodiscard]] ReadOnlyDownload pollReadOnlyDownload(bool maintenance) {
+        return ReadOnlyDownload(maintenance && method() == HTTP_GET ? downloadPoll_ : nullptr, downloadPollContext_);
+    }
 
     // WebServer's raw-handler path reads in a fixed framework buffer and does
     // not construct the ordinary `plain` String.  These helpers give the few
@@ -237,6 +264,8 @@ class WifiMaintenanceWebServer final : public WebServer {
     }
 
   private:
+    bool (*downloadPoll_)(void*) = nullptr;
+    void* downloadPollContext_ = nullptr;
     static constexpr uintptr_t kRawLengthContractSignal = 0x56314232u;
 
     void clearExactBodyStorage() {

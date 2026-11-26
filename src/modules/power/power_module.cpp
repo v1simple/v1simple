@@ -212,17 +212,23 @@ void PowerModule::reevaluateAutoPowerOffTimer(const V1Settings& s, uint32_t nowM
 #endif
 }
 
+bool PowerModule::pollPowerButton() {
+#ifdef CAR_MODE_PWR_SHORT
+    return false;
+#else
+    return battery_ && battery_->processPowerButton();
+#endif
+}
+
 void PowerModule::process() {
     if (!battery_ || !display_ || !settings_)
         return;
 
     battery_->update();
-#ifndef CAR_MODE_PWR_SHORT
-    if (battery_->processPowerButton()) {
+    if (pollPowerButton()) {
         performShutdown();
         return;
     }
-#endif
 
     // Critical battery handling (warning + shutdown)
 #ifndef CAR_MODE_PWR_SHORT

@@ -65,12 +65,16 @@ struct MaintenanceRuntime : RuntimePower {
     MainRuntimeState state_;
     bool active_ = true, idleHeapLogged_ = false, shownStation_ = false;
     bool bootButtonReleaseRequired_ = false, exitRequestFired_ = false;
+    bool bootButtonTracking_ = false;
+    enum class DownloadControl : uint8_t { None, Exit, Power };
+    DownloadControl downloadControl_ = DownloadControl::None;
     uint32_t bootButtonPressStartMs_ = 0;
     uint8_t appliedBrightness_ = 128;
     String shownIp_;
     void servicePowerDisplayOwnership(uint32_t) {}
     void logHeapSnapshot(const char*) {}
     void restartNormal(const char*) { TEST_FAIL_MESSAGE("unexpected maintenance exit"); }
+    bool pollExitButton(uint32_t, bool);
     void tick(uint32_t);
 };
 #include "runtime_power.inc"
@@ -218,12 +222,28 @@ void test_maintenance_same_clock_trigger_recovers() { exercise_confirmation<Main
 void test_drive_trigger_crossing_rollover_recovers() { exercise_confirmation<DriveRuntime>(Confirmation::Recovered, 1, UINT32_MAX); }
 void test_maintenance_warning_crossing_rollover_confirms() { exercise_confirmation<MaintenanceRuntime>(Confirmation::Low, 1, UINT32_MAX - 2000); }
 
+void test_maintenance_boot_duplicate_zero_poll_and_rollover() {
+    MaintenanceRuntime runtime;
+    for (const uint32_t start : {uint32_t{0}, UINT32_MAX - 400}) {
+        bootLow = true;
+        TEST_ASSERT_FALSE(runtime.pollExitButton(start, false));
+        TEST_ASSERT_FALSE(runtime.pollExitButton(start, false));
+        TEST_ASSERT_FALSE(runtime.pollExitButton(start + 3999, false));
+        TEST_ASSERT_TRUE(runtime.pollExitButton(start + 4000, false));
+        TEST_ASSERT_FALSE(runtime.pollExitButton(start + 4000, false));
+        TEST_ASSERT_FALSE(runtime.pollExitButton(start + 4100, false));
+        bootLow = false;
+        TEST_ASSERT_FALSE(runtime.pollExitButton(start + 4100, false));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_drive_rejected_warning_waits_for_new_low_measurement);
     RUN_TEST(test_maintenance_rejected_warning_waits_for_new_low_measurement);
     RUN_TEST(test_drive_old_low_sample_cannot_confirm_after_sensor_loss);
     RUN_TEST(test_maintenance_old_low_sample_cannot_confirm_after_sensor_loss);
+    RUN_TEST(test_maintenance_boot_duplicate_zero_poll_and_rollover);
 #ifdef CAR_MODE_PWR_SHORT
     RUN_TEST(test_drive_delayed_trigger_recovers);
     RUN_TEST(test_maintenance_delayed_trigger_recovers);

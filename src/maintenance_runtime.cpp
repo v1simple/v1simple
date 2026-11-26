@@ -103,6 +103,8 @@ void MaintenanceRuntime::appendStatus(JsonObject obj, void* context) {
 
 void MaintenanceRuntime::configureWebApi() {
     wifi_.setMaintenanceDependencies(ble_, display_, preview_, battery_, events_, health_);
+    wifi_.setMaintenanceDownloadPoll(
+        [](void* context) { return static_cast<MaintenanceRuntime*>(context)->pollDownloadControls(); }, this);
     wifi_.setProfilePresentationCallback(
         [](int slot, void* context) { static_cast<MaintenanceRuntime*>(context)->presentProfileIndicator(slot); }, this);
     wifi_.setObdDependencies(&obd_, &speed_);
@@ -310,6 +312,42 @@ void MaintenanceRuntime::stopMaintenanceWifi(const char* reason) {
     wifi_.stopSetupMode(true, reason);
 }
 
+bool MaintenanceRuntime::pollExitButton(uint32_t nowMs, bool powerPresentationOwned) {
+    const bool bootPressed = digitalRead(BOOT_BUTTON_GPIO) == LOW;
+    if (powerPresentationOwned) {
+        bootButtonTracking_ = false;
+        bootButtonReleaseRequired_ = true;
+        exitRequestFired_ = false;
+    } else if (bootButtonReleaseRequired_) {
+        if (!bootPressed) {
+            bootButtonReleaseRequired_ = false;
+        }
+    } else if (!bootPressed) {
+        bootButtonTracking_ = false;
+        exitRequestFired_ = false;
+    } else if (!bootButtonTracking_) {
+        bootButtonTracking_ = true;
+        bootButtonPressStartMs_ = nowMs;
+        exitRequestFired_ = false;
+    } else if (!exitRequestFired_ &&
+               static_cast<uint32_t>(nowMs - bootButtonPressStartMs_) >= kMaintenanceExitLongPressMs) {
+        exitRequestFired_ = true;
+        return true;
+    }
+    return false;
+}
+
+bool MaintenanceRuntime::pollDownloadControls() {
+    if (downloadControl_ == DownloadControl::None) {
+        if (power_.pollPowerButton()) {
+            downloadControl_ = DownloadControl::Power;
+        } else if (pollExitButton(millis(), power_.ownsDisplayPresentation())) {
+            downloadControl_ = DownloadControl::Exit;
+        }
+    }
+    return downloadControl_ != DownloadControl::None;
+}
+
 void MaintenanceRuntime::tick(uint32_t nowMs) {
     if (!active_) {
         return;
@@ -320,6 +358,18 @@ void MaintenanceRuntime::tick(uint32_t nowMs) {
     servicePowerDisplayOwnership(nowMs);
     const bool powerPresentationOwned = power_.ownsDisplayPresentation();
     MaintenanceWifiCoordinator::service(*this, nowMs, powerPresentationOwned);
+    // The socket owner can sample input but must unwind the request before
+    // the normal power or restart path can change network/storage lifetimes.
+    if (downloadControl_ != DownloadControl::None) {
+        const auto control = downloadControl_;
+        downloadControl_ = DownloadControl::None;
+        if (control == DownloadControl::Power) {
+            power_.performShutdown();
+        } else {
+            restartNormal("BOOT long-press exit");
+        }
+        return;
+    }
 
     profiles_.serviceRecovery(nowMs);
     if (!devices_.catalogReadable() && storage_.isSDCard()) {
@@ -368,24 +418,7 @@ void MaintenanceRuntime::tick(uint32_t nowMs) {
         logHeapSnapshot("idle_5s");
     }
 
-    const bool bootPressed = digitalRead(BOOT_BUTTON_GPIO) == LOW;
-    if (powerPresentationOwned) {
-        bootButtonPressStartMs_ = 0;
-        bootButtonReleaseRequired_ = true;
-        exitRequestFired_ = false;
-    } else if (bootButtonReleaseRequired_) {
-        if (!bootPressed) {
-            bootButtonReleaseRequired_ = false;
-        }
-    } else if (bootPressed && bootButtonPressStartMs_ == 0) {
-        bootButtonPressStartMs_ = nowMs == 0 ? 1 : nowMs;
-        exitRequestFired_ = false;
-    } else if (!bootPressed) {
-        bootButtonPressStartMs_ = 0;
-        exitRequestFired_ = false;
-    } else if (!exitRequestFired_ && bootButtonPressStartMs_ != 0 &&
-               static_cast<uint32_t>(nowMs - bootButtonPressStartMs_) >= kMaintenanceExitLongPressMs) {
-        exitRequestFired_ = true;
+    if (pollExitButton(millis(), powerPresentationOwned)) {
         restartNormal("BOOT long-press exit");
     }
 

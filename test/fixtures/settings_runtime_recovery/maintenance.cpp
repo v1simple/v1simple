@@ -27,6 +27,7 @@ struct MaintenanceWifi {
 struct MaintenancePower {
     bool displayOwned = false;
     void process() {}
+    void performShutdown() { TEST_FAIL_MESSAGE("unexpected maintenance shutdown"); }
     bool ownsDisplayPresentation() const { return displayOwned; }
 };
 struct MaintenanceDevices {
@@ -59,6 +60,9 @@ public:
     bool active_ = true, idleHeapLogged_ = false, shownStation_ = false;
     // The fixture's digital input stays LOW; exclude button handling entirely.
     bool bootButtonReleaseRequired_ = true, exitRequestFired_ = false;
+    bool bootButtonTracking_ = false;
+    enum class DownloadControl : uint8_t { None, Exit, Power };
+    DownloadControl downloadControl_ = DownloadControl::None;
     uint32_t bootButtonPressStartMs_ = 0;
     uint8_t appliedBrightness_ = 0;
     String shownIp_;
@@ -68,6 +72,7 @@ public:
     void servicePowerDisplayOwnership(uint32_t) {}
     void logHeapSnapshot(const char*) {}
     void restartNormal(const char*) { TEST_FAIL_MESSAGE("unexpected maintenance exit"); }
+    bool pollExitButton(uint32_t, bool);
     void initializeTouchAndDisplayControls();
     void tick(uint32_t);
 };

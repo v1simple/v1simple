@@ -65,6 +65,8 @@ class MaintenanceRuntime : public PowerLifecycle {
     void initializeStorageAndProfiles();
     void initializeTouchAndDisplayControls();
     void servicePowerDisplayOwnership(uint32_t nowMs);
+    bool pollExitButton(uint32_t nowMs, bool powerPresentationOwned);
+    bool pollDownloadControls();
     bool startMaintenanceWifi();
     void processMaintenanceWifi();
     WifiMaintenanceRecoveryResult evaluateMaintenanceWifiRecovery(uint32_t nowMs);
@@ -106,10 +108,13 @@ class MaintenanceRuntime : public PowerLifecycle {
     WifiOrchestrator wifiOrchestrator_;
     WifiMaintenanceRecoveryModule wifiRecovery_;
 
+    enum class DownloadControl : uint8_t { None, Exit, Power };
+    DownloadControl downloadControl_ = DownloadControl::None;
     String shownIp_;
     uint8_t appliedBrightness_ = 0;
     uint32_t bootId_ = 0;
     uint32_t bootButtonPressStartMs_ = 0;
+    bool bootButtonTracking_ = false;
     bool bootButtonReleaseRequired_ = false;
     bool shownStation_ = false;
     bool exitRequestFired_ = false;

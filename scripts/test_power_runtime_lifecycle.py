@@ -24,6 +24,7 @@ def build_and_run(build: Path, source_root: Path = ROOT) -> None:
     maintenance = (source_root / "src/maintenance_runtime.cpp").read_text()
     (build / "runtime_power.inc").write_text(
         function(drive, "void DriveRuntime::processPower(") + "\n" +
+        function(maintenance, "bool MaintenanceRuntime::pollExitButton(") + "\n" +
         function(maintenance, "void MaintenanceRuntime::tick("))
     compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
     deps = ROOT / ".pio/libdeps/native-sanitized"

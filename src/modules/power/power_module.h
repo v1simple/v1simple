@@ -39,6 +39,9 @@ class PowerModule {
     // Run periodic tasks using a clock captured after battery acquisition.
     // Car builds retain battery polling but disable shutdown paths.
     void process();
+    // A synchronous maintenance download can sample PWR before its caller
+    // is free to run the shutdown lifecycle.
+    bool pollPowerButton();
 
     // A critical-battery warning owns normal interactive presentation while
     // its shutdown-confirmation lifecycle remains active. A live alert may

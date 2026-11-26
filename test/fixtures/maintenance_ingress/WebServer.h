@@ -51,7 +51,7 @@ class NetworkServer {
     NetworkClient queued;
     NetworkClient accept() { NetworkClient result = queued; queued = NetworkClient(); return result; }
 };
-enum HTTPMethod { HTTP_GET, HTTP_POST };
+enum HTTPMethod { HTTP_GET, HTTP_POST, HTTP_ANY };
 enum HTTPRawStatus { RAW_START, RAW_WRITE, RAW_END, RAW_ABORTED };
 struct HTTPRaw {
     HTTPRawStatus status = RAW_START;
@@ -83,6 +83,7 @@ class WebServer {
         ingressEvents.push_back("response:" + std::to_string(status));
     }
     void sendHeader(const char*, const String&) {}
+    HTTPMethod method() const { return requestMethod_; }
     String uri() const { return String(path_); }
     bool hasHeader(const char* name) const { return headers_.count(name); }
     String header(const char* name) const {
@@ -109,6 +110,7 @@ class WebServer {
         const std::string request(input, static_cast<size_t>(count));
         const size_t firstSpace = request.find(' ');
         const std::string method = request.substr(0, firstSpace);
+        requestMethod_ = method == "POST" ? HTTP_POST : method == "GET" ? HTTP_GET : HTTP_ANY;
         const size_t secondSpace = request.find(' ', firstSpace + 1);
         path_ = request.substr(firstSpace + 1, secondSpace - firstSpace - 1);
         path_ = path_.substr(0, path_.find('?'));
@@ -172,6 +174,7 @@ class WebServer {
     std::unique_ptr<int> _currentUpload;
     std::unique_ptr<HTTPRaw> _currentRaw;
   private:
+    HTTPMethod requestMethod_ = HTTP_ANY;
     int parsedLength_ = 0;
     std::string path_;
     std::map<std::string, std::string> headers_;

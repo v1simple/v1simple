@@ -196,6 +196,9 @@ class WiFiManager {
         settingsReturnRetry_.clear();
     }
     bool isMaintenanceBootMode() const { return maintenanceBootMode_; }
+    void setMaintenanceDownloadPoll(bool (*poll)(void*), void* context) {
+        server_.setReadOnlyDownloadPoll(poll, context);
+    }
 
     // Web activity tracking for the maintenance-session idle deadline
     void markUiActivity();                                  // Call on every HTTP request

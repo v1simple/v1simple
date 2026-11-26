@@ -766,6 +766,7 @@ void WiFiManager::handleNotFound() {
 }
 
 bool WiFiManager::serveLittleFSFile(const char* path, const char* contentType) {
+    const auto localControls = server_.pollReadOnlyDownload(maintenanceBootMode_);
     return serveLittleFSFileHelper(server_, path, contentType);
 }
 

@@ -93,10 +93,12 @@ def production_sources(framework: Path, baseline: bool) -> dict[str, str]:
     network_path = "libraries/Network/src/NetworkClient.cpp"
     network = (framework / network_path).read_text()
     identity = lambda value: hashlib.sha256(value.encode()).hexdigest()
-    assert identity(network) in (patch["UPSTREAM_SHA256"], patch["PATCHED_SHA256"]), \
+    assert identity(network) in (patch["UPSTREAM_SHA256"], patch["PREVIOUS_PATCHED_SHA256"], patch["PATCHED_SHA256"]), \
         "installed NetworkClient identity is not the pinned original or complete project patch"
     if "v1simple-network-progress-v1" in network:
         pristine = network
+        if identity(network) == patch["PATCHED_SHA256"]:
+            pristine = patch["replace_exact"](pristine, ((after, before) for before, after in patch["POLL_REPLACEMENTS"]))
         # Restore larger blocks first: the read timestamp assignment also
         # appears inside the write-progress replacement.
         for before, after in sorted(patch["REPLACEMENTS"], key=lambda pair: len(pair[1]), reverse=True):
@@ -109,6 +111,9 @@ def production_sources(framework: Path, baseline: bool) -> dict[str, str]:
     transformed = patch["patch_source"](pristine)
     assert identity(transformed) == patch["PATCHED_SHA256"]
     assert apply_in_temporary_framework(pristine, network_path, network_patch) == transformed
+    previous_network = patch["replace_exact"](pristine, patch["REPLACEMENTS"])
+    assert identity(previous_network) == patch["PREVIOUS_PATCHED_SHA256"]
+    assert apply_in_temporary_framework(previous_network, network_path, network_patch) == transformed
     network = pristine if baseline else transformed
     body_patch = ROOT / "scripts/patch_arduino_webserver_body.py"
     parsing_path = "libraries/WebServer/src/Parsing.cpp"
@@ -161,7 +166,7 @@ def production_sources(framework: Path, baseline: bool) -> dict[str, str]:
         owner = function(json, marker)
         return owner[owner.index("#else") + len("#else"):owner.index("#endif")]
 
-    progress = patch["PROGRESS"][patch["PROGRESS"].index("// v1simple-network-progress-v1"):]
+    progress = patch["PROGRESS_WITH_POLL"][patch["PROGRESS_WITH_POLL"].index("// v1simple-network-progress-v1"):]
     form_limits = "\n".join(
         re.search(r"#define " + name + r"\s+\d+[^\n]*", header + "\n" + parsing)[0]
         for name in ("HTTP_UPLOAD_BUFLEN", "HTTP_MAX_POST_WAIT", "WEBSERVER_MAX_LINE_LEN",
@@ -282,7 +287,6 @@ static int esp_task_wdt_reset() {
   ++feeds;
   return ESP_OK;
 }
-@PROGRESS@
 struct Peer {
   bool connected = true, disconnectAtLimit = false, writeEagain = false, writeZero = false;
   size_t readAt = 0, readLimit = SIZE_MAX, writeLimit = SIZE_MAX, writeAt = 0;
@@ -309,6 +313,9 @@ static int mockSelect(int, fd_set*, fd_set* writable, fd_set*, timeval* timeout)
   }
   return 1;
 }
+#define select mockSelect
+@PROGRESS@
+#undef select
 static ssize_t mockSend(int, const void* data, size_t length, int) {
   Peer& p = *selectedPeer;
   if (p.writeAt >= p.writeLimit) { errno = EAGAIN; return p.writeZero ? 0 : -1; }
@@ -495,6 +502,57 @@ static void checkBounded(bool expectFeed = false) {
   check(expectFeed ? feeds > 0 : feeds == 0, "idle path must not invent progress feeds");
 }
 int main() {
+#ifdef V1_TEST_NETWORK_WRITE_POLL
+  struct LocalInput {
+    uint64_t cancelAt;
+    unsigned polls = 0;
+  };
+  const auto poll = [](void* context) -> bool {
+    auto& input = *static_cast<LocalInput*>(context);
+    ++input.polls;
+    return elapsedMs >= input.cancelAt;
+  };
+  {
+    auto peer = beginCase("scoped slow progress preserves the write window", UINT32_MAX - 100);
+    peer->writeInterval = 850;
+    NetworkClient client(peer);
+    LocalInput input{UINT64_MAX};
+    v1simpleSetNetworkWritePoll(poll, &input);
+    const std::string response(1024, 'p');
+    check(client.write(response.data(), response.size()) == response.size() && peer->outgoing == response,
+          "poll slices must not exhaust the original retry budget");
+    check(input.polls > feeds, "control polling must also run while awaiting the next progress");
+    v1simpleSetNetworkWritePoll(nullptr, nullptr);
+    checkProgress();
+  }
+  {
+    auto peer = beginCase("scoped idle still closes at the original deadline", UINT32_MAX - 100);
+    peer->writeLimit = 128;
+    NetworkClient client(peer);
+    LocalInput input{UINT64_MAX};
+    v1simpleSetNetworkWritePoll(poll, &input);
+    const std::string response(1024, 'p');
+    check(client.write(response.data(), response.size()) == 128 && !peer->connected,
+          "a scoped idle write must return its prefix and close");
+    check(elapsedMs == 2500, "local control polling must not renew an idle socket deadline");
+    v1simpleSetNetworkWritePoll(nullptr, nullptr);
+    checkBounded(true);
+  }
+  {
+    auto peer = beginCase("local control cancels even with retryable errno");
+    peer->writeInterval = 900;
+    NetworkClient client(peer);
+    LocalInput input{775};
+    errno = EAGAIN;
+    v1simpleSetNetworkWritePoll(poll, &input);
+    const std::string response(1024, 'p');
+    check(client.write(response.data(), response.size()) == 128 && peer->outgoing == response.substr(0, 128),
+          "cancelled response must return the actual sent prefix");
+    check(!peer->connected && elapsedMs == 775, "local cancellation must stop before retrying EAGAIN");
+    check(feeds == 1, "cancelling must not feed the watchdog");
+    v1simpleSetNetworkWritePoll(nullptr, nullptr);
+  }
+#endif
   for (bool plain : {false, true}) {
     for (uint32_t initial : {100u, UINT32_MAX - 500u}) {
       auto peer = beginCase(plain ? "plain progressing ingress" : "raw progressing ingress", initial);
@@ -1011,6 +1069,7 @@ def main() -> None:
     source = HARNESS
     for name, value in replacements.items():
         source = source.replace(f"@{name}@", value)
+    poll_test_flags = [] if args.baseline else ["-DV1_TEST_NETWORK_WRITE_POLL"]
     with tempfile.TemporaryDirectory(prefix="v1-http-lifecycle-") as temporary:
         out = Path(temporary)
         (out / "Arduino.h").write_text(ARDUINO)
@@ -1018,6 +1077,7 @@ def main() -> None:
         subprocess.run(compiler + [
             "-std=c++17", "-Werror=vla", "-DUNIT_TEST", "-fsanitize=address,undefined",
             "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-g",
+            *poll_test_flags,
             "-I" + str(out), "-I" + str(ROOT / "include"),
             "-I" + str(ROOT / "src"),
             "-I" + str(ROOT / ".pio/libdeps/native-sanitized/ArduinoJson/src"),

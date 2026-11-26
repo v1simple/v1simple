@@ -415,6 +415,7 @@ bool WiFiManager::setupWebServer() {
         BackupApiService::handleApiRecoveryStatus(server_, makeBackupRuntime());
     });
     settingsGet("/api/settings/backup", [this]() {
+        const auto localControls = server_.pollReadOnlyDownload(maintenanceBootMode_);
         BackupApiService::handleApiBackup(
             server_, cachedBackupSnapshot_, makeBackupRuntime(),
             [](void* ctx) { static_cast<WiFiManager*>(ctx)->markUiActivity(); }, this,

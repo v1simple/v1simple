@@ -39,6 +39,8 @@ def build_and_run(build: Path) -> None:
     maintenance_owner = between(maintenance,
                                 "void MaintenanceRuntime::initializeTouchAndDisplayControls()",
                                 "bool MaintenanceRuntime::preservedPanicEvidencePresent(")
+    maintenance_owner += between(maintenance, "bool MaintenanceRuntime::pollExitButton(",
+                                 "bool MaintenanceRuntime::pollDownloadControls(")
     maintenance_owner += between(maintenance, "void MaintenanceRuntime::tick(uint32_t nowMs)",
                                  "void MaintenanceRuntime::stop()")
     (build / "maintenance_recovery.inc").write_text(maintenance_owner, encoding="utf-8")

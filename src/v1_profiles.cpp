@@ -1481,6 +1481,40 @@ bool V1ProfileManager::reconcileProfilesFrom(fs::FS* sourceFs, size_t& reconcile
     // begin() has established both directories; only an actual scan can
     // distinguish an empty catalog from a temporarily unreadable directory.
 
+    struct LiveName {
+        fs::FS* filesystem = nullptr;
+        String name;
+    };
+    std::array<LiveName, 2u * V1_PROFILE_CATALOG_MAX_COUNT> liveNames;
+    size_t liveNameCount = 0;
+    bool liveNamesCurrent = true;
+    auto readLiveNames = [&]() {
+        for (fs::FS* filesystem : {sourceFs, fs_}) {
+            StorageDirectory entries(*filesystem, profileDir_);
+            if (!entries) return false;
+            const char* entry;
+            while ((entry = entries.next())) {
+                String name;
+                const auto status = directoryProfileName(entry, ".json", name);
+                if (status == DirectoryProfileNameStatus::Unavailable) return false;
+                if (status != DirectoryProfileNameStatus::Profile) continue;
+                if (liveNameCount == liveNames.size()) {
+                    // Large old catalogs still use the complete streaming scans.
+                    liveNamesCurrent = false;
+                    return true;
+                }
+                liveNames[liveNameCount++] = {filesystem, std::move(name)};
+            }
+            if (!entries.complete()) return false;
+        }
+        return true;
+    };
+    if (!readLiveNames()) {
+        lastError_ = "Profile mirror inspection unavailable";
+        Serial.println("[V1Profiles] RECONCILE live inventory unavailable; no changes made");
+        return false;
+    }
+
     // A case-only catalog replacement leaves the old spelling's tombstone on
     // byte-sensitive LittleFS. SD resolves that old path to the new profile;
     // treating its different document name as corrupt would let the tombstone
@@ -1489,6 +1523,22 @@ bool V1ProfileManager::reconcileProfilesFrom(fs::FS* sourceFs, size_t& reconcile
     // and retain metadata-only alias history without applying it to that file.
     auto metadataHasLiveAlias = [&](const String& name, bool& alias) {
         alias = false;
+        auto inspectAlias = [&](fs::FS& filesystem, const String& liveName) {
+            if (name == liveName || !profileCanonicalNamesCollide(name, liveName)) return true;
+            String path;
+            if (!buildProfilePathChecked(profileDir_, liveName, path)) return false;
+            const auto live = inspectProfileFile(filesystem, path, liveName);
+            if (!live.valid || live.unavailable) return false;
+            alias = true;
+            return true;
+        };
+        if (liveNamesCurrent) {
+            for (size_t index = 0; index < liveNameCount; ++index) {
+                const auto& live = liveNames[index];
+                if (!inspectAlias(*live.filesystem, live.name)) return false;
+            }
+            return true;
+        }
         for (fs::FS* filesystem : {sourceFs, fs_}) {
             StorageDirectory entries(*filesystem, profileDir_);
             if (!entries) return false;
@@ -1497,14 +1547,8 @@ bool V1ProfileManager::reconcileProfilesFrom(fs::FS* sourceFs, size_t& reconcile
                 String liveName;
                 const auto status = directoryProfileName(entry, ".json", liveName);
                 if (status == DirectoryProfileNameStatus::Unavailable) return false;
-                if (status == DirectoryProfileNameStatus::Profile && name != liveName &&
-                    profileCanonicalNamesCollide(name, liveName)) {
-                    String path;
-                    if (!buildProfilePathChecked(profileDir_, liveName, path)) return false;
-                    const auto live = inspectProfileFile(*filesystem, path, liveName);
-                    if (!live.valid || live.unavailable) return false;
-                    alias = true;
-                }
+                if (status == DirectoryProfileNameStatus::Profile &&
+                    !inspectAlias(*filesystem, liveName)) return false;
             }
             if (!entries.complete()) return false;
         }
@@ -1684,6 +1728,8 @@ bool V1ProfileManager::reconcileProfilesFrom(fs::FS* sourceFs, size_t& reconcile
         // Commit any conflict-resolution generation to the winner first. If
         // power is lost while repairing the mirror, the validated winner
         // remains authoritative on the next boot.
+        // A repair can change the payload spellings in either directory.
+        liveNamesCurrent = false;
         if (!writeSyncState(*winner, path, winningState)) {
             Serial.printf("[V1Profiles] RECONCILE winner metadata failed name='%s' path='%s'\n", name.c_str(),
                           path.c_str());

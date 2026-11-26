@@ -1613,6 +1613,80 @@ bool V1ProfileManager::reconcileProfilesFrom(fs::FS* sourceFs, size_t& reconcile
                !candidate.sourceFile.unavailable && !candidate.targetFile.unavailable;
     };
 
+    // Equal current metadata is sufficient only with validated live payloads
+    // (or absent deleted payloads) and no pending metadata promotion.
+    auto cleanMirror = [&](const ReconcileCandidate& candidate, bool& clean) {
+        clean = false;
+        const auto& source = candidate.sourceState;
+        const auto& target = candidate.targetState;
+        const auto& sourceFile = candidate.sourceFile;
+        const auto& targetFile = candidate.targetFile;
+        if (source.status != ProfileSyncState::Status::Current ||
+            target.status != ProfileSyncState::Status::Current ||
+            source.version == 0 || source.version != target.version || source.deleted != target.deleted) return true;
+        if (source.deleted ? sourceFile.exists || targetFile.exists
+                           : !sourceFile.valid || !targetFile.valid || sourceFile.contentCrc != targetFile.contentCrc) {
+            return true;
+        }
+
+        String metadataTempPath;
+        String metadataPreviousPath;
+        if (!appendPathSuffixChecked(candidate.path, ".meta.tmp", metadataTempPath) ||
+            !appendPathSuffixChecked(candidate.path, ".meta.prev", metadataPreviousPath)) return false;
+        clean = true;
+        for (fs::FS* filesystem : {sourceFs, fs_}) {
+            for (const String* artifact : {&metadataTempPath, &metadataPreviousPath}) {
+                const StoragePathStatus status = storagePathStatus(*filesystem, *artifact);
+                if (status == StoragePathStatus::Unavailable) {
+                    lastError_ = "Profile mirror metadata recovery unavailable";
+                    return false;
+                }
+                clean &= status == StoragePathStatus::Missing;
+            }
+        }
+        return true;
+    };
+
+    {
+        // Inspect each unique name once on healthy, bounded mirrors. The
+        // established preflight and paged repair still own all other cases.
+        constexpr size_t kInventoryCapacity = 32;
+        std::unique_ptr<String[]> inventory(new (std::nothrow) String[kInventoryCapacity]);
+        if (inventory) {
+            size_t count = 0;
+            bool overflow = false;
+            auto remember = [&](const String& name) {
+                if (overflow) return true;
+                for (size_t index = 0; index < count; ++index) {
+                    if (inventory[index] == name) return true;
+                }
+                if (count == kInventoryCapacity) {
+                    overflow = true;
+                    return true;
+                }
+                if (!checkedStringFromBytes(name.c_str(), name.length(), inventory[count])) return false;
+                ++count;
+                return true;
+            };
+            if (!scanNames(*sourceFs, remember) || !scanNames(*fs_, remember)) {
+                lastError_ = "Profile mirror inspection unavailable";
+                return false;
+            }
+            if (!overflow) {
+                ReconcileCandidate inspected;
+                bool healthy = true;
+                for (size_t index = 0; index < count && healthy; ++index) {
+                    if (!inspect(inventory[index], inspected)) {
+                        lastError_ = "Profile mirror inspection unavailable";
+                        return false;
+                    }
+                    if (!cleanMirror(inspected, healthy)) return false;
+                }
+                if (healthy) return true;
+            }
+        }
+    }
+
     {
         // Pre-cap catalogs can exceed the current creation/export limit. Keep
         // validating every member, then reconcile in bounded pages below so
@@ -1648,34 +1722,9 @@ bool V1ProfileManager::reconcileProfilesFrom(fs::FS* sourceFs, size_t& reconcile
             return true;
         }
 
-        // Healthy current mirrors need no metadata rewrite. Legacy metadata,
-        // surviving tombstone payloads and interrupted metadata promotions
-        // must continue through the existing repair/cleanup below.
-        if (sourceState.status == ProfileSyncState::Status::Current &&
-            targetState.status == ProfileSyncState::Status::Current &&
-            sourceState.version == targetState.version && sourceState.deleted == targetState.deleted &&
-            (sourceState.deleted
-                 ? !sourceFile.exists && !targetFile.exists
-                 : sourceFile.valid && targetFile.valid && sourceFile.contentCrc == targetFile.contentCrc)) {
-            String metadataTempPath;
-            String metadataPreviousPath;
-            if (!appendPathSuffixChecked(path, ".meta.tmp", metadataTempPath) ||
-                !appendPathSuffixChecked(path, ".meta.prev", metadataPreviousPath)) return false;
-            bool clean = true;
-            for (fs::FS* filesystem : {sourceFs, fs_}) {
-                for (const String* artifact : {&metadataTempPath, &metadataPreviousPath}) {
-                    const StoragePathStatus status = storagePathStatus(*filesystem, *artifact);
-                    if (status == StoragePathStatus::Unavailable) {
-                        lastError_ = "Profile mirror metadata recovery unavailable";
-                        return false;
-                    }
-                    clean &= status == StoragePathStatus::Missing;
-                }
-            }
-            if (clean) {
-                return true;
-            }
-        }
+        bool clean = false;
+        if (!cleanMirror(candidate, clean)) return false;
+        if (clean) return true;
 
         bool sourceWins = sourceUsable && !targetUsable;
         bool needsNewGeneration = false;

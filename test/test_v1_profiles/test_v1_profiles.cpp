@@ -598,8 +598,9 @@ void test_over_limit_union_read_failure_still_blocks_stale_authority_until_recov
 
 void test_retired_profile_history_does_not_block_supported_live_catalog_reconciliation() {
     // Nine retired names are the old passing boundary; ten exposed the stale
-    // SD selection. Twenty-five also crosses multiple bounded scan pages.
-    for (const int retiredCount : {9, 10, 25}) {
+    // SD selection. Twenty-five crosses multiple repair pages; thirty-five
+    // exceeds the healthy inventory and has to reach the streaming repair.
+    for (const int retiredCount : {9, 10, 25, 35}) {
         const std::string suffix = std::to_string(retiredCount);
         fs::FS sd(g_tempRoot / ("sd_history_" + suffix));
         fs::FS little(g_tempRoot / ("little_history_" + suffix));

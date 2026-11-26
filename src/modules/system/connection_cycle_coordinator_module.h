@@ -51,6 +51,7 @@ struct CycleContext {
     uint32_t v1SettleFallbackMs = 0;
     uint32_t cycleTeardownAckTimeoutMs = 0;
     bool manualObdScanPending = false;
+    bool obdPollingLinkEstablished = false;
 };
 
 class ConnectionCycleCoordinatorModule {
@@ -81,10 +82,11 @@ class ConnectionCycleCoordinatorModule {
         Idle = 0,
         WaitObdStop = 1,
         WaitProxyStop = 2,
+        WaitObdScanStop = 3,
     };
 
     void transitionTo(CycleState newState, uint32_t nowMs);
-    void enterTeardown(uint32_t nowMs);
+    void enterTeardown(uint32_t nowMs, bool keepObdPolling);
     void updateTeardown(uint32_t nowMs);
     void updateTimingConfig(const CycleContext& ctx);
     ConnectionCycleLifecycle* lifecycle_ = nullptr;

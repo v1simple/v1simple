@@ -29,6 +29,7 @@ void DriveRuntime::processConnectionCycle(uint32_t nowMs, bool bleConnectedNow) 
         currentSettings.v1SettleFallbackMs,
         currentSettings.cycleTeardownAckTimeoutMs,
         obdStatus.manualScanPending,
+        obdStatus.pollingLinkEstablished,
     };
     connectionCycle_.update(cycleContext);
     const auto arbitration = connectionCycle_.arbitrationRequest(cycleContext.manualObdScanPending);

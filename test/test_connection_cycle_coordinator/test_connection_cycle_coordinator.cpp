@@ -201,6 +201,44 @@ void test_v1_drop_teardown_returns_to_scan_before_any_new_obd_attempt() {
     TEST_ASSERT_EQUAL(CycleState::SCAN_V1, module.state());
 }
 
+void test_v1_drop_with_polling_obd_waits_for_scan_and_phone_cleanup() {
+    ProviderProbe probe;
+    ConnectionCycleCoordinatorModule module;
+    module.begin(probe);
+    CycleContext ctx = connectedContext(0);
+    ctx.obdEnabled = true;
+    ctx.obdSavedAddressValid = true;
+    ctx.obdConnected = true;
+    ctx.obdState = ObdConnectionState::POLLING;
+    ctx.obdPollingLinkEstablished = true;
+    enterPostV1Phase(module, ctx);
+    ctx.v1GattConnected = false;
+    probe.obdScanStopped = false;
+    probe.obdConnectIdle = false;
+    probe.proxyFullyStopped = false;
+    module.update(ctx);
+    TEST_ASSERT_EQUAL_UINT32(1, probe.stopObdScanCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, probe.cancelObdConnectCalls);
+    module.update(ctx);
+    TEST_ASSERT_EQUAL_UINT32(0, probe.disconnectProxyPhoneCalls);
+    probe.obdScanStopped = true;
+    module.update(ctx);
+    TEST_ASSERT_EQUAL_UINT32(1, probe.stopProxyAdvertisingCalls);
+    TEST_ASSERT_EQUAL_UINT32(1, probe.disconnectProxyPhoneCalls);
+    module.update(ctx);
+    TEST_ASSERT_EQUAL(CycleState::TEARDOWN, module.state());
+    probe.proxyFullyStopped = true;
+    module.update(ctx);
+    TEST_ASSERT_EQUAL(CycleState::SCAN_V1, module.state());
+
+    ctx.v1GattConnected = true;
+    module.update(ctx);
+    ctx.proxyClientConnected = true;
+    ctx.v1GattConnected = false;
+    module.update(ctx);
+    TEST_ASSERT_EQUAL_UINT32(1, probe.cancelObdConnectCalls);
+}
+
 void test_verify_push_quiet_window_waits_for_both_ordinary_anchors() {
     ProviderProbe probe;
     ConnectionCycleCoordinatorModule module;
@@ -352,6 +390,7 @@ int main() {
     RUN_TEST(test_obd_scan_timeout_stops_scan_before_opening_proxy);
     RUN_TEST(test_successful_obd_settle_is_not_reordered_behind_proxy);
     RUN_TEST(test_v1_drop_teardown_returns_to_scan_before_any_new_obd_attempt);
+    RUN_TEST(test_v1_drop_with_polling_obd_waits_for_scan_and_phone_cleanup);
     RUN_TEST(test_verify_push_quiet_window_waits_for_both_ordinary_anchors);
     RUN_TEST(test_verify_push_quiet_window_is_wrap_safe_when_match_is_newer);
     RUN_TEST(test_verify_push_quiet_window_is_wrap_safe_when_v1_event_is_newer);

@@ -115,7 +115,7 @@ void ConnectionCycleCoordinatorModule::update(const CycleContext& ctx) {
     const bool v1Connected = !wasV1Connected_ && ctx.v1GattConnected;
     const bool v1Dropped = wasV1Connected_ && !ctx.v1GattConnected;
     if (v1Dropped && state_ != CycleState::TEARDOWN && state_ != CycleState::SCAN_V1) {
-        enterTeardown(ctx.nowMs);
+        enterTeardown(ctx.nowMs, ctx.obdPollingLinkEstablished && !ctx.proxyClientConnected);
         wasV1Connected_ = ctx.v1GattConnected;
         lastProxyClientConnected_ = ctx.proxyClientConnected;
         lastV1Connected_ = ctx.v1GattConnected;
@@ -334,12 +334,18 @@ void ConnectionCycleCoordinatorModule::transitionTo(const CycleState newState, c
     }
 }
 
-void ConnectionCycleCoordinatorModule::enterTeardown(const uint32_t nowMs) {
+void ConnectionCycleCoordinatorModule::enterTeardown(const uint32_t nowMs, bool keepObdPolling) {
     v1VerifyPushMatched_ = false;
     v1VerifyPushMatchedAtMs_ = 0;
     transitionTo(CycleState::TEARDOWN, nowMs);
     lifecycle_->stopObdScan();
-    lifecycle_->cancelObdConnect();
+    if (keepObdPolling) {
+        // Polling uses an established link. Retire discovery and the proxy
+        // without making V1's return wait for the adapter to disconnect.
+        teardownStep_ = TeardownStep::WaitObdScanStop;
+    } else {
+        lifecycle_->cancelObdConnect();
+    }
 }
 
 void ConnectionCycleCoordinatorModule::updateTeardown(const uint32_t nowMs) {
@@ -348,10 +354,11 @@ void ConnectionCycleCoordinatorModule::updateTeardown(const uint32_t nowMs) {
         transitionTo(CycleState::SCAN_V1, nowMs);
         return;
 
-    case TeardownStep::WaitObdStop: {
+    case TeardownStep::WaitObdStop:
+    case TeardownStep::WaitObdScanStop: {
         const bool obdScanStopped = lifecycle_->isObdScanStopped();
-        const bool obdConnectIdle = lifecycle_->isObdConnectIdle();
-        if ((obdScanStopped && obdConnectIdle) || hasElapsed(nowMs, teardownStepStartedMs_, teardownAckTimeoutMs_)) {
+        const bool obdReady = teardownStep_ == TeardownStep::WaitObdScanStop || lifecycle_->isObdConnectIdle();
+        if ((obdScanStopped && obdReady) || hasElapsed(nowMs, teardownStepStartedMs_, teardownAckTimeoutMs_)) {
             lifecycle_->stopProxyAdvertising();
             lifecycle_->disconnectProxyPhones();
             teardownStep_ = TeardownStep::WaitProxyStop;

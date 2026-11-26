@@ -41,7 +41,7 @@ class Element {
   addEventListener(name, handler) { this.listeners[name] = handler; }
   emit(name, event = {}) { return this.listeners[name]?.(event); }
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() { this.open = false; this.emit('close'); }
   removeAttribute(name) { delete this[name]; }
 }
 
@@ -390,6 +390,54 @@ test('a removed device after selection cannot be reported as an unwritten cancel
   assert.equal(setup.calls.at(-1), 'close');
 });
 
+for (const change of ['offline', 'new release']) {
+  test(`preserving retry uses the verified image with ${change}`, async () => {
+    const newImage = Uint8Array.of(0xe9, 1, 0, 0);
+    const newManifest = structuredClone(manifest);
+    newManifest.builds[0].parts[0].sha256 = sha256(newImage);
+    let manifestRequests = 0;
+    let firmwareRequests = 0;
+    const attempts = [];
+    const setup = fixture({
+      async fetchManifest() {
+        manifestRequests++;
+        if (manifestRequests === 1) return { ok: true, json: async () => manifest };
+        if (change === 'offline') throw new Error('network unavailable');
+        return { ok: true, json: async () => newManifest };
+      },
+      async fetchFirmware() {
+        firmwareRequests++;
+        return firmwareResponse([manifestRequests === 1 ? image : newImage]);
+      },
+      async flash(report, _port, _path, data, erase) {
+        const [part] = data.builds[0].parts;
+        assert.equal(erase, false);
+        assert.equal(part.offset, 0x20000);
+        attempts.push(new Uint8Array(await setup.blobs.get(part.path).arrayBuffer()));
+        if (attempts.length === 1) {
+          report({ state: 'error', message: 'write interrupted' });
+          return;
+        }
+        report({ state: 'finished' });
+      },
+    });
+    const { elements, calls } = setup;
+    elements.install.emit('click');
+    await elements.confirm.emit('click');
+    assert.match(elements.status.textContent, /write interrupted/);
+    if (elements.confirm.hidden) {
+      elements.close.emit('click');
+      elements.install.emit('click');
+    }
+    await elements.confirm.emit('click');
+    assert.match(elements.status.textContent, /Transfer complete/, change);
+    assert.deepEqual(attempts, [image, image], change);
+    assert.equal(manifestRequests, 1, change);
+    assert.equal(firmwareRequests, 1, change);
+    assert.equal(calls.filter(call => call === 'requestPort').length, 2, change);
+  });
+}
+
 test('an interrupted write keeps its error through failed reset and allows a preserving retry', async () => {
   const memory = Buffer.alloc(0x1000000, 0xa5);
   const before = Buffer.from(memory);
@@ -426,11 +474,12 @@ test('an interrupted write keeps its error through failed reset and allows a pre
   assert.doesNotMatch(elements.status.textContent, /reset unavailable|Transfer complete|Nothing was written/);
   assert.match(elements.status.textContent, /bootloader mode/);
   assert.match(elements.status.textContent, /Power \+ GEAR.*USB-C/);
-  assert.match(elements.status.textContent, /Update and preserve data.*again/);
+  assert.match(elements.status.textContent, /Retry preserving update.*same verified firmware/);
   assert.match(elements.status.textContent, /Do not choose Fresh install.*erases saved device data/);
   assert.equal(elements.close.disabled, false);
   assert.equal(elements.confirm.disabled, false);
-  assert.equal(elements.confirm.hidden, true);
+  assert.equal(elements.confirm.hidden, false);
+  assert.equal(elements.confirm.textContent, 'Retry preserving update');
   assert.equal(setup.port.readable, null);
   assert.equal(setup.port.writable, null);
   assert.equal(setup.revoked.length, 1);
@@ -438,25 +487,67 @@ test('an interrupted write keeps its error through failed reset and allows a pre
   assert.deepEqual(memory.subarray(0, 0x20000), before.subarray(0, 0x20000));
   assert.deepEqual(memory.subarray(0x20002), before.subarray(0x20002));
 
-  elements.close.emit('click');
-  assert.equal(elements.dialog.open, false);
-  elements.install.emit('click');
   assert.equal(elements.dialog.open, true);
-  assert.equal(elements.confirm.hidden, false);
-  await elements.confirm.emit('click');
+  const retry = elements.confirm.emit('click');
+  assert.equal(setup.calls.filter(call => call === 'requestPort').length, 2);
+  await retry;
   assert.equal(attempts.length, 2);
   assert.deepEqual(attempts[0], attempts[1]);
   assert.equal(setup.calls.filter(call => call === 'requestPort').length, 2);
-  assert.equal(setup.calls.filter(call => call[0] === 'firmware').length, 2);
+  assert.equal(setup.calls.filter(call => call[0] === 'firmware').length, 1);
   assert.equal(setup.calls.filter(call => call === 'close').length, 2);
   assert.equal(setup.revoked.length, 2);
   assert.equal(setup.blobs.size, 0);
   assert.match(elements.status.textContent, /Transfer complete/);
   assert.doesNotMatch(elements.status.textContent, /Update failed|bootloader mode/);
+  assert.equal(elements.confirm.hidden, true);
   assert.equal(elements.close.disabled, false);
   assert.deepEqual(memory.subarray(0, 0x20000), before.subarray(0, 0x20000));
   assert.deepEqual(memory.subarray(0x20000, 0x20004), Buffer.from(image));
   assert.deepEqual(memory.subarray(0x20004), before.subarray(0x20004));
+});
+
+test('cancelling a retry keeps the recovery action and closing the dialog discards it', async () => {
+  let chooserCalls = 0;
+  let flashCalls = 0;
+  const setup = fixture({
+    serial: {
+      requestPort() {
+        if (++chooserCalls === 2) {
+          return Promise.reject(Object.assign(new Error('cancelled'), { name: 'NotFoundError' }));
+        }
+        return Promise.resolve(setup.port);
+      },
+    },
+    async flash(report) {
+      if (++flashCalls === 1) report({ state: 'error', message: 'write interrupted' });
+      else report({ state: 'finished' });
+    },
+  });
+  const { elements, calls } = setup;
+  elements.install.emit('click');
+  await elements.confirm.emit('click');
+  await elements.confirm.emit('click');
+  assert.equal(chooserCalls, 2);
+  assert.equal(flashCalls, 1);
+  assert.match(elements.status.textContent, /write interrupted.*No device selected for this retry/);
+  assert.doesNotMatch(elements.status.textContent, /Nothing was written/);
+  assert.equal(elements.confirm.hidden, false);
+  assert.equal(setup.blobs.size, 0);
+
+  elements.close.emit('click');
+  await elements.confirm.emit('click');
+  assert.equal(chooserCalls, 2);
+  elements.install.emit('click');
+  assert.equal(elements.confirm.textContent, 'Install update');
+  await elements.confirm.emit('click');
+  assert.match(elements.status.textContent, /Transfer complete/);
+  assert.equal(chooserCalls, 3);
+  assert.equal(flashCalls, 2);
+  assert.equal(calls.filter(call => call[0] === 'manifest').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'firmware').length, 2);
+  assert.equal(setup.revoked.length, 2);
+  assert.equal(setup.blobs.size, 0);
 });
 
 test('the actual preserve handler leaves boot data, settings and LittleFS untouched', async () => {

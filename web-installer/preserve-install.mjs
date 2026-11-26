@@ -63,6 +63,7 @@ export function bindPreserveInstaller(root, {
   const progress = root.querySelector('#preserve-progress');
   const availability = root.querySelector('#preserve-availability');
   let busy = false;
+  let recovery;
 
   if (!secure || !serial || !crypto?.subtle || typeof dialog.showModal !== 'function') {
     availability.textContent = !secure
@@ -74,17 +75,20 @@ export function bindPreserveInstaller(root, {
   button.disabled = false;
   button.addEventListener('click', () => {
     if (busy) return;
+    recovery = undefined;
     status.textContent = 'The firmware and web interface will be updated together. Saved settings, Wi-Fi networks, profiles, and stored audio will be preserved.';
     progress.hidden = true;
+    confirm.textContent = 'Install update';
     confirm.hidden = false;
     close.textContent = 'Cancel';
     dialog.showModal();
   });
   close.addEventListener('click', () => { if (!busy) dialog.close(); });
+  dialog.addEventListener('close', () => { if (!dialog.open) recovery = undefined; });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
 
   confirm.addEventListener('click', async () => {
-    if (busy) return;
+    if (busy || !dialog.open || confirm.hidden) return;
     busy = true;
     confirm.disabled = true;
     close.disabled = true;
@@ -93,40 +97,45 @@ export function bindPreserveInstaller(root, {
     let firmwareURL;
     let downloadSignal;
     let downloadTimer;
+    let prepared = recovery?.prepared;
     let flashInvoked = false;
     let failure;
     try {
       // Must run directly inside the click handler, before any await, so the
       // browser's permission prompt retains the user's activation.
       port = await serial.requestPort();
-      const download = new AbortController();
-      downloadSignal = download.signal;
-      const refreshDownloadDeadline = () => {
+      if (!prepared) {
+        const download = new AbortController();
+        downloadSignal = download.signal;
+        const refreshDownloadDeadline = () => {
+          clearTimeout(downloadTimer);
+          downloadTimer = setTimeout(() => download.abort(), DOWNLOAD_IDLE_TIMEOUT_MS);
+        };
+        refreshDownloadDeadline();
+        const manifestPath = new URL(button.dataset.manifest, root.baseURI).href;
+        const response = await fetchManifest(manifestPath, { signal: downloadSignal });
+        if (!response.ok) throw new Error(`Firmware manifest download failed (${response.status}).`);
+        const manifest = await response.json();
+        const build = manifest?.builds?.[0];
+        const part = build?.parts?.[0];
+        if (manifest?.builds?.length !== 1 || build?.chipFamily !== 'ESP32-S3' ||
+            build?.parts?.length !== 1 || part?.path !== 'firmware-update.bin' || part.offset !== APP_OFFSET) {
+          throw new Error('The preservation manifest must contain only the application image.');
+        }
+        if (!Number.isSafeInteger(part.size) || part.size <= 0 || part.size > APP_SIZE ||
+            typeof part.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(part.sha256)) {
+          throw new Error('The preservation manifest must contain a valid firmware size and checksum.');
+        }
+        status.textContent = 'Downloading and verifying the firmware and web interface before writing.';
+        refreshDownloadDeadline();
+        const firmwareResponse = await fetchFirmware(new URL(part.path, manifestPath).href, { signal: downloadSignal });
+        refreshDownloadDeadline();
+        const firmware = await verifiedFirmware(firmwareResponse, part, crypto, refreshDownloadDeadline);
+        if (downloadSignal.aborted) throw new Error(DOWNLOAD_TIMEOUT_MESSAGE);
         clearTimeout(downloadTimer);
-        downloadTimer = setTimeout(() => download.abort(), DOWNLOAD_IDLE_TIMEOUT_MS);
-      };
-      refreshDownloadDeadline();
-      const manifestPath = new URL(button.dataset.manifest, root.baseURI).href;
-      const response = await fetchManifest(manifestPath, { signal: downloadSignal });
-      if (!response.ok) throw new Error(`Firmware manifest download failed (${response.status}).`);
-      const manifest = await response.json();
-      const build = manifest?.builds?.[0];
-      const part = build?.parts?.[0];
-      if (manifest?.builds?.length !== 1 || build?.chipFamily !== 'ESP32-S3' ||
-          build?.parts?.length !== 1 || part?.path !== 'firmware-update.bin' || part.offset !== APP_OFFSET) {
-        throw new Error('The preservation manifest must contain only the application image.');
+        prepared = { manifestPath, manifest, build, part, firmware };
       }
-      if (!Number.isSafeInteger(part.size) || part.size <= 0 || part.size > APP_SIZE ||
-          typeof part.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(part.sha256)) {
-        throw new Error('The preservation manifest must contain a valid firmware size and checksum.');
-      }
-      status.textContent = 'Downloading and verifying the firmware and web interface before writing.';
-      refreshDownloadDeadline();
-      const firmwareResponse = await fetchFirmware(new URL(part.path, manifestPath).href, { signal: downloadSignal });
-      refreshDownloadDeadline();
-      const firmware = await verifiedFirmware(firmwareResponse, part, crypto, refreshDownloadDeadline);
-      if (downloadSignal.aborted) throw new Error(DOWNLOAD_TIMEOUT_MESSAGE);
-      clearTimeout(downloadTimer);
+      const { manifestPath, manifest, build, part, firmware } = prepared;
       firmwareURL = createObjectURL(firmware);
       // The pinned flash API fetches parts itself. Give it only these verified
       // bytes, so a second remote download cannot change the image being written.
@@ -150,13 +159,27 @@ export function bindPreserveInstaller(root, {
       }, port, manifestPath, verifiedManifest, false);
       if (failure) throw new Error(failure);
       if (!finished) throw new Error('The update did not report completion.');
+      recovery = undefined;
       status.textContent = 'Transfer complete. The firmware and web interface were transferred without replacing device data. Restart the device, then reopen maintenance mode to use the updated interface.';
     } catch (error) {
-      status.textContent = !port && error.name === 'NotFoundError'
-        ? 'No device selected. Nothing was written.'
-        : `Update failed: ${failure ?? (downloadSignal?.aborted ? DOWNLOAD_TIMEOUT_MESSAGE : error.message)}`;
+      const noDeviceSelected = !port && error?.name === 'NotFoundError';
+      const message = failure ?? (downloadSignal?.aborted ? DOWNLOAD_TIMEOUT_MESSAGE : error?.message)
+        ?? 'The update could not complete.';
       if (flashInvoked) {
-        status.textContent += ' The update may be incomplete. Disconnect USB-C, hold Power + GEAR, then reconnect USB-C while holding both buttons to enter bootloader mode. Close this dialog and choose Update and preserve data again. Do not choose Fresh install to recover; it erases saved device data.';
+        recovery = { prepared, message: `Update failed: ${message}` };
+      }
+      if (recovery) {
+        status.textContent = recovery.message;
+        if (!flashInvoked) {
+          status.textContent += noDeviceSelected
+            ? ' No device selected for this retry.'
+            : ` Retry could not start: ${message}`;
+        }
+        status.textContent += ' The update may be incomplete. Disconnect USB-C, hold Power + GEAR, then reconnect USB-C while holding both buttons to enter bootloader mode. Select Retry preserving update to write the same verified firmware. Do not choose Fresh install to recover; it erases saved device data.';
+      } else {
+        status.textContent = noDeviceSelected
+          ? 'No device selected. Nothing was written.'
+          : `Update failed: ${message}`;
       }
     } finally {
       clearTimeout(downloadTimer);
@@ -170,7 +193,8 @@ export function bindPreserveInstaller(root, {
       }
       busy = false;
       confirm.disabled = false;
-      confirm.hidden = true;
+      confirm.hidden = !recovery;
+      if (recovery) confirm.textContent = 'Retry preserving update';
       close.disabled = false;
       close.textContent = 'Close';
     }

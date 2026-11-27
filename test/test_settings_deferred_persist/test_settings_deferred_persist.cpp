@@ -109,6 +109,15 @@ bool processSliderInput(TouchUiModule& ui, uint32_t nowMs, bool bootPressed) {
     return ui.process(nowMs, bootPressed);
 }
 
+void moveBrightnessSlider(TouchUiModule& ui, uint32_t nowMs, uint8_t x) {
+    std::vector<uint8_t> touchBytes(32, 0);
+    touchBytes[1] = 1;
+    touchBytes[3] = x;
+    touchBytes[5] = 80;
+    Wire.queueRequestFrom(touchBytes.size(), touchBytes);
+    TEST_ASSERT_TRUE(processSliderInput(ui, nowMs, false));
+}
+
 void openAndAdjustBrightness(SettingsManager& manager, V1Display& display, TouchHandler& touch,
                              TouchUiModule& ui, RuntimePresentationSource& presentation) {
     Wire.resetMock();
@@ -120,12 +129,7 @@ void openAndAdjustBrightness(SettingsManager& manager, V1Display& display, Touch
 
     // A real controller packet passes through TouchHandler before the UI maps
     // x=40 to maximum brightness. Entering the menu already observed release.
-    std::vector<uint8_t> touchBytes(32, 0);
-    touchBytes[1] = 1;
-    touchBytes[3] = 40;
-    touchBytes[5] = 80;
-    Wire.queueRequestFrom(touchBytes.size(), touchBytes);
-    TEST_ASSERT_TRUE(processSliderInput(ui, 1600, false));
+    moveBrightnessSlider(ui, 1600, 40);
     TEST_ASSERT_EQUAL_UINT8(255, display.lastSettingsBrightness);
 }
 
@@ -177,8 +181,10 @@ void assertSliderExitReloadsSelectedBrightness(bool failWrite, bool preempt) {
     TEST_ASSERT_EQUAL_INT(1, display.hideBrightnessSliderCalls);
     TEST_ASSERT_EQUAL_UINT8(255, manager.get().brightness);
 
-    mock_preferences::set_fail_writes_for_key(nullptr);
-    serviceSliderPersistence(manager, 10000);
+    if (failWrite) {
+        mock_preferences::set_fail_writes_for_key(nullptr);
+        serviceSliderPersistence(manager, 10000);
+    }
     SettingsManager reloaded(storage, profiles);
     reloaded.load();
     TEST_ASSERT_EQUAL_UINT8(255, reloaded.get().brightness);
@@ -187,6 +193,84 @@ void assertSliderExitReloadsSelectedBrightness(bool failWrite, bool preempt) {
 
 void test_successful_slider_exit_persists_selected_brightness() {
     assertSliderExitReloadsSelectedBrightness(false, false);
+}
+
+void test_reverted_slider_exit_skips_settings_and_backup_writes() {
+    SettingsManager manager(storage, profiles);
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+    const uint32_t backupDue = manager.backupDueRevision();
+    const String active = activeNamespaceOrEmpty();
+    V1Display display;
+    TouchHandler touch;
+    RuntimePresentationSource presentation(manager);
+    TouchUiModule ui;
+    openAndAdjustBrightness(manager, display, touch, ui, presentation);
+    moveBrightnessSlider(ui, 1800, 216); // Return to the saved value of 200.
+    TEST_ASSERT_EQUAL_UINT8(200, display.lastSettingsBrightness);
+
+    unsigned puts = 0;
+    mock_preferences::afterWrite() = [&](const char*) { ++puts; };
+    closeBrightnessSliders(ui);
+    mock_preferences::afterWrite() = {};
+
+    TEST_ASSERT_EQUAL_INT(1, display.hideBrightnessSliderCalls);
+    TEST_ASSERT_EQUAL_UINT(0, puts);
+    TEST_ASSERT_EQUAL_UINT32(backupDue, manager.backupDueRevision());
+    TEST_ASSERT_EQUAL_STRING(active.c_str(), activeNamespaceOrEmpty().c_str());
+    TEST_ASSERT_FALSE(manager.deferredPersistPending());
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    TEST_ASSERT_EQUAL_UINT8(200, reloaded.get().brightness);
+}
+
+void test_unchanged_slider_exit_leaves_an_earlier_retry_scheduled() {
+    SettingsManager manager(storage, profiles);
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+    const uint32_t backupDue = manager.backupDueRevision();
+    ObdSettingsUpdate learned;
+    learned.hasSavedAddress = true;
+    learned.savedAddress = "AA:BB:CC:DD:EE:FF";
+    TEST_ASSERT_TRUE(manager.applyObdSettingsUpdate(learned, SettingsPersistMode::Deferred).success);
+    mock_preferences::set_fail_writes(true);
+    serviceSliderPersistence(manager, manager.deferredPersistNextAttemptAtMs());
+    mock_preferences::set_fail_writes(false);
+    const uint32_t retryAt = manager.deferredPersistNextAttemptAtMs();
+    TEST_ASSERT_TRUE(manager.deferredPersistRetryScheduled());
+
+    TEST_ASSERT_FALSE(manager.saveLocalSliderAdjustments(200, manager.get().voiceVolume, false));
+    TEST_ASSERT_TRUE(manager.deferredPersistRetryScheduled());
+    TEST_ASSERT_EQUAL_UINT32(retryAt, manager.deferredPersistNextAttemptAtMs());
+    TEST_ASSERT_EQUAL_UINT32(backupDue, manager.backupDueRevision());
+
+    serviceSliderPersistence(manager, retryAt);
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", reloaded.get().obdSavedAddress.c_str());
+}
+
+void test_slider_selection_matching_provisional_settings_survives_recovery() {
+    SettingsManager original(storage, profiles);
+    original.updateBrightness(255);
+    TEST_ASSERT_TRUE(original.saveDeferredBackup());
+    const String active = activeNamespaceOrEmpty();
+    mock_nvs::set_read_result(active.c_str(), kNvsBrightness, -77, mock_nvs::ReadStage::Scalar);
+    SettingsManager recovering(storage, profiles);
+    recovering.load();
+    TEST_ASSERT_TRUE(recovering.recoveryPending());
+    TEST_ASSERT_EQUAL_UINT8(200, recovering.get().brightness);
+
+    TEST_ASSERT_FALSE(recovering.saveLocalSliderAdjustments(200, std::nullopt, true));
+    mock_nvs::readResults().clear();
+    serviceSliderPersistence(recovering, 2000);
+    TEST_ASSERT_FALSE(recovering.recoveryPending());
+    TEST_ASSERT_EQUAL_UINT8(200, recovering.get().brightness);
+    TEST_ASSERT_TRUE(recovering.deferredPersistPending());
+    serviceSliderPersistence(recovering, recovering.deferredPersistNextAttemptAtMs());
+
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    TEST_ASSERT_EQUAL_UINT8(200, reloaded.get().brightness);
 }
 
 void test_failed_slider_exit_retries_and_reloads_selected_brightness() {
@@ -1148,6 +1232,9 @@ int main() {
     RUN_TEST(test_device_delete_presence_lookup_error_retains_intent);
 
     RUN_TEST(test_successful_slider_exit_persists_selected_brightness);
+    RUN_TEST(test_reverted_slider_exit_skips_settings_and_backup_writes);
+    RUN_TEST(test_unchanged_slider_exit_leaves_an_earlier_retry_scheduled);
+    RUN_TEST(test_slider_selection_matching_provisional_settings_survives_recovery);
     RUN_TEST(test_failed_slider_exit_retries_and_reloads_selected_brightness);
     RUN_TEST(test_alert_preemption_retries_and_reloads_selected_brightness);
     RUN_TEST(test_failed_slider_exit_retries_persistent_failure_with_backoff);

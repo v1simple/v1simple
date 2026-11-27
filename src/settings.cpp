@@ -613,6 +613,13 @@ bool SettingsManager::saveLocalSliderAdjustments(std::optional<uint8_t> brightne
                                                  std::optional<uint8_t> voiceVolume,
                                                  bool deferPersistence) {
     if (!brightness && !voiceVolume) return true;
+    // An edit can end at its starting value. Compare only once recovery and
+    // any buffered slider edits have been resolved.
+    const bool unchanged = (!brightness || *brightness == settings_.brightness) &&
+                           (!voiceVolume || *voiceVolume == settings_.voiceVolume);
+    if (unchanged && !recoveryPending() && !pendingSliderBrightness_ && !pendingSliderVoiceVolume_) {
+        return !deferredPersistPending_;
+    }
     if (brightness) pendingSliderBrightness_ = brightness;
     if (voiceVolume) pendingSliderVoiceVolume_ = voiceVolume;
     if (deferPersistence) {

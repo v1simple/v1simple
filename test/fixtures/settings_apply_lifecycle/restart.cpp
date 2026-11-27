@@ -10,6 +10,7 @@ namespace {
 std::vector<std::string> restartEvents;
 bool bootFlag = false, bootWriteSucceeds = true, bootRollbackSucceeds = true;
 bool failAckAfterBootFlag = false, loggingSafe = true, lockAvailable = true;
+bool catalogWriterSettles = true;
 unsigned restartCalls = 0;
 V1SettingsOperationStore* restartStore = nullptr;
 
@@ -81,6 +82,11 @@ class DriveRuntime {
     bool requestMaintenanceBootRestart();
 };
 
+bool settleV1DeviceStoreSave(DriveRuntime::DeviceCheckpoint&) {
+    restartEvents.push_back("catalog-writer");
+    return catalogWriterSettles;
+}
+
 #define delay recordRestartDelay
 #define ESP restartProbe
 #include "maintenance_restart.inc"
@@ -107,6 +113,7 @@ struct RestartFixture {
         restartCalls = 0;
         bootFlag = false;
         bootWriteSucceeds = bootRollbackSucceeds = loggingSafe = lockAvailable = true;
+        catalogWriterSettles = true;
         failAckAfterBootFlag = false;
         mock_preferences::reset();
         TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::LoadStatus::Ready, store.begin());
@@ -121,18 +128,20 @@ struct RestartFixture {
 };
 
 void test_restart_checkpoint_or_boot_failure_cannot_consume_return_intent() {
-    for (unsigned fault = 0; fault < 3; ++fault) {
+    for (unsigned fault = 0; fault < 4; ++fault) {
         setUp();
         RestartFixture fixture;
         fixture.terminal();
         if (fault == 0) fixture.runtime.devices_.succeeds = false;
         if (fault == 1) { fixture.runtime.storage_.sd = true; lockAvailable = false; }
         if (fault == 2) bootWriteSucceeds = false;
+        if (fault == 3) { fixture.runtime.storage_.sd = true; catalogWriterSettles = false; }
         TEST_ASSERT_FALSE(fixture.runtime.requestMaintenanceBootRestart());
         TEST_ASSERT_FALSE(bootFlag);
         TEST_ASSERT_TRUE(fixture.store.snapshot().returnToMaintenance);
         TEST_ASSERT_EQUAL_UINT(0, restartCalls);
         TEST_ASSERT_TRUE(std::find(restartEvents.begin(), restartEvents.end(), "logging") == restartEvents.end());
+        if (fault == 3) TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"catalog-writer"}));
     }
 }
 
@@ -147,7 +156,7 @@ void test_restart_ack_failure_rolls_back_boot_flag_or_reports_armed_failure() {
         TEST_ASSERT_EQUAL(!rollbackSucceeds, bootFlag);
         TEST_ASSERT_TRUE(fixture.store.snapshot().returnToMaintenance);
         TEST_ASSERT_EQUAL_UINT(0, restartCalls);
-        TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"snapshot", "boot-flag", "rollback-boot-flag"}));
+        TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"catalog-writer", "snapshot", "boot-flag", "rollback-boot-flag"}));
         mock_preferences::set_fail_writes(false);
         V1SettingsOperationStore reboot;
         TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::LoadStatus::Ready, reboot.begin());
@@ -163,7 +172,7 @@ void test_terminal_service_reenters_only_ack_then_restarts_in_original_order() {
     TEST_ASSERT_TRUE(bootFlag);
     TEST_ASSERT_FALSE(fixture.store.snapshot().returnToMaintenance);
     TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{
-        "snapshot", "boot-flag", "logging", "settings", "clean", "delay-50", "restart"}));
+        "catalog-writer", "snapshot", "boot-flag", "logging", "settings", "clean", "delay-50", "restart"}));
     fixture.coordinator.process(2100);
     TEST_ASSERT_EQUAL_UINT(1, restartCalls);
 }

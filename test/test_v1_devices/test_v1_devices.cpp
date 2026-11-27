@@ -284,6 +284,158 @@ void test_touch_defers_device_write_until_flush_and_reloads_saved_record() {
     TEST_ASSERT_EQUAL_UINT32(1000u, records[0].lastSeenMs);
 }
 
+void test_drive_save_clears_pending_only_after_committed_completion() {
+    fs::FS filesystem(g_tempRoot);
+    V1DeviceStore devices;
+    TEST_ASSERT_FALSE(devices.captureDriveSave());
+    TEST_ASSERT_TRUE(devices.begin(&filesystem));
+    TEST_ASSERT_FALSE(devices.captureDriveSave());
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+
+    mockStringCopyAssignmentsBeforeFailure = 0;
+    const auto failedCapture = devices.captureDriveSave();
+    mockStringCopyAssignmentsBeforeFailure = -1;
+    TEST_ASSERT_FALSE(failedCapture);
+    TEST_ASSERT_TRUE(devices.hasPendingSave());
+    TEST_ASSERT_FALSE(filesystem.exists("/v1devices.json"));
+
+    const auto save = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(save);
+    devices.acceptDriveSave(*save);
+    TEST_ASSERT_TRUE(devices.hasPendingSave());
+    TEST_ASSERT_FALSE(filesystem.exists("/v1devices.json"));
+
+    TEST_ASSERT_TRUE(save->write());
+    TEST_ASSERT_TRUE(devices.hasPendingSave());
+    const std::string committed = readFileToString(filesystem, "/v1devices.json");
+    TEST_ASSERT_TRUE(save->write());
+    TEST_ASSERT_EQUAL_STRING(committed.c_str(), readFileToString(filesystem, "/v1devices.json").c_str());
+    devices.acceptDriveSave(*save);
+    TEST_ASSERT_FALSE(devices.hasPendingSave());
+    TEST_ASSERT_FALSE(devices.captureDriveSave());
+
+    V1DeviceStore rebooted;
+    TEST_ASSERT_TRUE(rebooted.begin(&filesystem));
+    const auto records = rebooted.listDevices();
+    TEST_ASSERT_EQUAL_UINT(1, records.size());
+    TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", records.front().address.c_str());
+}
+
+void assertOlderDriveSaveKeepsNewerEdit(bool snapshotEdit) {
+    fs::FS filesystem(g_tempRoot);
+    V1DeviceStore devices;
+    TEST_ASSERT_TRUE(devices.begin(&filesystem));
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    const auto firstSave = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(firstSave);
+
+    mockMillis = 2000;
+    if (snapshotEdit) {
+        V1DetectorSnapshot snapshot;
+        snapshot.available = true;
+        snapshot.hasMode = true;
+        snapshot.mode = 'A';
+        TEST_ASSERT_TRUE(devices.recordSnapshotInMemory("AA:BB:CC:DD:EE:FF", snapshot));
+    } else {
+        TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    }
+
+    TEST_ASSERT_TRUE(firstSave->write());
+    devices.acceptDriveSave(*firstSave);
+    TEST_ASSERT_TRUE(devices.hasPendingSave());
+    V1DeviceStore firstBoot;
+    TEST_ASSERT_TRUE(firstBoot.begin(&filesystem));
+    const auto firstRecords = firstBoot.listDevices();
+    TEST_ASSERT_EQUAL_UINT(1, firstRecords.size());
+    TEST_ASSERT_EQUAL_UINT32(1000u, firstRecords.front().lastSeenMs);
+    TEST_ASSERT_FALSE(firstRecords.front().snapshot.available);
+    const auto liveRecords = devices.listDevices();
+    TEST_ASSERT_EQUAL_UINT(1, liveRecords.size());
+    TEST_ASSERT_EQUAL_UINT32(2000u, liveRecords.front().lastSeenMs);
+    TEST_ASSERT_EQUAL_INT(snapshotEdit, liveRecords.front().snapshot.available);
+
+    const auto newestSave = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(newestSave);
+    TEST_ASSERT_TRUE(newestSave->write());
+    devices.acceptDriveSave(*newestSave);
+    TEST_ASSERT_FALSE(devices.hasPendingSave());
+    V1DeviceStore finalBoot;
+    TEST_ASSERT_TRUE(finalBoot.begin(&filesystem));
+    const auto records = finalBoot.listDevices();
+    TEST_ASSERT_EQUAL_UINT(1, records.size());
+    TEST_ASSERT_EQUAL_UINT32(2000u, records.front().lastSeenMs);
+    TEST_ASSERT_EQUAL_INT(snapshotEdit, records.front().snapshot.available);
+    if (snapshotEdit) TEST_ASSERT_EQUAL_CHAR('A', records.front().snapshot.mode);
+}
+
+void test_drive_save_preserves_newer_touch_until_next_commit() {
+    assertOlderDriveSaveKeepsNewerEdit(false);
+}
+
+void test_drive_save_preserves_newer_snapshot_until_next_commit() {
+    assertOlderDriveSaveKeepsNewerEdit(true);
+}
+
+void test_failed_drive_save_preserves_pending_edit_and_committed_catalog() {
+    fs::FS filesystem(g_tempRoot);
+    V1DeviceStore devices;
+    TEST_ASSERT_TRUE(devices.begin(&filesystem));
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    TEST_ASSERT_TRUE(devices.flushPendingSave());
+    const std::string original = readFileToString(filesystem, "/v1devices.json");
+
+    mockMillis = 2000;
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    const auto failedSave = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(failedSave);
+    fs::mock_set_fs_write_budget(20);
+    TEST_ASSERT_FALSE(failedSave->write());
+    fs::mock_reset_fs_write_budget();
+    devices.acceptDriveSave(*failedSave);
+    TEST_ASSERT_TRUE(devices.hasPendingSave());
+    TEST_ASSERT_EQUAL_UINT32(2000u, devices.listDevices().front().lastSeenMs);
+    TEST_ASSERT_EQUAL_STRING(original.c_str(), readFileToString(filesystem, "/v1devices.json").c_str());
+
+    TEST_ASSERT_TRUE(devices.flushPendingSave());
+    TEST_ASSERT_FALSE(devices.hasPendingSave());
+    V1DeviceStore rebooted;
+    TEST_ASSERT_TRUE(rebooted.begin(&filesystem));
+    TEST_ASSERT_EQUAL_UINT32(2000u, rebooted.listDevices().front().lastSeenMs);
+}
+
+void test_drive_save_partial_commit_preserves_mirror_retry() {
+    fs::FS primary(g_tempRoot / "primary");
+    fs::FS secondary(g_tempRoot / "secondary");
+    V1DeviceStore devices;
+    TEST_ASSERT_TRUE(devices.begin(&primary, &secondary));
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    TEST_ASSERT_TRUE(devices.flushPendingSave());
+    const std::string original = readFileToString(secondary, "/v1devices.json");
+
+    mockMillis = 2000;
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    const auto save = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(save);
+    fs::mock_reset_fs_rename_state();
+    fs::mock_fail_rename_on_call(3); // The primary is durable before secondary promotion starts.
+    TEST_ASSERT_FALSE(save->write());
+    devices.acceptDriveSave(*save);
+    TEST_ASSERT_TRUE(devices.hasPendingSave());
+    TEST_ASSERT_NOT_EQUAL(0, original.compare(readFileToString(primary, "/v1devices.json")));
+    TEST_ASSERT_EQUAL_STRING(original.c_str(), readFileToString(secondary, "/v1devices.json").c_str());
+
+    const auto mirrorRetry = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(mirrorRetry);
+    TEST_ASSERT_TRUE(mirrorRetry->write());
+    devices.acceptDriveSave(*mirrorRetry);
+    TEST_ASSERT_FALSE(devices.hasPendingSave());
+    TEST_ASSERT_EQUAL_STRING(readFileToString(primary, "/v1devices.json").c_str(),
+                             readFileToString(secondary, "/v1devices.json").c_str());
+    V1DeviceStore rebooted;
+    TEST_ASSERT_TRUE(rebooted.begin(&primary, &secondary));
+    TEST_ASSERT_EQUAL_UINT32(2000u, rebooted.listDevices().front().lastSeenMs);
+}
+
 void test_failed_deferred_promotion_preserves_live_store_and_retry_succeeds() {
     fs::FS fs(g_tempRoot);
     V1DeviceStore devices;
@@ -2140,6 +2292,11 @@ int main() {
     RUN_TEST(test_delete_preserves_other_devices_and_actual_rediscovery_uses_defaults);
     RUN_TEST(test_both_boot_paths_use_catalog_bootstrap_and_connection_still_discovers);
     RUN_TEST(test_touch_defers_device_write_until_flush_and_reloads_saved_record);
+    RUN_TEST(test_drive_save_clears_pending_only_after_committed_completion);
+    RUN_TEST(test_drive_save_preserves_newer_touch_until_next_commit);
+    RUN_TEST(test_drive_save_preserves_newer_snapshot_until_next_commit);
+    RUN_TEST(test_failed_drive_save_preserves_pending_edit_and_committed_catalog);
+    RUN_TEST(test_drive_save_partial_commit_preserves_mirror_retry);
     RUN_TEST(test_failed_deferred_promotion_preserves_live_store_and_retry_succeeds);
     RUN_TEST(test_load_uses_valid_rollback_when_live_store_is_invalid);
     RUN_TEST(test_begin_migrates_device_store_from_secondary_filesystem);

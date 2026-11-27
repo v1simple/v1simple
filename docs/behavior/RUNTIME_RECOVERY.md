@@ -144,17 +144,26 @@ storage I/O or recovery. `test_settings_deferred_backup` and
 `test_backup_api_restore_path` cover the owning boundaries, and
 `SettingsBackupCard.test.js` covers pending/unknown labels and stale responses.
 
-Drive shutdown drains the event writer, saves settings and stops deferred
-backup writes. It then flushes pending detector snapshots and recency through
-`DeviceStore`, taking the nonblocking SD lock when applicable. After those
-writes succeed, the shutdown tail records the current boot ID in flash and
+Periodic Drive saves give one checked copy of the detector catalog to a
+worker. The Drive loop keeps servicing alerts and owns newly captured state.
+The worker uses the existing generation, readback, and mirror transaction.
+Completion updates durability and leaves newer in-memory edits pending. An
+explicit detector save or restart into Maintenance first settles any admitted
+worker and then requires its existing durability check.
+
+Drive shutdown settles the detector writer, drains the event writer, saves
+settings and stops deferred backup writes. It then flushes any pending detector
+snapshots and recency, taking the nonblocking SD lock when applicable. A
+detector-writer timeout skips final saves while the other services stop. After
+the writes succeed, the shutdown tail records the current boot ID in flash and
 the health journal writes `END` with the marker result. A failed marker write
 produces `UNKNOWN`. A failed save or snapshot leaves the journal open while
 physical shutdown proceeds. If power-off returns, the runtime revokes the
 receipt, resumes event logging and appends `RESUME` for any journal end it
 cancelled. The next boot checks its predecessor's ID and journal evidence.
-The drive lifecycle suite exercises SD and non-SD reloads, writer and lock
-contention, and write failures with modeled storage.
+The device persistence and Drive lifecycle tests exercise completion, pending
+edits, SD and non-SD reloads, writer and lock contention, and write failures
+with modeled storage.
 
 Station connection and retry transitions live in `WifiStationLifecycle`;
 `WiFiManager` retains request validation, durable credential commits, and

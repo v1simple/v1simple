@@ -46,7 +46,8 @@ void fatalBootError(V1Display& display, RuntimePresentationSource& presentation,
 
 /// Stop and flush shared persistence services before a runtime tears down its
 /// own transports. Returns true when final writes and the clean marker remain safe.
-bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& settings);
+bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& settings,
+                                   bool detectorWriterSettled = true);
 
 /// Bounded event drain before the final settings save for a controlled reboot. Returns
 /// false only while a timed-out writer still owns storage; restart still wins.
@@ -62,7 +63,10 @@ void logBootIdentity(uint32_t bootId, esp_reset_reason_t resetReason);
 /// Early setup diagnostics: serial settle, GPIO hold release, panic/NVS checks.
 void initializeEarlyBootDiagnostics();
 
-// Best-effort save of deferred device-store updates.
+// Drive admits a frozen catalog on a background task and reconciles its result on the loop.
 class StorageManager;
 class V1DeviceStore;
 void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices);
+void serviceV1DeviceStoreSaveCompletion(uint32_t nowMs, V1DeviceStore& devices);
+// Call before acquiring the SD lock for an immediate write, restart, or shutdown.
+bool settleV1DeviceStoreSave(V1DeviceStore& devices);

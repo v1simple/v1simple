@@ -6,8 +6,14 @@
 #include "modules/wifi/wifi_heap_guard_module.h"
 #include "storage_manager.h"
 #include "v1_devices.h"
-#include <ArduinoJson.h>
+#include <atomic>
 #include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <memory>
+#ifndef UNIT_TEST
+#include <esp_task_wdt.h>
+#endif
 
 #ifndef MALLOC_CAP_DMA
 #define MALLOC_CAP_DMA (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
@@ -89,15 +95,6 @@ void maybeLogSaveDiag(const char* tag, SaveDiagStats& stats, uint32_t nowMs) {
         sampleOrZero(stats.minBlockOnDeferLow), static_cast<unsigned long>(stats.deferRecoveries),
         static_cast<unsigned long>(stats.lastDeferToSaveMs), static_cast<unsigned long>(stats.maxDeferToSaveMs));
 }
-} // namespace
-
-
-struct DirtySaveConfig {
-    const char* tag;         // Log prefix, e.g. "V1DeviceStore"
-    uint32_t saveIntervalMs; // Minimum interval between successful saves
-    uint32_t retryMs;        // Minimum interval between attempts
-};
-
 struct DirtySaveState {
     uint32_t lastSaveMs = 0;
     uint32_t lastAttemptMs = 0;
@@ -106,125 +103,200 @@ struct DirtySaveState {
     SaveDiagStats diag;
 };
 
-static constexpr uint32_t V1_DEVICE_STORE_SAVE_INTERVAL_MS = 5000;
-static constexpr uint32_t V1_DEVICE_STORE_SAVE_RETRY_MS = 1000;
+constexpr char kDeviceStoreSaveTag[] = "V1DeviceStore";
+constexpr uint32_t kDeviceStoreSaveIntervalMs = 5000;
+constexpr uint32_t kDeviceStoreSaveRetryMs = 1000;
+constexpr uint32_t kDeviceStoreWriterStackBytes = 8192;
+constexpr UBaseType_t kDeviceStoreWriterPriority = 1;
+constexpr uint32_t kDeviceStoreSettleTimeoutMs = 1500;
+constexpr uint32_t kDeviceStoreSettlePollMs = 10;
 
-static void processDirtySave(const DirtySaveConfig& cfg, DirtySaveState& state, uint32_t nowMs,
-                             StorageManager& storage, V1DeviceStore& devices) {
-    if (devices.hasPendingSave()) {
-        if (state.dirtySinceMs == 0) {
-            state.dirtySinceMs = nowMs;
-        }
-    } else {
-        state.dirtySinceMs = 0;
-        state.deferredSinceMs = 0;
-    }
+enum class DeviceStoreSavePhase { Idle, Queued, Running, Cancelled, Complete };
+enum class DeviceStoreSaveOutcome { Saved, Failed, LowDma, SdBusy, Cancelled };
 
-    if (devices.hasPendingSave() && storage.isReady() && (nowMs - state.lastSaveMs) >= cfg.saveIntervalMs &&
-        (nowMs - state.lastAttemptMs) >= cfg.retryMs) {
-        state.diag.attempts++;
-        state.lastAttemptMs = nowMs;
-
-        fs::FS* fs = storage.getFilesystem();
-        bool saveOk = false;
-        bool saveDeferred = false;
-        bool hadDmaSample = false;
-        uint32_t sampledFreeDma = 0;
-        uint32_t sampledLargestDma = 0;
-
-        if (fs) {
-            if (storage.isSDCard()) {
-                const SaveDmaThresholds thresholds = getSaveDmaThresholds();
-                uint32_t freeDma = 0;
-                uint32_t largestDma = 0;
-                const bool normalHeadroom = hasDmaHeadroomForBackgroundSave(freeDma, largestDma, thresholds);
-                const uint32_t dirtyAgeMs = (state.dirtySinceMs == 0) ? 0 : (nowMs - state.dirtySinceMs);
-                hadDmaSample = true;
-                sampledFreeDma = freeDma;
-                sampledLargestDma = largestDma;
-
-                if (normalHeadroom) {
-                    // checkDmaHeap=false: hasDmaHeadroomForBackgroundSave() just
-                    // sampled the same heap against a stricter pair of floors.
-                    StorageManager::SDTryLock sdLock(storage.getSDMutex(), /*checkDmaHeap=*/false);
-                    if (sdLock) {
-                        saveOk = devices.flushPendingSave();
-                    } else {
-                        saveDeferred = true;
-                        state.diag.deferSdBusy++;
-                        static uint32_t lastSaveSkipLogMs = 0;
-                        if ((nowMs - lastSaveSkipLogMs) >= 10000) {
-                            lastSaveSkipLogMs = nowMs;
-                            Serial.printf("[%s] Save deferred (SD busy)\n", cfg.tag);
-                        }
-                    }
-                } else {
-                    saveDeferred = true;
-                    state.diag.deferLowDma++;
-                    noteMin(state.diag.minFreeOnDeferLow, freeDma);
-                    noteMin(state.diag.minBlockOnDeferLow, largestDma);
-                    static uint32_t lastLowDmaLogMs = 0;
-                    if ((nowMs - lastLowDmaLogMs) >= 10000) {
-                        lastLowDmaLogMs = nowMs;
-                        Serial.printf(
-                            "[%s] Save deferred (low DMA heap free=%lu block=%lu need>=%lu/%lu dirty=%lus)\n",
-                            cfg.tag, static_cast<unsigned long>(freeDma), static_cast<unsigned long>(largestDma),
-                            static_cast<unsigned long>(thresholds.minFree),
-                            static_cast<unsigned long>(thresholds.minBlock),
-                            static_cast<unsigned long>(dirtyAgeMs / 1000));
-                    }
-                }
-            } else {
-                saveOk = devices.flushPendingSave();
-            }
-        }
-
-        if (saveOk) {
-            if (state.deferredSinceMs != 0) {
-                const uint32_t deferLatencyMs = nowMs - state.deferredSinceMs;
-                const uint32_t dirtyAgeMs = (state.dirtySinceMs == 0) ? 0 : (nowMs - state.dirtySinceMs);
-                state.diag.deferRecoveries++;
-                state.diag.lastDeferToSaveMs = deferLatencyMs;
-                if (deferLatencyMs > state.diag.maxDeferToSaveMs) {
-                    state.diag.maxDeferToSaveMs = deferLatencyMs;
-                }
-                Serial.printf("[%s] Save recovered after defer latency=%lus dirty=%lus\n", cfg.tag,
-                              static_cast<unsigned long>(deferLatencyMs / 1000),
-                              static_cast<unsigned long>(dirtyAgeMs / 1000));
-                state.deferredSinceMs = 0;
-            }
-            state.lastSaveMs = nowMs;
-            state.dirtySinceMs = 0;
-            state.diag.success++;
-            if (hadDmaSample) {
-                noteMin(state.diag.minFreeOnSuccess, sampledFreeDma);
-                noteMin(state.diag.minBlockOnSuccess, sampledLargestDma);
-            }
-        } else if (!saveDeferred) {
-            state.diag.fail++;
-            if (hadDmaSample) {
-                noteMin(state.diag.minFreeOnFail, sampledFreeDma);
-                noteMin(state.diag.minBlockOnFail, sampledLargestDma);
-            }
-            Serial.printf("[%s] Save failed\n", cfg.tag);
-        } else if (state.deferredSinceMs == 0) {
-            state.deferredSinceMs = nowMs;
-        }
-        maybeLogSaveDiag(cfg.tag, state.diag, nowMs);
-    }
-
-}
-
-// --- V1DeviceStore save instance ---
-
-static const DirtySaveConfig deviceStoreSaveConfig = {
-    .tag = "V1DeviceStore",
-    .saveIntervalMs = V1_DEVICE_STORE_SAVE_INTERVAL_MS,
-    .retryMs = V1_DEVICE_STORE_SAVE_RETRY_MS,
+struct DeviceStoreSaveAttempt {
+    DeviceStoreSaveOutcome outcome = DeviceStoreSaveOutcome::Failed;
+    bool sampledDma = false;
+    uint32_t freeDma = 0;
+    uint32_t largestDma = 0;
 };
 
-static DirtySaveState deviceStoreSaveState;
+DirtySaveState deviceStoreSaveState;
+std::atomic<DeviceStoreSavePhase> deviceStoreSavePhase{DeviceStoreSavePhase::Idle};
+// Drive publishes the job before creating the worker. Only the worker may
+// touch it until the completion is visible to Drive.
+std::unique_ptr<V1DeviceStore::DriveSave> deviceStoreSaveJob;
+DeviceStoreSaveAttempt deviceStoreSaveCompletion;
+
+bool sampleDeviceStoreSaveDma(DeviceStoreSaveAttempt& attempt) {
+    attempt.sampledDma = true;
+    return hasDmaHeadroomForBackgroundSave(attempt.freeDma, attempt.largestDma, getSaveDmaThresholds());
+}
+
+void recordDeviceStoreSaveAttempt(uint32_t nowMs, const V1DeviceStore& devices, const DeviceStoreSaveAttempt& attempt) {
+    auto& state = deviceStoreSaveState;
+    const uint32_t dirtyAgeMs = state.dirtySinceMs == 0 ? 0 : nowMs - state.dirtySinceMs;
+    switch (attempt.outcome) {
+    case DeviceStoreSaveOutcome::Saved:
+        if (state.deferredSinceMs != 0) {
+            const uint32_t deferLatencyMs = nowMs - state.deferredSinceMs;
+            state.diag.deferRecoveries++;
+            state.diag.lastDeferToSaveMs = deferLatencyMs;
+            if (deferLatencyMs > state.diag.maxDeferToSaveMs) {
+                state.diag.maxDeferToSaveMs = deferLatencyMs;
+            }
+            Serial.printf("[%s] Save recovered after defer latency=%lus dirty=%lus\n", kDeviceStoreSaveTag,
+                          static_cast<unsigned long>(deferLatencyMs / 1000),
+                          static_cast<unsigned long>(dirtyAgeMs / 1000));
+            state.deferredSinceMs = 0;
+        }
+        state.lastSaveMs = state.lastAttemptMs;
+        if (!devices.hasPendingSave()) state.dirtySinceMs = 0;
+        state.diag.success++;
+        if (attempt.sampledDma) {
+            noteMin(state.diag.minFreeOnSuccess, attempt.freeDma);
+            noteMin(state.diag.minBlockOnSuccess, attempt.largestDma);
+        }
+        break;
+    case DeviceStoreSaveOutcome::Failed:
+        state.diag.fail++;
+        if (attempt.sampledDma) {
+            noteMin(state.diag.minFreeOnFail, attempt.freeDma);
+            noteMin(state.diag.minBlockOnFail, attempt.largestDma);
+        }
+        Serial.printf("[%s] Save failed\n", kDeviceStoreSaveTag);
+        break;
+    case DeviceStoreSaveOutcome::LowDma: {
+        state.diag.deferLowDma++;
+        noteMin(state.diag.minFreeOnDeferLow, attempt.freeDma);
+        noteMin(state.diag.minBlockOnDeferLow, attempt.largestDma);
+        static uint32_t lastLowDmaLogMs = 0;
+        if ((nowMs - lastLowDmaLogMs) >= 10000) {
+            lastLowDmaLogMs = nowMs;
+            const SaveDmaThresholds thresholds = getSaveDmaThresholds();
+            Serial.printf("[%s] Save deferred (low DMA heap free=%lu block=%lu need>=%lu/%lu dirty=%lus)\n",
+                          kDeviceStoreSaveTag, static_cast<unsigned long>(attempt.freeDma),
+                          static_cast<unsigned long>(attempt.largestDma),
+                          static_cast<unsigned long>(thresholds.minFree),
+                          static_cast<unsigned long>(thresholds.minBlock),
+                          static_cast<unsigned long>(dirtyAgeMs / 1000));
+        }
+        if (state.deferredSinceMs == 0) state.deferredSinceMs = nowMs;
+        break;
+    }
+    case DeviceStoreSaveOutcome::SdBusy: {
+        state.diag.deferSdBusy++;
+        static uint32_t lastSaveSkipLogMs = 0;
+        if ((nowMs - lastSaveSkipLogMs) >= 10000) {
+            lastSaveSkipLogMs = nowMs;
+            Serial.printf("[%s] Save deferred (SD busy)\n", kDeviceStoreSaveTag);
+        }
+        if (state.deferredSinceMs == 0) state.deferredSinceMs = nowMs;
+        break;
+    }
+    case DeviceStoreSaveOutcome::Cancelled:
+        break;
+    }
+    maybeLogSaveDiag(kDeviceStoreSaveTag, state.diag, nowMs);
+}
+
+void runDeviceStoreSave(void* context) {
+    auto expected = DeviceStoreSavePhase::Queued;
+    DeviceStoreSaveAttempt attempt;
+    if (deviceStoreSavePhase.compare_exchange_strong(expected, DeviceStoreSavePhase::Running,
+                                                     std::memory_order_acq_rel)) {
+        auto& storage = *static_cast<StorageManager*>(context);
+        if (storage.isReady() && storage.getFilesystem()) {
+            if (!storage.isSDCard()) {
+                if (deviceStoreSaveJob->write()) attempt.outcome = DeviceStoreSaveOutcome::Saved;
+            } else if (!sampleDeviceStoreSaveDma(attempt)) {
+                attempt.outcome = DeviceStoreSaveOutcome::LowDma;
+            } else {
+                // The worker resamples after allocating its stack. Its floors
+                // are stricter than the SD lock's automatic heap check.
+                StorageManager::SDTryLock sdLock(storage.getSDMutex(), /*checkDmaHeap=*/false);
+                if (!sdLock) {
+                    attempt.outcome = DeviceStoreSaveOutcome::SdBusy;
+                } else if (deviceStoreSaveJob->write()) {
+                    attempt.outcome = DeviceStoreSaveOutcome::Saved;
+                }
+            }
+        }
+    } else {
+        attempt.outcome = DeviceStoreSaveOutcome::Cancelled;
+    }
+    // A foreground caller may take the SD mutex after accepting this result.
+    deviceStoreSaveCompletion = attempt;
+    deviceStoreSavePhase.store(DeviceStoreSavePhase::Complete, std::memory_order_release);
+    vTaskDelete(nullptr);
+}
+} // namespace
+
+void serviceV1DeviceStoreSaveCompletion(uint32_t nowMs, V1DeviceStore& devices) {
+    if (deviceStoreSavePhase.load(std::memory_order_acquire) != DeviceStoreSavePhase::Complete) return;
+    devices.acceptDriveSave(*deviceStoreSaveJob);
+    deviceStoreSaveJob.reset();
+    recordDeviceStoreSaveAttempt(nowMs, devices, deviceStoreSaveCompletion);
+    deviceStoreSavePhase.store(DeviceStoreSavePhase::Idle, std::memory_order_release);
+}
+
+bool settleV1DeviceStoreSave(V1DeviceStore& devices) {
+    // If the task has not claimed the job, it may only publish cancellation.
+    // Running transactions keep their existing primary and mirror ordering.
+    auto expected = DeviceStoreSavePhase::Queued;
+    deviceStoreSavePhase.compare_exchange_strong(expected, DeviceStoreSavePhase::Cancelled,
+                                                std::memory_order_acq_rel);
+    const uint32_t startedMs = millis();
+    while (deviceStoreSavePhase.load(std::memory_order_acquire) == DeviceStoreSavePhase::Running) {
+        if (static_cast<uint32_t>(millis() - startedMs) >= kDeviceStoreSettleTimeoutMs) {
+            Serial.printf("[%s] Save still running at foreground deadline\n", kDeviceStoreSaveTag);
+            return false;
+        }
+#ifndef UNIT_TEST
+        (void)esp_task_wdt_reset();
+#endif
+        vTaskDelay(pdMS_TO_TICKS(kDeviceStoreSettlePollMs));
+    }
+    serviceV1DeviceStoreSaveCompletion(millis(), devices);
+    return true;
+}
 
 void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices) {
-    processDirtySave(deviceStoreSaveConfig, deviceStoreSaveState, nowMs, storage, devices);
+    auto& state = deviceStoreSaveState;
+    if (!devices.hasPendingSave()) {
+        state.dirtySinceMs = 0;
+        state.deferredSinceMs = 0;
+        return;
+    }
+    if (state.dirtySinceMs == 0) state.dirtySinceMs = nowMs;
+    if (!storage.isReady() || !storage.getFilesystem() ||
+        deviceStoreSavePhase.load(std::memory_order_acquire) != DeviceStoreSavePhase::Idle ||
+        (nowMs - state.lastSaveMs) < kDeviceStoreSaveIntervalMs ||
+        (nowMs - state.lastAttemptMs) < kDeviceStoreSaveRetryMs) {
+        return;
+    }
+
+    state.diag.attempts++;
+    state.lastAttemptMs = nowMs;
+    DeviceStoreSaveAttempt attempt;
+    if (storage.isSDCard() && !sampleDeviceStoreSaveDma(attempt)) {
+        attempt.outcome = DeviceStoreSaveOutcome::LowDma;
+        recordDeviceStoreSaveAttempt(nowMs, devices, attempt);
+        return;
+    }
+
+    deviceStoreSaveJob = devices.captureDriveSave();
+    if (deviceStoreSaveJob) {
+        deviceStoreSavePhase.store(DeviceStoreSavePhase::Queued, std::memory_order_release);
+        // The regular ESP32-S3 allocator uses internal RAM for the stack.
+        // It also lets the idle task reclaim a finished worker without
+        // allocating another task during cleanup.
+        if (xTaskCreatePinnedToCore(runDeviceStoreSave, kDeviceStoreSaveTag, kDeviceStoreWriterStackBytes,
+                                    &storage, kDeviceStoreWriterPriority, nullptr, 0) == pdPASS) {
+            return;
+        }
+        deviceStoreSavePhase.store(DeviceStoreSavePhase::Idle, std::memory_order_release);
+        deviceStoreSaveJob.reset();
+    }
+    recordDeviceStoreSaveAttempt(nowMs, devices, attempt);
 }

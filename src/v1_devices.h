@@ -11,6 +11,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <vector>
 #include "packet_parser_types.h"
 #include "v1_in_the_box.h"
@@ -100,6 +102,8 @@ String normalizeV1DeviceAddress(const String& rawAddress);
 
 class V1DeviceStore {
   public:
+    class DriveSave;
+
     V1DeviceStore();
 
     bool begin(fs::FS* filesystem, fs::FS* importFilesystem = nullptr);
@@ -126,6 +130,10 @@ class V1DeviceStore {
     V1DeviceMutationResult removeDevice(const String& address);
     bool hasPendingSave() const { return dirty_ || mirrorDirty_; }
     bool flushPendingSave();
+    // Drive admits one save at a time and settles it before any synchronous
+    // catalog write. The worker only accesses the frozen save, never this store.
+    std::unique_ptr<DriveSave> captureDriveSave() const;
+    void acceptDriveSave(const DriveSave& save);
 
     V1DeviceDefaultProfileResult getDeviceDefaultProfileChecked(const String& address) const;
     uint8_t getDeviceDefaultProfile(const String& address) const;
@@ -158,6 +166,7 @@ class V1DeviceStore {
     bool ready_ = false;
     uint32_t recoveryRetryAtMs_ = 0;
     uint32_t generation_ = 0;
+    uint64_t driveEditRevision_ = 0;
     std::vector<V1DeviceRecord> devices_;
 
     bool loadFromStore();
@@ -181,4 +190,22 @@ class V1DeviceStore {
     bool mirrorDirty_ = false;
     mutable bool storeReadUnavailable_ = false;
     StoreReadStatus catalogStatus_ = StoreReadStatus::Missing;
+};
+
+class V1DeviceStore::DriveSave {
+  public:
+    DriveSave(const DriveSave&) = delete;
+    DriveSave& operator=(const DriveSave&) = delete;
+    // Run under the same filesystem lock as a synchronous catalog write.
+    bool write();
+
+  private:
+    friend class V1DeviceStore;
+    explicit DriveSave(const V1DeviceStore& owner);
+
+    const V1DeviceStore* owner_;
+    uint32_t baseGeneration_;
+    uint64_t editRevision_;
+    V1DeviceStore frozen_;
+    std::optional<V1DeviceMutationResult> result_;
 };

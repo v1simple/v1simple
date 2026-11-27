@@ -1426,6 +1426,7 @@ bool V1DeviceStore::upsertDeviceInternal(const String& address, bool persistNow)
     devices_.swap(candidate);
     dirty_ = true;
     if (!persistNow) {
+        ++driveEditRevision_;
         return true;
     }
     const V1DeviceMutationResult result = saveToStoreResult();
@@ -1462,11 +1463,45 @@ bool V1DeviceStore::recordSnapshotInMemory(const String& address, const V1Detect
     if (!buildUpsertCandidate(address, &snapshot, candidate)) return false;
     devices_.swap(candidate);
     dirty_ = true;
+    ++driveEditRevision_;
     return true;
 }
 
 bool V1DeviceStore::flushPendingSave() {
     return persistDirtyStore();
+}
+
+V1DeviceStore::DriveSave::DriveSave(const V1DeviceStore& owner)
+    : owner_(&owner), baseGeneration_(owner.generation_), editRevision_(owner.driveEditRevision_) {
+    frozen_.fs_ = owner.fs_;
+    frozen_.secondaryFs_ = owner.secondaryFs_;
+    frozen_.ready_ = owner.ready_;
+    frozen_.generation_ = owner.generation_;
+    frozen_.catalogStatus_ = owner.catalogStatus_;
+    frozen_.dirty_ = owner.dirty_;
+    frozen_.mirrorDirty_ = owner.mirrorDirty_;
+}
+
+std::unique_ptr<V1DeviceStore::DriveSave> V1DeviceStore::captureDriveSave() const {
+    if (!ready_ || !catalogReadable() || !hasPendingSave()) return nullptr;
+    auto save = std::unique_ptr<DriveSave>(new (std::nothrow) DriveSave(*this));
+    if (!save || !copyDeviceRecordsChecked(devices_, save->frozen_.devices_, devices_.size())) return nullptr;
+    return save;
+}
+
+bool V1DeviceStore::DriveSave::write() {
+    if (!result_) result_ = frozen_.saveToStoreResult();
+    return result_->fullyMirrored();
+}
+
+void V1DeviceStore::acceptDriveSave(const DriveSave& save) {
+    if (save.owner_ != this || generation_ != save.baseGeneration_ ||
+        !save.result_ || !save.result_->committed()) return;
+
+    generation_ = save.frozen_.generation_;
+    catalogStatus_ = StoreReadStatus::Valid;
+    mirrorDirty_ = !save.result_->fullyMirrored();
+    if (driveEditRevision_ == save.editRevision_) dirty_ = false;
 }
 
 V1DeviceMutationResult V1DeviceStore::setDeviceName(const String& address, const String& name) {

@@ -25,7 +25,8 @@ void feedLoopTaskWatchdogDuringShutdown() {
 }
 } // namespace
 
-bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& settings) {
+bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& settings,
+                                   bool detectorWriterSettled) {
     feedLoopTaskWatchdogDuringShutdown();
     const bool eventWriterReleased = events.stopAndFlush(millis(), 750);
     if (!eventWriterReleased) {
@@ -37,7 +38,7 @@ bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& set
     feedLoopTaskWatchdogDuringShutdown();
 
     bool settingsCommitted = false;
-    if (eventWriterReleased) {
+    if (eventWriterReleased && detectorWriterSettled) {
         Serial.println("[Battery] Saving settings...");
         settingsCommitted = settings.save();
         if (!settingsCommitted) {

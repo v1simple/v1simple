@@ -9,6 +9,7 @@
 static uint8_t appliedVoiceVolume = 0;
 void audio_set_volume(uint8_t volume) { appliedVoiceVolume = volume; }
 
+void serviceV1DeviceStoreSaveCompletion(uint32_t, RecoveryDevices &) {}
 void processV1DeviceStoreSave(uint32_t, StorageManager &, RecoveryDevices &) {}
 
 #include "runtime_recovery.inc"

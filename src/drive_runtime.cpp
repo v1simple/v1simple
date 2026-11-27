@@ -154,6 +154,10 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
     // request maintenance sooner than that, so this controlled restart is the
     // final durability boundary. Never set the one-shot boot flag or clean
     // marker unless the pending catalog is durably promoted first.
+    if (!settleV1DeviceStoreSave(devices_)) {
+        Serial.println("[MaintBoot] ERROR: detector snapshot writer busy; restart cancelled");
+        return false;
+    }
     if (devices_.hasPendingSave()) {
         bool snapshotSaved = false;
         if (storage_.isSDCard()) {
@@ -666,6 +670,7 @@ DriveLoopDispatch DriveRuntime::processConnectionDispatch(bool powerPresentation
 
 void DriveRuntime::processPeriodicMaintenance(uint32_t nowMs, bool bleConnected, bool bleBackpressure,
                                               bool loopOverloaded, bool forceTailBleDrainPending) {
+    serviceV1DeviceStoreSaveCompletion(nowMs, devices_);
     syncRecoveredSettings();
     settingsOperationCoordinator_.process(nowMs);
     const bool hardPressure = bleBackpressure || loopOverloaded || forceTailBleDrainPending;
@@ -768,7 +773,11 @@ bool DriveRuntime::preparePersistenceForShutdownPhase() {
     // Wait for competing writers to release storage before the final snapshot
     // write. Physical shutdown remains non-vetoing; failures withhold only the
     // clean marker and leave pending state available if the hardware tail aborts.
-    if (!preparePersistenceForShutdown(events_, settings_)) return false;
+    const bool detectorWriterSettled = settleV1DeviceStoreSave(devices_);
+    if (!detectorWriterSettled) {
+        Serial.println("[Battery] WARN: detector snapshot writer timed out; skipping final saves");
+    }
+    if (!preparePersistenceForShutdown(events_, settings_, detectorWriterSettled)) return false;
     if (!devices_.hasPendingSave()) return true;
     bool devicesCommitted = false;
     if (storage_.isSDCard()) {
@@ -971,6 +980,7 @@ SettingsOperationCoordinator::SnapshotPersistResult DriveRuntime::persistDetecto
     using Result = SettingsOperationCoordinator::SnapshotPersistResult;
     if (!devices_.recordSnapshotInMemory(address, snapshot)) return Result::StoreUnavailable;
     if (!flushImmediately) return Result::Ok;
+    if (!settleV1DeviceStoreSave(devices_)) return Result::FlushFailed;
     if (storage_.isSDCard()) {
         StorageManager::SDTryLock lock(storage_.getSDMutex(), /*checkDmaHeap=*/false);
         return lock && devices_.flushPendingSave() ? Result::Ok : Result::FlushFailed;
@@ -996,7 +1006,7 @@ bool DriveRuntime::beginTripleTapProfileCycle(int newSlot) {
 bool DriveRuntime::persistInTheBoxApply(const V1InTheBoxSettings& settings, void* context) {
     auto& self = *static_cast<DriveRuntime*>(context);
     String address;
-    if (!self.connectedV1Address(address)) return false;
+    if (!self.connectedV1Address(address) || !settleV1DeviceStoreSave(self.devices_)) return false;
     if (self.storage_.isSDCard()) {
         StorageManager::SDTryLock lock(self.storage_.getSDMutex(), /*checkDmaHeap=*/false);
         return lock && self.devices_.setDeviceInTheBox(address, settings).committed();

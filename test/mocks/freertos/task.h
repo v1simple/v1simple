@@ -5,10 +5,10 @@
 // BaseType_t/UBaseType_t come from FreeRTOS.h
 // pdPASS/pdTRUE/pdFALSE/pdMS_TO_TICKS come from FreeRTOS.h
 
-inline BaseType_t xTaskCreatePinnedToCore(void (*)(void*),
+inline BaseType_t xTaskCreatePinnedToCore(void (*function)(void*),
                                           const char*,
                                           uint32_t stackSize,
-                                          void*,
+                                          void* parameter,
                                           UBaseType_t priority,
                                           TaskHandle_t* taskHandle,
                                           BaseType_t core) {
@@ -18,6 +18,8 @@ inline BaseType_t xTaskCreatePinnedToCore(void (*)(void*),
     g_mock_task_create_state.lastCore = core;
     g_mock_task_create_state.lastCaps = 0;
     g_mock_task_create_state.lastTaskHandleOutput = taskHandle;
+    g_mock_task_create_state.lastTaskFunction = function;
+    g_mock_task_create_state.lastTaskParameter = parameter;
     if (g_mock_task_create_state.failStandard) {
         return pdFALSE;
     }

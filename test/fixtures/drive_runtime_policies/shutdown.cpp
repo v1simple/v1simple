@@ -26,6 +26,8 @@ struct ShutdownHealth {
 };
 void feedLoopTaskWatchdogDuringShutdown() {}
 void shutdownBleBondBackupWriter(uint32_t) {}
+bool detectorWriterSettles = true;
+bool settleV1DeviceStoreSave(V1DeviceStore&) { return detectorWriterSettles; }
 #include "shutdown_persistence.inc"
 
 class DriveRuntime : public PowerLifecycle {
@@ -59,13 +61,15 @@ class DriveRuntime : public PowerLifecycle {
 #include "shutdown_drive.inc"
 
 void exercise_shutdown(bool sd, bool released, bool lockAvailable,
-                       bool writeSucceeds) {
+                       bool writeSucceeds, bool writerSettles = true) {
+    detectorWriterSettles = writerSettles;
     fs::FS filesystem(g_tempRoot);
     storage.setFilesystem(&filesystem, sd);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager owner(storage, profiles);
     makeCurrentV21Source(owner.mutableSettings());
     TEST_ASSERT_TRUE(owner.save());
+    const String originalNamespace = activeNamespaceOrEmpty();
     DriveRuntime runtime(owner);
     TEST_ASSERT_TRUE(runtime.devices_.begin(&filesystem));
     TEST_ASSERT_TRUE(runtime.devices_.upsertDevice("AA:BB:CC:DD:EE:01"));
@@ -97,11 +101,14 @@ void exercise_shutdown(bool sd, bool released, bool lockAvailable,
     power.setLifecycle(runtime);
     power.performShutdown();
     TEST_ASSERT_EQUAL_UINT(1, runtime.events_.stops);
+    if (!writerSettles) {
+        TEST_ASSERT_EQUAL_STRING(originalNamespace.c_str(), activeNamespaceOrEmpty().c_str());
+    }
     TEST_ASSERT_EQUAL_UINT(3, runtime.transportStops);
     TEST_ASSERT_EQUAL_INT(
         1,
         battery.powerOffCalls); // Flush failure cannot veto physical shutdown.
-    const bool committed = released && lockAvailable && writeSucceeds;
+    const bool committed = released && lockAvailable && writeSucceeds && writerSettles;
     TEST_ASSERT_EQUAL(committed, runtime.clean);
     TEST_ASSERT_EQUAL_UINT(committed ? 1 : 0, runtime.health_.ends);
     TEST_ASSERT_EQUAL(!committed, runtime.devices_.hasPendingSave());
@@ -137,6 +144,9 @@ void test_busy_sd_does_not_veto_shutdown_or_claim_clean() {
 void test_failed_device_write_does_not_veto_shutdown_or_claim_clean() {
     exercise_shutdown(true, true, true, false);
 }
+void test_busy_detector_writer_skips_final_saves_and_clean_marker() {
+    exercise_shutdown(true, true, true, true, false);
+}
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_shutdown_flushes_pending_snapshot_and_recency_on_sd);
@@ -144,5 +154,6 @@ int main() {
     RUN_TEST(test_busy_event_writer_skips_competing_flush_and_clean_marker);
     RUN_TEST(test_busy_sd_does_not_veto_shutdown_or_claim_clean);
     RUN_TEST(test_failed_device_write_does_not_veto_shutdown_or_claim_clean);
+    RUN_TEST(test_busy_detector_writer_skips_final_saves_and_clean_marker);
     return UNITY_END();
 }

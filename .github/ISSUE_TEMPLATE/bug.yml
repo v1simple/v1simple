@@ -1,0 +1,57 @@
+name: Bug report
+description: Report a problem with V1Simple.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Use the [private vulnerability report form](https://github.com/v1simple/v1simple/security/advisories/new) for suspected security vulnerabilities.
+
+        Before submitting, remove credentials, network names, location data, device identifiers, and settings backups from your report and any attachments.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe the setup and the steps that lead to the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened, and how often does it happen?
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: Copy the version from the Maintenance Dashboard. Enter Unknown if you cannot access it.
+    validations:
+      required: true
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Waveshare board revision
+      options:
+        - V1
+        - V2
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: browser-os
+    attributes:
+      label: Browser and operating system
+      description: For installer or Maintenance UI problems, include version numbers if available.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostic excerpts
+      description: Optional. Share only the relevant lines after removing private information.

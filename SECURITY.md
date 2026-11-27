@@ -1,13 +1,13 @@
 # Security
 
-Report a suspected vulnerability privately. Use GitHub private vulnerability
-reporting if this repository offers it. Otherwise, open a public issue asking
-for private contact without including exploit details or sensitive data.
+Use [GitHub’s private vulnerability report form](https://github.com/v1simple/v1simple/security/advisories/new)
+to report a suspected vulnerability to the V1Simple maintainers.
 
 Include your board, the impact, and the smallest safe reproduction. If available,
 include the V1Simple firmware version shown at the top of the device's
-maintenance Dashboard. Do not attach credentials, network names, location data,
-device dumps, or full logs until a private channel is established.
+maintenance Dashboard. Share only the information needed to investigate the
+report. Omit credentials, network names, location data, device identifiers, and
+full logs, dumps, or settings backups.
 
 The repository declares no support window or response-time promise.
 

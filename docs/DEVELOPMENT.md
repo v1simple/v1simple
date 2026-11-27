@@ -66,8 +66,41 @@ relying on saved profiles.
 
 ## Verify a change
 
-Set up the repository privacy boundary once per clone, and verify it before
-working or committing:
+### Contributor forks
+
+Keep your fork as `origin` and add the official repository as `upstream`.
+Use the Git name `contributor` and your GitHub-provided `noreply` email address.
+[Find your GitHub commit email](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address).
+
+```sh
+git remote add upstream https://github.com/v1simple/v1simple.git
+git fetch upstream main
+git config --local user.name contributor
+git config --local user.email 'YOUR_GITHUB_NOREPLY_EMAIL'
+python3 scripts/check_public_commit_metadata.py --identity-only
+```
+
+After staging your changes, check the diff and scan the proposed snapshot
+before committing.
+
+```sh
+git diff --cached --check
+python3 scripts/check_public_snapshot_privacy.py --index
+```
+
+Before pushing your branch to your fork, check the outgoing commit metadata
+and content.
+
+```sh
+python3 scripts/check_public_commit_metadata.py --revision upstream/main..HEAD
+python3 scripts/check_public_snapshot_privacy.py --history-tip HEAD --history-base upstream/main
+```
+
+### Official publisher checkouts
+
+The publisher setup is for checkouts with the official repository as `origin`.
+Set up the repository privacy boundary once per official clone, and verify it
+before working or committing.
 
 ```sh
 ./scripts/setup-hooks.sh
@@ -78,6 +111,8 @@ Never bypass the hooks or remote checks. The local checker requires an
 owner-only private-term list at `~/.config/v1simple/privacy_terms.txt`; keep
 site-specific names, addresses, networks, and device identifiers there, never
 in this repository.
+
+### Local checks
 
 ```sh
 ./scripts/ci-test.sh                   # complete pre-push/release code, test, and build gate

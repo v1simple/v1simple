@@ -47,6 +47,13 @@ If a browser update is interrupted, retry **Update and preserve data**. See
 [installation and recovery](docs/INSTALLATION.md) for the button sequence,
 board identification, and upgrade details.
 
+## Get help
+
+- Start with [installation and recovery](docs/INSTALLATION.md) for setup or update problems.
+- Use [GitHub Issues](https://github.com/v1simple/v1simple/issues) for questions and bugs.
+  For a bug, include the firmware version shown in the Maintenance Dashboard and the board revision if known.
+- [Report suspected vulnerabilities privately](https://github.com/v1simple/v1simple/security/advisories/new).
+
 ## Before mounting in a vehicle
 
 Start with USB power. Vehicle installations need a verified, protected supply
@@ -54,6 +61,7 @@ and wiring. Consider the no-battery board: a lithium cell in a parked vehicle
 can overheat. This project does not verify vehicle power or thermal behavior.
 
 [Build and test](docs/DEVELOPMENT.md) ·
+[Contributing](CONTRIBUTING.md) ·
 [USB profile backup](docs/USB_PROFILES.md) ·
 [Security](SECURITY.md)
 

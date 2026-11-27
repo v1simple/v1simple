@@ -174,7 +174,8 @@ class SettingsManager {
     // Download snapshots share the same journal admission as SD snapshots.
     bool buildHttpBackupDocument(JsonDocument& doc, uint32_t snapshotMs);
     void requestDeferredBackupFromCurrentState();
-    void serviceDeferredBackup(uint32_t nowMs);
+    enum class BackupAssembly : uint8_t { Inline, Worker };
+    void serviceDeferredBackup(uint32_t nowMs, BackupAssembly assembly = BackupAssembly::Inline);
     bool deferredBackupPending() const;
     bool deferredBackupRetryScheduled() const;
     uint32_t deferredBackupNextAttemptAtMs() const;

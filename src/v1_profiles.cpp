@@ -2463,9 +2463,8 @@ ProfileOperationResult V1ProfileManager::loadProfileResult(const String& rawName
     }
     ProfileStorageGuard guard(*this, storage_, usingSd_, timeoutMs);
     if (!guard.acquired()) {
-        lastError_ = "Profile storage busy";
         Serial.printf("[V1Profiles] BUSY name='%s' path='%s'\n", canonical.c_str(), profilePath(canonical).c_str());
-        return profileResult(ProfileStorageStatus::Busy, lastError_);
+        return profileResult(ProfileStorageStatus::Busy, "Profile storage busy");
     }
     return loadProfileUnlocked(canonical, profile, true, false, editRevision);
 }

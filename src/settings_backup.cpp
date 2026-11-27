@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <esp_heap_caps.h>
+#include <memory>
+#include <new>
 #ifdef UNIT_TEST
 #include <mutex>
 #endif
@@ -771,9 +773,25 @@ bool SettingsManager::markDeferredBackupRevisionCompleted(const uint32_t revisio
 namespace {
 
 constexpr UBaseType_t SETTINGS_DEFERRED_BACKUP_QUEUE_DEPTH = 1;
-constexpr uint32_t SETTINGS_DEFERRED_BACKUP_WRITER_STACK_SIZE = 6144;
+constexpr uint32_t SETTINGS_DEFERRED_BACKUP_WRITER_STACK_SIZE = 8192;
 constexpr UBaseType_t SETTINGS_DEFERRED_BACKUP_WRITER_PRIORITY = 1;
 constexpr uint32_t SETTINGS_DEFERRED_BACKUP_RETRY_BACKOFF_MS = 250;
+
+struct DeferredBackupJob {
+    SerializedSettingsBackupPayload payload;
+    std::unique_ptr<V1Settings> settingsToAssemble;
+    const V1ProfileManager* profiles = nullptr;
+    uint32_t snapshotMs = 0;
+    uint32_t backupRevision = 0;
+    uint32_t requestToken = 0;
+    uint32_t settingsRevision = 0;
+    uint32_t catalogRevision = 0;
+    bool protectProvisionalNvs = false;
+    SerializedSettingsBackupPayload::MarkCompleted markCompleted = nullptr;
+    void* completionContext = nullptr;
+
+    ~DeferredBackupJob();
+};
 
 struct DeferredSettingsBackupState {
     QueueHandle_t queue = nullptr;
@@ -783,11 +801,17 @@ struct DeferredSettingsBackupState {
     std::atomic<bool> pendingRequest{false};
     std::atomic<bool> writerRetryPending{false};
     std::atomic<bool> shutdownRequested{false};
+    std::atomic<bool> driveSnapshotOutstanding{false};
     std::atomic<uint32_t> requestToken{0};
     uint32_t nextAttemptAtMs = 0;
 };
 
 DeferredSettingsBackupState gDeferredSettingsBackupState;
+
+DeferredBackupJob::~DeferredBackupJob() {
+    releaseSerializedSettingsBackupPayload(payload);
+    if (profiles) gDeferredSettingsBackupState.driveSnapshotOutstanding.store(false, std::memory_order_release);
+}
 
 uint32_t publishBackupRequest() {
     // Settings requests and snapshots have one main-task producer. This is
@@ -811,8 +835,8 @@ void clearDeferredBackupRetry() {
     gDeferredSettingsBackupState.nextAttemptAtMs = 0;
 }
 
-bool writeDeferredBackupPayloadNow(const SerializedSettingsBackupPayload& payload, StorageManager& storage) {
-    BackupAttemptObservation observation;
+bool writeDeferredBackupPayloadNow(const SerializedSettingsBackupPayload& payload, StorageManager& storage,
+                                  const V1ProfileManager* profiles, BackupAttemptObservation& observation) {
     if (!storage.isReady() || !storage.isSDCard()) {
         observation.outcome = BackupWriteObservation::Unavailable;
         return false;
@@ -833,8 +857,12 @@ bool writeDeferredBackupPayloadNow(const SerializedSettingsBackupPayload& payloa
         return false;
     }
 
+    if (profiles && gDeferredSettingsBackupState.shutdownRequested.load(std::memory_order_acquire)) {
+        return false; // Assembly finished, but shutdown precludes starting the rotation.
+    }
     if (payload.requestToken == 0 ||
-        payload.requestToken != gDeferredSettingsBackupState.requestToken.load(std::memory_order_acquire)) {
+        payload.requestToken != gDeferredSettingsBackupState.requestToken.load(std::memory_order_acquire) ||
+        (profiles && payload.observedCatalogRevision != profiles->catalogRevision())) {
         observation.outcome = BackupWriteObservation::Superseded;
         return false; // Rebuild current state; never complete or requeue these old bytes.
     }
@@ -870,12 +898,32 @@ bool writeDeferredBackupPayloadNow(const SerializedSettingsBackupPayload& payloa
     return written;
 }
 
-bool processDeferredBackupQueueItem(SerializedSettingsBackupPayload& payload, StorageManager& storage) {
-    const bool ok = writeDeferredBackupPayloadNow(payload, storage);
+bool processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob> job, StorageManager& storage) {
+    BackupAttemptObservation observation;
+    auto& payload = job->payload;
+    bool ok = false;
+    // Shutdown can begin after dequeue. A Drive request which has not started
+    // its SD transaction can keep its durable intent for a later retry.
+    const bool stopBeforeAssembly = job->profiles &&
+        gDeferredSettingsBackupState.shutdownRequested.load(std::memory_order_acquire);
+    if (job->requestToken != gDeferredSettingsBackupState.requestToken.load(std::memory_order_acquire)) {
+        observation.outcome = BackupWriteObservation::Superseded;
+    } else if (!storage.isReady() || !storage.isSDCard()) {
+        observation.outcome = BackupWriteObservation::Unavailable;
+    } else if (!stopBeforeAssembly && (!job->settingsToAssemble ||
+               buildSerializedSdBackupPayload(payload, *job->settingsToAssemble, *job->profiles, job->snapshotMs))) {
+        payload.protectExistingBackupFromProvisionalNvs = job->protectProvisionalNvs;
+        payload.backupRevision = job->backupRevision;
+        payload.requestToken = job->requestToken;
+        payload.observedSettingsRevision = job->settingsRevision;
+        payload.observedCatalogRevision = job->catalogRevision;
+        payload.markCompleted = job->markCompleted;
+        payload.completionContext = job->completionContext;
+        ok = writeDeferredBackupPayloadNow(payload, storage, job->profiles, observation);
+    }
     if (!ok) {
         gDeferredSettingsBackupState.writerRetryPending.store(true, std::memory_order_relaxed);
     }
-    releaseSerializedSettingsBackupPayload(payload);
     return ok;
 }
 
@@ -889,14 +937,17 @@ struct DeferredBackupWriterAdmission {
     }
 };
 
-void discardDeferredBackupPayloadsForShutdown() {
+void discardDeferredBackupJobs() {
     if (gDeferredSettingsBackupState.queue == nullptr) {
         return;
     }
 
-    SerializedSettingsBackupPayload payload;
-    while (xQueueReceive(gDeferredSettingsBackupState.queue, &payload, 0) == pdTRUE) {
-        releaseSerializedSettingsBackupPayload(payload);
+    DeferredBackupJob* snapshot;
+    while (xQueueReceive(gDeferredSettingsBackupState.queue, &snapshot, 0) == pdTRUE) {
+        if (snapshot->profiles) {
+            gDeferredSettingsBackupState.writerRetryPending.store(true, std::memory_order_relaxed);
+        }
+        delete snapshot;
     }
 }
 
@@ -916,7 +967,7 @@ bool completeDeferredBackupWriterExit() {
     }
 
     if (gDeferredSettingsBackupState.shutdownRequested.load(std::memory_order_acquire)) {
-        discardDeferredBackupPayloadsForShutdown();
+        discardDeferredBackupJobs();
     }
 
     gDeferredSettingsBackupState.writerActive.store(false, std::memory_order_release);
@@ -928,7 +979,7 @@ bool completeDeferredBackupWriterExit() {
     }
 
     if (gDeferredSettingsBackupState.shutdownRequested.load(std::memory_order_acquire)) {
-        discardDeferredBackupPayloadsForShutdown();
+        discardDeferredBackupJobs();
         return false;
     }
 
@@ -947,18 +998,18 @@ void deferredBackupWriterTaskEntry(void* context) {
     do {
         while (true) {
             if (gDeferredSettingsBackupState.shutdownRequested.load(std::memory_order_acquire)) {
-                // Drain any queued payloads on the way out so their heap allocations
+                // Drain queued snapshots on the way out so their heap allocations
                 // aren't leaked when we delete the queue from the shutdown caller.
-                discardDeferredBackupPayloadsForShutdown();
+                discardDeferredBackupJobs();
                 break;
             }
 
-            SerializedSettingsBackupPayload payload;
-            if (xQueueReceive(gDeferredSettingsBackupState.queue, &payload, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            DeferredBackupJob* snapshot;
+            if (xQueueReceive(gDeferredSettingsBackupState.queue, &snapshot, pdMS_TO_TICKS(1000)) != pdTRUE) {
                 continue;
             }
 
-            processDeferredBackupQueueItem(payload, storage);
+            processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob>(snapshot), storage);
             taskYIELD();
         }
     } while (completeDeferredBackupWriterExit());
@@ -973,7 +1024,7 @@ bool ensureDeferredBackupWriterReady(StorageManager& storage) {
 
     if (gDeferredSettingsBackupState.queue == nullptr) {
         gDeferredSettingsBackupState.queue = createQueuePreferPsram(
-            SETTINGS_DEFERRED_BACKUP_QUEUE_DEPTH, sizeof(SerializedSettingsBackupPayload),
+            SETTINGS_DEFERRED_BACKUP_QUEUE_DEPTH, sizeof(DeferredBackupJob*),
             gDeferredSettingsBackupState.queueAllocation);
         if (gDeferredSettingsBackupState.queue == nullptr) {
             Serial.println("[Settings] ERROR: Failed to create deferred backup queue");
@@ -998,19 +1049,21 @@ bool ensureDeferredBackupWriterReady(StorageManager& storage) {
     return true;
 }
 
-bool enqueueDeferredBackupPayload(SerializedSettingsBackupPayload& payload) {
+bool enqueueDeferredBackupJob(std::unique_ptr<DeferredBackupJob> snapshot) {
     if (gDeferredSettingsBackupState.queue == nullptr) {
         return false;
     }
 
-    while (xQueueSend(gDeferredSettingsBackupState.queue, &payload, 0) != pdTRUE) {
-        SerializedSettingsBackupPayload displaced;
+    auto* queued = snapshot.get();
+    while (xQueueSend(gDeferredSettingsBackupState.queue, &queued, 0) != pdTRUE) {
+        DeferredBackupJob* displaced;
         if (xQueueReceive(gDeferredSettingsBackupState.queue, &displaced, 0) != pdTRUE) {
             return false;
         }
-        releaseSerializedSettingsBackupPayload(displaced);
+        delete displaced;
     }
 
+    snapshot.release(); // The queue owns the pointer after a successful send.
     return true;
 }
 
@@ -1023,10 +1076,7 @@ void resetDeferredSettingsBackupStateForTest() {
         gBackupObservations = BackupObservations{};
     }
     if (gDeferredSettingsBackupState.queue != nullptr) {
-        SerializedSettingsBackupPayload payload;
-        while (xQueueReceive(gDeferredSettingsBackupState.queue, &payload, 0) == pdTRUE) {
-            releaseSerializedSettingsBackupPayload(payload);
-        }
+        discardDeferredBackupJobs();
         vQueueDelete(gDeferredSettingsBackupState.queue);
     }
     gDeferredSettingsBackupState.queue = nullptr;
@@ -1039,6 +1089,7 @@ void resetDeferredSettingsBackupStateForTest() {
     gDeferredSettingsBackupState.pendingRequest.store(false, std::memory_order_relaxed);
     gDeferredSettingsBackupState.writerRetryPending.store(false, std::memory_order_relaxed);
     gDeferredSettingsBackupState.shutdownRequested.store(false, std::memory_order_relaxed);
+    gDeferredSettingsBackupState.driveSnapshotOutstanding.store(false, std::memory_order_relaxed);
     gDeferredSettingsBackupState.requestToken.store(0, std::memory_order_relaxed);
     gDeferredSettingsBackupState.nextAttemptAtMs = 0;
 }
@@ -1048,11 +1099,11 @@ bool runDeferredSettingsBackupWriterOnceForTest(StorageManager& storage) {
         return false;
     }
 
-    SerializedSettingsBackupPayload payload;
-    if (xQueueReceive(gDeferredSettingsBackupState.queue, &payload, 0) != pdTRUE) {
+    DeferredBackupJob* snapshot;
+    if (xQueueReceive(gDeferredSettingsBackupState.queue, &snapshot, 0) != pdTRUE) {
         return false;
     }
-    return processDeferredBackupQueueItem(payload, storage);
+    return processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob>(snapshot), storage);
 }
 
 size_t deferredSettingsBackupQueueDepthForTest() {
@@ -1140,7 +1191,9 @@ SettingsRecoveryStatus SettingsManager::recoveryStatus() const {
     result.restorePending = restorePending_;
     result.backupQueued = gDeferredSettingsBackupState.pendingRequest.load(std::memory_order_relaxed) ||
                           (gDeferredSettingsBackupState.queue &&
-                           uxQueueMessagesWaiting(gDeferredSettingsBackupState.queue) != 0);
+                           uxQueueMessagesWaiting(gDeferredSettingsBackupState.queue) != 0) ||
+                          (observed.attemptsInProgress == 0 &&
+                           gDeferredSettingsBackupState.driveSnapshotOutstanding.load(std::memory_order_acquire));
     result.backupWriting = observed.attemptsInProgress != 0;
     result.backupRetryPending = gDeferredSettingsBackupState.writerRetryPending.load(std::memory_order_relaxed) ||
                                 gDeferredSettingsBackupState.nextAttemptAtMs != 0;
@@ -1161,8 +1214,12 @@ SettingsRecoveryStatus SettingsManager::recoveryStatus() const {
     return result;
 }
 
-void SettingsManager::serviceDeferredBackup(uint32_t nowMs) {
+void SettingsManager::serviceDeferredBackup(uint32_t nowMs, BackupAssembly assembly) {
     if (nvsLoadPending_ || ((nvsRecoveryPending_ || profileReferenceRecoveryPending_) && !nvsRecoveryInProgress_)) return;
+    // A Drive request must not probe recovery journals while its worker owns
+    // the SD catalog lock. Leave the latest durable request pending until then.
+    if (assembly == BackupAssembly::Worker &&
+        gDeferredSettingsBackupState.driveSnapshotOutstanding.load(std::memory_order_acquire)) return;
     if (gDeferredSettingsBackupState.writerRetryPending.exchange(false, std::memory_order_relaxed)) {
         scheduleDeferredBackupRetry(nowMs);
     }
@@ -1195,25 +1252,50 @@ void SettingsManager::serviceDeferredBackup(uint32_t nowMs) {
         return;
     }
 
-    const uint32_t requestToken = gDeferredSettingsBackupState.requestToken.load(std::memory_order_acquire);
-    SerializedSettingsBackupPayload payload;
-    // The profile manager performs the zero-wait SD admission and holds the
-    // mutex through the complete catalog snapshot. Busy/unreadable snapshots
-    // fail closed here and are retried without rotating recovery data.
-    if (!buildSerializedSdBackupPayload(payload, settings_, *profiles_, nowMs)) {
+    auto snapshot = std::unique_ptr<DeferredBackupJob>(new (std::nothrow) DeferredBackupJob);
+    if (!snapshot) {
         scheduleDeferredBackupRetry(nowMs);
         return;
     }
-    payload.protectExistingBackupFromProvisionalNvs = restorePending_;
-    payload.backupRevision = backupDueRevision_;
-    payload.requestToken = requestToken;
-    payload.observedSettingsRevision = backupRevisionCounter_;
-    payload.observedCatalogRevision = profiles_->catalogRevision();
-    payload.markCompleted = markDeferredBackupRevisionCompleted;
-    payload.completionContext = nullptr;
+    uint32_t catalogRevision;
+    if (assembly == BackupAssembly::Worker) {
+        // Drive admits only a checked settings copy and catalog generation.
+        // The worker traverses the catalog under the profile storage lock and
+        // rechecks that generation under the SD writer lock before promotion.
+        {
+            StorageManager::SDTryLock lock(storage_->getSDMutex(), /*checkDmaHeap=*/false);
+            if (!lock || !profiles_->isReady()) {
+                scheduleDeferredBackupRetry(nowMs);
+                return;
+            }
+            catalogRevision = profiles_->catalogRevision();
+        }
+        snapshot->settingsToAssemble.reset(new (std::nothrow) V1Settings);
+        if (!snapshot->settingsToAssemble || !snapshot->settingsToAssemble->copyFromChecked(settings_)) {
+            scheduleDeferredBackupRetry(nowMs);
+            return;
+        }
+        snapshot->profiles = profiles_;
+        gDeferredSettingsBackupState.driveSnapshotOutstanding.store(true, std::memory_order_release);
+    } else {
+        // Maintenance seals the admitted catalog before a later restore can
+        // enter its rollback window. Already sealed bytes stay authoritative.
+        if (!buildSerializedSdBackupPayload(snapshot->payload, settings_, *profiles_, nowMs)) {
+            scheduleDeferredBackupRetry(nowMs);
+            return;
+        }
+        catalogRevision = profiles_->catalogRevision();
+    }
 
-    if (!enqueueDeferredBackupPayload(payload)) {
-        releaseSerializedSettingsBackupPayload(payload);
+    snapshot->snapshotMs = nowMs;
+    snapshot->backupRevision = backupDueRevision_;
+    snapshot->requestToken = gDeferredSettingsBackupState.requestToken.load(std::memory_order_acquire);
+    snapshot->settingsRevision = backupRevisionCounter_;
+    snapshot->catalogRevision = catalogRevision;
+    snapshot->protectProvisionalNvs = restorePending_;
+    snapshot->markCompleted = markDeferredBackupRevisionCompleted;
+
+    if (!enqueueDeferredBackupJob(std::move(snapshot))) {
         scheduleDeferredBackupRetry(nowMs);
         return;
     }

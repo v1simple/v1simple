@@ -93,11 +93,12 @@ bool loadJsonFile(fs::FS& fs, const char* path, JsonDocument& doc) {
     return !err;
 }
 
-void serviceAfterWriterBackoff(SettingsManager& manager, uint32_t nowMs) {
-    manager.serviceDeferredBackup(nowMs);
+void serviceAfterWriterBackoff(SettingsManager& manager, uint32_t nowMs,
+                               SettingsManager::BackupAssembly assembly = SettingsManager::BackupAssembly::Inline) {
+    manager.serviceDeferredBackup(nowMs, assembly);
     TEST_ASSERT_TRUE(manager.deferredBackupPending());
     TEST_ASSERT_EQUAL_UINT(0u, deferredSettingsBackupQueueDepthForTest());
-    manager.serviceDeferredBackup(nowMs + 250u);
+    manager.serviceDeferredBackup(nowMs + 250u, assembly);
 }
 
 void writeSeedBackup(fs::FS& fs, const char* apSsid, uint8_t brightness) {
@@ -238,6 +239,77 @@ void test_service_deferred_backup_retries_after_sd_trylock_busy() {
     TEST_ASSERT_FALSE(manager.deferredBackupRetryScheduled());
     TEST_ASSERT_EQUAL_UINT32(0u, manager.deferredBackupNextAttemptAtMs());
     TEST_ASSERT_EQUAL_UINT(1u, deferredSettingsBackupQueueDepthForTest());
+}
+
+void test_deferred_profile_reads_start_only_on_writer() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    prepareCurrentBackupSource(manager);
+    TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
+
+    const auto profilePath = g_tempRoot / "v1profiles" / "Road.json";
+    constexpr size_t readBudget = 1000000;
+    fs::mock_set_read_budget_for_full_path(profilePath.c_str(), readBudget);
+    manager.requestDeferredBackupFromCurrentState();
+    manager.serviceDeferredBackup(1000, SettingsManager::BackupAssembly::Worker);
+    TEST_ASSERT_EQUAL_UINT(1u, deferredSettingsBackupQueueDepthForTest());
+    TEST_ASSERT_EQUAL_UINT(readBudget, mock_fs_detail::g_read_budget_remaining);
+    TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
+    TEST_ASSERT_LESS_THAN(readBudget, mock_fs_detail::g_read_budget_remaining);
+}
+
+void test_profile_revision_change_requires_a_fresh_deferred_snapshot() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    prepareCurrentBackupSource(manager);
+    TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Initial")).success);
+    TEST_ASSERT_TRUE(manager.backupToSD());
+
+    manager.requestDeferredBackupFromCurrentState();
+    manager.serviceDeferredBackup(1000, SettingsManager::BackupAssembly::Worker);
+    TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Added")).success);
+    TEST_ASSERT_FALSE(runDeferredSettingsBackupWriterOnceForTest(storage));
+
+    JsonDocument backup;
+    TEST_ASSERT_TRUE(loadJsonFile(fs, SETTINGS_BACKUP_PATH, backup));
+    TEST_ASSERT_EQUAL_UINT(1u, backup["profiles"].size());
+    serviceAfterWriterBackoff(manager, 2000, SettingsManager::BackupAssembly::Worker);
+    TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
+    TEST_ASSERT_TRUE(loadJsonFile(fs, SETTINGS_BACKUP_PATH, backup));
+    TEST_ASSERT_EQUAL_UINT(2u, backup["profiles"].size());
+}
+
+void test_drive_shutdown_leaves_dequeued_catalog_work_due() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    prepareCurrentBackupSource(manager);
+    manager.mutableSettings().brightness = 61;
+    TEST_ASSERT_TRUE(manager.save());
+    manager.mutableSettings().brightness = 93;
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+
+    const auto worker = SettingsManager::BackupAssembly::Worker;
+    manager.serviceDeferredBackup(1000, worker);
+    TEST_ASSERT_EQUAL_UINT(1u, deferredSettingsBackupQueueDepthForTest());
+    gDeferredSettingsBackupState.shutdownRequested.store(true);
+    TEST_ASSERT_FALSE(runDeferredSettingsBackupWriterOnceForTest(storage));
+
+    JsonDocument backup;
+    TEST_ASSERT_TRUE(loadJsonFile(fs, SETTINGS_BACKUP_PATH, backup));
+    TEST_ASSERT_EQUAL_UINT8(61, backup["brightness"].as<uint8_t>());
+    TEST_ASSERT_TRUE(manager.deferredBackupPending());
+
+    resumeDeferredSettingsBackupWriterAfterAbortedShutdown();
+    serviceAfterWriterBackoff(manager, 2000, worker);
+    TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
+    TEST_ASSERT_TRUE(loadJsonFile(fs, SETTINGS_BACKUP_PATH, backup));
+    TEST_ASSERT_EQUAL_UINT8(93, backup["brightness"].as<uint8_t>());
 }
 
 void assert_deferred_backup_waits_for_sd_without_snapshot_work(bool storageUnavailable) {
@@ -980,7 +1052,7 @@ void test_completion_holds_sd_lock_and_preserves_request_published_during_old_wr
     manager.mutableSettings().brightness = 61;
     TEST_ASSERT_TRUE(manager.saveDeferredBackup());
     manager.serviceDeferredBackup(1000);
-    SerializedSettingsBackupPayload old;
+    DeferredBackupJob* old = nullptr;
     TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(gDeferredSettingsBackupState.queue, &old, 0));
     struct CompletionProbe {
         SettingsManager* manager;
@@ -989,9 +1061,9 @@ void test_completion_holds_sd_lock_and_preserves_request_published_during_old_wr
         bool locked = false;
         bool published = false;
         bool writingObserved = false;
-    } probe{&manager, old.markCompleted, old.completionContext};
-    old.completionContext = &probe;
-    old.markCompleted = [](uint32_t revision, void* context) {
+    } probe{&manager, old->markCompleted, old->completionContext};
+    old->completionContext = &probe;
+    old->markCompleted = [](uint32_t revision, void* context) {
         auto& probe = *static_cast<CompletionProbe*>(context);
         probe.locked = mock_semaphore_is_held(storage.getSDMutex());
         probe.writingObserved = probe.manager->recoveryStatus().backupWriting;
@@ -1001,7 +1073,7 @@ void test_completion_holds_sd_lock_and_preserves_request_published_during_old_wr
         probe.published = probe.manager->saveDeferredBackup();
         return probe.complete(revision, probe.context);
     };
-    TEST_ASSERT_TRUE(processDeferredBackupQueueItem(old, storage));
+    TEST_ASSERT_TRUE(processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob>(old), storage));
     TEST_ASSERT_TRUE(probe.locked);
     TEST_ASSERT_TRUE(probe.writingObserved);
     TEST_ASSERT_TRUE(probe.published);
@@ -1024,18 +1096,19 @@ void test_two_stale_payloads_converge_after_at_most_two_current_writes() {
     manager.mutableSettings().brightness = 61;
     TEST_ASSERT_TRUE(manager.saveDeferredBackup());
     manager.serviceDeferredBackup(1000);
-    SerializedSettingsBackupPayload inFlight, queued;
+    DeferredBackupJob* inFlight = nullptr;
+    DeferredBackupJob* queued = nullptr;
     TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(gDeferredSettingsBackupState.queue, &inFlight, 0));
     manager.mutableSettings().brightness = 62;
     TEST_ASSERT_TRUE(manager.saveDeferredBackup());
     manager.serviceDeferredBackup(1100);
     manager.mutableSettings().brightness = 99;
     TEST_ASSERT_TRUE(manager.save());
-    TEST_ASSERT_FALSE(processDeferredBackupQueueItem(inFlight, storage));
+    TEST_ASSERT_FALSE(processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob>(inFlight), storage));
     // Worker dequeues its second old payload before main consumes the retry.
     TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(gDeferredSettingsBackupState.queue, &queued, 0));
     serviceAfterWriterBackoff(manager, 2000);
-    TEST_ASSERT_FALSE(processDeferredBackupQueueItem(queued, storage));
+    TEST_ASSERT_FALSE(processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob>(queued), storage));
     TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
     serviceAfterWriterBackoff(manager, 3000);
     TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
@@ -1237,6 +1310,9 @@ int main() {
     RUN_TEST(test_failed_persist_and_absent_sd_attempt_do_not_invalidate_queued_snapshot);
     RUN_TEST(test_save_deferred_backup_persists_nvs_and_writes_snapshot_via_writer);
     RUN_TEST(test_service_deferred_backup_retries_after_sd_trylock_busy);
+    RUN_TEST(test_deferred_profile_reads_start_only_on_writer);
+    RUN_TEST(test_profile_revision_change_requires_a_fresh_deferred_snapshot);
+    RUN_TEST(test_drive_shutdown_leaves_dequeued_catalog_work_due);
     RUN_TEST(test_repeated_requests_coalesce_to_latest_snapshot);
     RUN_TEST(test_repeated_save_deferred_backup_calls_coalesce_to_latest_snapshot);
     RUN_TEST(test_immediate_reset_recovers_one_latest_deferred_backup_from_persisted_intent);

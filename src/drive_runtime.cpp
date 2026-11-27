@@ -691,7 +691,7 @@ void DriveRuntime::processPeriodicMaintenance(uint32_t nowMs, bool bleConnected,
             devices_.serviceRecovery(nowMs);
         }
         settings_.serviceDeferredPersist(nowMs);
-        settings_.serviceDeferredBackup(nowMs);
+        settings_.serviceDeferredBackup(nowMs, SettingsManager::BackupAssembly::Worker);
     }
     syncRecoveredSettings();
     // A provisional runtime address is not a user edit. Its setter must not

@@ -8725,13 +8725,15 @@ void test_wifi_snapshot_uses_live_secret_when_file_size_cache_is_unavailable() {
 }
 
 void test_settings_backup_replacement_preserves_valid_previous_across_errors_and_resets() {
-    for (bool deferred : {false, true}) {
+    enum class Writer { Synchronous, DeferredInline, DeferredWorker };
+    for (const auto mode : {Writer::Synchronous, Writer::DeferredInline, Writer::DeferredWorker}) {
+        const bool deferred = mode != Writer::Synchronous;
         for (bool reset : {false, true}) {
             size_t renameCount = 0;
             for (size_t failure = 0; failure <= renameCount; ++failure) {
                 resetRuntimeState();
                 fs::mock_reset_fs_rename_state();
-                const auto root = g_tempRoot / (std::to_string(deferred) + "_" +
+                const auto root = g_tempRoot / (std::to_string(static_cast<int>(mode)) + "_" +
                     std::to_string(reset) + "_" + std::to_string(failure));
                 fs::FS filesystem(root);
                 storage.setFilesystem(&filesystem, true);
@@ -8761,20 +8763,21 @@ void test_settings_backup_replacement_preserves_valid_previous_across_errors_and
                     try {
                         if (deferred) {
                             manager.requestDeferredBackupFromCurrentState();
-                            manager.serviceDeferredBackup(4000);
+                            const auto assembly = mode == Writer::DeferredWorker
+                                ? SettingsManager::BackupAssembly::Worker : SettingsManager::BackupAssembly::Inline;
+                            manager.serviceDeferredBackup(4000, assembly);
                             saved = runDeferredSettingsBackupWriterOnceForTest(storage);
                         } else saved = manager.backupToSD();
                     } catch (const fs::SimulatedReset&) {
                         interrupted = true;
-                        // A real reset reclaims RAM. The exception used here
-                        // skips the no-exceptions firmware's payload release.
-                        // Release still-owned queue memory before reclaiming
-                        // only allocations abandoned by this interrupted call.
+                        // A real reset reclaims RAM. Native unwinding also
+                        // destroys an owned deferred job. Reclaim any memory
+                        // still abandoned by the synchronous call.
                         resetDeferredSettingsBackupStateForTest();
                         abandonedPayloads = resetHeap.reclaimAfterReset();
                     }
                 }
-                if (interrupted) TEST_ASSERT_EQUAL_UINT(1u, abandonedPayloads);
+                if (interrupted) TEST_ASSERT_EQUAL_UINT(deferred ? 0u : 1u, abandonedPayloads);
                 if (!failure) {
                     TEST_ASSERT_TRUE(saved);
                     renameCount = fs::g_mock_fs_rename_state.renameCalls;

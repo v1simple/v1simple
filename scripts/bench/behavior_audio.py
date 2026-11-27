@@ -31,6 +31,7 @@ MIN_PHRASE_SCORE = .65
 MIN_CLIP_SCORE = .58
 MIN_SIGNAL_NOISE_DB = 18.0
 MIN_IDENTITY_MARGIN = .04
+WORD_ALIGNMENT_S = .12
 ASSETS = Path(__file__).resolve().parents[2] / "tools/freq_audio/mulaw"
 RECORDER = Path(__file__).with_name("audio_recorder.swift")
 MODULE_CACHE = Path(__file__).resolve().parents[2] / "tools/v1replay/.build/audio-module-cache"
@@ -146,44 +147,101 @@ def clip_identity(recorded, clips, start):
         if len(names) != 1:
             raise Incomplete("Spoken reference must identify one shipped audio asset")
         name = names[0]
-        scores = {}
-        low = max(0, round((start + offset - .12) * ANALYSIS_RATE / HOP))
+        scores, positions = {}, {}
+        low = max(0, round((start + offset - WORD_ALIGNMENT_S) * ANALYSIS_RATE / HOP))
         for candidate, (_, expected) in catalog.items():
             if candidate.split("_", 1)[0] != name.split("_", 1)[0]:
                 continue
-            high = min(len(recorded), round((start + offset + .12) * ANALYSIS_RATE / HOP) + len(expected))
+            high = min(len(recorded), round((start + offset + WORD_ALIGNMENT_S) * ANALYSIS_RATE / HOP) + len(expected))
             matches = correlation(recorded[low:high], expected)
-            scores[candidate] = float(matches.max()) if len(matches) else 0.
+            best = int(matches.argmax()) if len(matches) else 0
+            scores[candidate] = float(matches[best]) if len(matches) else 0.
+            positions[candidate] = low + best
         competitor = max((key for key in scores if key != name), key=scores.get)
         identities.append({"expected": name, "score": scores[name], "competitor": competitor,
-                           "competitor_score": scores[competitor], "margin": scores[name] - scores[competitor]})
+                           "competitor_score": scores[competitor], "margin": scores[name] - scores[competitor],
+                           "feature_start": positions[name]})
         offset += len(clip) / SAMPLE_RATE
     return identities
 
 
-def phrase_observation(samples, clips):
+def aligned_phrase(recorded, samples, clips, identities):
+    """Match one ordered sequence with at most the existing 120 ms word tolerance."""
+    hop_s = HOP / ANALYSIS_RATE
+    starts = [word["feature_start"] * hop_s for word in identities]
+    ends = [start + len(clip) / SAMPLE_RATE for start, clip in zip(starts, clips, strict=True)]
+    gaps = [start - end for start, end in zip(starts[1:], ends[:-1], strict=True)]
+    if any(gap < -2 * hop_s or gap > WORD_ALIGNMENT_S for gap in gaps):
+        return None
+    if (ends[-1] > len(samples) / SAMPLE_RATE
+            or ends[-1] - starts[0] > sum(len(clip) for clip in clips) / SAMPLE_RATE + WORD_ALIGNMENT_S + hop_s):
+        return None
+    # Allow one alignment hop at each edge. The remaining gap must be quiet,
+    # so unrelated sound cannot be removed by joining the matched words.
+    pause_rms = 0.
+    for start, end in zip(ends[:-1], starts[1:], strict=True):
+        if end - start > 2 * hop_s:
+            between = samples[round((start + hop_s) * SAMPLE_RATE):round((end - hop_s) * SAMPLE_RATE)]
+            pause_rms = max(pause_rms, rms(between))
+    refs, segments = [], []
+    for clip, word in zip(clips, identities, strict=True):
+        expected = features(clip.astype(np.float64) / 32768.0)
+        at = word["feature_start"]
+        segment = recorded[at:at + len(expected)]
+        if len(segment) != len(expected):
+            return None
+        refs.append(expected)
+        segments.append(segment)
+    score = float(correlation(np.concatenate(segments), np.concatenate(refs))[0])
+    return score, starts[0], ends[-1], gaps, pause_rms
+
+
+def phrase_observation(samples, clips, *, observation=None):
+    first, last = observation if observation is not None else (0, len(samples))
+    if not 0 <= first < last <= len(samples):
+        raise Incomplete("Acoustic observation window is outside the native recording")
+    observed = samples[first:last]
     reference = np.concatenate(clips).astype(np.float64) / 32768.0
-    recorded = features(samples)
+    recorded = features(observed)
     scores = correlation(recorded, features(reference))
     if not len(scores):
         raise Incomplete("Capture does not contain a complete phrase-sized window")
     at = int(np.argmax(scores))
-    start = at * HOP / ANALYSIS_RATE
+    relative_start = at * HOP / ANALYSIS_RATE
+    start = first / SAMPLE_RATE + relative_start
     duration = len(reference) / SAMPLE_RATE
-    identities = clip_identity(recorded, clips, start)
+    identities = clip_identity(recorded, clips, relative_start)
     clip_scores = [row["score"] for row in identities]
     # Two seconds were acquired before the emulator starts. A missing/dead mic
     # cannot validate either silence or a positive phrase.
     baseline = samples[:SAMPLE_RATE * 2]
     phrase = samples[round(start * SAMPLE_RATE):round((start + duration) * SAMPLE_RATE)]
     signal, noise = rms(phrase), rms(baseline)
+    quiet_limit = max(4 * noise, signal * .04, 2 / 32768)
+    aligned = aligned_phrase(recorded, observed, clips, identities)
+    aligned_score = None
+    gaps = []
+    pause_contained_sound = False
+    identified_words = all(word["score"] >= MIN_CLIP_SCORE and word["margin"] >= MIN_IDENTITY_MARGIN
+                           for word in identities)
+    if aligned is not None:
+        score, word_start, word_end, gaps, pause_rms = aligned
+        if identified_words:
+            pause_contained_sound = pause_rms > quiet_limit
+            aligned_score = score if not pause_contained_sound else None
+        if aligned_score is not None and aligned_score >= MIN_PHRASE_SCORE:
+            start = first / SAMPLE_RATE + word_start
+            duration = word_end - word_start
+            signal = rms(samples[round(start * SAMPLE_RATE):round((start + duration) * SAMPLE_RATE)])
+            quiet_limit = max(4 * noise, signal * .04, 2 / 32768)
     snr = 20 * math.log10(max(signal, 1e-12) / max(noise, 1 / 32768))
     separated = scores.copy()
     guard = math.ceil((duration + .25) * ANALYSIS_RATE / HOP)
     separated[max(0, at - guard):min(len(scores), at + guard + 1)] = -1
     duplicate = float(separated.max()) if len(separated) else -1.
     failures, incomplete = [], []
-    if float(scores[at]) < MIN_PHRASE_SCORE or any(score < MIN_CLIP_SCORE for score in clip_scores):
+    if ((float(scores[at]) < MIN_PHRASE_SCORE and (aligned_score is None or aligned_score < MIN_PHRASE_SCORE))
+            or any(score < MIN_CLIP_SCORE for score in clip_scores)):
         failures.append("expected complete spoken phrase was not identified")
     if duplicate >= MIN_PHRASE_SCORE:
         failures.append("another complete announcement was detected")
@@ -196,16 +254,20 @@ def phrase_observation(samples, clips):
         incomplete.append("positive acoustic control is too weak or overlaps the baseline")
     if np.mean(np.abs(samples) >= .999) > .001:
         incomplete.append("microphone recording is clipped")
-    outside = np.concatenate((samples[:max(0, round((start - .2) * SAMPLE_RATE))],
-                              samples[min(len(samples), round((start + duration + .2) * SAMPLE_RATE)):]))
+    if identified_words and aligned is None:
+        incomplete.append("identified words do not form one bounded spoken sequence")
+    if pause_contained_sound:
+        incomplete.append("sound between identified words requires investigation")
+    outside = np.concatenate((samples[first:max(first, round((start - .2) * SAMPLE_RATE))],
+                              samples[min(last, round((start + duration + .2) * SAMPLE_RATE)):last]))
     count = len(outside) // 1102
     outside_levels = np.sqrt(np.mean(outside[:count * 1102].reshape(count, 1102) ** 2, axis=1)) if count else np.empty(0)
-    quiet_limit = max(4 * noise, signal * .04, 2 / 32768)
     unexpected = int(np.sum(outside_levels > quiet_limit))
     if unexpected > 1 and duplicate < MIN_PHRASE_SCORE:
         incomplete.append("sound outside the expected announcement requires investigation")
     return {"result": "INCOMPLETE" if incomplete else "FAIL" if failures else "PASS",
             "failures": failures, "incomplete": incomplete, "phrase_score": float(scores[at]),
+            "aligned_phrase_score": aligned_score, "inter_word_gap_s": gaps,
             "clip_scores": clip_scores, "clip_identity": identities, "start_s": start, "duration_s": duration,
             "signal_rms": signal, "baseline_rms": noise, "signal_noise_db": snr,
             "duplicate_score": duplicate, "unexpected_sound_windows": unexpected,

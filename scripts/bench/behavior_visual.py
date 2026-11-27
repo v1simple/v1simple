@@ -176,41 +176,52 @@ def observe_warning_frame(rgb, registration):
     if int(red[230:375, 450:880].sum()) < 500:
         return result
     positions, xs, ys, names, masks, wanted = _warning_geometry()
-    integral = np.pad(red.astype(np.int32), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
-    observed = ((integral[ys + 2, xs + 2] - integral[ys - 1, xs + 2]
+    def glyph_cells(red_floor):
+        ink = red & (values[:, :, 0] >= red_floor)
+        integral = np.pad(ink.astype(np.int32), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        return ((integral[ys + 2, xs + 2] - integral[ys - 1, xs + 2]
                  - integral[ys + 2, xs - 1] + integral[ys - 1, xs - 1]) >= 5)
-    errors = (observed != wanted).sum(axis=(1, 2))
-    candidates = np.flatnonzero(errors <= 2)
-    for index in candidates[np.argsort(errors[candidates])]:
-        letters = []
-        for position in range(5):
-            cell = observed[index, :, position * 6:(position + 1) * 6]
-            distance = (masks != cell).sum(axis=(1, 2))
-            order = np.argsort(distance)
-            if distance[order[0]] > 1 or distance[order[1]] - distance[order[0]] < 2:
-                break
-            letters.append(names[order[0]])
-        if "".join(letters) == "VOL 0":
-            x, y, scale = positions[index]
-            # Require the rest of the center to stay empty as well. Glyph-cell
-            # centers alone cannot exclude an extra word or colored remnant.
-            allowed = np.zeros(lit.shape, dtype=bool)
-            nominal = np.zeros_like(allowed)
-            for row, column in zip(*np.where(wanted)):
-                x0, x1 = round(x + column*scale) - 450, round(x + (column+1)*scale) - 450
-                y0, y1 = round(y + row*scale) - 230, round(y + (row+1)*scale) - 230
-                nominal[max(0, y0-2):min(len(nominal), y1+2), max(0, x0-2):min(nominal.shape[1], x1+2)] = True
-                # Saturated optical edges spread beyond the fitted font cells.
-                # Bound that fringe below half a cell; full foreground and
-                # background cell identity above must still agree.
-                allowed[max(0, y0-4):min(len(allowed), y1+4), max(0, x0-4):min(allowed.shape[1], x1+4)] = True
-            extra = int((lit & ~allowed).sum())
-            # Optical spread must not increase the unrelated-content budget.
-            if extra > max(50, int(nominal.sum() * .025)):
-                continue
-            result["warning"].update(text="VOL 0", cell_errors=int(errors[index]),
-                                     fitted_geometry=list(positions[index]), extra_lit_pixels=extra)
-            break
+
+    # Optical spill can obscure a bright glyph at the low threshold. Require
+    # two core thresholds to agree, with the same bounds on all visible pixels.
+    red_center = red[230:375, 450:880]
+    peak = float(np.percentile(center[:, :, 0][red_center], 98))
+    for low, high in ((45, 45), (max(45, .35 * peak), max(45, .55 * peak))):
+        observed = glyph_cells(low)
+        errors = (observed != wanted).sum(axis=(1, 2))
+        if high > low:
+            errors[np.any(observed != glyph_cells(high), axis=(1, 2))] = wanted.size
+        candidates = np.flatnonzero(errors <= 2)
+        for index in candidates[np.argsort(errors[candidates])]:
+            letters = []
+            for position in range(5):
+                cell = observed[index, :, position * 6:(position + 1) * 6]
+                distance = (masks != cell).sum(axis=(1, 2))
+                order = np.argsort(distance)
+                if distance[order[0]] > 1 or distance[order[1]] - distance[order[0]] < 2:
+                    break
+                letters.append(names[order[0]])
+            if "".join(letters) == "VOL 0":
+                x, y, scale = positions[index]
+                # Require the rest of the center to stay empty as well. Glyph-cell
+                # centers alone cannot exclude an extra word or colored remnant.
+                allowed = np.zeros(lit.shape, dtype=bool)
+                nominal = np.zeros_like(allowed)
+                for row, column in zip(*np.where(wanted)):
+                    x0, x1 = round(x + column*scale) - 450, round(x + (column+1)*scale) - 450
+                    y0, y1 = round(y + row*scale) - 230, round(y + (row+1)*scale) - 230
+                    nominal[max(0, y0-2):min(len(nominal), y1+2), max(0, x0-2):min(nominal.shape[1], x1+2)] = True
+                    # Saturated optical edges spread beyond the fitted font cells.
+                    # Bound that fringe below half a cell; full foreground and
+                    # background cell identity above must still agree.
+                    allowed[max(0, y0-4):min(len(allowed), y1+4), max(0, x0-4):min(allowed.shape[1], x1+4)] = True
+                extra = int((lit & ~allowed).sum())
+                # Optical spread must not increase the unrelated-content budget.
+                if extra > max(50, int(nominal.sum() * .025)):
+                    continue
+                result["warning"].update(text="VOL 0", cell_errors=int(errors[index]),
+                                         fitted_geometry=list(positions[index]), extra_lit_pixels=extra)
+                return result
     return result
 
 
@@ -845,16 +856,20 @@ def _reference(samples, *, cards_only=False, expected_frequency=None):
     return {"activity": activity, "grid": grid}, None
 
 
-def _absent(sample, reference, *, cards_only=False):
+def _absent(sample, reference, *, cards_only=False, allow_volume_warning=False):
     if not _visible(sample):
         return "unreadable", ["counter/status visibility guard missing"]
+    warning = sample.get("warning", {}) if allow_volume_warning else {}
+    warning_visible = warning.get("text") == "VOL 0"
+    warning_blank = warning.get("blank") is True
     residual = [field for field, baseline in reference["activity"].items()
-                if sample["activity"][field] > baseline + REGION_ALLOWANCE[field]]
+                if sample["activity"][field] > baseline + REGION_ALLOWANCE[field]
+                and not (field == "frequency_vertical" and warning_visible)]
     if not cards_only and sample.get("primary_frequency") is not None:
         residual.append("numeric_primary")
     if residual:
         return "present", residual
-    if not cards_only:
+    if not cards_only and not (warning_visible or warning_blank):
         reference_grid = reference["grid"]
         change = float(np.abs(np.array(sample["frequency_grid"]) - reference_grid).sum() /
                        max(float(reference_grid.sum()), 1.))
@@ -864,7 +879,8 @@ def _absent(sample, reference, *, cards_only=False):
 
 
 def _evaluate_expiry(samples, idle_reference, *, active_window, clear_time_s, persistence_s,
-                     expected_frequency, tolerance_s, observation_s, max_sample_gap_s, cards_only):
+                     expected_frequency, tolerance_s, observation_s, max_sample_gap_s, cards_only,
+                     allow_volume_warning=False):
     for value in (clear_time_s, persistence_s, tolerance_s, observation_s, max_sample_gap_s):
         if not _finite(value):
             raise ValueError("expiry contract contains a non-finite number")
@@ -921,6 +937,9 @@ def _evaluate_expiry(samples, idle_reference, *, active_window, clear_time_s, pe
     deadline = clear_time_s + persistence_s
     expired_window = (deadline + tolerance_s, deadline + tolerance_s + observation_s)
     expired = _window(rows, expired_window, max_sample_gap_s, "expired observation", incomplete)
+    warning_witnessed = allow_volume_warning and any(
+            row.get("warning", {}).get("text") == "VOL 0"
+            and _absent(row, reference, allow_volume_warning=True)[0] == "absent" for row in expired)
     for row in expired:
         if cards_only and row.get("primary_frequency") != expected_frequency:
             actual = row.get("primary_frequency")
@@ -930,7 +949,7 @@ def _evaluate_expiry(samples, idle_reference, *, active_window, clear_time_s, pe
             else:
                 incomplete.append("expired observation: live primary no longer provides the unchanged control")
             continue
-        state, detail = _absent(row, reference, cards_only=cards_only)
+        state, detail = _absent(row, reference, cards_only=cards_only, allow_volume_warning=warning_witnessed)
         if state == "present":
             failures.append({"time_s": row["time_s"], "field": "expiry", "residual": detail})
         elif state == "unreadable":
@@ -941,7 +960,7 @@ def _evaluate_expiry(samples, idle_reference, *, active_window, clear_time_s, pe
     for row in rows:
         if row["time_s"] < clear_time_s:
             continue
-        state, _ = _absent(row, reference, cards_only=cards_only)
+        state, _ = _absent(row, reference, cards_only=cards_only, allow_volume_warning=warning_witnessed)
         if state == "present" and first_absent is None:
             last_present = row["time_s"]
         if state == "absent" and first_absent is None:
@@ -954,19 +973,23 @@ def _evaluate_expiry(samples, idle_reference, *, active_window, clear_time_s, pe
 
 
 def evaluate_clearance(samples, idle_reference, *, active_window, clear_time_s, persistence_s,
-                       expected_frequency="24.150", tolerance_s=.35, observation_s=1., max_sample_gap_s=.25):
+                       expected_frequency="24.150", tolerance_s=.35, observation_s=1., max_sample_gap_s=.25,
+                       allow_volume_warning=False):
     """Require a visible primary, its configured hold, then complete idle.
 
     Timed samples are dictionaries containing time_s plus observe_frame fields.
     idle_reference contains independently captured connected-idle observations
     under the same layout, camera, brightness and settings. Three reference
     frames, active control, hold (when nonzero), and an uninterrupted one-second
-    sampled absence window are required. Whole-frame blackout cannot pass.
+    sampled absence window are required. Detector-zero tests can explicitly
+    admit the independently read VOL 0 warning and its blank blink phase.
+    Whole-frame blackout cannot pass.
     """
     return _evaluate_expiry(samples, idle_reference, active_window=active_window, clear_time_s=clear_time_s,
                             persistence_s=persistence_s, expected_frequency=expected_frequency,
                             tolerance_s=tolerance_s, observation_s=observation_s,
-                            max_sample_gap_s=max_sample_gap_s, cards_only=False)
+                            max_sample_gap_s=max_sample_gap_s, cards_only=False,
+                            allow_volume_warning=allow_volume_warning)
 
 
 def evaluate_card_clearance(samples, empty_card_reference, *, active_window, clear_time_s, persistence_s,

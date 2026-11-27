@@ -188,6 +188,33 @@ class WarningVisualTests(unittest.TestCase):
         self.assertIsNone(self.off["warning"]["text"])
         self.assertFalse(self.idle["warning"]["blank"])
 
+    def test_detector_zero_clearance_accepts_only_identified_warning_and_blank_phases(self):
+        rows, reference = timed_series(persistence=0.)
+        for row in rows:
+            if row["time_s"] >= 0:
+                phase = self.on if (int(row["time_s"] * 8) // 2) % 2 else self.off
+                row.update(deepcopy(phase))
+
+        def result(observations, *, allow_warning=True):
+            return clearance(observations, reference, persistence_s=0.,
+                             allow_volume_warning=allow_warning)["result"]
+
+        self.assertEqual("PASS", result(rows))
+        self.assertEqual("FAIL", result(rows, allow_warning=False))
+        ordinary, _ = timed_series(persistence=0.)
+        self.assertEqual("PASS", result(ordinary))
+        for label, replacement in (
+            ("only blank frames", self.off),
+            ("wrong glyphs", visual.observe_warning_frame(warning_fixture("VOL 8"), IDENTITY)),
+            ("no status witness", {**self.on, "guards": {"counter": 0, "status": 0}}),
+            ("retained numeric primary", {**self.on, "primary_frequency": "24.150"}),
+            ("retained arrow", {**self.on, "activity": {**self.on["activity"], "arrows": 1000}}),
+        ):
+            with self.subTest(label=label):
+                replaced = [row if row["time_s"] < 0 else {"time_s": row["time_s"], **replacement}
+                            for row in rows]
+                self.assertNotEqual("PASS", result(replaced))
+
     def test_wrong_glyph_missing_letter_blob_and_wrong_color_cannot_be_warning(self):
         blob = warning_fixture("     ")
         blob[248:318, 488:780] = (235, 45, 15)

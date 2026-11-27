@@ -438,11 +438,36 @@ class PhaseAdmissionTests(unittest.TestCase):
         proof, samples, clips, delivery = self.validate()
         allowance = (subject.math.ceil(1e9 / subject.SAMPLE_RATE) + 1
                      + subject.math.ceil(subject.HOP / subject.ANALYSIS_RATE * 1e9)) / 1e9
-        for onset, duration in ((7.05 + allowance, 1), (23.2 - allowance, 1)):
+        for onset, duration in ((7.051 + allowance, 1), (23.2 - allowance, 1)):
             with self.subTest(onset=onset), mock.patch.object(subject, "phrase_observation",
                     return_value={"result": "PASS", "start_s": onset, "duration_s": duration}):
                 result = subject.audible_case(proof, samples, clips, delivery)
             self.assertEqual(result["result"], "PASS")
+
+    def test_audio_sampling_uses_both_native_origin_bounds_and_accepted_cue(self):
+        proof, samples, _, delivery = self.validate()
+        proof["audio_origin_bounds_ns"] = [99_999_995_000, 100_000_017_000]
+        first, last = subject.acoustic_observation(proof, samples, delivery)
+        start = delivery["phase_intervals"][0]["start_ns"]
+        end = proof["tail"]["observed_until_ns"]
+        earliest, latest = proof["audio_origin_bounds_ns"]
+        billion = 1_000_000_000
+        self.assertLess(earliest * subject.SAMPLE_RATE + (first - 1) * billion, start * subject.SAMPLE_RATE)
+        self.assertGreaterEqual(earliest * subject.SAMPLE_RATE + first * billion, start * subject.SAMPLE_RATE)
+        self.assertLessEqual(latest * subject.SAMPLE_RATE + last * billion, end * subject.SAMPLE_RATE)
+        self.assertGreater(latest * subject.SAMPLE_RATE + (last + 1) * billion, end * subject.SAMPLE_RATE)
+
+    def test_silence_rejects_leakage_during_verified_cue_or_tail(self):
+        proof, samples, _, delivery = self.validate()
+        first, last = subject.acoustic_observation(proof, samples, delivery)
+        samples[::2] = 1 / 32768
+        samples[:first] += .02
+        samples[last:] += .02
+        positive = {"result": "PASS", "signal_rms": .05, "baseline_rms": .0001}
+        positives = [positive, positive]
+        self.assertEqual(subject.silent_case(proof, samples, delivery, positives)["result"], "PASS")
+        samples[last - 4_000:last] += .02
+        self.assertEqual(subject.silent_case(proof, samples, delivery, positives)["result"], "FAIL")
 
 
 class ChecklistTests(unittest.TestCase):

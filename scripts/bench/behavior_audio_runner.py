@@ -17,7 +17,7 @@ from behavior_audio import (ANALYSIS_RATE, HOP, MicrophoneCapture, SAMPLE_RATE, 
 from behavior_capture import (CaptureError, RecordedFrames, ReplaySession, accepted_capture_replies, is_idle_notification,
                               terminal_clear_bundle, verified_replay_delivery)
 from behavior_state import Incomplete, atomic_json
-from behavior_visual import evaluate_clearance, observe_frame
+from behavior_visual import evaluate_clearance, observe_frame, observe_warning_frame
 
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "tools/freq_audio/mulaw"
@@ -350,8 +350,23 @@ def validate_phase(directory, item, case, identity):
     return proof, samples, clips, delivery
 
 
+def acoustic_observation(proof, samples, delivery):
+    start = delivery["phase_intervals"][0]["start_ns"]
+    end = proof["tail"]["observed_until_ns"]
+    earliest, latest = proof["audio_origin_bounds_ns"]
+    # Both endpoints must be inside the verified host interval for every
+    # possible native-clock origin. Keep the pre-replay PCM for noise calibration.
+    first = ((start - earliest) * SAMPLE_RATE + 999_999_999) // 1_000_000_000
+    last = (end - latest) * SAMPLE_RATE // 1_000_000_000
+    require(SAMPLE_RATE * 2 <= first < last <= len(samples),
+            "Native audio does not cover the accepted cue and quiet tail")
+    return first, last
+
+
 def audible_case(proof, samples, clips, delivery):
-    result = phrase_observation(samples, clips)
+    observation = acoustic_observation(proof, samples, delivery)
+    result = {**phrase_observation(samples, clips, observation=observation),
+              "observed_sample_range": list(observation)}
     if result["result"] != "PASS":
         return result
     feature_ns = math.ceil(HOP / ANALYSIS_RATE * 1e9)
@@ -360,7 +375,7 @@ def audible_case(proof, samples, clips, delivery):
     result = {**result, "host_onset_bounds_ns": bounds,
               "feature_alignment_allowance_ns": feature_ns,
               "timing_kind": "measured source-clock range, output-sample rounding and one feature-hop allowance; not acoustic latency"}
-    live_start = delivery["phase_intervals"][0]["request_start_ns"]
+    live_start = delivery["phase_intervals"][0]["start_ns"]
     end_latest = bounds[1] + round(result["duration_s"] * 1e9)
     # Every possible onset/end must fit: mere overlap cannot identify whether
     # sound preceded the cue or outlived the retained observation.
@@ -369,19 +384,29 @@ def audible_case(proof, samples, clips, delivery):
     return result
 
 
+def silent_case(proof, samples, delivery, positive_controls):
+    first, last = acoustic_observation(proof, samples, delivery)
+    return {**silence_observation(samples[first:last], positive_controls),
+            "observed_sample_range": [first, last]}
+
+
 def visual_case(frames, proof):
-    def observations(start, end):
+    detector_zero = proof["case"]["detector"] == 0
+
+    def observations(start, end, observe=observe_frame):
         return [{"time_s": sample["host_monotonic_ns"] / 1e9,
                  "video_pts_seconds": sample["video_pts_seconds"],
-                 **observe_frame(sample["rgb"], frames.registration)}
+                 **observe(sample["rgb"], frames.registration)}
                 for sample in frames.decoded_samples(round(start), round(end), step_s=.2)]
     idle = proof["idle"]["idle_started_ns"]
     control = observations(idle + 1_000_000_000, idle + 2_200_000_000)
     clear = proof["tail"]["clear_accepted_ns"]
-    observed = observations(clear - 1_200_000_000, clear + 1_700_000_000)
+    observed = observations(clear - 1_200_000_000, clear + 1_700_000_000,
+                            observe_warning_frame if detector_zero else observe_frame)
     frequency = f'{proof["case"]["frequency"] / 1000:.3f}'
     result = evaluate_clearance(observed, control, active_window=(clear/1e9-1, clear/1e9-.4),
-                               clear_time_s=clear/1e9, persistence_s=0, expected_frequency=frequency)
+                               clear_time_s=clear/1e9, persistence_s=0, expected_frequency=frequency,
+                               allow_volume_warning=detector_zero)
     return result, {"idle": control, "samples": observed}
 
 
@@ -403,7 +428,7 @@ def analyze_audio_cases(directory):
             boot_ids.add(proof["normal_before"]["boot"])
             addresses.add(proof["admitted_target"]["address"])
             require(len(addresses) == 1, "Audio cases changed replay target identity")
-            valid[label] = (proof, samples, clips)
+            valid[label] = (proof, samples, delivery)
             visual[label], pixels = visual_case(frames, proof)
             atomic_json(directory / f"audio-{label}/pixels.json", pixels)
             atomic_json(directory / f"audio-{label}/delivery.json", delivery)
@@ -414,7 +439,7 @@ def analyze_audio_cases(directory):
                     or acoustic[name]["result"] != "PASS" for name in controls):
                 acoustic[label] = {"result": "INCOMPLETE", "reason": "Silence requires camera-confirmed live alerts and both positive controls"}
             else:
-                acoustic[label] = silence_observation(valid[label][1], [acoustic[name] for name in controls])
+                acoustic[label] = silent_case(*valid[label], [acoustic[name] for name in controls])
     except (OSError, ValueError, TypeError, KeyError, StopIteration, Incomplete, CaptureError) as error:
         reason = str(error) or type(error).__name__
         for case in CASES:

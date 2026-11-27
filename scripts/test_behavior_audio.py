@@ -89,6 +89,43 @@ class AudioOracleTests(unittest.TestCase):
         result = audio.phrase_observation(recording(self.ka[:-1]), self.ka)
         self.assertNotEqual(result["result"], "PASS", result)
 
+    def test_bounded_quiet_pause_can_match_the_complete_word_sequence(self):
+        pause = np.zeros(round(.114 * audio.SAMPLE_RATE), dtype=np.int16)
+        words = [*self.ka[:3], pause, *self.ka[3:]]
+        result = audio.phrase_observation(recording(words, gain=.2, noise=.0015, echo=True), self.ka)
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertLess(result["phrase_score"], audio.MIN_PHRASE_SCORE)
+        self.assertGreater(result["aligned_phrase_score"], .9)
+        self.assertAlmostEqual(result["inter_word_gap_s"][2], .114, delta=.015)
+
+    def test_aligned_sequence_rejects_wrong_digit_extra_speech_and_bad_pauses(self):
+        pause = np.zeros(round(.114 * audio.SAMPLE_RATE), dtype=np.int16)
+        noisy_pause = (10000 * np.sin(np.arange(len(pause)) * .13)).astype(np.int16)
+        long_pause = np.zeros(round(.22 * audio.SAMPLE_RATE), dtype=np.int16)
+        digit_nine = audio.decode_mulaw((self.assets / "digit_9.mul").read_bytes())
+        cases = (
+            ("wrong digit", [*self.ka[:2], digit_nine, pause, *self.ka[3:]], False),
+            ("wrong order", [*self.ka[:3], pause, self.ka[4], self.ka[3]], False),
+            ("noisy pause", [*self.ka[:3], noisy_pause, *self.ka[3:]], False),
+            ("overlong pause", [*self.ka[:3], long_pause, *self.ka[3:]], False),
+            ("repeated sequence", [*self.ka[:3], pause, *self.ka[3:]], True),
+        )
+        for name, words, duplicate in cases:
+            with self.subTest(case=name):
+                result = audio.phrase_observation(recording(words, duplicate=duplicate), self.ka)
+                self.assertNotEqual(result["result"], "PASS", result)
+
+    def test_ambient_sound_outside_the_cue_window_cannot_claim_a_duplicate(self):
+        recorded = recording(self.ka, duplicate=True)
+        rate = audio.SAMPLE_RATE
+        end = round((3 + sum(len(clip) for clip in self.ka) / rate + 1) * rate)
+        before = recorded.copy()
+        before[round(2.2 * rate):round(2.4 * rate)] += .025
+        result = audio.phrase_observation(before, self.ka, observation=(round(2.8 * rate), end))
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual(result["unexpected_sound_windows"], 0)
+        self.assertNotEqual(audio.phrase_observation(before, self.ka)["result"], "PASS")
+
     def test_duplicate_complete_announcement_fails(self):
         result = audio.phrase_observation(recording(self.ka, duplicate=True), self.ka)
         self.assertEqual(result["result"], "FAIL", result)

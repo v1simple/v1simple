@@ -6,6 +6,8 @@
 #include "storage_manager.h"
 
 #include <ArduinoJson.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <algorithm>
 #include <cctype>
@@ -22,6 +24,21 @@ constexpr const char* LEGACY_NAME_PATH = "/known_v1_names.txt";
 constexpr const char* LEGACY_PROFILE_PATH = "/known_v1_profiles.txt";
 constexpr uint8_t STORE_VERSION = 5;
 constexpr uint8_t FIRST_CHECKSUM_STORE_VERSION = 2;
+
+bool writeStoreBytes(File& file, const uint8_t* bytes, size_t length, bool paceOnboardWrite) {
+    if (!paceOnboardWrite) return file.write(bytes, length) == length;
+
+    // Match the onboard LittleFS cache and leave time between writes for Drive.
+    constexpr size_t kChunkBytes = 512;
+    if (!file.setBufferSize(kChunkBytes)) return false;
+    for (size_t offset = 0; offset < length;) {
+        const size_t chunk = std::min(kChunkBytes, length - offset);
+        if (file.write(bytes + offset, chunk) != chunk) return false;
+        offset += chunk;
+        vTaskDelay(1);
+    }
+    return true;
+}
 
 bool deviceJsonKeyEquals(JsonString actual, const char* expected) {
     const size_t length = std::strlen(expected);
@@ -651,7 +668,8 @@ int V1DeviceStore::findDeviceIndex(const String& normalizedAddress) const {
     return -1;
 }
 
-bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool preserveValidRollback) const {
+bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool preserveValidRollback,
+                               bool paceOnboardWrite) const {
     if (generation == 0 || devices_.size() > MAX_DEVICES) return false;
     PsramJson::Document doc;
     doc["version"] = STORE_VERSION;
@@ -692,11 +710,11 @@ bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool pre
         return false;
     }
 
-    const size_t written = file.write(bytes.data(), expected);
+    const bool written = writeStoreBytes(file, bytes.data(), expected, paceOnboardWrite);
     file.flush();
     file.close();
 
-    if (written != expected) {
+    if (!written) {
         filesystem.remove(STORE_TMP_PATH);
         return false;
     }
@@ -1078,7 +1096,7 @@ bool V1DeviceStore::reconcileStores() {
     return true;
 }
 
-V1DeviceMutationResult V1DeviceStore::saveToStoreResult() {
+V1DeviceMutationResult V1DeviceStore::saveToStoreResult(fs::FS* onboardFs) {
     if (!ready_ || !fs_ || !catalogReadable()) {
         return {V1DeviceMutationStatus::Unavailable};
     }
@@ -1100,13 +1118,14 @@ V1DeviceMutationResult V1DeviceStore::saveToStoreResult() {
     }
     const uint32_t nextGeneration = maximumGeneration + 1u;
 
-    if (!writeStore(*fs_, nextGeneration, primary.loadedFromRollback)) {
+    if (!writeStore(*fs_, nextGeneration, primary.loadedFromRollback, fs_ == onboardFs)) {
         return {V1DeviceMutationStatus::NotCommitted};
     }
     generation_ = nextGeneration;
     dirty_ = false;
     catalogStatus_ = StoreReadStatus::Valid;
-    if (secondaryFs_ && !writeStore(*secondaryFs_, nextGeneration, secondary.loadedFromRollback)) {
+    if (secondaryFs_ && !writeStore(*secondaryFs_, nextGeneration, secondary.loadedFromRollback,
+                                    secondaryFs_ == onboardFs)) {
         Serial.println("[V1Devices] WARN: secondary device-store mirror deferred");
         mirrorDirty_ = true;
         return {V1DeviceMutationStatus::PrimaryCommittedMirrorPending};
@@ -1489,8 +1508,8 @@ std::unique_ptr<V1DeviceStore::DriveSave> V1DeviceStore::captureDriveSave() cons
     return save;
 }
 
-bool V1DeviceStore::DriveSave::write() {
-    if (!result_) result_ = frozen_.saveToStoreResult();
+bool V1DeviceStore::DriveSave::write(fs::FS* onboardFs) {
+    if (!result_) result_ = frozen_.saveToStoreResult(onboardFs);
     return result_->fullyMirrored();
 }
 

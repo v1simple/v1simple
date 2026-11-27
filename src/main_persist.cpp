@@ -207,8 +207,9 @@ void runDeviceStoreSave(void* context) {
                                                      std::memory_order_acq_rel)) {
         auto& storage = *static_cast<StorageManager*>(context);
         if (storage.isReady() && storage.getFilesystem()) {
+            auto* onboardFs = storage.getLittleFS();
             if (!storage.isSDCard()) {
-                if (deviceStoreSaveJob->write()) attempt.outcome = DeviceStoreSaveOutcome::Saved;
+                if (deviceStoreSaveJob->write(onboardFs)) attempt.outcome = DeviceStoreSaveOutcome::Saved;
             } else if (!sampleDeviceStoreSaveDma(attempt)) {
                 attempt.outcome = DeviceStoreSaveOutcome::LowDma;
             } else {
@@ -217,7 +218,7 @@ void runDeviceStoreSave(void* context) {
                 StorageManager::SDTryLock sdLock(storage.getSDMutex(), /*checkDmaHeap=*/false);
                 if (!sdLock) {
                     attempt.outcome = DeviceStoreSaveOutcome::SdBusy;
-                } else if (deviceStoreSaveJob->write()) {
+                } else if (deviceStoreSaveJob->write(onboardFs)) {
                     attempt.outcome = DeviceStoreSaveOutcome::Saved;
                 }
             }

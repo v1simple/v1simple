@@ -376,25 +376,87 @@ void test_drive_save_preserves_newer_snapshot_until_next_commit() {
     assertOlderDriveSaveKeepsNewerEdit(true);
 }
 
+void assertDriveSavePacesOnlyOnboardWrites(bool onboardOnly) {
+    const auto sdRoot = g_tempRoot / "sd";
+    const auto onboardRoot = g_tempRoot / "onboard";
+    fs::FS sd(sdRoot);
+    fs::FS onboard(onboardRoot);
+    V1DeviceStore devices;
+    TEST_ASSERT_TRUE(devices.begin(onboardOnly ? &onboard : &sd, onboardOnly ? nullptr : &onboard));
+    for (unsigned index = 0; index < 3; ++index) {
+        TEST_ASSERT_TRUE(devices.touchDeviceInMemory(catalogAddress(index)));
+    }
+    const auto save = devices.captureDriveSave();
+    TEST_ASSERT_TRUE(save);
+
+    std::vector<fs::MockFileWrite> writes;
+    fs::mock_capture_file_writes(&writes);
+    const bool saved = save->write(&onboard);
+    fs::mock_capture_file_writes(nullptr);
+    TEST_ASSERT_TRUE(saved);
+    devices.acceptDriveSave(*save);
+
+    const std::string committed = readFileToString(onboard, "/v1devices.json");
+    TEST_ASSERT_GREATER_THAN_UINT(512, committed.size());
+    const size_t firstOnboardWrite = onboardOnly ? 0 : 1;
+    TEST_ASSERT_EQUAL_UINT(firstOnboardWrite + (committed.size() + 511u) / 512u, writes.size());
+    if (!onboardOnly) {
+        TEST_ASSERT_TRUE(writes.front().path == sdRoot / "v1devices.tmp");
+        TEST_ASSERT_EQUAL_UINT(committed.size(), writes.front().requestedBytes);
+        TEST_ASSERT_EQUAL_STRING(committed.c_str(), readFileToString(sd, "/v1devices.json").c_str());
+    }
+    size_t remaining = committed.size();
+    for (size_t index = firstOnboardWrite; index < writes.size(); ++index) {
+        TEST_ASSERT_TRUE(writes[index].path == onboardRoot / "v1devices.tmp");
+        const size_t expected = std::min<size_t>(512, remaining);
+        TEST_ASSERT_EQUAL_UINT(expected, writes[index].requestedBytes);
+        remaining -= expected;
+    }
+    TEST_ASSERT_EQUAL_UINT(0, remaining);
+
+    mockMillis = 2000;
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory(catalogAddress(0)));
+    writes.clear();
+    fs::mock_capture_file_writes(&writes);
+    const bool flushed = devices.flushPendingSave();
+    fs::mock_capture_file_writes(nullptr);
+    TEST_ASSERT_TRUE(flushed);
+    TEST_ASSERT_EQUAL_UINT(onboardOnly ? 1 : 2, writes.size());
+    TEST_ASSERT_TRUE(writes.back().path == onboardRoot / "v1devices.tmp");
+    TEST_ASSERT_EQUAL_UINT(readFileToString(onboard, "/v1devices.json").size(), writes.back().requestedBytes);
+}
+
+void test_drive_save_paces_onboard_mirror_but_keeps_sd_bulk_write() {
+    assertDriveSavePacesOnlyOnboardWrites(false);
+}
+
+void test_drive_save_paces_onboard_primary_when_sd_is_absent() {
+    assertDriveSavePacesOnlyOnboardWrites(true);
+}
+
 void test_failed_drive_save_preserves_pending_edit_and_committed_catalog() {
     fs::FS filesystem(g_tempRoot);
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(&filesystem));
     TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("11:22:33:44:55:66"));
+    TEST_ASSERT_TRUE(devices.touchDeviceInMemory("22:33:44:55:66:77"));
     TEST_ASSERT_TRUE(devices.flushPendingSave());
     const std::string original = readFileToString(filesystem, "/v1devices.json");
+    TEST_ASSERT_GREATER_THAN_UINT(520, original.size());
 
     mockMillis = 2000;
     TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
     const auto failedSave = devices.captureDriveSave();
     TEST_ASSERT_TRUE(failedSave);
-    fs::mock_set_fs_write_budget(20);
-    TEST_ASSERT_FALSE(failedSave->write());
+    fs::mock_set_fs_write_budget(520); // First onboard chunk succeeds and the second is short.
+    TEST_ASSERT_FALSE(failedSave->write(&filesystem));
     fs::mock_reset_fs_write_budget();
     devices.acceptDriveSave(*failedSave);
     TEST_ASSERT_TRUE(devices.hasPendingSave());
     TEST_ASSERT_EQUAL_UINT32(2000u, devices.listDevices().front().lastSeenMs);
     TEST_ASSERT_EQUAL_STRING(original.c_str(), readFileToString(filesystem, "/v1devices.json").c_str());
+    TEST_ASSERT_FALSE(filesystem.exists("/v1devices.tmp"));
 
     TEST_ASSERT_TRUE(devices.flushPendingSave());
     TEST_ASSERT_FALSE(devices.hasPendingSave());
@@ -2295,6 +2357,8 @@ int main() {
     RUN_TEST(test_drive_save_clears_pending_only_after_committed_completion);
     RUN_TEST(test_drive_save_preserves_newer_touch_until_next_commit);
     RUN_TEST(test_drive_save_preserves_newer_snapshot_until_next_commit);
+    RUN_TEST(test_drive_save_paces_onboard_mirror_but_keeps_sd_bulk_write);
+    RUN_TEST(test_drive_save_paces_onboard_primary_when_sd_is_absent);
     RUN_TEST(test_failed_drive_save_preserves_pending_edit_and_committed_catalog);
     RUN_TEST(test_drive_save_partial_commit_preserves_mirror_retry);
     RUN_TEST(test_failed_deferred_promotion_preserves_live_store_and_retry_succeeds);

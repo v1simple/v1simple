@@ -171,9 +171,10 @@ class V1DeviceStore {
 
     bool loadFromStore();
     bool saveToStore();
-    V1DeviceMutationResult saveToStoreResult();
+    V1DeviceMutationResult saveToStoreResult(fs::FS* onboardFs = nullptr);
     StoreSnapshot readStore(fs::FS& filesystem) const;
-    bool writeStore(fs::FS& filesystem, uint32_t generation, bool preserveValidRollback = false) const;
+    bool writeStore(fs::FS& filesystem, uint32_t generation, bool preserveValidRollback,
+                    bool paceOnboardWrite = false) const;
     bool reconcileStores();
 
     bool migrateLegacyFiles(fs::FS* sourceFs);
@@ -197,7 +198,7 @@ class V1DeviceStore::DriveSave {
     DriveSave(const DriveSave&) = delete;
     DriveSave& operator=(const DriveSave&) = delete;
     // Run under the same filesystem lock as a synchronous catalog write.
-    bool write();
+    bool write(fs::FS* onboardFs = nullptr);
 
   private:
     friend class V1DeviceStore;

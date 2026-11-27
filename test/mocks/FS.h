@@ -29,12 +29,17 @@
 namespace fs {
 class FS;
 enum class MockNameSemantics { Host, ByteSensitive, FatFs };
+struct MockFileWrite {
+    std::filesystem::path path;
+    size_t requestedBytes;
+};
 }
 
 namespace mock_fs_detail {
 
 inline constexpr size_t kUnlimitedWriteBudget = std::numeric_limits<size_t>::max();
 inline size_t g_new_file_write_budget = kUnlimitedWriteBudget;
+inline std::vector<fs::MockFileWrite>* g_file_writes = nullptr;
 inline std::string g_fail_next_read_path;
 inline std::string g_fail_read_full_path;
 inline std::string g_read_budget_full_path;
@@ -129,6 +134,9 @@ public:
         if (!state_ || state_->directory || !state_->writable || !state_->stream.is_open()) {
             return 0;
         }
+        if (mock_fs_detail::g_file_writes) {
+            mock_fs_detail::g_file_writes->push_back({state_->path, length});
+        }
         size_t bytesToWrite = length;
         if (state_->writeBudgetRemaining != mock_fs_detail::kUnlimitedWriteBudget) {
             if (state_->writeBudgetRemaining == 0) {
@@ -148,6 +156,10 @@ public:
 
     size_t write(uint8_t byte) {
         return write(&byte, 1);
+    }
+
+    bool setBufferSize(size_t size) {
+        return size > 0 && state_ && !state_->directory && state_->stream.is_open();
     }
 
     size_t read(uint8_t* buffer, size_t length) {
@@ -407,6 +419,10 @@ inline void mock_reset_fs_write_budget() {
     mock_fs_detail::g_new_file_write_budget = mock_fs_detail::kUnlimitedWriteBudget;
 }
 
+inline void mock_capture_file_writes(std::vector<MockFileWrite>* writes) {
+    mock_fs_detail::g_file_writes = writes;
+}
+
 inline void mock_set_fs_write_budget(size_t bytes) {
     mock_fs_detail::g_new_file_write_budget = bytes;
 }
@@ -432,6 +448,7 @@ inline void mock_fail_next_directory_entry_open(const char* filename) {
 }
 
 inline void mock_reset_fs_open_state() {
+    mock_fs_detail::g_file_writes = nullptr;
     mock_fs_detail::g_fail_next_read_path.clear();
     mock_fs_detail::g_fail_read_full_path.clear();
     mock_fs_detail::g_read_budget_full_path.clear();

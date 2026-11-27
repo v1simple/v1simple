@@ -1096,9 +1096,16 @@ bool V1DeviceStore::reconcileStores() {
     return true;
 }
 
-V1DeviceMutationResult V1DeviceStore::saveToStoreResult(fs::FS* onboardFs) {
+V1DeviceMutationResult V1DeviceStore::saveToStoreResult(StorageManager* driveStorage) {
     if (!ready_ || !fs_ || !catalogReadable()) {
         return {V1DeviceMutationStatus::Unavailable};
+    }
+
+    fs::FS* const onboardFs = driveStorage ? driveStorage->getLittleFS() : nullptr;
+    std::optional<StorageManager::SDTryLock> sdLock;
+    if (driveStorage && driveStorage->isSDCard()) {
+        sdLock.emplace(driveStorage->getSDMutex());
+        if (!*sdLock) return {V1DeviceMutationStatus::Busy};
     }
 
     storeReadUnavailable_ = false;
@@ -1124,6 +1131,7 @@ V1DeviceMutationResult V1DeviceStore::saveToStoreResult(fs::FS* onboardFs) {
     generation_ = nextGeneration;
     dirty_ = false;
     catalogStatus_ = StoreReadStatus::Valid;
+    if (!secondaryFs_ || secondaryFs_ == onboardFs) sdLock.reset();
     if (secondaryFs_ && !writeStore(*secondaryFs_, nextGeneration, secondary.loadedFromRollback,
                                     secondaryFs_ == onboardFs)) {
         Serial.println("[V1Devices] WARN: secondary device-store mirror deferred");
@@ -1508,9 +1516,9 @@ std::unique_ptr<V1DeviceStore::DriveSave> V1DeviceStore::captureDriveSave() cons
     return save;
 }
 
-bool V1DeviceStore::DriveSave::write(fs::FS* onboardFs) {
-    if (!result_) result_ = frozen_.saveToStoreResult(onboardFs);
-    return result_->fullyMirrored();
+V1DeviceMutationResult V1DeviceStore::DriveSave::write(StorageManager& storage) {
+    if (!result_) result_ = frozen_.saveToStoreResult(&storage);
+    return *result_;
 }
 
 void V1DeviceStore::acceptDriveSave(const DriveSave& save) {

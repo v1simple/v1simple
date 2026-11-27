@@ -100,6 +100,8 @@ enum class V1DeviceSnapshotStatus : uint8_t {
 // Returns empty string when invalid.
 String normalizeV1DeviceAddress(const String& rawAddress);
 
+class StorageManager;
+
 class V1DeviceStore {
   public:
     class DriveSave;
@@ -171,7 +173,7 @@ class V1DeviceStore {
 
     bool loadFromStore();
     bool saveToStore();
-    V1DeviceMutationResult saveToStoreResult(fs::FS* onboardFs = nullptr);
+    V1DeviceMutationResult saveToStoreResult(StorageManager* driveStorage = nullptr);
     StoreSnapshot readStore(fs::FS& filesystem) const;
     bool writeStore(fs::FS& filesystem, uint32_t generation, bool preserveValidRollback,
                     bool paceOnboardWrite = false) const;
@@ -197,8 +199,8 @@ class V1DeviceStore::DriveSave {
   public:
     DriveSave(const DriveSave&) = delete;
     DriveSave& operator=(const DriveSave&) = delete;
-    // Run under the same filesystem lock as a synchronous catalog write.
-    bool write(fs::FS* onboardFs = nullptr);
+    // Takes the SD lock for SD access, then releases it before an onboard mirror write.
+    V1DeviceMutationResult write(StorageManager& storage);
 
   private:
     friend class V1DeviceStore;

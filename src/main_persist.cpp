@@ -207,19 +207,15 @@ void runDeviceStoreSave(void* context) {
                                                      std::memory_order_acq_rel)) {
         auto& storage = *static_cast<StorageManager*>(context);
         if (storage.isReady() && storage.getFilesystem()) {
-            auto* onboardFs = storage.getLittleFS();
-            if (!storage.isSDCard()) {
-                if (deviceStoreSaveJob->write(onboardFs)) attempt.outcome = DeviceStoreSaveOutcome::Saved;
-            } else if (!sampleDeviceStoreSaveDma(attempt)) {
+            // The worker resamples after allocating its stack. Its floors
+            // are stricter than the SD lock's automatic heap check.
+            if (storage.isSDCard() && !sampleDeviceStoreSaveDma(attempt)) {
                 attempt.outcome = DeviceStoreSaveOutcome::LowDma;
             } else {
-                // The worker resamples after allocating its stack. Its floors
-                // are stricter than the SD lock's automatic heap check.
-                StorageManager::SDTryLock sdLock(storage.getSDMutex(), /*checkDmaHeap=*/false);
-                if (!sdLock) {
+                const V1DeviceMutationResult result = deviceStoreSaveJob->write(storage);
+                if (result.fullyMirrored()) attempt.outcome = DeviceStoreSaveOutcome::Saved;
+                else if (result.status == V1DeviceMutationStatus::Busy) {
                     attempt.outcome = DeviceStoreSaveOutcome::SdBusy;
-                } else if (deviceStoreSaveJob->write(onboardFs)) {
-                    attempt.outcome = DeviceStoreSaveOutcome::Saved;
                 }
             }
         }

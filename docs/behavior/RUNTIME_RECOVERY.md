@@ -147,8 +147,9 @@ storage I/O or recovery. `test_settings_deferred_backup` and
 Periodic Drive saves give one checked copy of the detector catalog to a
 worker. The Drive loop keeps servicing alerts and owns newly captured state.
 The worker uses the existing generation, readback, and mirror transaction.
-It yields between bounded writes to the onboard filesystem. Completion
-updates durability and leaves newer in-memory edits pending. An
+After verifying the SD commit it releases the SD lock before writing the
+onboard mirror, and yields between bounded onboard writes. Completion updates
+durability and leaves newer in-memory edits pending. An
 explicit detector save or restart into Maintenance first settles any admitted
 worker and then requires its existing durability check.
 

@@ -39,6 +39,22 @@ namespace {
 std::filesystem::path g_tempRoot;
 int g_tempRootIndex = 0;
 
+struct DriveSaveLockObservation {
+    SemaphoreHandle_t mutex;
+    std::vector<bool> heldAtPromotion;
+    unsigned pacedYields = 0;
+    bool heldDuringPacing = false;
+};
+DriveSaveLockObservation* g_driveSaveLocks = nullptr;
+
+StorageManager configureDriveStorage(fs::FS& filesystem, fs::FS& onboard) {
+    StorageManager storage;
+    storage.reset();
+    storage.setFilesystem(&filesystem, &filesystem != &onboard);
+    storage.setLittleFS(&onboard);
+    return storage;
+}
+
 std::filesystem::path nextTempRoot() {
     return std::filesystem::temp_directory_path() /
            ("v1_devices_" + std::to_string(++g_tempRootIndex));
@@ -100,6 +116,7 @@ void setUp() {
     mockMillis = 1000;
     mockMicros = 1000000;
     mock_reset_heap_caps();
+    mock_reset_semaphore_state();
     fs::mock_reset_fs_rename_state();
     fs::mock_reset_fs_write_budget();
     fs::mock_reset_fs_open_state();
@@ -111,6 +128,9 @@ void setUp() {
 
 void tearDown() {
     mock_reset_heap_caps();
+    mock_reset_semaphore_state();
+    mockTaskDelayHook = nullptr;
+    g_driveSaveLocks = nullptr;
     fs::mock_reset_fs_rename_state();
     fs::mock_reset_fs_write_budget();
     fs::mock_reset_fs_open_state();
@@ -286,6 +306,7 @@ void test_touch_defers_device_write_until_flush_and_reloads_saved_record() {
 
 void test_drive_save_clears_pending_only_after_committed_completion() {
     fs::FS filesystem(g_tempRoot);
+    auto storage = configureDriveStorage(filesystem, filesystem);
     V1DeviceStore devices;
     TEST_ASSERT_FALSE(devices.captureDriveSave());
     TEST_ASSERT_TRUE(devices.begin(&filesystem));
@@ -305,10 +326,10 @@ void test_drive_save_clears_pending_only_after_committed_completion() {
     TEST_ASSERT_TRUE(devices.hasPendingSave());
     TEST_ASSERT_FALSE(filesystem.exists("/v1devices.json"));
 
-    TEST_ASSERT_TRUE(save->write());
+    TEST_ASSERT_TRUE(save->write(storage).fullyMirrored());
     TEST_ASSERT_TRUE(devices.hasPendingSave());
     const std::string committed = readFileToString(filesystem, "/v1devices.json");
-    TEST_ASSERT_TRUE(save->write());
+    TEST_ASSERT_TRUE(save->write(storage).fullyMirrored());
     TEST_ASSERT_EQUAL_STRING(committed.c_str(), readFileToString(filesystem, "/v1devices.json").c_str());
     devices.acceptDriveSave(*save);
     TEST_ASSERT_FALSE(devices.hasPendingSave());
@@ -323,6 +344,7 @@ void test_drive_save_clears_pending_only_after_committed_completion() {
 
 void assertOlderDriveSaveKeepsNewerEdit(bool snapshotEdit) {
     fs::FS filesystem(g_tempRoot);
+    auto storage = configureDriveStorage(filesystem, filesystem);
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(&filesystem));
     TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
@@ -340,7 +362,7 @@ void assertOlderDriveSaveKeepsNewerEdit(bool snapshotEdit) {
         TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
     }
 
-    TEST_ASSERT_TRUE(firstSave->write());
+    TEST_ASSERT_TRUE(firstSave->write(storage).fullyMirrored());
     devices.acceptDriveSave(*firstSave);
     TEST_ASSERT_TRUE(devices.hasPendingSave());
     V1DeviceStore firstBoot;
@@ -356,7 +378,7 @@ void assertOlderDriveSaveKeepsNewerEdit(bool snapshotEdit) {
 
     const auto newestSave = devices.captureDriveSave();
     TEST_ASSERT_TRUE(newestSave);
-    TEST_ASSERT_TRUE(newestSave->write());
+    TEST_ASSERT_TRUE(newestSave->write(storage).fullyMirrored());
     devices.acceptDriveSave(*newestSave);
     TEST_ASSERT_FALSE(devices.hasPendingSave());
     V1DeviceStore finalBoot;
@@ -381,6 +403,7 @@ void assertDriveSavePacesOnlyOnboardWrites(bool onboardOnly) {
     const auto onboardRoot = g_tempRoot / "onboard";
     fs::FS sd(sdRoot);
     fs::FS onboard(onboardRoot);
+    auto storage = configureDriveStorage(onboardOnly ? onboard : sd, onboard);
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(onboardOnly ? &onboard : &sd, onboardOnly ? nullptr : &onboard));
     for (unsigned index = 0; index < 3; ++index) {
@@ -389,18 +412,37 @@ void assertDriveSavePacesOnlyOnboardWrites(bool onboardOnly) {
     const auto save = devices.captureDriveSave();
     TEST_ASSERT_TRUE(save);
 
+    DriveSaveLockObservation locks{storage.getSDMutex(), {}};
+    g_driveSaveLocks = &locks;
+    fs::g_mock_fs_rename_state.afterRename = [](const char* from, const char* to) {
+        if (std::strcmp(from, "/v1devices.tmp") == 0 && std::strcmp(to, "/v1devices.json") == 0) {
+            g_driveSaveLocks->heldAtPromotion.push_back(mock_semaphore_is_held(g_driveSaveLocks->mutex));
+        }
+    };
+    mockTaskDelayHook = [] {
+        ++g_driveSaveLocks->pacedYields;
+        g_driveSaveLocks->heldDuringPacing |= mock_semaphore_is_held(g_driveSaveLocks->mutex);
+    };
     std::vector<fs::MockFileWrite> writes;
     fs::mock_capture_file_writes(&writes);
-    const bool saved = save->write(&onboard);
+    const auto saved = save->write(storage);
     fs::mock_capture_file_writes(nullptr);
-    TEST_ASSERT_TRUE(saved);
+    mockTaskDelayHook = nullptr;
+    fs::g_mock_fs_rename_state.afterRename = nullptr;
+    g_driveSaveLocks = nullptr;
+    TEST_ASSERT_TRUE(saved.fullyMirrored());
     devices.acceptDriveSave(*save);
 
     const std::string committed = readFileToString(onboard, "/v1devices.json");
     TEST_ASSERT_GREATER_THAN_UINT(512, committed.size());
     const size_t firstOnboardWrite = onboardOnly ? 0 : 1;
     TEST_ASSERT_EQUAL_UINT(firstOnboardWrite + (committed.size() + 511u) / 512u, writes.size());
+    TEST_ASSERT_EQUAL_UINT(writes.size() - firstOnboardWrite, locks.pacedYields);
+    TEST_ASSERT_FALSE(locks.heldDuringPacing);
+    TEST_ASSERT_EQUAL_UINT(firstOnboardWrite + 1, locks.heldAtPromotion.size());
+    TEST_ASSERT_FALSE(locks.heldAtPromotion.back());
     if (!onboardOnly) {
+        TEST_ASSERT_TRUE(locks.heldAtPromotion.front());
         TEST_ASSERT_TRUE(writes.front().path == sdRoot / "v1devices.tmp");
         TEST_ASSERT_EQUAL_UINT(committed.size(), writes.front().requestedBytes);
         TEST_ASSERT_EQUAL_STRING(committed.c_str(), readFileToString(sd, "/v1devices.json").c_str());
@@ -436,6 +478,7 @@ void test_drive_save_paces_onboard_primary_when_sd_is_absent() {
 
 void test_failed_drive_save_preserves_pending_edit_and_committed_catalog() {
     fs::FS filesystem(g_tempRoot);
+    auto storage = configureDriveStorage(filesystem, filesystem);
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(&filesystem));
     TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
@@ -450,7 +493,7 @@ void test_failed_drive_save_preserves_pending_edit_and_committed_catalog() {
     const auto failedSave = devices.captureDriveSave();
     TEST_ASSERT_TRUE(failedSave);
     fs::mock_set_fs_write_budget(520); // First onboard chunk succeeds and the second is short.
-    TEST_ASSERT_FALSE(failedSave->write(&filesystem));
+    TEST_ASSERT_EQUAL_INT(V1DeviceMutationStatus::NotCommitted, failedSave->write(storage).status);
     fs::mock_reset_fs_write_budget();
     devices.acceptDriveSave(*failedSave);
     TEST_ASSERT_TRUE(devices.hasPendingSave());
@@ -468,6 +511,7 @@ void test_failed_drive_save_preserves_pending_edit_and_committed_catalog() {
 void test_drive_save_partial_commit_preserves_mirror_retry() {
     fs::FS primary(g_tempRoot / "primary");
     fs::FS secondary(g_tempRoot / "secondary");
+    auto storage = configureDriveStorage(primary, secondary);
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(&primary, &secondary));
     TEST_ASSERT_TRUE(devices.touchDeviceInMemory("AA:BB:CC:DD:EE:FF"));
@@ -480,7 +524,7 @@ void test_drive_save_partial_commit_preserves_mirror_retry() {
     TEST_ASSERT_TRUE(save);
     fs::mock_reset_fs_rename_state();
     fs::mock_fail_rename_on_call(3); // The primary is durable before secondary promotion starts.
-    TEST_ASSERT_FALSE(save->write());
+    TEST_ASSERT_EQUAL_INT(V1DeviceMutationStatus::PrimaryCommittedMirrorPending, save->write(storage).status);
     devices.acceptDriveSave(*save);
     TEST_ASSERT_TRUE(devices.hasPendingSave());
     TEST_ASSERT_NOT_EQUAL(0, original.compare(readFileToString(primary, "/v1devices.json")));
@@ -488,7 +532,7 @@ void test_drive_save_partial_commit_preserves_mirror_retry() {
 
     const auto mirrorRetry = devices.captureDriveSave();
     TEST_ASSERT_TRUE(mirrorRetry);
-    TEST_ASSERT_TRUE(mirrorRetry->write());
+    TEST_ASSERT_TRUE(mirrorRetry->write(storage).fullyMirrored());
     devices.acceptDriveSave(*mirrorRetry);
     TEST_ASSERT_FALSE(devices.hasPendingSave());
     TEST_ASSERT_EQUAL_STRING(readFileToString(primary, "/v1devices.json").c_str(),

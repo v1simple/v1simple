@@ -32,6 +32,7 @@ MIN_CLIP_SCORE = .58
 MIN_SIGNAL_NOISE_DB = 18.0
 MIN_IDENTITY_MARGIN = .04
 WORD_ALIGNMENT_S = .12
+QUIET_WINDOW_SAMPLES = 1102
 ASSETS = Path(__file__).resolve().parents[2] / "tools/freq_audio/mulaw"
 RECORDER = Path(__file__).with_name("audio_recorder.swift")
 MODULE_CACHE = Path(__file__).resolve().parents[2] / "tools/v1replay/.build/audio-module-cache"
@@ -93,6 +94,31 @@ def read_recording(path):
 
 def rms(samples):
     return float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
+
+
+def quiet_window_levels(samples):
+    count = len(samples) // QUIET_WINDOW_SAMPLES
+    windows = samples[:count * QUIET_WINDOW_SAMPLES].reshape(count, QUIET_WINDOW_SAMPLES)
+    return np.sqrt(np.mean(np.square(windows), axis=1))
+
+
+def over_limit_windows(levels, limit, source_spans):
+    """Map each scored window back to the recording, including excluded spans."""
+    evidence = []
+    for index in np.flatnonzero(levels > limit):
+        start = int(index) * QUIET_WINDOW_SAMPLES
+        end = start + QUIET_WINDOW_SAMPLES
+        offset = 0
+        intervals = []
+        for source_start, source_end in source_spans:
+            length = source_end - source_start
+            left = max(0, start - offset)
+            right = min(length, end - offset)
+            if left < right:
+                intervals.append([(source_start + left) / SAMPLE_RATE, (source_start + right) / SAMPLE_RATE])
+            offset += length
+        evidence.append({"recording_intervals_s": intervals, "rms": float(levels[index])})
+    return evidence
 
 
 def features(samples):
@@ -258,11 +284,11 @@ def phrase_observation(samples, clips, *, observation=None):
         incomplete.append("identified words do not form one bounded spoken sequence")
     if pause_contained_sound:
         incomplete.append("sound between identified words requires investigation")
-    outside = np.concatenate((samples[first:max(first, round((start - .2) * SAMPLE_RATE))],
-                              samples[min(last, round((start + duration + .2) * SAMPLE_RATE)):last]))
-    count = len(outside) // 1102
-    outside_levels = np.sqrt(np.mean(outside[:count * 1102].reshape(count, 1102) ** 2, axis=1)) if count else np.empty(0)
-    unexpected = int(np.sum(outside_levels > quiet_limit))
+    before = min(last, max(first, round((start - .2) * SAMPLE_RATE)))
+    after = min(last, max(first, round((start + duration + .2) * SAMPLE_RATE)))
+    outside = np.concatenate((samples[first:before], samples[after:last]))
+    over_limit = over_limit_windows(quiet_window_levels(outside), quiet_limit, ((first, before), (after, last)))
+    unexpected = len(over_limit)
     if unexpected > 1 and duplicate < MIN_PHRASE_SCORE:
         incomplete.append("sound outside the expected announcement requires investigation")
     return {"result": "INCOMPLETE" if incomplete else "FAIL" if failures else "PASS",
@@ -271,10 +297,10 @@ def phrase_observation(samples, clips, *, observation=None):
             "clip_scores": clip_scores, "clip_identity": identities, "start_s": start, "duration_s": duration,
             "signal_rms": signal, "baseline_rms": noise, "signal_noise_db": snr,
             "duplicate_score": duplicate, "unexpected_sound_windows": unexpected,
-            "outside_quiet_rms_limit": quiet_limit}
+            "outside_quiet_rms_limit": quiet_limit, "unexpected_sound_window_details": over_limit}
 
 
-def silence_observation(samples, positive_controls):
+def silence_observation(samples, positive_controls, *, sample_offset=0):
     if len(positive_controls) < 2 or any(row.get("result") != "PASS" for row in positive_controls):
         return {"result": "INCOMPLETE", "failures": [],
                 "incomplete": ["silence requires independently identified positive controls before and after"]}
@@ -288,12 +314,15 @@ def silence_observation(samples, positive_controls):
     limit = max(4 * noise, signal * .04, 2 / 32768)
     if limit > signal * .16:
         return {"result": "INCOMPLETE", "failures": [], "incomplete": ["ambient noise prevents a discriminating silence measurement"]}
-    count = len(samples) // 1102
-    levels = np.sqrt(np.mean(samples[:count * 1102].reshape(count, 1102) ** 2, axis=1))
-    loud = int(np.sum(levels > limit))
+    levels = quiet_window_levels(samples)
+    if not len(levels):
+        return {"result": "INCOMPLETE", "failures": [], "incomplete": ["no complete quiet window was recorded"]}
+    over_limit = over_limit_windows(levels, limit, ((sample_offset, sample_offset + len(samples)),))
+    loud = len(over_limit)
     return {"result": "FAIL" if loud > 1 else "PASS", "failures": ["sound exceeded the admitted quiet threshold"] if loud > 1 else [],
             "incomplete": [], "quiet_rms_limit": limit, "maximum_window_rms": float(levels.max()),
-            "windows_over_limit": loud, "window_seconds": 1102 / SAMPLE_RATE}
+            "windows_over_limit": loud, "window_seconds": QUIET_WINDOW_SAMPLES / SAMPLE_RATE,
+            "over_limit_window_details": over_limit}
 
 
 def verify_native_recording(directory, sample_count):

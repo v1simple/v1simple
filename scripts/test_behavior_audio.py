@@ -166,6 +166,23 @@ class AudioOracleTests(unittest.TestCase):
         result = audio.silence_observation(recording(self.k, gain=.06), [positive, positive])
         self.assertEqual(result["result"], "FAIL", result)
 
+    def test_silence_report_maps_loud_window_to_recording_time(self):
+        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .1}
+        size, rate = audio.QUIET_WINDOW_SAMPLES, audio.SAMPLE_RATE
+        samples = np.concatenate((np.zeros(size), np.full(size, .03), np.zeros(size)))
+        result = audio.silence_observation(samples, [control, control], sample_offset=rate * 5)
+        self.assertEqual(result["windows_over_limit"], 1)
+        window, = result["over_limit_window_details"]
+        self.assertEqual(window["recording_intervals_s"], [[5 + size / rate, 5 + 2 * size / rate]])
+        self.assertAlmostEqual(window["rms"], .03)
+
+    def test_report_does_not_assign_sound_to_excluded_samples(self):
+        size, rate = audio.QUIET_WINDOW_SAMPLES, audio.SAMPLE_RATE
+        first = (0, size // 2)
+        second = (rate, rate + size // 2)
+        window, = audio.over_limit_windows(np.array([.03]), .02, (first, second))
+        self.assertEqual(window["recording_intervals_s"], [[0., first[1] / rate], [1., second[1] / rate]])
+
     def test_high_noise_rejects_test_setup(self):
         result = audio.phrase_observation(recording(self.ka, gain=.03, noise=.03), self.ka)
         self.assertEqual(result["result"], "INCOMPLETE", result)

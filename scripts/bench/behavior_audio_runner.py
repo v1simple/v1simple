@@ -386,7 +386,7 @@ def audible_case(proof, samples, clips, delivery):
 
 def silent_case(proof, samples, delivery, positive_controls):
     first, last = acoustic_observation(proof, samples, delivery)
-    return {**silence_observation(samples[first:last], positive_controls),
+    return {**silence_observation(samples[first:last], positive_controls, sample_offset=first),
             "observed_sample_range": [first, last]}
 
 

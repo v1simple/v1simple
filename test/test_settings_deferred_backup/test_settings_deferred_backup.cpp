@@ -5,6 +5,8 @@
 #include <unity.h>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 
 #include <ArduinoJson.h>
 
@@ -880,6 +882,67 @@ void test_restore_pending_deferred_backup_preserves_existing_sd_backup() {
     TEST_ASSERT_FALSE(status.lastWriteMatchesCurrent);
 }
 
+void test_restore_pending_writers_preserve_unreadable_sd_backup_until_retry() {
+    createRestorePendingNvsWithoutSd();
+
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    writeSeedBackup(fs, "SD-Rig", 88);
+    const auto backupPath = g_tempRoot / (SETTINGS_BACKUP_PATH + 1);
+    const auto readBackup = [&]() {
+        std::ifstream file(backupPath, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    const std::string original = readBackup();
+    TEST_ASSERT_FALSE(original.empty());
+
+    SettingsManager pendingWriter(storage, profiles);
+    pendingWriter.load();
+    pendingWriter.mutableSettings().brightness = 200;
+    TEST_ASSERT_TRUE(pendingWriter.recoveryStatus().restorePending);
+    TEST_ASSERT_FALSE(pendingWriter.recoveryPending());
+    const auto completionRevision = []() {
+        return mock_preferences::getUnsigned(SETTINGS_NS_META, kNvsBackupCompletedRevision, 0);
+    };
+    const uint32_t dueRevision = pendingWriter.backupDueRevision();
+    const uint32_t completedBefore = completionRevision();
+    TEST_ASSERT_NOT_EQUAL(dueRevision, completedBefore);
+
+    fs::mock_fail_read_opens_for_full_path(backupPath.c_str());
+    const bool syncWrote = pendingWriter.backupToSD();
+    fs::mock_fail_read_opens_for_full_path(nullptr);
+    TEST_ASSERT_FALSE(syncWrote);
+    TEST_ASSERT_TRUE(readBackup() == original);
+    TEST_ASSERT_EQUAL_UINT32(completedBefore, completionRevision());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(BackupWriteObservation::Failed),
+                          static_cast<int>(pendingWriter.recoveryStatus().lastAttempt));
+
+    constexpr auto worker = SettingsManager::BackupAssembly::Worker;
+    pendingWriter.requestDeferredBackupFromCurrentState();
+    pendingWriter.serviceDeferredBackup(1000, worker);
+    TEST_ASSERT_EQUAL_UINT(1u, deferredSettingsBackupQueueDepthForTest());
+    fs::mock_fail_read_opens_for_full_path(backupPath.c_str());
+    const bool workerCompleted = runDeferredSettingsBackupWriterOnceForTest(storage);
+    fs::mock_fail_read_opens_for_full_path(nullptr);
+    TEST_ASSERT_FALSE(workerCompleted);
+    TEST_ASSERT_TRUE(pendingWriter.deferredBackupPending());
+    TEST_ASSERT_TRUE(readBackup() == original);
+    TEST_ASSERT_EQUAL_UINT32(completedBefore, completionRevision());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(BackupWriteObservation::Failed),
+                          static_cast<int>(pendingWriter.recoveryStatus().lastAttempt));
+    TEST_ASSERT_FALSE(pendingWriter.recoveryStatus().hasWrittenSnapshot);
+
+    serviceAfterWriterBackoff(pendingWriter, 2000, worker);
+    TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
+    TEST_ASSERT_TRUE(readBackup() == original);
+    TEST_ASSERT_FALSE(fs.exists(SETTINGS_BACKUP_PREV_PATH));
+    TEST_ASSERT_EQUAL_UINT32(dueRevision, completionRevision());
+    const auto status = pendingWriter.recoveryStatus();
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(BackupWriteObservation::Preserved), static_cast<int>(status.lastAttempt));
+    TEST_ASSERT_FALSE(status.hasWrittenSnapshot);
+}
+
 void test_restore_pending_deferred_backup_creates_baseline_when_no_valid_sd_backup_exists() {
     fs::FS fs(g_tempRoot);
 
@@ -1326,6 +1389,7 @@ int main() {
     RUN_TEST(test_shutdown_exit_discards_late_deferred_payload_and_waits_for_admissions);
     RUN_TEST(test_writer_failure_requeues_backup_request_for_rebuild);
     RUN_TEST(test_restore_pending_deferred_backup_preserves_existing_sd_backup);
+    RUN_TEST(test_restore_pending_writers_preserve_unreadable_sd_backup_until_retry);
     RUN_TEST(test_restore_pending_deferred_backup_creates_baseline_when_no_valid_sd_backup_exists);
     RUN_TEST(test_zero_profile_snapshot_with_configured_reference_preserves_good_backup);
     return UNITY_END();

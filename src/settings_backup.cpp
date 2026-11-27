@@ -95,14 +95,23 @@ struct PublishBackupBeforeUnlock {
     ~PublishBackupBeforeUnlock() { observation.publish(); }
 };
 
-bool anySettingsBackupCandidateMayExist(fs::FS* fs) {
-    if (!fs) return false;
+enum class BackupWriteAdmission { Allowed, PreserveExisting, Retry };
+
+// Call under the SD lock so the same media state governs admission and writing.
+BackupWriteAdmission admitBackupWrite(fs::FS& fs, bool protectProvisionalNvs, const char*& existingPath) {
+    if (!protectProvisionalNvs) return BackupWriteAdmission::Allowed;
+
+    PsramJson::Document existingBackup;
+    if (loadBestBackupDocument(&fs, existingBackup, &existingPath, false)) {
+        return BackupWriteAdmission::PreserveExisting;
+    }
     for (size_t index = 0; index < SETTINGS_BACKUP_CANDIDATES_COUNT; ++index) {
-        if (storagePathStatus(*fs, SETTINGS_BACKUP_CANDIDATES[index]) != StoragePathStatus::Missing) {
-            return true;
+        if (storagePathStatus(fs, SETTINGS_BACKUP_CANDIDATES[index]) != StoragePathStatus::Missing) {
+            Serial.println("[Settings] Restore pending; preserving unreadable SD backup candidate");
+            return BackupWriteAdmission::Retry;
         }
     }
-    return false;
+    return BackupWriteAdmission::Allowed;
 }
 }
 
@@ -621,7 +630,6 @@ bool buildSerializedSdBackupPayload(SerializedSettingsBackupPayload& payload, co
     payload.capacity = capacity;
     payload.length = length;
     payload.inPsram = true;
-    payload.protectExistingBackupFromUnsafeProfileSnapshot = !buildResult.safeToCommit;
     payload.snapshotMs = snapshotMs;
     payload.profilesBackedUp = buildResult.profilesBackedUp;
     return true;
@@ -636,7 +644,6 @@ void releaseSerializedSettingsBackupPayload(SerializedSettingsBackupPayload& pay
     payload.length = 0;
     payload.inPsram = false;
     payload.protectExistingBackupFromProvisionalNvs = false;
-    payload.protectExistingBackupFromUnsafeProfileSnapshot = false;
     payload.snapshotMs = 0;
     payload.backupRevision = 0;
     payload.requestToken = 0;
@@ -685,25 +692,14 @@ bool SettingsManager::backupToSD() {
         return false;
     }
 
-    if (restorePending_) {
-        PsramJson::Document existingBackup;
-        const char* existingBackupPath = nullptr;
-        if (loadBestBackupDocument(fs, existingBackup, &existingBackupPath, false)) {
+    const char* existingBackupPath = nullptr;
+    const auto admission = admitBackupWrite(*fs, restorePending_, existingBackupPath);
+    if (admission != BackupWriteAdmission::Allowed) {
+        if (admission == BackupWriteAdmission::PreserveExisting) {
             Serial.printf("[Settings] Restore pending; refusing to overwrite SD backup %s from provisional NVS\n",
                           existingBackupPath ? existingBackupPath : "(unknown)");
-            releaseSerializedSettingsBackupPayload(payload);
             observation.outcome = BackupWriteObservation::Preserved;
-            return false;
         }
-        if (anySettingsBackupCandidateMayExist(fs)) {
-            Serial.println("[Settings] Restore pending; preserving unreadable SD backup candidate");
-            releaseSerializedSettingsBackupPayload(payload);
-            return false;
-        }
-    }
-
-    if (payload.protectExistingBackupFromUnsafeProfileSnapshot) {
-        Serial.println("[Settings] Refusing to commit incomplete profile snapshot");
         releaseSerializedSettingsBackupPayload(payload);
         return false;
     }
@@ -871,26 +867,15 @@ bool writeDeferredBackupPayloadNow(const SerializedSettingsBackupPayload& payloa
                payload.markCompleted(payload.backupRevision, payload.completionContext);
     };
 
-    if (payload.protectExistingBackupFromProvisionalNvs) {
-        PsramJson::Document existingBackup;
-        const char* existingBackupPath = nullptr;
-        if (loadBestBackupDocument(fs, existingBackup, &existingBackupPath, false)) {
-            Serial.printf(
-                "[Settings] Restore pending; skipping deferred overwrite of SD backup %s from provisional NVS\n",
-                existingBackupPath ? existingBackupPath : "(unknown)");
-            const bool completed = markCompleted();
-            if (completed) observation.outcome = BackupWriteObservation::Preserved;
-            return completed;
-        }
-        if (anySettingsBackupCandidateMayExist(fs)) {
-            Serial.println("[Settings] Restore pending; preserving unreadable SD backup candidate");
-            return false;
-        }
-    }
-
-    if (payload.protectExistingBackupFromUnsafeProfileSnapshot) {
-        Serial.println("[Settings] Unsafe profile snapshot; retrying without writing SD backup");
-        return false;
+    const char* existingBackupPath = nullptr;
+    const auto admission = admitBackupWrite(*fs, payload.protectExistingBackupFromProvisionalNvs, existingBackupPath);
+    if (admission == BackupWriteAdmission::Retry) return false;
+    if (admission == BackupWriteAdmission::PreserveExisting) {
+        Serial.printf("[Settings] Restore pending; skipping deferred overwrite of SD backup %s from provisional NVS\n",
+                      existingBackupPath ? existingBackupPath : "(unknown)");
+        const bool completed = markCompleted();
+        if (completed) observation.outcome = BackupWriteObservation::Preserved;
+        return completed;
     }
 
     const bool written = writeBackupAtomically(fs, payload) && markCompleted();

@@ -675,7 +675,13 @@ bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool pre
     if (doc.overflowed() || !deviceStoreContentCrc(doc, contentCrc)) return false;
     doc["crc32"] = contentCrc;
 
-    if (doc.overflowed() || measureJson(doc) > MAX_STORE_BYTES) return false;
+    if (doc.overflowed()) return false;
+    const size_t expected = measureJson(doc);
+    if (expected == 0 || expected > MAX_STORE_BYTES) return false;
+    // Reserve space for the terminator, but write only the measured JSON.
+    PsramJson::Buffer bytes(expected + 1u);
+    if (!bytes || serializeJson(doc, bytes.data(), bytes.size()) != expected) return false;
+    doc.clear();
 
     if (filesystem.exists(STORE_TMP_PATH)) {
         filesystem.remove(STORE_TMP_PATH);
@@ -686,8 +692,7 @@ bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool pre
         return false;
     }
 
-    const size_t expected = measureJson(doc);
-    size_t written = serializeJson(doc, file);
+    const size_t written = file.write(bytes.data(), expected);
     file.flush();
     file.close();
 
@@ -699,12 +704,11 @@ bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool pre
     File verifyFile = filesystem.open(STORE_TMP_PATH, FILE_READ);
     PsramJson::Document verified;
     uint32_t verifiedContentCrc = 0;
-    PsramJson::Buffer verifyBytes(written);
-    const bool bytesAvailable = verifyFile && verifyFile.size() == written && verifyBytes &&
-                                verifyFile.read(verifyBytes.data(), written) == written;
+    const bool bytesAvailable = verifyFile && verifyFile.size() == expected &&
+                                verifyFile.read(bytes.data(), expected) == expected;
     const bool exactCandidate = bytesAvailable &&
-                                ExactJsonInput::validate(verifyBytes.data(), written) == ExactJsonInput::Status::Ok;
-    const bool validCandidate = exactCandidate && !deserializeJson(verified, verifyBytes.data(), written) &&
+                                ExactJsonInput::validate(bytes.data(), expected) == ExactJsonInput::Status::Ok;
+    const bool validCandidate = exactCandidate && !deserializeJson(verified, bytes.data(), expected) &&
                                 !verified.overflowed() &&
                                 verified["version"].as<uint8_t>() == STORE_VERSION &&
                                 verified["generation"].as<uint32_t>() == generation &&

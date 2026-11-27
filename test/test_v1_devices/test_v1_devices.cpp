@@ -354,14 +354,18 @@ void test_begin_migrates_device_store_from_secondary_filesystem() {
     std::filesystem::remove_all(importRoot);
 }
 
-void test_short_device_store_write_fails_and_preserves_committed_catalog() {
+void assertShortDeviceStoreIoPreservesCommittedCatalog(bool shortReadback) {
     fs::FS fs(g_tempRoot);
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(&fs));
     TEST_ASSERT_TRUE(devices.setDeviceName("AA:BB:CC:DD:EE:FF", "Original"));
     const std::string committed = readFileToString(fs, "/v1devices.json");
 
-    fs::mock_set_fs_write_budget(20);
+    if (shortReadback) {
+        fs::mock_set_read_budget_for_full_path((g_tempRoot / "v1devices.tmp").c_str(), 20);
+    } else {
+        fs::mock_set_fs_write_budget(20);
+    }
     const V1DeviceMutationResult failed =
         devices.setDeviceName("AA:BB:CC:DD:EE:FF", "Changed");
     TEST_ASSERT_EQUAL_INT(static_cast<int>(V1DeviceMutationStatus::NotCommitted),
@@ -369,13 +373,23 @@ void test_short_device_store_write_fails_and_preserves_committed_catalog() {
     TEST_ASSERT_FALSE(devices.hasPendingSave());
     TEST_ASSERT_EQUAL_STRING("Original", devices.listDevices().front().name.c_str());
     TEST_ASSERT_EQUAL_STRING(committed.c_str(), readFileToString(fs, "/v1devices.json").c_str());
+    TEST_ASSERT_FALSE(fs.exists("/v1devices.tmp"));
 
     fs::mock_reset_fs_write_budget();
+    fs::mock_reset_fs_open_state();
     V1DeviceStore afterReboot;
     TEST_ASSERT_TRUE(afterReboot.begin(&fs));
     const std::vector<V1DeviceRecord> records = afterReboot.listDevices();
     TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(records.size()));
     TEST_ASSERT_EQUAL_STRING("Original", records[0].name.c_str());
+}
+
+void test_short_device_store_write_fails_and_preserves_committed_catalog() {
+    assertShortDeviceStoreIoPreservesCommittedCatalog(false);
+}
+
+void test_short_device_store_readback_fails_and_preserves_committed_catalog() {
+    assertShortDeviceStoreIoPreservesCommittedCatalog(true);
 }
 
 void test_newer_fallback_device_edit_wins_when_stale_sd_returns() {
@@ -1383,7 +1397,7 @@ void test_failed_primary_repair_remains_pending_after_secondary_succeeds() {
                              readFileToString(little, "/v1devices.json").c_str());
 }
 
-void test_secondary_device_store_failure_is_reported_and_retried() {
+void assertSecondaryDeviceStoreFailureIsReportedAndRetried(bool shortWrite) {
     const std::filesystem::path sdRoot = g_tempRoot / "sd";
     const std::filesystem::path littleRoot = g_tempRoot / "little";
     std::filesystem::create_directories(sdRoot);
@@ -1394,22 +1408,43 @@ void test_secondary_device_store_failure_is_reported_and_retried() {
     V1DeviceStore devices;
     TEST_ASSERT_TRUE(devices.begin(&sd, &little));
     TEST_ASSERT_TRUE(devices.setDeviceName("AA:BB:CC:DD:EE:FF", "Before"));
+    const std::string secondaryBefore = readFileToString(little, "/v1devices.json");
 
     fs::mock_reset_fs_rename_state();
-    fs::mock_fail_rename_on_call(3); // secondary live-store promotion
+    if (shortWrite) {
+        fs::g_mock_fs_rename_state.afterRename = [](const char* from, const char* to) {
+            if (std::strcmp(from, "/v1devices.tmp") == 0 && std::strcmp(to, "/v1devices.json") == 0) {
+                // The primary has committed. Only the secondary temp open sees this budget.
+                fs::mock_set_fs_write_budget(20);
+            }
+        };
+    } else {
+        fs::mock_fail_rename_on_call(3); // secondary live-store promotion
+    }
     const V1DeviceMutationResult committed =
         devices.setDeviceName("AA:BB:CC:DD:EE:FF", "After");
     TEST_ASSERT_EQUAL_INT(static_cast<int>(V1DeviceMutationStatus::PrimaryCommittedMirrorPending),
                           static_cast<int>(committed.status));
     TEST_ASSERT_TRUE(devices.hasPendingSave());
-    TEST_ASSERT_NOT_EQUAL(0, readFileToString(sd, "/v1devices.json").compare(
-                                 readFileToString(little, "/v1devices.json")));
+    TEST_ASSERT_EQUAL_STRING("After", devices.listDevices().front().name.c_str());
+    TEST_ASSERT_NOT_EQUAL(0, secondaryBefore.compare(readFileToString(sd, "/v1devices.json")));
+    TEST_ASSERT_EQUAL_STRING(secondaryBefore.c_str(), readFileToString(little, "/v1devices.json").c_str());
+    TEST_ASSERT_FALSE(little.exists("/v1devices.tmp"));
 
+    fs::mock_reset_fs_write_budget();
     fs::mock_reset_fs_rename_state();
     TEST_ASSERT_TRUE(devices.flushPendingSave());
     TEST_ASSERT_FALSE(devices.hasPendingSave());
     TEST_ASSERT_EQUAL_STRING(readFileToString(sd, "/v1devices.json").c_str(),
                              readFileToString(little, "/v1devices.json").c_str());
+}
+
+void test_secondary_device_store_failure_is_reported_and_retried() {
+    assertSecondaryDeviceStoreFailureIsReportedAndRetried(false);
+}
+
+void test_short_secondary_device_store_write_is_reported_and_retried() {
+    assertSecondaryDeviceStoreFailureIsReportedAndRetried(true);
 }
 
 void test_deleted_last_legacy_device_stays_deleted_after_reload() {
@@ -2109,6 +2144,7 @@ int main() {
     RUN_TEST(test_load_uses_valid_rollback_when_live_store_is_invalid);
     RUN_TEST(test_begin_migrates_device_store_from_secondary_filesystem);
     RUN_TEST(test_short_device_store_write_fails_and_preserves_committed_catalog);
+    RUN_TEST(test_short_device_store_readback_fails_and_preserves_committed_catalog);
     RUN_TEST(test_newer_fallback_device_edit_wins_when_stale_sd_returns);
     RUN_TEST(test_valid_secondary_repairs_corrupt_primary_device_store);
     RUN_TEST(test_equal_generation_device_conflict_converges_to_fallback_copy);
@@ -2142,5 +2178,6 @@ int main() {
     RUN_TEST(test_writable_startup_repairs_preserve_newer_secondary);
     RUN_TEST(test_failed_primary_repair_remains_pending_after_secondary_succeeds);
     RUN_TEST(test_secondary_device_store_failure_is_reported_and_retried);
+    RUN_TEST(test_short_secondary_device_store_write_is_reported_and_retried);
     return UNITY_END();
 }

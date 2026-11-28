@@ -297,6 +297,26 @@ def test_video_gain_is_configured_reported_and_validated() -> None:
         assert_true(stale.start_calls == 0, "old gain profile opened the camera")
 
 
+def test_recorder_failure_takes_precedence_over_delayed_readiness() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        camera = CameraCapture(Path(tmp), 1)
+        ready = camera.recording_ready_path
+        ready.write_text('{"result":"READY"}', encoding="utf-8")
+        assert_true(camera._wait_for_marker(ready, 1, "recording readiness") == {"result": "READY"},
+                    "healthy recorder readiness was refused")
+
+        camera.failure_marker_path.write_text(json.dumps({
+            "code": "timing_sidecar_buffer_full",
+            "message": "camera timing sidecar exceeded its buffered capacity",
+        }), encoding="utf-8")
+        try:
+            camera._wait_for_marker(ready, 1, "recording readiness")
+        except RuntimeError as exc:
+            assert_true("timing_sidecar_buffer_full" in str(exc), f"wrong readiness refusal: {exc}")
+        else:
+            raise AssertionError("known recorder failure was admitted as ready")
+
+
 def test_dynamic_fixture_records_crop_exposure_and_hash() -> None:
     expected_x, expected_y = 24.0, -6.0
 
@@ -891,6 +911,7 @@ def test_smoke_cli_refuses_reused_directory_without_changing_owned_evidence() ->
 
 def main() -> int:
     test_video_gain_is_configured_reported_and_validated()
+    test_recorder_failure_takes_precedence_over_delayed_readiness()
     test_dynamic_fixture_records_crop_exposure_and_hash()
     test_reseated_dut_position_and_scale_are_applied_before_capture()
     test_registration_refusal_codes_are_precise()

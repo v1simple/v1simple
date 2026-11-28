@@ -726,6 +726,14 @@ func runRawFrameSelfTest() -> Never {
 }
 
 func runTimingSelfTest() -> Never {
+    do {
+        try testTimingSidecar()
+    } catch {
+        let nsError = error as NSError
+        fputs("camera recorder sidecar self-test: FAIL \(nsError.domain) \(nsError.code)\n", stderr)
+        exit(1)
+    }
+
     var timeline = SourcePresentationTimeline()
     let sourceTimes = [10_000_000_000, 10_005_001_000, 10_010_002_777, 10_015_004_123].map {
         CMTime(value: Int64($0), timescale: 1_000_000_000)
@@ -1174,6 +1182,185 @@ func runWriterSelfTest() -> Never {
     }
 }
 
+enum TimingSidecarError: Error {
+    case capacity
+}
+
+final class TimingSidecar {
+    private static let batchRecords = 32
+    private static let batchBytes = 64 * 1024
+    private let queuedBatches = DispatchSemaphore(value: 4)
+    private let diskQueue = DispatchQueue(label: "v1simple.camera.timing-sidecar")
+    private let writeBatch: (Data) throws -> Void
+    private let closeFile: () throws -> Void
+    private let onWriteFailure: (Error) -> Void
+
+    // append and finish share the camera delegate queue. Only diskQueue uses
+    // the file and writeFailure. Four queued batches and one current batch bound memory.
+    private var pending = Data()
+    private var pendingRecords = 0
+    private var writeFailure: Error?
+
+    init(writeBatch: @escaping (Data) throws -> Void, closeFile: @escaping () throws -> Void,
+         onWriteFailure: @escaping (Error) -> Void) {
+        self.writeBatch = writeBatch
+        self.closeFile = closeFile
+        self.onWriteFailure = onWriteFailure
+    }
+
+    convenience init(url: URL, onWriteFailure: @escaping (Error) -> Void) throws {
+        let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        self.init(writeBatch: { data in
+            try handle.write(contentsOf: data)
+        }, closeFile: {
+            do {
+                try handle.synchronize()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            try handle.close()
+        }, onWriteFailure: onWriteFailure)
+    }
+
+    func append(_ record: Data, afterWrite: (() -> Void)? = nil) throws {
+        guard record.count <= Self.batchBytes else { throw TimingSidecarError.capacity }
+        if pending.count + record.count > Self.batchBytes {
+            try enqueue()
+        }
+        pending.append(record)
+        pendingRecords += 1
+        if pendingRecords == Self.batchRecords || afterWrite != nil {
+            try enqueue(afterWrite: afterWrite)
+        }
+    }
+
+    private func takePending() -> Data {
+        let batch = pending
+        pending = Data()
+        pendingRecords = 0
+        return batch
+    }
+
+    private func enqueue(afterWrite: (() -> Void)? = nil) throws {
+        guard queuedBatches.wait(timeout: .now()) == .success else {
+            throw TimingSidecarError.capacity
+        }
+        let batch = takePending()
+        diskQueue.async {
+            defer { self.queuedBatches.signal() }
+            self.write(batch, afterWrite: afterWrite)
+        }
+    }
+
+    private func write(_ batch: Data, afterWrite: (() -> Void)? = nil) {
+        guard writeFailure == nil, !batch.isEmpty else { return }
+        do {
+            try writeBatch(batch)
+            afterWrite?()
+        } catch {
+            // A failed write can leave a partial line. Preserve that prefix
+            // without appending any more timing records to it.
+            writeFailure = error
+            onWriteFailure(error)
+        }
+    }
+
+    func finish(_ completion: @escaping (Error?) -> Void) {
+        let tail = takePending()
+        diskQueue.async {
+            self.write(tail)
+            do {
+                try self.closeFile()
+                completion(self.writeFailure)
+            } catch {
+                completion(self.writeFailure ?? error)
+            }
+        }
+    }
+}
+
+func testTimingSidecar() throws {
+    func require(_ condition: Bool, _ code: Int) throws {
+        if !condition { throw NSError(domain: "v1simple.camera.sidecar.selftest", code: code) }
+    }
+    func finish(_ sidecar: TimingSidecar) throws -> Error? {
+        let completed = DispatchSemaphore(value: 0)
+        var failure: Error?
+        sidecar.finish { failure = $0; completed.signal() }
+        try require(completed.wait(timeout: .now() + 5) == .success, 1)
+        return failure
+    }
+    func row(_ sequence: Int) -> Data {
+        let statuses = ["written", "capture_drop", "writer_drop", "timestamp_error"]
+        return Data("{\"frame_seq\":\(sequence),\"status\":\"\(statuses[sequence % 4])\"}\n".utf8)
+    }
+
+    let enteredWrite = DispatchSemaphore(value: 0)
+    let releaseWrite = DispatchSemaphore(value: 0)
+    let markedReady = DispatchSemaphore(value: 0)
+    let completed = DispatchSemaphore(value: 0)
+    let injectedFailure = NSError(domain: "v1simple.camera.sidecar.injected", code: 1)
+    var actual = Data()
+    var stopped = false
+    var failure: Error?
+    let sidecar = TimingSidecar(writeBatch: { batch in
+        if actual.isEmpty {
+            enteredWrite.signal()
+            if releaseWrite.wait(timeout: .now() + 5) != .success { throw injectedFailure }
+        }
+        actual.append(batch)
+    }, closeFile: {
+        stopped = true
+    }, onWriteFailure: { _ in })
+    defer { releaseWrite.signal() }
+    try sidecar.append(row(0)) { markedReady.signal() }
+    try require(enteredWrite.wait(timeout: .now() + 5) == .success, 2)
+    for sequence in 1...70 { try sidecar.append(row(sequence)) }
+    sidecar.finish { failure = $0; completed.signal() }
+    try require(markedReady.wait(timeout: .now()) == .timedOut, 3)
+    try require(completed.wait(timeout: .now()) == .timedOut, 4)
+    releaseWrite.signal()
+    try require(completed.wait(timeout: .now() + 5) == .success, 5)
+    try require(markedReady.wait(timeout: .now()) == .success && stopped && failure == nil, 6)
+    try require(actual == (0...70).reduce(into: Data()) { $0.append(row($1)) }, 7)
+
+    let releaseFull = DispatchSemaphore(value: 0)
+    defer { releaseFull.signal() }
+    let full = TimingSidecar(writeBatch: { _ in
+        if releaseFull.wait(timeout: .now() + 5) != .success { throw injectedFailure }
+        releaseFull.signal()
+    }, closeFile: {}, onWriteFailure: { _ in })
+    do {
+        for sequence in 1...160 { try full.append(row(sequence)) }
+        throw NSError(domain: "v1simple.camera.sidecar.selftest", code: 8)
+    } catch TimingSidecarError.capacity {}
+    releaseFull.signal()
+    try require(try finish(full) == nil, 9)
+
+    var writes = 0
+    var notified = false
+    var closed = false
+    let faulty = TimingSidecar(writeBatch: { _ in
+        writes += 1
+        throw injectedFailure
+    }, closeFile: {
+        closed = true
+    }, onWriteFailure: { _ in notified = true })
+    try faulty.append(row(0)) { markedReady.signal() }
+    try faulty.append(row(1))
+    try require(try finish(faulty) != nil && writes == 1 && notified && closed, 10)
+    try require(markedReady.wait(timeout: .now()) == .timedOut, 11)
+
+    let finalizationFailure = TimingSidecar(writeBatch: { _ in },
+        closeFile: { throw injectedFailure }, onWriteFailure: { _ in })
+    try require(try finish(finalizationFailure) != nil, 12)
+}
+
 final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let queue = DispatchQueue(label: "v1simple.camera.frames")
 
@@ -1198,7 +1385,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var firstFrameMarker: URL?
     private var failureMarker: URL?
     private var statsMarker: URL?
-    private var timingSidecarHandle: FileHandle?
+    private var timingSidecar: TimingSidecar?
     private var phase = ""
     private var writer: AVAssetWriter?
     private var writerInput: AVAssetWriterInput?
@@ -1252,7 +1439,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 #if compiler(>=6.4)
             self.writerReceiver = nil
 #endif
-            self.timingSidecarHandle = nil
+            self.timingSidecar = nil
             self.errorMessage = nil
             self.frameCount = 0
             self.writerDropCount = 0
@@ -1263,7 +1450,16 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             self.maxCallbackGapMilliseconds = 0
             self.timeline = SourcePresentationTimeline()
             do {
-                self.timingSidecarHandle = try self.openExclusiveSidecar(timingSidecar)
+                self.timingSidecar = try TimingSidecar(url: timingSidecar) { [weak self] error in
+                    guard let self else { return }
+                    self.queue.async {
+                        self.recordFailure(
+                            code: "timing_sidecar_write_failed",
+                            message: "camera timing sidecar could not be written",
+                            error: error
+                        )
+                    }
+                }
             } catch {
                 self.recordFailure(
                     code: "timing_sidecar_open_failed",
@@ -1283,7 +1479,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard outputURL != nil else { return }
+        guard outputURL != nil, errorMessage == nil else { return }
         let callbackTime = CMClockGetTime(hostClock)
         observeCallback(at: callbackTime)
         let frameSequence = nextSourceSequence()
@@ -1395,7 +1591,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             timestampErrorCount += 1
             prepared.record["status"] = "timestamp_error"
             prepared.record["timestamp_error"] = SampleTimingError.sampleRetimingFailed.rawValue
-            _ = appendTimingRecord(prepared.record)
+            appendTimingRecord(prepared.record)
             recordFailure(
                 code: "sample_retiming_failed",
                 message: "camera sample timing could not be copied",
@@ -1451,44 +1647,51 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                                    message: "diagnostic raw camera frame snapshot failed", error: error)
             }
         }
-        guard appendTimingRecord(prepared.record) else { return }
-        if frameCount == 1, let readyMarker {
-            if let firstFrameMarker {
-                do {
-                    try writeMarker(firstFrameMarker, [
-                        "schema_version": 2,
-                        "event": "first_frame",
-                        "source_clock": "avcapture_session_synchronization_clock",
-                        "frame_seq": prepared.frameSequence,
-                        "source_pts_value": prepared.sourcePresentationTime.value,
-                        "source_pts_timescale": prepared.sourcePresentationTime.timescale,
-                        "source_duration_value": prepared.sourceDuration.value,
-                        "source_duration_timescale": prepared.sourceDuration.timescale,
-                        "host_monotonic_ns": prepared.hostCaptureNanoseconds,
-                        "host_capture_ns": prepared.hostCaptureNanoseconds,
-                        "callback_host_ns": prepared.callbackHostNanoseconds ?? NSNull(),
-                        "video_pts_value": prepared.timing.presentationTime.value,
-                        "video_pts_timescale": prepared.timing.presentationTime.timescale,
-                        "pts_zero_seconds": CMTimeGetSeconds(prepared.timing.presentationTime),
-                    ])
-                } catch {
-                    recordFailure(
-                        code: "first_frame_marker_failed",
-                        message: "first appended frame timing marker could not be written",
-                        error: error
-                    )
-                    return
-                }
+        guard frameCount == 1, let readyMarker else {
+            appendTimingRecord(prepared.record)
+            return
+        }
+        let firstFrameMarker = self.firstFrameMarker
+        let firstFrame: [String: Any] = [
+            "schema_version": 2,
+            "event": "first_frame",
+            "source_clock": "avcapture_session_synchronization_clock",
+            "frame_seq": prepared.frameSequence,
+            "source_pts_value": prepared.sourcePresentationTime.value,
+            "source_pts_timescale": prepared.sourcePresentationTime.timescale,
+            "source_duration_value": prepared.sourceDuration.value,
+            "source_duration_timescale": prepared.sourceDuration.timescale,
+            "host_monotonic_ns": prepared.hostCaptureNanoseconds,
+            "host_capture_ns": prepared.hostCaptureNanoseconds,
+            "callback_host_ns": prepared.callbackHostNanoseconds ?? NSNull(),
+            "video_pts_value": prepared.timing.presentationTime.value,
+            "video_pts_timescale": prepared.timing.presentationTime.timescale,
+            "pts_zero_seconds": CMTimeGetSeconds(prepared.timing.presentationTime),
+        ]
+        appendTimingRecord(prepared.record) {
+            guard self.healthProblem() == nil else { return }
+            if let firstFrameMarker, !self.publishReadyMarker(
+                firstFrameMarker, firstFrame, code: "first_frame_marker_failed",
+                message: "first appended frame timing marker could not be written"
+            ) {
+                return
             }
-            do {
-                try writeMarker(readyMarker, ["result": "READY"])
-            } catch {
-                recordFailure(
-                    code: "ready_marker_failed",
-                    message: "recording-ready marker could not be written",
-                    error: error
-                )
-            }
+            _ = self.publishReadyMarker(
+                readyMarker, ["result": "READY"], code: "ready_marker_failed",
+                message: "recording-ready marker could not be written"
+            )
+        }
+    }
+
+    private func publishReadyMarker(
+        _ url: URL, _ payload: [String: Any], code: String, message: String
+    ) -> Bool {
+        do {
+            try writeMarker(url, payload)
+            return true
+        } catch {
+            queue.async { self.recordFailure(code: code, message: message, error: error) }
+            return false
         }
     }
 
@@ -1497,7 +1700,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         didDrop sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard outputURL != nil else { return }
+        guard outputURL != nil, errorMessage == nil else { return }
         let callbackTime = CMClockGetTime(hostClock)
         observeCallback(at: callbackTime)
         let frameSequence = nextSourceSequence()
@@ -1513,7 +1716,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             dropReasonInfo: reasonInfo
         ) else { return }
         prepared.record["status"] = "capture_drop"
-        _ = appendTimingRecord(prepared.record)
+        appendTimingRecord(prepared.record)
     }
 
     private func nextSourceSequence() -> UInt64 {
@@ -1609,7 +1812,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             record["status"] = timingFailureStatus
             record["timestamp_error"] = timingErrors.first ?? "unknown_timing_error"
             record["timestamp_errors"] = timingErrors
-            _ = appendTimingRecord(record)
+            appendTimingRecord(record)
             return nil
         }
         return PreparedSample(
@@ -1633,7 +1836,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         writerDropCount += 1
         prepared.record["status"] = "writer_drop"
         prepared.record["drop_reason"] = reason
-        _ = appendTimingRecord(prepared.record)
+        appendTimingRecord(prepared.record)
         if let fatalCode, let fatalMessage {
             recordFailure(code: fatalCode, message: fatalMessage, error: error)
         }
@@ -1663,39 +1866,29 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return String(describing: value)
     }
 
-    private func openExclusiveSidecar(_ url: URL) throws -> FileHandle {
-        let descriptor = Darwin.open(
-            url.path,
-            O_WRONLY | O_CREAT | O_EXCL,
-            S_IRUSR | S_IWUSR
-        )
-        guard descriptor >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-    }
-
-    @discardableResult
-    private func appendTimingRecord(_ payload: [String: Any]) -> Bool {
-        guard let timingSidecarHandle else {
+    private func appendTimingRecord(_ payload: [String: Any], afterWrite: (() -> Void)? = nil) {
+        guard let timingSidecar else {
             recordFailure(
                 code: "timing_sidecar_unavailable",
                 message: "camera timing sidecar is unavailable"
             )
-            return false
+            return
         }
         do {
             var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
             data.append(0x0A)
-            try timingSidecarHandle.write(contentsOf: data)
-            return true
+            try timingSidecar.append(data, afterWrite: afterWrite)
+        } catch TimingSidecarError.capacity {
+            recordFailure(
+                code: "timing_sidecar_buffer_full",
+                message: "camera timing sidecar exceeded its buffered capacity"
+            )
         } catch {
             recordFailure(
-                code: "timing_sidecar_write_failed",
-                message: "camera timing sidecar could not be written",
+                code: "timing_sidecar_encode_failed",
+                message: "camera timing record could not be encoded",
                 error: error
             )
-            return false
         }
     }
 
@@ -1791,28 +1984,35 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         self.recordFailure(code: "raw_frame_finalize_failed",
                                            message: "diagnostic raw camera frame output failed to finalize", error: error)
                     }
-                    self.completeStopMarkers(completed)
+                    self.finishTimingSidecar(completed)
                 }
             }
         } else {
+            finishTimingSidecar(completed)
+        }
+    }
+
+    private func finishTimingSidecar(_ completed: DispatchSemaphore) {
+        guard let timingSidecar else {
             completeStopMarkers(completed)
+            return
+        }
+        timingSidecar.finish { error in
+            self.queue.async {
+                if let error {
+                    self.recordFailure(
+                        code: "timing_sidecar_finalize_failed",
+                        message: "camera timing sidecar could not be finalized",
+                        error: error
+                    )
+                }
+                self.completeStopMarkers(completed)
+            }
         }
     }
 
     private func completeStopMarkers(_ completed: DispatchSemaphore) {
-        if let timingSidecarHandle {
-            do {
-                try timingSidecarHandle.synchronize()
-                try timingSidecarHandle.close()
-            } catch {
-                recordFailure(
-                    code: "timing_sidecar_finalize_failed",
-                    message: "camera timing sidecar could not be finalized",
-                    error: error
-                )
-            }
-        }
-        timingSidecarHandle = nil
+        timingSidecar = nil
         writeStatsMarker()
         writer = nil
         writerInput = nil

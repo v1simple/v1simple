@@ -418,9 +418,13 @@ class CameraCapture:
         while time.monotonic() < deadline:
             if path.is_file():
                 try:
-                    return json.loads(path.read_text(encoding="utf-8"))
+                    payload = json.loads(path.read_text(encoding="utf-8"))
                 except (json.JSONDecodeError, OSError):
                     pass
+                else:
+                    if problem := self.health_problem():
+                        raise RuntimeError(problem)
+                    return payload
             if self.process is not None and self.process.poll() is not None:
                 raise RuntimeError(f"camera recorder exited before {label} (code {self.process.returncode})")
             time.sleep(0.05)

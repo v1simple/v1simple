@@ -254,7 +254,7 @@ class Fixture:
             return real_save(journal, **updates)
 
         def analyze(_directory, *, tolerance, checks=None):
-            if self.suite in ("audio", "warning"):
+            if self.suite in ("audio", "k-volume", "warning"):
                 self.events.append("display_analysis")
                 raise AssertionError("audio-only run used the display-suite analyzer")
             if checks is None:
@@ -274,7 +274,7 @@ class Fixture:
 
         def analyze_audio(_directory):
             self.events.append("audio_analysis")
-            return ([{"check": name, "result": "PASS"} for name in sorted(bench.required_checks("audio"))]
+            return ([{"check": name, "result": "PASS"} for name in sorted(bench.required_checks(self.suite))]
                     if audio_analysis is None else audio_analysis)
 
         with ExitStack() as stack:
@@ -286,7 +286,7 @@ class Fixture:
             stack.enter_context(patch.object(bench.RecoveryJournal, "save", save))
             stack.enter_context(patch.object(bench.Runner, "wait", lambda *_: None))
             stack.enter_context(patch.object(bench, "analyze", side_effect=analyze))
-            if self.suite == "audio":
+            if self.suite in ("audio", "k-volume"):
                 stack.enter_context(patch("behavior_audio_runner.run_audio_cases", side_effect=collect_audio))
                 stack.enter_context(patch("behavior_audio_runner.analyze_audio_cases", side_effect=analyze_audio))
             if self.suite == "warning":
@@ -294,7 +294,7 @@ class Fixture:
                     [{"check": name, "result": "PASS"} for name in bench.WARNING_CHECKS]))
             self.runner = bench.Runner(args, self.directory)
             self.runner.colors = MethodType(lambda runner: self.colors(runner), self.runner)
-            if self.suite == "audio":
+            if self.suite in ("audio", "k-volume"):
                 for name in ("colors", "clearance", "profiles"):
                     setattr(self.runner, name, Mock(side_effect=AssertionError("unselected suite ran")))
             if self.suite == "warning":
@@ -872,6 +872,18 @@ class CoordinatorTests(unittest.TestCase):
         self.assertLess(fixture.events.index("camera_start"), fixture.events.index("audio_collect"))
         self.assertLess(fixture.events.index("restore_write"), fixture.events.index("audio_analysis"))
         self.assertLess(fixture.events.index("usb_close"), fixture.events.index("audio_analysis"))
+
+    def test_k_volume_uses_normal_preserving_runner_with_six_named_checks(self):
+        expected = {"audio_before", "audio_before_visual", "audio_detector_zero", "audio_detector_zero_visual",
+                    "audio_recovery", "audio_recovery_visual"}
+        self.assertEqual(bench.required_checks("k-volume"), expected)
+        fixture = Fixture(self.directory, suite="k-volume")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual({row["check"] for row in result["checks"]}, expected)
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertEqual(result["restoration"], "verified")
+        self.assertLess(fixture.events.index("restore_write"), fixture.events.index("audio_analysis"))
 
     def test_audio_incomplete_collection_restores_and_missing_checks_cannot_pass(self):
         fixture = Fixture(self.directory, ("audio_collection",), suite="audio")

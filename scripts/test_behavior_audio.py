@@ -176,6 +176,62 @@ class AudioOracleTests(unittest.TestCase):
         self.assertEqual(window["recording_intervals_s"], [[5 + size / rate, 5 + 2 * size / rate]])
         self.assertAlmostEqual(window["rms"], .03)
 
+    def test_twenty_ms_burst_has_one_verdict_across_the_diagnostic_grid(self):
+        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .068}
+        rate, size = audio.SAMPLE_RATE, audio.BURST_WINDOW_SAMPLES
+        quiet = np.tile([1 / 32768, -1 / 32768], rate)
+        untouched = quiet.copy()
+        self.assertEqual(audio.silence_observation(quiet, [control, control])["result"], "PASS")
+        tone = .035 * np.sin(2 * np.pi * 1000 * np.arange(size) / rate)
+        # Include both positions of the reported 25 ms boundary failure, then
+        # sweep different alignments throughout the entire old 50 ms grid.
+        offsets = [11350, 11902, *range(11020, 12122, 73), 0, len(quiet) - size]
+        for offset in offsets:
+            with self.subTest(offset=offset):
+                samples = quiet.copy()
+                samples[offset:offset + size] += tone
+                result = audio.silence_observation(samples, [control, control], sample_offset=rate * 7)
+                self.assertEqual(result["result"], "FAIL", result)
+                event, = result["significant_sound_events"]
+                first, last = event["peak_window_sample_range"]
+                self.assertEqual(last - first, size)
+                self.assertGreater(event["peak_window_rms"], result["quiet_rms_limit"])
+                self.assertGreaterEqual(first, rate * 7)
+                self.assertLessEqual(last, rate * 7 + len(samples))
+        np.testing.assert_array_equal(quiet, untouched)
+
+    def test_silence_uses_twenty_ms_energy_instead_of_counting_loud_windows(self):
+        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .1}
+        rate = audio.SAMPLE_RATE
+        quiet = np.tile([1 / 32768, -1 / 32768], rate)
+        # A brief loud burst can carry more than the admitted 20 ms energy;
+        # a long sub-threshold sound cannot accumulate unrelated window votes.
+        brief = quiet.copy()
+        brief[rate:rate + round(.001 * rate)] += .1
+        result = audio.silence_observation(brief, [control, control])
+        self.assertEqual(result["result"], "FAIL", result)
+        self.assertEqual(len(result["significant_sound_events"]), 1)
+        below = np.tile([.0039, -.0039], rate)
+        self.assertEqual(audio.silence_observation(below, [control, control])["result"], "PASS")
+        above = np.tile([.0041, -.0041], rate)
+        result = audio.silence_observation(above, [control, control])
+        self.assertEqual(result["result"], "FAIL", result)
+        self.assertEqual(len(result["significant_sound_events"]), 1)
+
+    def test_separate_bursts_have_separate_source_sample_witnesses(self):
+        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .1}
+        rate, size = audio.SAMPLE_RATE, audio.BURST_WINDOW_SAMPLES
+        samples = np.tile([1 / 32768, -1 / 32768], rate)
+        for offset in (rate // 2, rate):
+            samples[offset:offset + size] += .025
+        result = audio.silence_observation(samples, [control, control], sample_offset=rate * 5)
+        self.assertEqual(result["result"], "FAIL", result)
+        first, second = result["significant_sound_events"]
+        self.assertLess(first["supporting_sample_range"][1], second["supporting_sample_range"][0])
+        for event in (first, second):
+            self.assertEqual(event["peak_window_recording_interval_s"],
+                             [value / rate for value in event["peak_window_sample_range"]])
+
     def test_report_does_not_assign_sound_to_excluded_samples(self):
         size, rate = audio.QUIET_WINDOW_SAMPLES, audio.SAMPLE_RATE
         first = (0, size // 2)

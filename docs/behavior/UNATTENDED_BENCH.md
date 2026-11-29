@@ -49,6 +49,16 @@ fresh-boot sequence, and verified restoration as acceptance, without repeating
 profiles, color previews, or the separate clearance suite. It requires 12 GB free
 per cycle and the same candidate, microphone, and real-detector-off admission.
 
+`--suite k-volume` runs matched K 24.150 GHz encounters with detector volume
+4 → 0 → 4 and fixed speaker volume 97. Its six acoustic/optical checks require
+two complete identified phrases, controlled silence between them, readable live
+alerts, native-frame onset evidence, and clear. Collection and offline analysis
+use the same named recipes and graders in
+[`behavior_audio_runner.py`](../../scripts/bench/behavior_audio_runner.py).
+This three-phase recipe requires 8 GB and the same candidate, microphone and
+real-detector-off admission as `audio`. The existing `all`, `audio` and
+`acceptance` selections retain their meanings.
+
 `--suite warning` is a camera-only zero-detector-volume regression. It sends the
 fixed nine-second K encounter after seven seconds of connected idle, clears it,
 and holds the connection for 30 seconds
@@ -101,8 +111,21 @@ WAV, and the capture-clock mapping. Missing samples, writer backpressure, early
 exit, or incomplete observation coverage stop qualification. Acoustic checks
 compare the shipped phrase and individual words, reject competing words or extra
 speech, and account for measured clock uncertainty and analysis resolution.
+Phrase identity, first-word onset and completion are separate results. For a
+live encounter, the whole first-word interval must follow host acceptance of
+the live table and precede host acceptance of its clear. An interval entirely
+after clear fails onset even when every word is correct; a boundary-straddling
+interval is incomplete. A phrase already started may finish within the retained
+connected quiet tail; this observation allowance never permits a late start.
+These anchors describe host acceptance and captured sound, not DUT receipt.
 Silence needs visible live alerts and audible controls before and after it; an
 unavailable or digitally flat microphone cannot pass a silence case.
+Silence grades every fully recorded 20 ms RMS-energy window at a one-sample hop
+against the existing microphone-baseline/audible-control limit. Any over-limit
+window is significant; overlapping windows form one event with exact source
+sample and peak-energy witnesses. This catches a short burst independently of
+the former 50 ms diagnostic grid. It is an acoustic test criterion, not an
+absolute sound-pressure or human-audibility threshold.
 
 The colors suite checks two different custom frequency colors, band-color mode,
 all six primary and secondary meter colors, independent Save readback, and
@@ -165,7 +188,42 @@ hardware pass. Real-detector Apply is separate from this real-detector-off
 campaign. The acoustic checks use recorded sound against the shipped source clips;
 camera-only suites do not claim audio coverage. Offline `analyze` rereads individual
 display-only suites and does not replace the original qualification verdict. It
-refuses acceptance/profile/audio runs and campaigns rather than giving a partial pass.
+also reads complete `audio` and `k-volume` captures, including older captures
+whose exact ordered phase inventory identifies a supported recipe. Audio
+reanalysis requires a new private destination separate from the source:
+
+```sh
+./behavior-bench.sh analyze --out-dir <absolute-retained-audio-directory> \
+  --analysis-dir <absolute-new-private-analysis-directory>
+```
+
+The CLI prints each speaker/screen result. `audio-result.json` joins the recorded
+image/boot, phase bundle hashes, replay source, WAV and sample ranges, camera
+evidence and original configuration-restoration receipt. Each
+`audio-<phase>/onset.json` retains the requested stimulus, exact accepted first
+bundle, decoded native exposures, and preceding/first-readable witnesses for
+band, band plus frequency, and complete primary content including direction and
+counter. Pixel readers receive only registered pixels. The first-450-ms search
+is an analysis bound, not a product latency limit: a response beyond it has
+incomplete onset evidence. A missing decisive exposure widens the bracket and
+withdraws timing precision. A response already readable before the request
+cannot establish a response to that request. These are exposure-start brackets;
+the retained source rows preserve exposure duration and exact video PTS.
+`audio-<phase>/clear.json` bounds the last visibly live exposure and first of
+three fully clear exposures against the accepted terminal idle display.
+Native camera observations also bracket the first-word clock interval and
+require the correct primary content to remain visibly live throughout it.
+The preceding/first-readable and last-live/first-clear exposures are also saved
+as lossless original-frame PNGs under each phase's `witnesses/` directory.
+Their paths, sizes and hashes accompany the corresponding source frame and PTS
+in the onset/clear reports; they are written only after exact native decoding
+has succeeded.
+Acoustic results retain word-identity competitors,
+abnormal gaps, duplicate speech, source samples, first-word clock bounds and
+separate finish grading. PASS, FAIL and INCOMPLETE map to exit statuses 0, 1 and 2.
+The analysis leaves the original qualification intact and makes no new device
+restoration claim. Aggregate acceptance/profile runs and campaigns remain
+unsupported for offline reanalysis.
 The separate warning suite supports offline `analyze` with its original declared
 timing allowance and verified camera/transport evidence.
 Keep release decisions tied to the exact firmware identity and the existing full

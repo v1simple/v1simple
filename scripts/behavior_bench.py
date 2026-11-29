@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/bench"))
 import usb_profiles as usb
 from behavior_browser import BrowserDriver, canonical_display
+from behavior_audio_runner import audio_check_names
 from behavior_capture import (CaptureError, CaptureSession, ReplaySession, RecordedFrames, verified_replay_delivery,
                               warning_scenario, accepted_capture_replies, terminal_clear_bundle, is_idle_notification)
 from behavior_state import (BehaviorFailure, DeviceHttpError, HttpDevice, Incomplete, RecoveryJournal,
@@ -44,11 +45,9 @@ PREVIEW_SECONDS = 39.0  # Stop before the muted step at 42 seconds.
 DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
-AUDIO_SUITES = ("audio", "acceptance")
+AUDIO_SUITES = ("audio", "k-volume", "acceptance")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
-AUDIO_CHECKS = tuple(name + suffix for name in ("audio_ka", "audio_detector_zero", "audio_x",
-                                              "audio_speaker_zero", "audio_recovery")
-                     for suffix in ("", "_visual"))
+AUDIO_CHECKS = audio_check_names("audio")
 
 
 def required_checks(suite: str) -> set[str]:
@@ -63,7 +62,7 @@ def required_checks(suite: str) -> set[str]:
     if suite in ("profiles", "acceptance"):
         checks.update("profiles_" + action for action in ("create", "edit", "collision", "retention", "delete"))
     if suite in AUDIO_SUITES:
-        checks.update(AUDIO_CHECKS)
+        checks.update(audio_check_names("k-volume" if suite == "k-volume" else "audio"))
     if suite == "warning":
         checks.update(WARNING_CHECKS)
     return checks
@@ -712,7 +711,7 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if self.args.suite in VISUAL_SUITES or self.args.suite in ("audio", "warning"):
+                if self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning"):
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
@@ -1153,7 +1152,8 @@ def main(argv=None):
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
-    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "acceptance", "warning"), default="all")
+    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning"), default="all")
+    parser.add_argument("--analysis-dir", help="new private destination for audio/K reanalysis; originals stay unchanged")
     parser.add_argument("--cycles", type=int, default=1, help="complete independent suite cycles, each restored before advancing")
     parser.add_argument("--microphone", help="explicit external acoustic capture input for audio/acceptance")
     parser.add_argument("--real-v1-off", action="store_true", help="attest the real detector is off for controlled emulator stimuli")
@@ -1168,6 +1168,8 @@ def main(argv=None):
         parser.error("cycles must be 1 through 100")
     if args.command != "run" and args.cycles != 1:
         parser.error("cycles is a run-only selection")
+    if args.analysis_dir and args.command != "analyze":
+        parser.error("analysis-dir is an analyze-only destination")
     if args.command == "run" and args.suite in AUDIO_SUITES:
         if not (args.candidate_manifest or args.firmware):
             parser.error(args.suite + " requires a retained qualified candidate manifest or firmware")
@@ -1186,15 +1188,45 @@ def main(argv=None):
             if (directory / "campaign.json").exists():
                 raise Incomplete("Campaign reanalysis is not supported; original child qualification results remain authoritative")
             plan = json.loads((directory / "observations.json").read_text())
-            if plan.get("suite") in ("profiles", *AUDIO_SUITES):
-                raise Incomplete("This command analyzes display-only suites; it cannot requalify an acceptance/profile/audio run")
+            if not isinstance(plan, dict):
+                raise Incomplete("Recorded observations must contain a JSON object")
+            if plan.get("suite") in ("audio", "k-volume"):
+                from behavior_audio_runner import analyze_audio_cases
+                if not args.analysis_dir:
+                    raise Incomplete("Audio reanalysis requires a new --analysis-dir outside the original capture")
+                target = Path(args.analysis_dir).expanduser().absolute()
+                if target == directory or directory in target.parents:
+                    raise Incomplete("Audio analysis destination must be separate from the original capture")
+                output = private_output(args.analysis_dir)
+                checks = analyze_audio_cases(directory, output_directory=output)
+                for check in checks:
+                    progress(check["check"] + ": " + check["result"])
+                    if "onset" in check:
+                        for field, measurement in check["onset"].get("measurements", {}).items():
+                            progress(f"  {field}: {measurement['result']}; request to readable ms="
+                                     + str(measurement.get("request_to_readable_ms")))
+                    if "phrase_identity" in check:
+                        progress("  phrase identity=" + check["phrase_identity"]["result"]
+                                 + "; timely onset=" + check["timely_onset"]["result"]
+                                 + "; request to first word ms=" + str(check["timely_onset"].get("relative_to_first_request_ms"))
+                                 + "; completion=" + check["phrase_completion"]["result"])
+                    if "significant_sound_events" in check:
+                        progress("  significant sound events=" + str(len(check["significant_sound_events"])))
+                progress("Derived screen/speaker evidence: " + str(output / "audio-result.json"))
+                report = json.loads((output / "audio-result.json").read_text())
+                progress("Original configuration restoration: " + report["restoration"]["recorded_status"])
+                return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
+            if plan.get("suite") in ("profiles", "acceptance"):
+                raise Incomplete("This command cannot requalify an acceptance/profile run")
+            if args.analysis_dir:
+                raise Incomplete("analysis-dir currently applies to the audio and K recipes")
             checks = (analyze_warning(directory, tolerance=args.tolerance) if plan.get("suite") == "warning"
                       else analyze(directory, tolerance=args.tolerance))
             return 1 if any(c["result"] == "FAIL" for c in checks) else 0 if checks and all(c["result"] == "PASS" for c in checks) else 2
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "acceptance": 24, "warning": 5}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in ("all", "clearance", "warning", *AUDIO_SUITES) and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")

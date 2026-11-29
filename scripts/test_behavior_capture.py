@@ -698,6 +698,56 @@ sys.exit(int(sys.argv[3]))
         shifted = self.decode()
         self.assertEqual([row["center_lit_pixels"] for row in shifted], [0, 0, 0])
 
+    def test_shared_native_observer_retains_exact_frames_and_exposes_retained_gaps(self):
+        self.frames.rows[1]["frame_seq"] = 12
+        self.frames.rows[2]["frame_seq"] = 13
+        observer = lambda rgb, registration: {"observed_peak": int(rgb.max())}
+        with mock.patch.object(subject.subprocess, "Popen", side_effect=self.emitter()):
+            rows = self.frames.native_observations(self.frames.host[0], self.frames.host[-1],
+                                                   observer, allow_missing=True)
+        self.assertEqual([row["frame_seq"] for row in rows], [10, 12, 13])
+        self.assertEqual([row["observed_peak"] for row in rows], [34, 35, 0])
+        self.assertEqual([row["source_frame"] for row in rows], self.frames.rows)
+        with mock.patch.object(subject.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(subject.CaptureError, "missing source"):
+                self.frames.warning_presence(self.frames.host[0], self.frames.host[-1])
+            launch.assert_not_called()
+
+    def test_native_observer_cannot_replace_source_identity(self):
+        with mock.patch.object(subject.subprocess, "Popen", side_effect=self.emitter()):
+            with self.assertRaisesRegex(subject.CaptureError, "changed source frame identity"):
+                self.frames.native_observations(self.frames.host[0], self.frames.host[-1],
+                    lambda rgb, registration: {"frame_seq": 99})
+        self.assertTrue(all(process.poll() is not None for process in self.processes))
+
+    def test_selected_png_witness_matches_exact_original_rgb_and_retains_hash(self):
+        from PIL import Image
+        output=self.root.resolve()/"witness.png"
+        with mock.patch.object(subject.subprocess,"Popen",side_effect=self.emitter()):
+            rows=self.frames.native_observations(self.frames.host[0],self.frames.host[-1],
+                lambda rgb,registration:{"peak":int(rgb.max())},frame_outputs={11:output})
+        saved=rows[1]["saved_frame"]
+        self.np.testing.assert_array_equal(self.np.asarray(Image.open(output)),self.images[1])
+        self.assertEqual(saved["sha256"],hashlib.sha256(output.read_bytes()).hexdigest())
+        self.assertEqual(saved["size_bytes"],output.stat().st_size)
+        self.assertEqual(output.stat().st_mode&0o077,0)
+        self.assertNotIn("saved_frame",rows[0])
+        self.assertEqual(rows[1]["frame_seq"],11)
+        self.assertEqual(rows[1]["source_frame"],self.frames.rows[1])
+
+    def test_unverified_native_stream_cannot_publish_png_witness(self):
+        output=self.root.resolve()/"unverified.png"
+        with mock.patch.object(subject.subprocess,"Popen",side_effect=self.emitter(pts=[2_700_000,2_700_150,2_700_301])):
+            with self.assertRaisesRegex(subject.CaptureError,"decoded PTS"):
+                self.frames.native_observations(self.frames.host[0],self.frames.host[-1],
+                    lambda rgb,registration:{},frame_outputs={11:output})
+        self.assertFalse(output.exists())
+        with mock.patch.object(subject.subprocess,"Popen") as launch:
+            with self.assertRaisesRegex(ValueError,"twelve selected source"):
+                self.frames.native_observations(self.frames.host[0],self.frames.host[-1],
+                    lambda rgb,registration:{},frame_outputs={999:output})
+            launch.assert_not_called()
+
     def test_one_tick_wrong_duplicate_or_reordered_pts_cannot_pass(self):
         for pts in ([2_700_001, 2_700_150, 2_700_300],
                     [2_700_000, 2_700_000, 2_700_300],

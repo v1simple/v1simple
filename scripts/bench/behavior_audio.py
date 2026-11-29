@@ -33,6 +33,10 @@ MIN_SIGNAL_NOISE_DB = 18.0
 MIN_IDENTITY_MARGIN = .04
 WORD_ALIGNMENT_S = .12
 QUIET_WINDOW_SAMPLES = 1102
+# The silence check must catch a 20 ms burst regardless of where it falls
+# relative to the older 50 ms diagnostic grid. Grade its energy at every sample
+# position; this is a detection target, not a claim about human hearing limits.
+BURST_WINDOW_SAMPLES = round(.020 * SAMPLE_RATE)
 ASSETS = Path(__file__).resolve().parents[2] / "tools/freq_audio/mulaw"
 RECORDER = Path(__file__).with_name("audio_recorder.swift")
 MODULE_CACHE = Path(__file__).resolve().parents[2] / "tools/v1replay/.build/audio-module-cache"
@@ -119,6 +123,39 @@ def over_limit_windows(levels, limit, source_spans):
             offset += length
         evidence.append({"recording_intervals_s": intervals, "rms": float(levels[index])})
     return evidence
+
+
+def significant_sound_events(samples, limit, *, sample_offset=0):
+    """Locate overlapping 20 ms windows whose RMS exceeds the admitted limit.
+
+    Each event is the union of overlapping over-limit windows. Its support is
+    an evidence range, not a precise physical sound onset/end: the strongest
+    fully recorded window supplies a separately named energy witness. A one
+    sample hop makes the decision independent of an arbitrary analysis grid.
+    """
+    size = BURST_WINDOW_SAMPLES
+    if len(samples) < size:
+        return [], 0.
+    energy = np.concatenate(([0.], np.cumsum(np.square(samples), dtype=np.float64)))
+    energy = np.maximum(0., energy[size:] - energy[:-size])
+    above = np.flatnonzero(energy > size * limit * limit)
+    maximum = math.sqrt(float(energy.max()) / size)
+    if not len(above):
+        return [], maximum
+    groups = np.split(above, np.flatnonzero(np.diff(above) > size) + 1)
+    events = []
+    for group in groups:
+        peak = int(group[np.argmax(energy[group])])
+        start, end = int(group[0]), int(group[-1]) + size
+        witness = [sample_offset + peak, sample_offset + peak + size]
+        support = [sample_offset + start, sample_offset + end]
+        events.append({"supporting_sample_range": support,
+                       "supporting_recording_interval_s": [value / SAMPLE_RATE for value in support],
+                       "peak_window_sample_range": witness,
+                       "peak_window_recording_interval_s": [value / SAMPLE_RATE for value in witness],
+                       "peak_window_rms": math.sqrt(float(energy[peak]) / size),
+                       "peak_window_energy_full_scale_squared_seconds": float(energy[peak]) / SAMPLE_RATE})
+    return events, maximum
 
 
 def features(samples):
@@ -319,10 +356,16 @@ def silence_observation(samples, positive_controls, *, sample_offset=0):
         return {"result": "INCOMPLETE", "failures": [], "incomplete": ["no complete quiet window was recorded"]}
     over_limit = over_limit_windows(levels, limit, ((sample_offset, sample_offset + len(samples)),))
     loud = len(over_limit)
-    return {"result": "FAIL" if loud > 1 else "PASS", "failures": ["sound exceeded the admitted quiet threshold"] if loud > 1 else [],
+    events, maximum = significant_sound_events(samples, limit, sample_offset=sample_offset)
+    return {"result": "FAIL" if events else "PASS", "failures": ["sound exceeded the admitted quiet threshold"] if events else [],
             "incomplete": [], "quiet_rms_limit": limit, "maximum_window_rms": float(levels.max()),
             "windows_over_limit": loud, "window_seconds": QUIET_WINDOW_SAMPLES / SAMPLE_RATE,
-            "over_limit_window_details": over_limit}
+            "over_limit_window_details": over_limit,
+            "significant_sound_events": events, "maximum_burst_window_rms": maximum,
+            "burst_significance": {"window_samples": BURST_WINDOW_SAMPLES,
+                "window_seconds": BURST_WINDOW_SAMPLES / SAMPLE_RATE, "hop_samples": 1,
+                "rule": "any fully recorded window RMS exceeds quiet_rms_limit; overlapping windows form one event",
+                "energy_limit_full_scale_squared_seconds": limit * limit * BURST_WINDOW_SAMPLES / SAMPLE_RATE}}
 
 
 def verify_native_recording(directory, sample_count):

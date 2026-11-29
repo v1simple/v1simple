@@ -1,4 +1,4 @@
-"""Five isolated speaker cases, with independently recorded sound and pixels.
+"""Shared speaker encounters, with independently recorded sound and pixels.
 
 The normal parser, coordinator and installed voice clips remain in the path.
 Configuration belongs to the caller's recovery journal. This module never
@@ -28,6 +28,31 @@ CASES = (
     {"label": "speaker_zero", "phrase": "ka", "band": "Ka", "frequency": 34700, "speaker": 0, "detector": 4},
     {"label": "recovery", "phrase": "ka", "band": "Ka", "frequency": 34700, "speaker": 97, "detector": 4},
 )
+K_VOLUME_CASES = tuple(
+    {"label": label, "phrase": "k", "band": "K", "frequency": 24150, "speaker": 97, "detector": volume}
+    for label, volume in (("before", 4), ("detector_zero", 0), ("recovery", 4)))
+CASE_SETS = {"audio": CASES, "k-volume": K_VOLUME_CASES}
+
+
+def selected_cases(plan):
+    """Admit named recipes and exact legacy inventories, never caller-supplied rules."""
+    name = plan.get("audio_case_set")
+    require(isinstance(plan.get("audio"), list) and all(isinstance(item, dict) for item in plan["audio"]),
+            "Recorded audio inventory is missing or malformed")
+    labels = tuple(item.get("label") for item in plan.get("audio", []))
+    if name is None:
+        matches = [key for key, cases in CASE_SETS.items()
+                   if labels == tuple(case["label"] for case in cases)]
+        require(len(matches) == 1, "Recorded audio cases do not identify a supported recipe")
+        name = matches[0]
+    require(name in CASE_SETS and labels == tuple(case["label"] for case in CASE_SETS[name]),
+            "All ordered cases of the recorded audio recipe are required")
+    return name, CASE_SETS[name]
+
+
+def audio_check_names(name):
+    return tuple("audio_" + case["label"] + suffix for case in CASE_SETS[name]
+                 for suffix in ("", "_visual"))
 ARTIFACTS = ("replay/audio-input.json", "replay/replay_scenario.json", "replay/behavior_replay_result.json",
              "replay/launch-intent.json", "replay/v1replay.log", "microphone/capture.json",
              "microphone/intent.json", "microphone/microphone.wav", "microphone/ready.json",
@@ -89,15 +114,17 @@ def configure(runner, case):
 
 
 def run_audio_cases(runner):
-    """Collect five fresh normal boots; analyze only after capture and recovery."""
+    """Collect the selected recipe; analyze only after capture and recovery."""
     device = getattr(runner.args, "microphone", None)
     if not device or getattr(runner.args, "real_v1_off", False) is not True:
         raise Incomplete("Audio acceptance requires an explicit microphone and real-V1-off admission")
     if runner.camera is None or runner.capture_finished:
         raise Incomplete("Audio acceptance requires the admitted continuous camera")
     runner.plan["audio"] = []
+    recipe = "k-volume" if runner.args.suite == "k-volume" else "audio"
+    runner.plan["audio_case_set"] = recipe
     previous_boot = None
-    for case in CASES:
+    for case in CASE_SETS[recipe]:
         label = case["label"]
         directory = runner.directory / ("audio-" + label)
         directory.mkdir(mode=0o700)
@@ -176,7 +203,9 @@ def require(condition, reason):
 def load_json(path, limit=8_000_000):
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= limit,
             "Audio evidence is missing, linked or exceeds its read bound")
-    return json.loads(path.read_text())
+    value = json.loads(path.read_text())
+    require(isinstance(value, dict), "Audio evidence must contain a JSON object")
+    return value
 
 
 def accepted_display_volume(events, volume):
@@ -367,7 +396,12 @@ def audible_case(proof, samples, clips, delivery):
     observation = acoustic_observation(proof, samples, delivery)
     result = {**phrase_observation(samples, clips, observation=observation),
               "observed_sample_range": list(observation)}
-    if result["result"] != "PASS":
+    result["phrase_identity"] = {"result": result["result"],
+                                 "failures": result.get("failures", []),
+                                 "incomplete": result.get("incomplete", [])}
+    if "start_s" not in result or "duration_s" not in result:
+        result["timely_onset"] = {"result": "INCOMPLETE", "reason": "No identified first word"}
+        result["phrase_completion"] = {"result": "INCOMPLETE", "reason": "No identified phrase end"}
         return result
     feature_ns = math.ceil(HOP / ANALYSIS_RATE * 1e9)
     bounds = [proof["audio_origin_bounds_ns"][0] + round(result["start_s"] * 1e9) - feature_ns,
@@ -376,12 +410,39 @@ def audible_case(proof, samples, clips, delivery):
               "feature_alignment_allowance_ns": feature_ns,
               "timing_kind": "measured source-clock range, output-sample rounding and one feature-hop allowance; not acoustic latency"}
     live_start = delivery["phase_intervals"][0]["start_ns"]
-    end_latest = bounds[1] + round(result["duration_s"] * 1e9)
-    # Every possible onset/end must fit: mere overlap cannot identify whether
-    # sound preceded the cue or outlived the retained observation.
-    if bounds[0] < live_start or end_latest > proof["tail"]["observed_until_ns"]:
-        result.update(result="INCOMPLETE", reason="Identified sound may lie outside the observed detector cue")
+    clear = proof["tail"]["clear_accepted_ns"]
+    end_bounds = [value + round(result["duration_s"] * 1e9) for value in bounds]
+    # A live-alert phrase must begin before the accepted table clear. Finishing
+    # an already started phrase has a separate retained quiet-tail allowance.
+    onset_status = ("PASS" if live_start <= bounds[0] and bounds[1] < clear else
+                    "FAIL" if bounds[0] >= clear or bounds[1] < live_start else "INCOMPLETE")
+    finish_limit = proof["tail"]["observed_until_ns"]
+    finish_status = ("PASS" if end_bounds[1] <= finish_limit else
+                     "FAIL" if end_bounds[0] > finish_limit else "INCOMPLETE")
+    result["timely_onset"] = {"result": onset_status, "start_event": "host accepted first live alert table",
+                              "end_event": "microphone matched first word begins",
+                              "allowed_host_interval_ns": [live_start, clear], "host_bounds_ns": bounds,
+                              "relative_to_live_acceptance_ms": [(value-live_start)/1e6 for value in bounds],
+                              "relative_to_first_request_ms": [(value-delivery["phase_intervals"][0]["request_start_ns"])/1e6 for value in bounds],
+                              "relative_to_clear_acceptance_ms": [(value-clear)/1e6 for value in bounds],
+                              "claim": "accepted host cue interval; no DUT receipt timestamp"}
+    result["phrase_completion"] = {"result": finish_status, "start_event": "host accepted table clear",
+                                   "end_event": "microphone matched final word ends",
+                                   "host_bounds_ns": end_bounds, "finish_deadline_host_ns": finish_limit,
+                                   "allowance_after_clear_s": (finish_limit-clear)/1e9,
+                                   "basis": "finish within the retained connected quiet tail; not an onset allowance"}
+    result["word_evidence"] = [{**word,
+        "recording_sample_range": [observation[0] + round(word["feature_start"] * HOP / ANALYSIS_RATE * SAMPLE_RATE),
+            observation[0] + round(word["feature_start"] * HOP / ANALYSIS_RATE * SAMPLE_RATE) + len(clip)]}
+        for word, clip in zip(result.get("clip_identity", []), clips)]
+    statuses = (result["phrase_identity"]["result"], onset_status, finish_status)
+    result["result"] = aggregate(statuses)
     return result
+
+
+def aggregate(statuses):
+    statuses = tuple(statuses)
+    return "FAIL" if "FAIL" in statuses else "PASS" if statuses and all(s == "PASS" for s in statuses) else "INCOMPLETE"
 
 
 def silent_case(proof, samples, delivery, positive_controls):
@@ -410,18 +471,26 @@ def visual_case(frames, proof):
     return result, {"idle": control, "samples": observed}
 
 
-def analyze_audio_cases(directory):
-    """Always return the same ten outcomes; missing evidence cannot disappear."""
+def analyze_audio_cases(directory, *, output_directory=None):
+    """One recipe/grader for live collection and immutable offline reanalysis."""
     directory = Path(directory)
+    output = Path(output_directory) if output_directory is not None else directory
+    cases, recipe = CASES, "audio"
     acoustic, visual, valid = {}, {}, {}
+    phase_evidence = {}
     try:
         plan = load_json(directory / "observations.json")
+        hint = plan.get("audio_case_set", plan.get("suite"))
+        if isinstance(hint, str) and hint in CASE_SETS:
+            recipe, cases = hint, CASE_SETS[hint]
+        recipe, cases = selected_cases(plan)
         require(plan.get("capture_completed") is True, "The continuous camera did not finish")
-        require(isinstance(plan.get("audio"), list) and len(plan["audio"]) == len(CASES),
-                "All five ordered audio cases are required")
-        frames = RecordedFrames(directory / "camera")
+        try:
+            frames, camera_error = RecordedFrames(directory / "camera"), None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, Incomplete, CaptureError) as error:
+            frames, camera_error = None, str(error) or type(error).__name__
         boot_ids, addresses = set(), set()
-        for case, item in zip(CASES, plan["audio"]):
+        for case, item in zip(cases, plan["audio"]):
             label = case["label"]
             proof, samples, clips, delivery = validate_phase(directory, item, case, plan["identity"])
             require(proof["normal_before"]["boot"] not in boot_ids, "Audio cases reused a normal boot")
@@ -429,28 +498,112 @@ def analyze_audio_cases(directory):
             addresses.add(proof["admitted_target"]["address"])
             require(len(addresses) == 1, "Audio cases changed replay target identity")
             valid[label] = (proof, samples, delivery)
-            visual[label], pixels = visual_case(frames, proof)
-            atomic_json(directory / f"audio-{label}/pixels.json", pixels)
-            atomic_json(directory / f"audio-{label}/delivery.json", delivery)
             if case["speaker"] and case["detector"]:
                 acoustic[label] = audible_case(proof, samples, clips, delivery)
-        for label, controls in (("detector_zero", ("ka", "x")), ("speaker_zero", ("x", "recovery"))):
+            try:
+                require(frames is not None, camera_error or "Camera evidence is missing")
+                visual[label], pixels = visual_case(frames, proof)
+                visual[label]["clearance_result"] = visual[label]["result"]
+                from behavior_encounter import encounter_onset, encounter_clear, speech_live
+                replay = load_json(directory / f"audio-{label}/replay/behavior_replay_result.json")
+                onset = encounter_onset(frames, proof, delivery, replay=replay,
+                    witness_directory=output / f"audio-{label}/witnesses/onset")
+                visual[label].update(onset=onset, result=aggregate((visual[label]["result"], onset["result"])))
+                clear = encounter_clear(frames, proof, delivery, idle_reference=pixels["idle"],
+                    witness_directory=output / f"audio-{label}/witnesses/clear")
+                visual[label].update(clear=clear, result=aggregate((visual[label]["result"], clear["result"])))
+                live = {"result": "PASS", "scope": "silent phase; live screen checked independently by onset and clearance"}
+                if label in acoustic and acoustic[label].get("host_onset_bounds_ns"):
+                    live = speech_live(frames, proof, acoustic[label]["host_onset_bounds_ns"], idle_reference=pixels["idle"])
+                    word_bounds = acoustic[label]["host_onset_bounds_ns"]
+                    clear_bounds = clear.get("host_clear_bounds_ns", [None, None])
+                    relation = ("FAIL" if clear_bounds[1] is not None and word_bounds[0] >= clear_bounds[1] else
+                                "PASS" if clear_bounds[0] is not None and word_bounds[1] < clear_bounds[0] else "INCOMPLETE")
+                    acoustic[label]["camera_live_at_first_word"] = live
+                    acoustic[label]["onset_before_optical_clear"] = {"result": relation,
+                        "first_word_host_bounds_ns": word_bounds, "optical_clear_host_bounds_ns": clear_bounds,
+                        "claim": "separate source-clock intervals for first word and independently visible clear"}
+                    acoustic[label]["result"] = aggregate((acoustic[label]["result"], live["result"], relation))
+                visual[label] = {**visual[label],
+                    "onset": onset, "clear": clear, "speech_live": live,
+                    "result": aggregate((visual[label]["result"], onset["result"], clear["result"], live["result"]))}
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, StopIteration, Incomplete, CaptureError) as error:
+                prior = visual.get(label, {})
+                pixels = {}
+                missing = {"result": "INCOMPLETE", "reason": str(error) or type(error).__name__}
+                onset = prior.get("onset", missing)
+                visual[label] = {**prior, "onset": onset, "observation_error": missing,
+                    "result": aggregate((prior.get("result", "INCOMPLETE"), "INCOMPLETE"))}
+            phase_evidence[label] = {"case": case, "boot": proof["normal_before"],
+                "bundle": {"path": str(directory / item["bundle_file"]), "sha256": item["bundle_sha256"]},
+                "replay": {"path": str(directory / f"audio-{label}/replay/behavior_replay_result.json"),
+                           "sha256": proof["artifacts"]["replay/behavior_replay_result.json"]},
+                "microphone": {"path": str(directory / f"audio-{label}/microphone/microphone.wav"),
+                               "sha256": proof["artifacts"]["microphone/microphone.wav"], "sample_rate": SAMPLE_RATE},
+                "camera": {"directory": str(directory / "camera"), "onset_evidence": f"audio-{label}/onset.json",
+                           "clear_evidence": f"audio-{label}/clear.json"}}
+            (output / f"audio-{label}").mkdir(mode=0o700, exist_ok=True)
+            atomic_json(output / f"audio-{label}/pixels.json", pixels)
+            atomic_json(output / f"audio-{label}/onset.json", onset)
+            atomic_json(output / f"audio-{label}/clear.json", visual[label].get("clear", {"result": "INCOMPLETE"}))
+            atomic_json(output / f"audio-{label}/delivery.json", delivery)
+        silence_controls = (("detector_zero", ("before", "recovery")),) if recipe == "k-volume" else (
+            ("detector_zero", ("ka", "x")), ("speaker_zero", ("x", "recovery")))
+        for label, controls in silence_controls:
             if visual[label]["result"] != "PASS" or any(visual[name]["result"] != "PASS"
                     or acoustic[name]["result"] != "PASS" for name in controls):
                 acoustic[label] = {"result": "INCOMPLETE", "reason": "Silence requires camera-confirmed live alerts and both positive controls"}
             else:
                 acoustic[label] = silent_case(*valid[label], [acoustic[name] for name in controls])
-    except (OSError, ValueError, TypeError, KeyError, StopIteration, Incomplete, CaptureError) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, StopIteration, Incomplete, CaptureError) as error:
         reason = str(error) or type(error).__name__
-        for case in CASES:
+        for case in cases:
             acoustic.setdefault(case["label"], {"result": "INCOMPLETE", "reason": reason})
             visual.setdefault(case["label"], {"result": "INCOMPLETE", "reason": reason})
     checks = []
-    for case in CASES:
+    for case in cases:
         label = case["label"]
         checks.extend(({"check": "audio_" + label, **acoustic[label]},
                        {"check": "audio_" + label + "_visual", **visual[label]}))
-    atomic_json(directory / "audio-result.json", {"checks": checks,
-                "result": "FAIL" if any(row["result"] == "FAIL" for row in checks) else
-                          "PASS" if all(row["result"] == "PASS" for row in checks) else "INCOMPLETE"})
+    original = directory / "result.json"
+    try:
+        qualification = load_json(original) if original.is_file() else {}
+        restoration_error = None
+    except (OSError, ValueError, TypeError, Incomplete) as error:
+        qualification, restoration_error = {}, str(error)
+    report = {"checks": checks, "result": aggregate(row["result"] for row in checks),
+              "case_set": recipe, "phases": phase_evidence,
+              "source_identity": plan.get("identity", {}) if 'plan' in locals() else {},
+              "source_observations": {"path": str(directory / "observations.json"),
+                  "sha256": file_sha(directory / "observations.json") if (directory / "observations.json").is_file() else None},
+              "restoration": {"recorded_status": qualification.get("restoration", "unavailable"),
+                  "receipt": str(original), "receipt_sha256": file_sha(original) if original.is_file() else None,
+                  "error": restoration_error,
+                  "claim": "recorded original configuration-restoration result; no new device operation"},
+              "analyzer_sha256": {str(path.relative_to(ROOT)): file_sha(path) for path in (
+                  ROOT / "scripts/behavior_bench.py", ROOT / "scripts/bench/behavior_audio_runner.py",
+                  ROOT / "scripts/bench/behavior_audio.py", ROOT / "scripts/bench/behavior_capture.py",
+                  ROOT / "scripts/bench/behavior_encounter.py", ROOT / "scripts/bench/behavior_visual.py")},
+              "qualification_replaced": False}
+    if output_directory is not None:
+        report["result"] = aggregate((report["result"], "PASS" if qualification.get("restoration") == "verified" else "INCOMPLETE"))
+    parent_receipt = directory.parent / "result.json"
+    if parent_receipt.is_file() and original.is_file():
+        try:
+            parent = load_json(parent_receipt)
+            behavior = parent.get("behavior", {})
+            require(behavior.get("path") == directory.name + "/result.json"
+                    and behavior.get("sha256") == file_sha(original), "Parent qualification does not bind this behavior result")
+            returned = parent["original_return"]
+            return_path = directory.parent / "board/returned.json"
+            require(returned.get("path") == "board/returned.json" and file_sha(return_path) == returned.get("sha256"),
+                    "Original equipment-return receipt is missing or changed")
+            report["equipment_return"] = {"result": "PASS", "recorded": load_json(return_path), "receipt": str(return_path),
+                "receipt_sha256": returned["sha256"], "parent_qualification": str(parent_receipt),
+                "parent_sha256": file_sha(parent_receipt)}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, Incomplete) as error:
+            report["equipment_return"] = {"result": "INCOMPLETE", "reason": str(error)}
+            if output_directory is not None:
+                report["result"] = aggregate((report["result"], "INCOMPLETE"))
+    atomic_json(output / "audio-result.json", report)
     return checks

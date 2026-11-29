@@ -195,13 +195,28 @@ class RecordedFrames:
         return samples
 
     def warning_presence(self, start_ns: int, end_ns: int) -> list[dict[str, Any]]:
-        """Stream every original frame for warning cadence, preserving exact identities.
+        """Read warning presence on every original exposure with strict coverage."""
+        from read_replay_fields import registered_pixels
 
-        Presence is not glyph identity: the caller must retain full-text witnesses.
-        Only scalar observations survive each decoded frame; RGB stays bounded.
+        def presence(rgb, registration):
+            center = registered_pixels(rgb, registration)[230:375, 450:880]
+            return {"center_lit_pixels": int((center.max(axis=2) >= 35).sum())}
+
+        return self.native_observations(start_ns, end_ns, presence)
+
+    def native_observations(self, start_ns: int, end_ns: int,
+                            observe: Callable[..., dict[str, Any]], *,
+                            allow_missing: bool = False,
+                            frame_outputs: dict[int, Path] | None = None) -> list[dict[str, Any]]:
+        """Decode each retained exposure once, matching exact source PTS.
+
+        The observer sees pixels and registration only. Scalar observations retain
+        original frame identities; full RGB buffers are discarded immediately.
+        Warning cadence requires consecutive exposures. An onset reader may retain
+        a source gap only to widen or withdraw its timing bound; allowing a gap
+        here never relaxes manifest integrity or the overall capture-quality gate.
         """
         import numpy as np
-        from read_replay_fields import registered_pixels
 
         if not (
             type(start_ns) is int
@@ -221,12 +236,26 @@ class RecordedFrames:
             or selected[0]["host_capture_ns"] - start_ns > 10_000_000
             or end_ns - selected[-1]["host_capture_ns"] > 10_000_000
             or any(
-                b["frame_seq"] != a["frame_seq"] + 1
-                or not 0 < b["host_capture_ns"] - a["host_capture_ns"] <= 10_000_000
+                b["frame_seq"] <= a["frame_seq"]
+                or b["host_capture_ns"] <= a["host_capture_ns"]
+                or (not allow_missing and (
+                    b["frame_seq"] != a["frame_seq"] + 1
+                    or b["host_capture_ns"] - a["host_capture_ns"] > 10_000_000))
                 for a, b in zip(selected, selected[1:])
             )
         ):
             raise CaptureError("native warning window has a missing source frame or timing gap")
+        frame_outputs = {} if frame_outputs is None else frame_outputs
+        if (not isinstance(frame_outputs, dict) or len(frame_outputs) > 12
+                or any(type(sequence) is not int or sequence not in {row["frame_seq"] for row in selected}
+                       for sequence in frame_outputs)):
+            raise ValueError("native witness selection must name at most twelve selected source frames")
+        outputs = {sequence: Path(path) for sequence, path in frame_outputs.items()}
+        if (len(set(outputs.values())) != len(outputs) or any(
+                not path.parent.is_dir() or path.exists() or path.is_symlink()
+                or any(parent.is_symlink() for parent in path.parents) for path in outputs.values())):
+            raise ValueError("native witness output must use distinct new files in unlinked directories")
+        encoded_witnesses = {}
         low = selected[0]["video_pts_value"] / selected[0]["video_pts_timescale"]
         high = selected[-1]["video_pts_value"] / selected[-1]["video_pts_timescale"]
         seek = max(0.0, low - 0.05)
@@ -330,16 +359,26 @@ class RecordedFrames:
                             (720, 1280, 3)
                         )
                         del pixels[:frame_bytes]
-                        center = registered_pixels(rgb, self.registration)[230:375, 450:880]
+                        observed = observe(rgb, self.registration)
+                        if not isinstance(observed, dict) or any(key in observed for key in (
+                            "host_monotonic_ns", "video_pts_seconds", "frame_seq", "source_frame", "saved_frame"
+                        )):
+                            raise CaptureError("native observer changed source frame identity")
                         source = selected[index]
+                        if source["frame_seq"] in outputs:
+                            from io import BytesIO
+                            from PIL import Image
+                            encoded = BytesIO()
+                            Image.fromarray(rgb).save(encoded, format="PNG")
+                            encoded_witnesses[source["frame_seq"]] = encoded.getvalue()
                         results.append(
                             {
                                 "host_monotonic_ns": source["host_capture_ns"],
                                 "video_pts_seconds": source["video_pts_value"]
                                 / source["video_pts_timescale"],
                                 "frame_seq": source["frame_seq"],
-                                "center_lit_pixels": int((center.max(axis=2) >= 35).sum()),
                                 "source_frame": source,
+                                **observed,
                             }
                         )
             code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
@@ -358,6 +397,19 @@ class RecordedFrames:
             process.wait()
             process.stdout.close()
             process.stderr.close()
+        # Publish only after every decoded exposure has matched its retained
+        # source PTS and the complete decoder process has succeeded.
+        for row in results:
+            sequence = row["frame_seq"]
+            if sequence in outputs:
+                data, path = encoded_witnesses[sequence], outputs[sequence]
+                descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(data)
+                row["saved_frame"] = {"path": str(path), "size_bytes": len(data),
+                                      "sha256": hashlib.sha256(data).hexdigest(),
+                                      "format": "PNG", "width": 1280, "height": 720,
+                                      "pixel_source": "exact decoded original RGB; no registration or annotation applied"}
         return results
 
 

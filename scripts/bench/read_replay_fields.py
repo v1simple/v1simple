@@ -293,14 +293,22 @@ def read_pixels(rgb):
         raise ValueError("unsupported camera geometry")
     orange = orange_mask(rgb)
     cards = []
+    card_activity = []
     for slot in (0, 1):
         visible, frequency = read_card_frequency(rgb, slot)
         direction = read_card_direction(rgb, slot)
         label = None if frequency is not None else read_card_photo_label(rgb, slot)
-        cards.append((visible or direction is not None or label is not None,
+        left = 410 if slot == 0 else 655
+        activity = int((np.max(rgb[378:455, left:left + 225], axis=2) >= 35).sum())
+        card_activity.append(activity)
+        # The same 180-pixel empty-card allowance is used by the behavior
+        # clearance reader. Gray text or a remnant must remain visible even
+        # when neither its glyphs nor its arrow can be identified.
+        cards.append((activity > 180 or visible or direction is not None or label is not None,
                       frequency or label, direction))
     return {"frequency": read_frequency(orange), "band": read_band(rgb),
-            "direction": read_direction(orange), "counter": read_counter(orange), "cards": cards}
+            "direction": read_direction(orange), "counter": read_counter(orange), "cards": cards,
+            "cardActivityPixels": card_activity}
 
 
 def frame_at(video, when):
@@ -334,7 +342,107 @@ def secondary_identities(stimulus):
                     if alert.get("photoType") else f"{alert['frequencyMHz'] / 1000:.3f}"),
                    alert["direction"])
                   for alert in stimulus["expected"]["alerts"]
-                  if not alert["priority"] and alert["band"] in ("k", "ka", "x"))
+                  if not alert["priority"] and alert["band"] in ("k", "ka", "x", "ku"))
+
+
+def card_retention_context(run, contract, stimuli):
+    """Bound lawful gray-card grace from retained configuration and acceptance.
+
+    This does not reconstruct renderer card order. After all removed alerts
+    have outlived their possible grace, only the live secondary multiset is
+    allowed. Missing legacy inputs cannot imply zero persistence.
+    """
+    allowance_ns = 350_000_000  # Existing behavior-bench optical observation allowance.
+    persistence, accepted = None, {}
+    metadata = {"configuredPersistenceSeconds": None, "opticalObservationAllowanceSeconds": .35,
+                "configurationIntegrity": "legacy-unavailable", "deliveryIntegrity": "legacy-unavailable"}
+    if "presentation_snapshot" in contract:
+        snapshot = json.loads(verified_replay_artifact(run, contract["presentation_snapshot"]))
+        slot = None
+        try:
+            slot = snapshot["runtime_selection"]["presentation_policy_slot"]
+            slots = snapshot["configuration"]["auto_push"]["slots"]
+            selected = [item for item in slots if item.get("slot") == slot]
+            persistence = selected[0]["alert_persistence_seconds"] if len(selected) == 1 else None
+        except (KeyError, TypeError, AttributeError):
+            persistence = None
+        if type(slot) is not int or type(persistence) is not int or persistence < 0:
+            raise ValueError("replay presentation snapshot has no configured card persistence")
+        metadata.update(configuredPersistenceSeconds=persistence, configurationIntegrity="verified",
+                        presentationSnapshotSha256=contract["presentation_snapshot"]["sha256"])
+    if "notification_delivery" in contract:
+        data = verified_replay_artifact(run, contract["notification_delivery"])
+        for raw in data.splitlines():
+            event = json.loads(raw)
+            if not isinstance(event, dict):
+                raise ValueError("replay card retention notification is not an object")
+            if event.get("state") != "notification_accepted" or event.get("stimulusSequence") is None:
+                continue
+            key = (event.get("stimulusSequence"), event.get("emissionOrdinal"))
+            if any(type(value) is not int for value in key) or key[0] <= 0 or key[1] < 0:
+                raise ValueError("replay card retention notification identity is invalid")
+            if key in accepted:
+                raise ValueError("replay card retention has duplicate accepted notification identities")
+            accepted[key] = event
+        metadata.update(deliveryIntegrity="verified",
+                        notificationDeliverySha256=contract["notification_delivery"]["sha256"])
+
+    def identity(alert):
+        return (alert.get("band"), alert.get("frequencyMHz"), alert.get("photoType", 0))
+
+    previous, removed, context = Counter(), {}, {}
+    for stimulus in stimuli:
+        sequence = stimulus["stimulusSequence"]
+        active = Counter(identity(alert) for alert in stimulus["expected"]["alerts"])
+        lost = previous - active
+        if lost:
+            deadline = None
+            notifications = stimulus.get("notifications")
+            if accepted and notifications and persistence is not None:
+                if len(notifications) != max(1, len(stimulus["expected"]["alerts"])) + 1:
+                    raise ValueError("replay card retention has an incomplete removal bundle")
+                times = []
+                for ordinal, notification in enumerate(notifications):
+                    event = accepted.get((sequence, ordinal))
+                    payload = bytes.fromhex(notification["bytesHex"])
+                    count = len(stimulus["expected"]["alerts"])
+                    table_rows = max(1, count)
+                    if ordinal < table_rows:
+                        index = ordinal + 1 if count else 0
+                        canonical = (notification.get("kind") == "alert_row" and
+                            notification.get("alertRowCount") == count and notification.get("alertRowIndex") == index
+                            and len(payload) == 14 and payload[:5] == bytes.fromhex("AAD8EA4308")
+                            and payload[5] == (index << 4 | count))
+                    else:
+                        canonical = (notification.get("kind") == "display_frame" and
+                                     len(payload) == 15 and payload[:5] == bytes.fromhex("AAD8EA3109"))
+                    if (event is None or event.get("characteristic") != "B2CE" or
+                            notification.get("channel") != "display_short" or not canonical or
+                            notification.get("ordinal") != ordinal or
+                            len(payload) < 7 or payload[0] != 0xAA or payload[-1] != 0xAB or
+                            payload[-2] != sum(payload[:-2]) % 256 or
+                            event.get("payloadHex") != notification["bytesHex"] or
+                            event.get("payloadSha256") != hashlib.sha256(payload).hexdigest() or
+                            type(event.get("hostMonotonicNs")) is not int or
+                            event["hostMonotonicNs"] < stimulus["requestedHostMonotonicNs"] or
+                            (times and event["hostMonotonicNs"] < times[-1])):
+                        raise ValueError("replay card retention lacks the accepted removal bundle")
+                    times.append(event["hostMonotonicNs"])
+                deadline = max(times) + persistence * 1_000_000_000 + allowance_ns
+            for key, count in lost.items():
+                removed.setdefault(key, []).extend([deadline] * count)
+        for key, count in (active - previous).items():
+            # Current replay expectations omit stable row indices. Cancel only
+            # as many retired instances as returned; retain the later grace
+            # bounds when same-identity rows make the association ambiguous.
+            if key in removed:
+                possible = sorted(removed[key], key=lambda value: (value is None, value or 0))
+                removed[key] = possible[count:]
+                if not removed[key]:
+                    del removed[key]
+        context[sequence] = [deadline for instances in removed.values() for deadline in instances]
+        previous = active
+    return context, metadata
 
 
 def verified_replay_artifact(directory, entry):
@@ -480,11 +588,14 @@ def compare_run(run, limit=None, progress=None):
     if not eligible:
         raise ValueError("no supported stable radar stimuli")
     by_sequence = {row["stimulusSequence"]: row for row in stimuli}
+    retention, card_source = card_retention_context(run, contract, stimuli)
 
     totals = {field: {"matched": 0, "mismatched": 0, "unreadable": 0,
                       "blinkOff": 0, "notApplicable": 0} for field in
               ("frequency", "band", "direction", "counter")}
     cards = {"matched": 0, "mismatched": 0, "unreadable": 0, "notApplicable": 0}
+    completeness = {"matched": 0, "mismatched": 0, "unreadable": 0,
+                    "deferredWithinPersistence": 0, "notApplicable": 0}
     exceptions = []
     for checked, stimulus in enumerate(eligible, 1):
         requested = stimulus["requestedHostMonotonicNs"] + 180_000_000
@@ -515,36 +626,71 @@ def compare_run(run, limit=None, progress=None):
         sequence = stimulus["stimulusSequence"]
         expected_cards = secondary_identities(stimulus)
         neighbors = (by_sequence.get(sequence - 1), by_sequence.get(sequence + 1))
-        if not expected_cards or None in neighbors or any(
+        if None in neighbors or any(
             secondary_identities(neighbor) != expected_cards for neighbor in neighbors
         ):
             cards["notApplicable"] += 1
+            completeness["notApplicable"] += 1
         else:
             visible = [(frequency, direction) for present, frequency, direction in observed["cards"] if present]
             needed = Counter(expected_cards)
             seen = Counter(identity for identity in visible if None not in identity)
-            if all(seen[value] >= count for value, count in needed.items()):
+            if not expected_cards:
+                category = "notApplicable"
+            elif all(seen[value] >= count for value, count in needed.items()):
                 category = "matched"
             elif any(None in identity for identity in visible):
                 category = "unreadable"
             else:
                 category = "mismatched"
             cards[category] += 1
-            if category != "matched" and len(exceptions) < 30:
+            if category not in ("matched", "notApplicable") and len(exceptions) < 30:
                 exceptions.append({"sequence": sequence, "videoSeconds": round(video_time, 3),
                                    "field": "secondaryCardTextDirection", "expected": expected_cards,
                                    "observed": visible, "category": category})
+            deadlines = retention[sequence]
+            unsupported = any(not alert["priority"] and (
+                alert["band"] not in ("k", "ka", "x", "ku") or
+                (alert.get("photoType") and
+                 PHOTO_LABELS.get(alert["photoType"], f'P{alert["photoType"]}') not in PHOTO_CANDIDATES))
+                for alert in stimulus["expected"]["alerts"])
+            if unsupported:
+                complete_category = "unreadable"
+                reason = "a live secondary identity is outside the pixel reader's supported scope"
+            elif any(deadline is None for deadline in deadlines):
+                complete_category = "unreadable"
+                reason = "removed alerts lack bound configuration or accepted removal timing"
+            elif any(row["host_capture_ns"] <= deadline for deadline in deadlines):
+                complete_category = "deferredWithinPersistence"
+                reason = "a removed alert may lawfully remain as a gray card"
+            elif len(visible) != len(expected_cards):
+                complete_category, reason = "mismatched", "occupied card count differs after retention grace"
+            elif any(None in identity for identity in visible):
+                complete_category, reason = "unreadable", "occupied card identity is unreadable"
+            else:
+                complete_category = "matched" if seen == needed else "mismatched"
+                reason = "complete visible card multiset compared after retention grace"
+            completeness[complete_category] += 1
+            if complete_category in ("mismatched", "unreadable") and len(exceptions) < 30:
+                exceptions.append({"sequence": sequence, "videoSeconds": round(video_time, 3),
+                                   "field": "secondaryCardCompleteness", "expected": expected_cards,
+                                   "observed": visible, "occupiedCount": len(visible),
+                                   "cardActivityPixels": observed["cardActivityPixels"],
+                                   "category": complete_category, "reason": reason})
         if progress is not None and (checked % 100 == 0 or checked == len(eligible)):
             progress(checked, len(eligible))
     return {"result": ("FAIL" if any(v["mismatched"] for v in totals.values()) else
                        "FAIL" if cards["mismatched"] else
+                       "FAIL" if completeness["mismatched"] else
                        "INCONCLUSIVE" if cards["unreadable"] or any(v["unreadable"] for v in totals.values()) or
+                       completeness["unreadable"] or
                        any(not v["matched"] for v in totals.values()) else "PASS"),
             "scope": "registered 1280x720 view; unmuted, stable K/Ka/X radar states; one camera frame per replay step; blink-off arrows and bands are permitted",
             "source": {**source, "cameraCaptureId": capture_id,
                        "cameraIntegrity": camera_integrity,
-                       "displayContractSha256": contract_sha},
+                       "displayContractSha256": contract_sha, "cardRetention": card_source},
             "framesChecked": len(eligible), "fields": totals, "secondaryCardTextDirection": cards,
+            "secondaryCardCompleteness": completeness,
             "exceptions": exceptions}
 
 

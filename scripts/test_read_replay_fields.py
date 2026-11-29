@@ -235,7 +235,10 @@ class ReadReplayFieldsTest(unittest.TestCase):
             for name in ("presentation_snapshot", "replay_delivery", "replay_scenario",
                          "v1_emulator_state", "bench_timeline"):
                 path = run / f"{name}.json"
-                path.write_text('{"schemaVersion": 2, "samples": []}')
+                path.write_text(json.dumps({"runtime_selection": {"presentation_policy_slot": 0},
+                    "configuration": {"auto_push": {"slots": [
+                        {"slot": 0, "alert_persistence_seconds": 0}]}}})
+                    if name == "presentation_snapshot" else '{"schemaVersion": 2, "samples": []}')
                 artifacts[name] = producer.file_artifact(path)
             (run / "replay_display_contract.json").unlink()
             artifacts["replay_display_contract"] = producer.publish_replay_display_contract(
@@ -413,6 +416,205 @@ class ReadReplayFieldsTest(unittest.TestCase):
         self.assertIn({"sequence": 2, "videoSeconds": 1.18, "field": "band",
                        "expected": "k", "observed": "x", "category": "mismatched"},
                       report["exceptions"])
+
+    def test_comparison_rejects_readable_and_gray_extra_cards(self):
+        original = self.radar_frame()
+        for gray in (False, True):
+            with self.subTest(gray=gray):
+                image = original.copy()
+                if gray:
+                    # Below the glyph reader's white threshold, but visibly
+                    # occupies the required empty second card region.
+                    image[385:409, 731:790] = (85, 85, 85)
+                else:
+                    image[378:455, 659:884] = original[378:455, 410:635]
+                moved, registration = self.camera_pose(image)
+                report = self.compare_frame(moved, registration)
+                self.assertEqual("FAIL", report["result"], report)
+                self.assertEqual(1, report["secondaryCardTextDirection"]["matched"])
+                self.assertEqual(1, report["secondaryCardCompleteness"]["mismatched"])
+                self.assertTrue(any(row.get("occupiedCount") == 2 for row in report["exceptions"]))
+        moved, registration = self.camera_pose(original)
+        self.assertEqual("PASS", self.compare_frame(moved, registration)["result"])
+
+    def test_comparison_requires_empty_cards_when_none_are_expected(self):
+        for extra in (False, True):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temporary:
+                image = self.radar_frame()
+                if not extra:
+                    image[378:455, 410:635] = 0
+                moved, registration = self.camera_pose(image)
+                run = self.make_run(Path(temporary), registration)
+                path = run / "replay_stimulus.ndjson"
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                for row in rows:
+                    row["expected"]["alerts"] = [row["expected"]["alerts"][0]]
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                self.publish_display_contract(run)
+                with mock.patch.object(reader, "frame_at", return_value=(1.18, moved)):
+                    report = reader.compare_run(run)
+                self.assertEqual("FAIL" if extra else "PASS", report["result"], report)
+                self.assertEqual(1, report["secondaryCardCompleteness"]["mismatched" if extra else "matched"])
+
+    def test_matching_occupied_count_does_not_bless_unreadable_card_identity(self):
+        image = self.radar_frame()
+        image[378:455, 410:635] = 0
+        image[385:409, 482:542] = (85, 85, 85)
+        moved, registration = self.camera_pose(image)
+        report = self.compare_frame(moved, registration)
+        self.assertEqual("INCONCLUSIVE", report["result"], report)
+        self.assertEqual(1, report["secondaryCardCompleteness"]["unreadable"])
+
+    def test_live_ku_card_is_expected_and_unsupported_secondary_is_inconclusive(self):
+        for band in ("ku", "laser"):
+            with self.subTest(band=band), tempfile.TemporaryDirectory() as temporary:
+                image = self.radar_frame()
+                if band == "ku":
+                    for index, character in enumerate("13.450"):
+                        x = 737 + 19 * index
+                        image[385:409, x:x + 16][CARD_TEMPLATES[character]] = (240, 240, 240)
+                    image[393:401, 673:693] = (240, 240, 240)
+                else:
+                    image[385:409, 731:790] = (85, 85, 85)
+                moved, registration = self.camera_pose(image)
+                run = self.make_run(Path(temporary), registration)
+                path = run / "replay_stimulus.ndjson"
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                for row in rows:
+                    row["expected"]["alerts"].append({"priority": False, "band": band,
+                        "frequencyMHz": 13450 if band == "ku" else 0, "direction": "SIDE"})
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                self.publish_display_contract(run)
+                with mock.patch.object(reader, "frame_at", return_value=(1.18, moved)):
+                    report = reader.compare_run(run)
+                self.assertEqual("PASS" if band == "ku" else "INCONCLUSIVE", report["result"], report)
+                self.assertEqual(1, report["secondaryCardCompleteness"]["matched" if band == "ku" else "unreadable"])
+
+    def test_retained_card_grace_ends_before_exact_count_is_required(self):
+        for evidence in ("bound", "bound_clean", "duplicates", "duplicates_clean", "legacy", "changed",
+                         "display_only", "wrong_row_count", "reversed_clock"):
+            with self.subTest(evidence=evidence), tempfile.TemporaryDirectory() as temporary:
+                image = self.radar_frame()
+                if evidence.startswith("duplicates"):
+                    image[378:455, 410:635] = 0
+                    for index, character in enumerate("24.150"):
+                        x = 488 + 19 * index
+                        image[385:409, x:x + 16][CARD_TEMPLATES[character]] = (240, 240, 240)
+                    image[393:401, 424:444] = (240, 240, 240)
+                    image[235:259, 282:290] = 0
+                    image[235:259, 250:258] = (240, 100, 40)  # Count2.
+                clean = image.copy()
+                image[385:409, 731:790] = (85, 85, 85)  # Previous alert's gray card.
+                moved, registration = self.camera_pose(image)
+                run = self.make_run(Path(temporary), registration)
+                path = run / "replay_stimulus.ndjson"
+                base = json.loads(path.read_text().splitlines()[0])
+                if evidence.startswith("duplicates"):
+                    base["expected"]["alerts"][1].update(frequencyMHz=24150, photoType=0)
+                    base["expected"]["bogeyCounterChar"] = "2"
+                rows = []
+                for sequence, when in enumerate((1., 1.333, 1.666, 6., 6.333), 1):
+                    row = json.loads(json.dumps(base))
+                    row.update(stimulusSequence=sequence, requestedHostMonotonicNs=round(when * 1e9))
+                    if sequence == 1:
+                        row["expected"]["alerts"].append({"priority": False,
+                            "band": "k" if evidence.startswith("duplicates") else "ka",
+                            "frequencyMHz": 24150 if evidence.startswith("duplicates") else 35500,
+                            "direction": "REAR"})
+                        if evidence.startswith("duplicates"):
+                            row["expected"]["bogeyCounterChar"] = "3"
+                    if sequence == 2:
+                        packets = ("AAD8EA4308125E569F00440060AB", "AAD8EA430822878CA800228036AB",
+                                   "AAD8EA31095B5B1F22000C0C40F5AB")
+                        if evidence == "display_only":
+                            packets = (packets[-1],) * 3
+                        elif evidence == "wrong_row_count":
+                            wrong = bytearray.fromhex(packets[0]); wrong[5] = 0x13
+                            wrong[-2] = sum(wrong[:-2]) % 256
+                            packets = (wrong.hex().upper(), *packets[1:])
+                        row["notifications"] = [{"ordinal": ordinal, "bytesHex": packet,
+                            "channel": "display_short", "kind": "alert_row" if ordinal < 2 else "display_frame",
+                            **({"alertRowCount": 2, "alertRowIndex": ordinal+1} if ordinal < 2 else {})}
+                            for ordinal, packet in enumerate(packets)]
+                    rows.append(row)
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                (run / "camera/frame_timing.ndjson").write_text("".join(json.dumps({
+                    "status": "written", "host_capture_ns": row["requestedHostMonotonicNs"] + 180_000_000,
+                    "video_pts_value": row["requestedHostMonotonicNs"] + 180_000_000,
+                    "video_pts_timescale": 1_000_000_000}) + "\n" for row in rows))
+                self.publish_display_contract(run)
+                contract_path = run / "replay_display_contract.json"
+                contract = json.loads(contract_path.read_text())
+                if evidence != "legacy":
+                    snapshot = run / "presentation_snapshot.json"
+                    snapshot.write_text(json.dumps({"runtime_selection": {"presentation_policy_slot": 0},
+                        "configuration": {"auto_push": {"slots": [
+                            {"slot": 0, "alert_persistence_seconds": 4}]}}}))
+                    delivery = run / "replay_delivery.ndjson"
+                    delivery.write_text("".join(json.dumps({"state": "notification_accepted",
+                        "stimulusSequence": 2, "emissionOrdinal": ordinal, "characteristic": "B2CE",
+                        "hostMonotonicNs": 1_334_000_000 + (-ordinal if evidence == "reversed_clock" else ordinal),
+                        "payloadHex": packet, "payloadSha256": hashlib.sha256(bytes.fromhex(packet)).hexdigest()
+                    }) + "\n" for ordinal, packet in enumerate(packets)))
+                    for key, artifact in (("presentation_snapshot", snapshot), ("notification_delivery", delivery)):
+                        data = artifact.read_bytes()
+                        contract[key] = {"path": artifact.name, "size_bytes": len(data),
+                                         "sha256": hashlib.sha256(data).hexdigest()}
+                    if evidence == "changed":
+                        snapshot.write_bytes(snapshot.read_bytes().replace(b'"seconds": 4', b'"seconds": 0') + b" ")
+                contract_path.write_text(json.dumps(contract))
+                window_path = run / "window_result.json"
+                window = json.loads(window_path.read_text())
+                data = contract_path.read_bytes()
+                window["artifacts"]["replay_display_contract"].update(
+                    size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                window_path.write_text(json.dumps(window))
+                clean, _ = self.camera_pose(clean)
+                with mock.patch.object(reader, "frame_at", side_effect=lambda video, when:
+                                       (when, clean if evidence.endswith("_clean") and when > 5 else moved)):
+                    if evidence == "changed":
+                        with self.assertRaisesRegex(ValueError, "replay artifact changed"):
+                            reader.compare_run(run)
+                    elif evidence in ("display_only", "wrong_row_count", "reversed_clock"):
+                        with self.assertRaisesRegex(ValueError, "accepted removal bundle"):
+                            reader.compare_run(run)
+                    else:
+                        report = reader.compare_run(run)
+                        if evidence in ("bound", "bound_clean", "duplicates", "duplicates_clean"):
+                            self.assertEqual("PASS" if evidence.endswith("_clean") else "FAIL", report["result"], report)
+                            self.assertEqual(1, report["secondaryCardCompleteness"]["deferredWithinPersistence"])
+                            self.assertEqual(1, report["secondaryCardCompleteness"][
+                                "matched" if evidence.endswith("_clean") else "mismatched"])
+                            if not evidence.endswith("_clean"):
+                                self.assertTrue(any(row.get("sequence") == 4 and row.get("field") ==
+                                                    "secondaryCardCompleteness" for row in report["exceptions"]))
+                        else:
+                            self.assertEqual("INCONCLUSIVE", report["result"], report)
+                            self.assertEqual(2, report["secondaryCardCompleteness"]["unreadable"])
+
+    def test_returning_duplicate_cannot_discard_an_unknown_retention_bound(self):
+        alert = {"band": "k", "frequencyMHz": 24150, "priority": False}
+        stimuli = [{"stimulusSequence": sequence, "requestedHostMonotonicNs": sequence * 1_000_000_000,
+                    "expected": {"alerts": [dict(alert) for _ in range(count)]}}
+                   for sequence, count in enumerate((3, 2, 1, 2), 1)]
+        packets = ("AAD8EA4308115E569F004480DFAB", "AAD8EA310906060F44440C0C40A1AB")
+        stimuli[2]["notifications"] = [{"ordinal": ordinal, "bytesHex": packet,
+            "channel": "display_short", "kind": "alert_row" if ordinal == 0 else "display_frame",
+            **({"alertRowCount": 1, "alertRowIndex": 1} if ordinal == 0 else {})}
+            for ordinal, packet in enumerate(packets)]
+        snapshot = {"runtime_selection": {"presentation_policy_slot": 0},
+                    "configuration": {"auto_push": {"slots": [{"slot": 0, "alert_persistence_seconds": 4}]}}}
+        delivery = [{"state": "notification_accepted", "stimulusSequence": 3,
+                     "emissionOrdinal": ordinal, "characteristic": "B2CE", "hostMonotonicNs": 3_001_000_000+ordinal,
+                     "payloadHex": packet, "payloadSha256": hashlib.sha256(bytes.fromhex(packet)).hexdigest()}
+                    for ordinal, packet in enumerate(packets)]
+        contract = {key: {"sha256": "fixture"} for key in ("presentation_snapshot", "notification_delivery")}
+        with mock.patch.object(reader, "verified_replay_artifact", side_effect=(
+                json.dumps(snapshot).encode(), "\n".join(json.dumps(row) for row in delivery).encode())):
+            context, _metadata = reader.card_retention_context(Path("unused"), contract, stimuli)
+        self.assertIsNone(context[2][0])
+        self.assertEqual(2, len(context[3]))
+        self.assertEqual([None], context[4])
 
     def test_comparison_requires_usable_registration_transform(self):
         image = self.radar_frame()

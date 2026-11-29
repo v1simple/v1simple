@@ -410,8 +410,9 @@ class PhaseAdmissionTests(unittest.TestCase):
         proof, samples, clips, delivery = self.validate()
         with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 3, "duration_s": 2}):
             result = subject.audible_case(proof, samples, clips, delivery)
-        self.assertEqual(result["result"], "INCOMPLETE")
-        self.assertIn("outside", result["reason"])
+        self.assertEqual(result["phrase_identity"]["result"], "PASS")
+        self.assertEqual(result["timely_onset"]["result"], "FAIL")
+        self.assertEqual(result["result"], "FAIL")
 
     def test_identified_phrase_inside_cue_retains_timing_bounds(self):
         proof, samples, clips, delivery = self.validate()
@@ -425,6 +426,7 @@ class PhaseAdmissionTests(unittest.TestCase):
         with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 7.055, "duration_s": 1}):
             result = subject.audible_case(proof, samples, clips, delivery)
         # Nominal onset is inside, but one feature hop straddles the cue.
+        self.assertEqual(result["timely_onset"]["result"], "INCOMPLETE")
         self.assertEqual(result["result"], "INCOMPLETE")
 
     def test_phrase_end_uncertainty_straddling_tail_cannot_pass(self):
@@ -432,13 +434,15 @@ class PhaseAdmissionTests(unittest.TestCase):
         with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 23.195, "duration_s": 1}):
             result = subject.audible_case(proof, samples, clips, delivery)
         # Nominal end is inside, but one feature hop straddles the tail.
-        self.assertEqual(result["result"], "INCOMPLETE")
+        self.assertEqual(result["phrase_completion"]["result"], "INCOMPLETE")
+        self.assertEqual(result["timely_onset"]["result"], "FAIL")
+        self.assertEqual(result["result"], "FAIL")
 
     def test_contained_phrase_accepts_exact_inclusive_window_boundaries(self):
         proof, samples, clips, delivery = self.validate()
         allowance = (subject.math.ceil(1e9 / subject.SAMPLE_RATE) + 1
                      + subject.math.ceil(subject.HOP / subject.ANALYSIS_RATE * 1e9)) / 1e9
-        for onset, duration in ((7.051 + allowance, 1), (23.2 - allowance, 1)):
+        for onset, duration in ((7.051 + allowance, 1), (15.5, 24.2 - allowance - 15.5)):
             with self.subTest(onset=onset), mock.patch.object(subject, "phrase_observation",
                     return_value={"result": "PASS", "start_s": onset, "duration_s": duration}):
                 result = subject.audible_case(proof, samples, clips, delivery)
@@ -494,8 +498,14 @@ class ChecklistTests(unittest.TestCase):
             save(directory / "observations.json", {"capture_completed": True, "audio": items, "identity": identity})
             def visual(_frames, proof):
                 result = silence_visual if proof["case"]["label"] == "detector_zero" else "PASS"
-                return {"result": result}, {}
+                return {"result": result}, {"idle": []}
+            def clear(_frames, proof, _delivery, **_options):
+                anchor = proof["tail"]["idle_accepted_ns"]
+                return {"result": "PASS", "host_clear_bounds_ns": [anchor, anchor + 10_000_000]}
             with mock.patch.object(subject, "RecordedFrames"), mock.patch.object(subject, "visual_case", side_effect=visual), \
+                 mock.patch("behavior_encounter.encounter_onset", return_value={"result": "PASS"}), \
+                 mock.patch("behavior_encounter.encounter_clear", side_effect=clear), \
+                 mock.patch("behavior_encounter.speech_live", return_value={"result": "PASS"}), \
                  mock.patch.object(subject, "phrase_observation", return_value={"result": positive, "start_s": 7.5, "duration_s": 2}) as phrase, \
                  mock.patch.object(subject, "silence_observation", return_value={"result": "PASS"}) as silence:
                 result = subject.analyze_audio_cases(directory)

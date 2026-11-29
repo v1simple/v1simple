@@ -30,7 +30,7 @@ than relying on line numbers.
 | Select a sample | `expectation` supports unmuted K/Ka/X primary radar. `compare_run` requires the same primary expectation in the preceding/current/following stimulus. It selects request time +180 ms using the camera timing sidecar; selection and decoded-frame checks each allow at most 20 ms deviation. This is a stable-state sample, not a latency measurement. |
 | Apply geometry | `registered_pixels` requires 1280×720 RGB, PASS `dynamic_similarity`, and four finite crop values with positive dimensions wholly inside the image. Pillow inverse affine mapping with bilinear sampling maps to `READER_REFERENCE_CROP`. The recorded video remains unchanged. |
 | Read pixels | `read_pixels` → frequency/counter seven-segment readers, band/direction regions and two card text/direction readers. The function receives only normalized RGB; it never receives the stimulus. |
-| Compare and publish | `compare_run` compares decoded values with expectations. `main` writes a separate JSON report; [`bench.sh`](../../bench.sh) keeps it beside raw `replay/` and returns PASS=0, FAIL=1 or INCONCLUSIVE=2. A visual verdict does not rewrite raw collection status. |
+| Compare and publish | `compare_run` compares decoded values with expectations. `card_retention_context` reads the bound configured persistence and accepted removal bytes before checking complete secondary-card occupancy. `main` writes a separate JSON report; [`bench.sh`](../../bench.sh) keeps it beside raw `replay/` and returns PASS=0, FAIL=1 or INCONCLUSIVE=2. A visual verdict does not rewrite raw collection status. |
 
 For a declared manifest, the reader uses the existing `camera_artifacts.py`
 loader, file verifier and path resolver. It validates the manifest schema,
@@ -73,10 +73,40 @@ remains outside the hash-integrity claim.
   blink explanation, or a primary field has no matches. Main converts the
   specified file/decode/value errors to this result.
 
-The card check requires expected text/direction identities to be present with
-the needed multiplicity. It does not reject every extra card, prove card order,
-or prove absence when no cards are expected. Primary Photo, muted, laser, ALP,
-idle, unsupported counters and other excluded states are outside this reader's
+The card identity check requires expected text/direction identities with the
+needed multiplicity, including numeric Ku secondary cards. Primary Ku remains
+outside the stable primary reader's scope. `secondaryCardCompleteness` additionally compares the exact
+multiset and the number of occupied card regions, including zero expected
+cards. Occupancy is independent of successful text recognition: more than 180
+pixels at brightness 35 in a registered card region is visible residue, using
+the behavior clearance reader's existing empty-card allowance. An extra gray or
+unreadable occupied region therefore cannot disappear from the count. Equal
+counts with unreadable identities are inconclusive.
+Live secondary bands or Photo labels outside the existing numeric/Photo card
+decoder's scope also make completeness inconclusive; their occupied regions
+cannot be mislabeled as unexpected cards merely because identity decoding is
+unsupported.
+
+Strict completeness waits until removed alerts have certainly outlived their
+configured persistence plus the existing 350 ms optical observation allowance.
+The reader verifies the presentation snapshot and notification delivery files
+bound by the display contract, matches the accepted removal bundle bytes, and
+starts that grace at host acceptance of its last notification. This is a
+configured retention policy and host observation bound, not a DUT receipt
+timestamp or a new device latency limit. During lawful gray-card grace,
+`deferredWithinPersistence` records the deferred completeness check while live
+expected identities remain required. Missing legacy persistence or acceptance
+evidence gives an inconclusive completeness claim after a removal; it cannot
+imply zero persistence. A state with no prior removed alert does not need a
+retention assumption to compare its complete live-card set.
+Repeated rows with the same band and frequency keep separate retention counts;
+one live row cannot erase another row's gray-card grace. The removal anchor
+requires canonical alert-row count/index packets followed by the display packet,
+with ordered host acceptance times. Returning same-identity rows retain the
+later or unknown bounds when row association is ambiguous.
+
+These checks do not prove card order. Primary Photo, muted, laser, ALP, idle,
+unsupported counters and other excluded states remain outside this reader's
 claim. Blink-off allowance does not measure blink cadence. One frame per
 eligible step does not establish every-frame correctness or packet-free expiry.
 
@@ -110,6 +140,12 @@ commands use fixtures and do not start a physical capture.
 | `test_replay_contract_and_stimulus_changes_cannot_receive_a_visual_pass` | Missing or changed expectations and contract files are rejected before decoding. |
 | `test_replay_reader_uses_verified_stimulus_path_and_rejects_missing_contract` | The retained expectation path is consumed; absent contract ownership cannot become a legacy pass. |
 | `test_integrity_errors_are_inconclusive_in_script_and_package_commands` | Fresh processes exercise both invocation modes and turn integrity errors into an INCONCLUSIVE report/exit 2. |
+| `test_comparison_rejects_readable_and_gray_extra_cards` | All requested content remains correct while an extra readable card or gray occupied region makes the normal comparison fail; the untouched image passes. |
+| `test_comparison_requires_empty_cards_when_none_are_expected` | A readable primary with empty cards passes; the same primary with an unexpected card fails. |
+| `test_matching_occupied_count_does_not_bless_unreadable_card_identity` | A visible card with unrecognized content remains INCONCLUSIVE even when the count matches. |
+| `test_live_ku_card_is_expected_and_unsupported_secondary_is_inconclusive` | A numeric Ku secondary card is read and expected while the primary stays supported; a live unsupported laser card withdraws the completeness claim. |
+| `test_retained_card_grace_ends_before_exact_count_is_required` | A bound configured hold defers lawful gray-card completeness, including three same-frequency rows becoming two, then rejects a retained extra card after expiry. Missing legacy context is inconclusive; changed configuration, display-only removal bundles, wrong row counts and reversed acceptance times are refused. |
+| `test_returning_duplicate_cannot_discard_an_unknown_retention_bound` | Returning one same-identity row cannot erase an unknown bound while keeping only a shorter known bound. |
 
 The comparison fixture substitutes only `frame_at` inside the comparison path;
 it fabricates capture metadata, timing and expectations and supplies procedural

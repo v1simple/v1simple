@@ -1088,15 +1088,16 @@ bool V1DeviceStore::reconcileStores() {
     if (!primaryWritten || !secondaryWritten) {
         Serial.println("[V1Devices] WARN: device-store mirror reconciliation deferred");
     }
-    // Keep retry state when either copy could not be repaired. A successful
-    // secondary write must not hide a failed primary repair.
-    mirrorDirty_ = !primaryWritten || (secondaryFs_ && !secondaryWritten);
+    // An unfinished primary repair still needs an SD write even if Drive
+    // defers its onboard mirror.
+    dirty_ = !primaryWritten;
+    mirrorDirty_ = !secondaryWritten;
     // A validated winner is already loaded. Repair failure must not make
     // begin() reload an older primary and later mirror it over that winner.
     return true;
 }
 
-V1DeviceMutationResult V1DeviceStore::saveToStoreResult(StorageManager* driveStorage) {
+V1DeviceMutationResult V1DeviceStore::saveToStoreResult(StorageManager* driveStorage, DriveMirrorPolicy* driveMirror) {
     if (!ready_ || !fs_ || !catalogReadable()) {
         return {V1DeviceMutationStatus::Unavailable};
     }
@@ -1123,15 +1124,35 @@ V1DeviceMutationResult V1DeviceStore::saveToStoreResult(StorageManager* driveSto
     if (maximumGeneration == std::numeric_limits<uint32_t>::max()) {
         return {V1DeviceMutationStatus::NotCommitted};
     }
-    const uint32_t nextGeneration = maximumGeneration + 1u;
+    // Keep SD one generation ahead until the onboard mirror catches up.
+    // This includes the first attempt to write both copies: failure there
+    // must still let a legitimate offline edit win the existing tie-break.
+    const bool reuseDeferredGeneration =
+        primary.status == StoreReadStatus::Valid &&
+        secondary.status == StoreReadStatus::Valid && generation_ == primary.generation &&
+        maximumGeneration == primary.generation && primary.generation > secondary.generation &&
+        primary.generation - secondary.generation == 1u;
+    const uint32_t nextGeneration = reuseDeferredGeneration ? primary.generation : maximumGeneration + 1u;
 
     if (!writeStore(*fs_, nextGeneration, primary.loadedFromRollback, fs_ == onboardFs)) {
         return {V1DeviceMutationStatus::NotCommitted};
     }
     generation_ = nextGeneration;
+    ++driveSaveAcceptanceRevision_;
     dirty_ = false;
     catalogStatus_ = StoreReadStatus::Valid;
     if (!secondaryFs_ || secondaryFs_ == onboardFs) sdLock.reset();
+    // Only a valid onboard copy one generation behind can preserve a later
+    // offline edit with the existing equal-generation recovery tie-break.
+    const bool canDeferMirror =
+        primary.status == StoreReadStatus::Valid && secondary.status == StoreReadStatus::Valid &&
+        nextGeneration > secondary.generation && nextGeneration - secondary.generation == 1u;
+    if (driveMirror && canDeferMirror &&
+        (driveMirror->defer || (driveMirror->connected && driveMirror->connected->load(std::memory_order_acquire)))) {
+        driveMirror->deferred = true;
+        mirrorDirty_ = true;
+        return {V1DeviceMutationStatus::PrimaryCommittedMirrorPending};
+    }
     if (secondaryFs_ && !writeStore(*secondaryFs_, nextGeneration, secondary.loadedFromRollback,
                                     secondaryFs_ == onboardFs)) {
         Serial.println("[V1Devices] WARN: secondary device-store mirror deferred");
@@ -1310,6 +1331,7 @@ bool V1DeviceStore::migrateLegacyFiles(fs::FS* sourceFs) {
 }
 
 bool V1DeviceStore::begin(fs::FS* filesystem, fs::FS* importFilesystem) {
+    ++driveSaveAcceptanceRevision_;
     fs_ = filesystem;
     secondaryFs_ = importFilesystem && importFilesystem != filesystem ? importFilesystem : nullptr;
     ready_ = fs_ != nullptr;
@@ -1498,8 +1520,10 @@ bool V1DeviceStore::flushPendingSave() {
     return persistDirtyStore();
 }
 
-V1DeviceStore::DriveSave::DriveSave(const V1DeviceStore& owner)
-    : owner_(&owner), baseGeneration_(owner.generation_), editRevision_(owner.driveEditRevision_) {
+V1DeviceStore::DriveSave::DriveSave(const V1DeviceStore& owner, bool deferOnboardMirror)
+    : owner_(&owner), baseGeneration_(owner.generation_), editRevision_(owner.driveEditRevision_),
+      acceptanceRevision_(owner.driveSaveAcceptanceRevision_),
+      deferOnboardMirror_(deferOnboardMirror) {
     frozen_.fs_ = owner.fs_;
     frozen_.secondaryFs_ = owner.secondaryFs_;
     frozen_.ready_ = owner.ready_;
@@ -1509,22 +1533,50 @@ V1DeviceStore::DriveSave::DriveSave(const V1DeviceStore& owner)
     frozen_.mirrorDirty_ = owner.mirrorDirty_;
 }
 
-std::unique_ptr<V1DeviceStore::DriveSave> V1DeviceStore::captureDriveSave() const {
-    if (!ready_ || !catalogReadable() || !hasPendingSave()) return nullptr;
-    auto save = std::unique_ptr<DriveSave>(new (std::nothrow) DriveSave(*this));
+bool V1DeviceStore::hasPendingDriveSave(bool deferOnboardMirror) const {
+    return dirty_ || (mirrorDirty_ && (!deferOnboardMirror || !secondaryFs_));
+}
+
+std::unique_ptr<V1DeviceStore::DriveSave> V1DeviceStore::captureDriveSave(bool deferOnboardMirror) const {
+    if (!ready_ || !catalogReadable() || !hasPendingDriveSave(deferOnboardMirror)) return nullptr;
+    auto save = std::unique_ptr<DriveSave>(new (std::nothrow) DriveSave(*this, deferOnboardMirror));
     if (!save || !copyDeviceRecordsChecked(devices_, save->frozen_.devices_, devices_.size())) return nullptr;
     return save;
 }
 
-V1DeviceMutationResult V1DeviceStore::DriveSave::write(StorageManager& storage) {
-    if (!result_) result_ = frozen_.saveToStoreResult(&storage);
+bool V1DeviceStore::DriveSave::hasOnboardMirror(StorageManager& storage) const {
+    return storage.isSDCard() && storage.getFilesystem() == frozen_.fs_ &&
+           frozen_.secondaryFs_ && frozen_.secondaryFs_ == storage.getLittleFS();
+}
+
+bool V1DeviceStore::DriveSave::isOnboardMirrorOnly(StorageManager& storage) const {
+    return !frozen_.dirty_ && hasOnboardMirror(storage);
+}
+
+V1DeviceMutationResult V1DeviceStore::DriveSave::write(StorageManager& storage, const std::atomic<bool>* connected) {
+    if (!result_) {
+        if (hasOnboardMirror(storage)) {
+            DriveMirrorPolicy policy{deferOnboardMirror_, connected};
+            result_ = frozen_.saveToStoreResult(&storage, &policy);
+            deferOnboardMirror_ = policy.deferred;
+        } else {
+            result_ = frozen_.saveToStoreResult(&storage);
+            deferOnboardMirror_ = false;
+        }
+    }
     return *result_;
+}
+
+bool V1DeviceStore::DriveSave::onboardMirrorDeferred() const {
+    return deferOnboardMirror_ && result_ && result_->status == V1DeviceMutationStatus::PrimaryCommittedMirrorPending;
 }
 
 void V1DeviceStore::acceptDriveSave(const DriveSave& save) {
     if (save.owner_ != this || generation_ != save.baseGeneration_ ||
+        driveSaveAcceptanceRevision_ != save.acceptanceRevision_ ||
         !save.result_ || !save.result_->committed()) return;
 
+    ++driveSaveAcceptanceRevision_;
     generation_ = save.frozen_.generation_;
     catalogStatus_ = StoreReadStatus::Valid;
     mirrorDirty_ = !save.result_->fullyMirrored();

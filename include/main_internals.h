@@ -66,7 +66,9 @@ void initializeEarlyBootDiagnostics();
 // Drive admits a frozen catalog on a background task and reconciles its result on the loop.
 class StorageManager;
 class V1DeviceStore;
-void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices);
+void updateV1DeviceStoreConnection(bool connected);
+void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices,
+                              bool connected = false);
 void serviceV1DeviceStoreSaveCompletion(uint32_t nowMs, V1DeviceStore& devices);
 // Call before acquiring the SD lock for an immediate write, restart, or shutdown.
 bool settleV1DeviceStoreSave(V1DeviceStore& devices);

@@ -122,6 +122,7 @@ struct DeviceStoreSaveAttempt {
 };
 
 DirtySaveState deviceStoreSaveState;
+std::atomic<bool> deviceStoreConnected{false};
 std::atomic<DeviceStoreSavePhase> deviceStoreSavePhase{DeviceStoreSavePhase::Idle};
 // Drive publishes the job before creating the worker. Only the worker may
 // touch it until the completion is visible to Drive.
@@ -209,12 +210,16 @@ void runDeviceStoreSave(void* context) {
         if (storage.isReady() && storage.getFilesystem()) {
             // The worker resamples after allocating its stack. Its floors
             // are stricter than the SD lock's automatic heap check.
-            if (storage.isSDCard() && !sampleDeviceStoreSaveDma(attempt)) {
+            if (deviceStoreConnected.load(std::memory_order_acquire) &&
+                deviceStoreSaveJob->isOnboardMirrorOnly(storage)) {
+                attempt.outcome = DeviceStoreSaveOutcome::Cancelled;
+            } else if (storage.isSDCard() && !sampleDeviceStoreSaveDma(attempt)) {
                 attempt.outcome = DeviceStoreSaveOutcome::LowDma;
             } else {
-                const V1DeviceMutationResult result = deviceStoreSaveJob->write(storage);
-                if (result.fullyMirrored()) attempt.outcome = DeviceStoreSaveOutcome::Saved;
-                else if (result.status == V1DeviceMutationStatus::Busy) {
+                const V1DeviceMutationResult result = deviceStoreSaveJob->write(storage, &deviceStoreConnected);
+                if (result.fullyMirrored() || deviceStoreSaveJob->onboardMirrorDeferred()) {
+                    attempt.outcome = DeviceStoreSaveOutcome::Saved;
+                } else if (result.status == V1DeviceMutationStatus::Busy) {
                     attempt.outcome = DeviceStoreSaveOutcome::SdBusy;
                 }
             }
@@ -258,7 +263,12 @@ bool settleV1DeviceStoreSave(V1DeviceStore& devices) {
     return true;
 }
 
-void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices) {
+void updateV1DeviceStoreConnection(bool connected) {
+    deviceStoreConnected.store(connected, std::memory_order_release);
+}
+
+void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices, bool connected) {
+    updateV1DeviceStoreConnection(connected);
     auto& state = deviceStoreSaveState;
     if (!devices.hasPendingSave()) {
         state.dirtySinceMs = 0;
@@ -266,7 +276,10 @@ void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceS
         return;
     }
     if (state.dirtySinceMs == 0) state.dirtySinceMs = nowMs;
-    if (!storage.isReady() || !storage.getFilesystem() ||
+    // With SD as the primary, Drive can durably save edits without exposing
+    // connected input handling to the onboard flash mirror's erase latency.
+    const bool deferOnboardMirror = connected && storage.isSDCard() && storage.getLittleFS();
+    if (!devices.hasPendingDriveSave(deferOnboardMirror) || !storage.isReady() || !storage.getFilesystem() ||
         deviceStoreSavePhase.load(std::memory_order_acquire) != DeviceStoreSavePhase::Idle ||
         (nowMs - state.lastSaveMs) < kDeviceStoreSaveIntervalMs ||
         (nowMs - state.lastAttemptMs) < kDeviceStoreSaveRetryMs) {
@@ -282,7 +295,7 @@ void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceS
         return;
     }
 
-    deviceStoreSaveJob = devices.captureDriveSave();
+    deviceStoreSaveJob = devices.captureDriveSave(deferOnboardMirror);
     if (deviceStoreSaveJob) {
         deviceStoreSavePhase.store(DeviceStoreSavePhase::Queued, std::memory_order_release);
         // The regular ESP32-S3 allocator uses internal RAM for the stack.

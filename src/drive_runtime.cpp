@@ -670,6 +670,7 @@ DriveLoopDispatch DriveRuntime::processConnectionDispatch(bool powerPresentation
 
 void DriveRuntime::processPeriodicMaintenance(uint32_t nowMs, bool bleConnected, bool bleBackpressure,
                                               bool loopOverloaded, bool forceTailBleDrainPending) {
+    updateV1DeviceStoreConnection(bleConnected);
     serviceV1DeviceStoreSaveCompletion(nowMs, devices_);
     syncRecoveredSettings();
     settingsOperationCoordinator_.process(nowMs);
@@ -708,7 +709,7 @@ void DriveRuntime::processPeriodicMaintenance(uint32_t nowMs, bool bleConnected,
         ble_.serviceDeferredBondBackup(nowMs);
     }
     if (admitPersistence) {
-        processV1DeviceStoreSave(nowMs, storage_, devices_);
+        processV1DeviceStoreSave(nowMs, storage_, devices_, bleConnected);
     }
     if (bleConnected && admitPersistence) {
         connectedPersistenceWindowStartedMs_ = nowMs;

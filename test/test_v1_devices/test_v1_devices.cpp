@@ -1649,6 +1649,19 @@ void test_failed_primary_repair_remains_pending_after_secondary_succeeds() {
     TEST_ASSERT_TRUE(reconciled.hasPendingSave());
 
     fs::mock_reset_fs_rename_state();
+    const std::string onboardBefore = readFileToString(little, "/v1devices.json");
+    auto storage = configureDriveStorage(sd, little);
+    const auto repair = reconciled.captureDriveSave(/*deferOnboardMirror=*/true);
+    TEST_ASSERT_TRUE(repair);
+    TEST_ASSERT_TRUE(repair->write(storage).committed());
+    TEST_ASSERT_TRUE(repair->onboardMirrorDeferred());
+    reconciled.acceptDriveSave(*repair);
+    TEST_ASSERT_EQUAL_STRING(onboardBefore.c_str(), readFileToString(little, "/v1devices.json").c_str());
+    TEST_ASSERT_FALSE(reconciled.captureDriveSave(/*deferOnboardMirror=*/true));
+
+    V1DeviceStore primaryBoot;
+    TEST_ASSERT_TRUE(primaryBoot.begin(&sd));
+    TEST_ASSERT_EQUAL_STRING("Fallback copy", primaryBoot.listDevices().front().name.c_str());
     TEST_ASSERT_TRUE(reconciled.flushPendingSave());
     TEST_ASSERT_FALSE(reconciled.hasPendingSave());
     TEST_ASSERT_EQUAL_STRING(readFileToString(sd, "/v1devices.json").c_str(),

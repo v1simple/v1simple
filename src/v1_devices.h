@@ -10,6 +10,7 @@
 #include <FS.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -134,7 +135,8 @@ class V1DeviceStore {
     bool flushPendingSave();
     // Drive admits one save at a time and settles it before any synchronous
     // catalog write. The worker only accesses the frozen save, never this store.
-    std::unique_ptr<DriveSave> captureDriveSave() const;
+    bool hasPendingDriveSave(bool deferOnboardMirror) const;
+    std::unique_ptr<DriveSave> captureDriveSave(bool deferOnboardMirror = false) const;
     void acceptDriveSave(const DriveSave& save);
 
     V1DeviceDefaultProfileResult getDeviceDefaultProfileChecked(const String& address) const;
@@ -169,11 +171,18 @@ class V1DeviceStore {
     uint32_t recoveryRetryAtMs_ = 0;
     uint32_t generation_ = 0;
     uint64_t driveEditRevision_ = 0;
+    uint64_t driveSaveAcceptanceRevision_ = 0;
     std::vector<V1DeviceRecord> devices_;
 
     bool loadFromStore();
     bool saveToStore();
-    V1DeviceMutationResult saveToStoreResult(StorageManager* driveStorage = nullptr);
+    struct DriveMirrorPolicy {
+        bool defer = false;
+        const std::atomic<bool>* connected = nullptr;
+        bool deferred = false;
+    };
+    V1DeviceMutationResult saveToStoreResult(StorageManager* driveStorage = nullptr,
+                                             DriveMirrorPolicy* driveMirror = nullptr);
     StoreSnapshot readStore(fs::FS& filesystem) const;
     bool writeStore(fs::FS& filesystem, uint32_t generation, bool preserveValidRollback,
                     bool paceOnboardWrite = false) const;
@@ -199,16 +208,21 @@ class V1DeviceStore::DriveSave {
   public:
     DriveSave(const DriveSave&) = delete;
     DriveSave& operator=(const DriveSave&) = delete;
-    // Takes the SD lock for SD access, then releases it before an onboard mirror write.
-    V1DeviceMutationResult write(StorageManager& storage);
+    // Takes the SD lock for SD access, then releases it before any onboard mirror write.
+    V1DeviceMutationResult write(StorageManager& storage, const std::atomic<bool>* connected = nullptr);
+    bool isOnboardMirrorOnly(StorageManager& storage) const;
+    bool onboardMirrorDeferred() const;
 
   private:
     friend class V1DeviceStore;
-    explicit DriveSave(const V1DeviceStore& owner);
+    DriveSave(const V1DeviceStore& owner, bool deferOnboardMirror);
+    bool hasOnboardMirror(StorageManager& storage) const;
 
     const V1DeviceStore* owner_;
     uint32_t baseGeneration_;
     uint64_t editRevision_;
+    uint64_t acceptanceRevision_;
+    bool deferOnboardMirror_;
     V1DeviceStore frozen_;
     std::optional<V1DeviceMutationResult> result_;
 };

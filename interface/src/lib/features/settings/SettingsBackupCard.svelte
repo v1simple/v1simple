@@ -21,6 +21,11 @@
     let requestGeneration = 0;
     let requestInFlight = false;
     let refreshRequested = false;
+    let restorePicker = $state(null);
+
+    $effect(() => {
+        if (!restoreFile && restorePicker) restorePicker.value = '';
+    });
 
     function validStatus(value) {
         const flags = ['internal_save_pending', 'storage_ready', 'sd_mounted', 'recovery_pending',
@@ -168,9 +173,11 @@
             <div class="divider my-0">OR</div>
 
             <input
+                bind:this={restorePicker}
                 type="file"
                 accept=".json,application/json"
                 class="file-input w-full file-input-sm"
+                disabled={restoring}
                 onchange={onfileSelect}
             />
 

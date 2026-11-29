@@ -238,11 +238,15 @@ class BuiltPageBrowserTests(unittest.TestCase):
         self.assertEqual(state["display"]["freq"], 0xF800)
         self.assertEqual(len(state["posts"]), 1)
 
-    def test_success_toast_with_ignored_write_is_a_failure(self):
+    def test_ignored_write_shows_readback_mismatch_instead_of_success(self):
         result, state = self.exercise("ignored_save", {"freq": 0xF800})
+        self.assertEqual(result["terminal_message"],
+                         "The device reports different display settings. Review the values before saving again.")
         self.assertEqual(result["result"], "FAIL", result)
-        self.assertEqual(result["reason"], "successful_save_readback_mismatch")
+        self.assertEqual(result["reason"], "display_save_readback_mismatch")
         self.assertFalse(result["readback_matches"])
+        self.assertEqual(result["readback"], baseline())
+        self.assertEqual(state["display"], baseline())
         self.assertEqual(len(state["posts"]), 1)
 
 

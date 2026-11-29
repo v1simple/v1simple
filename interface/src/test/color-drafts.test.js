@@ -85,7 +85,9 @@ describe('raw color drafts during canonical readback', () => {
         expect(input).toHaveFocus();
         expect(input).toHaveValue(rawDraft);
         await finish(readback, jsonResponse(canonical));
-        await screen.findByText(action === 'save' ? 'Colors saved! Previewing on display...' : 'Colors reset to defaults!');
+        await screen.findByText(action === 'save'
+            ? 'The device reports different display settings. Review the values before saving again.'
+            : 'Colors reset to defaults!');
         expect(hexInput('Signal bar segment 1 color')).toBe(input);
         expect(input).toHaveFocus();
         expect(input).toHaveValue(rawDraft);

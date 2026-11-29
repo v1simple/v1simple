@@ -1157,10 +1157,7 @@
     }
 
     function handleFileSelect(e) {
-        const file = e.target.files[0];
-        if (file) {
-            restoreFile = file;
-        }
+        restoreFile = e.currentTarget.files[0] ?? null;
     }
 
     async function restoreBackup() {

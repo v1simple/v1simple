@@ -83,7 +83,6 @@ class DisplayPipelineModule {
     bool shouldPauseRadarDetail(uint32_t nowMs) const;
     uint32_t lastAlpEndRevision_ = 0;
     RenderFrame buildRenderFrame(uint32_t nowMs, const V1Settings& settingsRef);
-    RenderFrame buildDisconnectedFrame(uint32_t nowMs);
     AlpLaserEvent buildPresentedAlpEvent(const AlpLaserEvent& rawAlpEvent, uint32_t nowMs);
     void updateAlpLatch(const AlpLaserEvent& alpEvent, uint32_t nowMs, uint8_t persistSec);
     void renderComposedFrame(uint32_t nowMs, const RenderFrame& frame, bool forceRedraw = false);

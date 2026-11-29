@@ -3659,6 +3659,41 @@ describe('settings route page', () => {
         unmount();
     });
 
+    it('locks the backup picker during restore, keeps a rejected selection, and clears it after success', async () => {
+        const rejected = createDeferred();
+        const accepted = createDeferred();
+        const replies = [rejected.promise, accepted.promise];
+        const fetchMock = installDefaultFetch([{
+            method: 'POST', match: '/api/settings/restore', respond: () => replies.shift()
+        }]);
+        vi.stubGlobal('confirm', vi.fn(() => true));
+        render(Page);
+
+        const payload = { _type: 'v1simple_backup', _version: 1 };
+        const file = await selectRestoreFile(JSON.stringify(payload));
+        const picker = document.querySelector('input[type="file"]');
+        const restore = screen.getByRole('button', { name: /restore from backup/i });
+        const setPickerValue = vi.spyOn(picker, 'value', 'set');
+
+        await fireEvent.click(restore);
+        expect(picker).toBeDisabled();
+        rejected.resolve(jsonResponse({ error: 'Restore rejected' }, 400));
+        await screen.findByText('Restore rejected');
+        await waitFor(() => expect(restore).toBeEnabled());
+        expect(picker).toBeEnabled();
+        expect(picker.files[0]).toBe(file);
+        expect(setPickerValue).not.toHaveBeenCalled();
+
+        await fireEvent.click(restore);
+        expect(picker).toBeDisabled();
+        accepted.resolve(jsonResponse({ success: true }));
+        await screen.findByText('Settings restored and reloaded.');
+        expect(picker).toBeEnabled();
+        expect(restore).toBeDisabled();
+        expect(setPickerValue).toHaveBeenCalledExactlyOnceWith('');
+        expect(jsonBodies(fetchMock, '/api/settings/restore')).toEqual([payload, payload]);
+    });
+
     it.each(['lost response', 'malformed response', 'rejected request'])(
         'reconciles settings after a restore %s before the next Save',
         async (outcome) => {

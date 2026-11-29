@@ -785,8 +785,9 @@ struct QuietPolicyTransport : SpeedTransport {
         else packet(0x43, {0, 0, 0, 0, 0, 0, 0}, at);
         TEST_ASSERT_EQUAL(live, parser.hasAlerts());
     }
-    void displayMute(bool muted, uint32_t at) {
-        packet(0x31, {0x06, 0x06, 4, 0x24, 0x24, static_cast<uint8_t>(0x0C | (muted ? 1 : 0)), 1, 0x62}, at);
+    void displayMute(bool muted, uint32_t at, uint8_t bandImage = 0x04) {
+        const uint8_t image = static_cast<uint8_t>(0x20 | bandImage);
+        packet(0x31, {0x06, 0x06, 4, image, image, static_cast<uint8_t>(0x0C | (muted ? 1 : 0)), 1, 0x62}, at);
         TEST_ASSERT_EQUAL(muted, parser.getDisplayState().softMuted);
     }
     void fadeTick(uint32_t at) {
@@ -940,6 +941,51 @@ void test_box_confirmation_without_overlap() {
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::InTheBox));
     TEST_ASSERT_EQUAL_UINT32(1, f.transport.command.writeValueCalls());
     f.assertNextOwnerCanSend(11110);
+}
+
+void test_contradicted_box_table_cannot_admit_mute_until_matching_detail() {
+    QuietPolicyTransport f;
+    V1InTheBoxSettings policy;
+    policy.bands[2].muteOutside = true;
+    f.quiet.setInTheBoxSettings(policy, 1);
+    f.displayMute(false, 10000);
+    f.alert(true, 10010, 24040, 0x24);
+    f.displayMute(false, 10020, 0x02); // The Ka lamp excludes the earlier K row.
+    TEST_ASSERT_FALSE(f.parser.canPresentRadarTable());
+    f.boxTick(10020);
+    TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::InTheBox));
+    TEST_ASSERT_EQUAL_UINT32(0, f.transport.command.writeValueCalls());
+
+    f.displayMute(false, 10030);
+    f.alert(true, 10040, 24040, 0x24);
+    TEST_ASSERT_TRUE(f.parser.canPresentRadarTable());
+    f.boxTick(10040);
+    f.finishWorker(10041);
+    TEST_ASSERT_EQUAL_UINT32(1, f.transport.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8(0x34, f.transport.command.lastWriteValue()[3]);
+}
+
+void test_contradicted_box_table_releases_confirmed_owned_mute() {
+    QuietPolicyTransport f;
+    f.beginBoxRetry(false);
+    f.displayMute(true, 10110);
+    f.boxTick(10110);
+    TEST_ASSERT_TRUE(f.quiet.inTheBoxMuteActive());
+    TEST_ASSERT_EQUAL_UINT32(1, f.transport.command.writeValueCalls());
+
+    f.displayMute(true, 10120, 0x02);
+    TEST_ASSERT_FALSE(f.parser.canPresentRadarTable());
+    f.boxTick(10120);
+    TEST_ASSERT_TRUE(f.transport.client.commandInFlight(V1CommandOwner::InTheBox));
+    f.finishWorker(10121);
+    TEST_ASSERT_EQUAL_UINT32(2, f.transport.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8(0x35, f.transport.command.lastWriteValue()[3]);
+
+    f.boxTick(10220);
+    f.displayMute(false, 10230, 0x02);
+    f.boxTick(10230);
+    TEST_ASSERT_FALSE(f.quiet.inTheBoxMuteActive());
+    TEST_ASSERT_TRUE(f.transport.client.isConnected());
 }
 
 namespace {
@@ -1560,6 +1606,8 @@ int main() {
     RUN_TEST(test_box_unmute_confirmation_with_running_retry);
     RUN_TEST(test_box_unmute_confirmation_with_completed_retry);
     RUN_TEST(test_box_confirmation_without_overlap);
+    RUN_TEST(test_contradicted_box_table_cannot_admit_mute_until_matching_detail);
+    RUN_TEST(test_contradicted_box_table_releases_confirmed_owned_mute);
     RUN_TEST(test_immediate_worker_success_still_requires_one_owner_harvest);
     RUN_TEST(test_timeout_pins_attributes_until_worker_exits_and_rejects_late_success);
     RUN_TEST(test_cancel_before_worker_start_prevents_wire_write);

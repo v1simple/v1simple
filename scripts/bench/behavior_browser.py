@@ -42,8 +42,9 @@ TOGGLES = {
 DISPLAY_FIELDS = frozenset(COLOR_CONTROLS) | frozenset(TOGGLES) | {"brightness"}
 DISPLAY_PATH = "/api/display/settings"
 SUCCESS_MESSAGE = "Colors saved! Previewing on display..."
+READBACK_MISMATCH_MESSAGE = "The device reports different display settings. Review the values before saving again."
 TERMINAL_MESSAGES = (
-    SUCCESS_MESSAGE, "Failed to save colors", "Connection error",
+    SUCCESS_MESSAGE, READBACK_MISMATCH_MESSAGE, "Failed to save colors", "Connection error",
     "Failed to load colors", "Failed to load quiet screen setting. Retry before changing it.",
 )
 ROOT = Path(__file__).resolve().parents[2]
@@ -795,10 +796,12 @@ class BrowserDriver:
                 result.update(result="FAIL", reason="browser_write_contract_failed")
             elif result["post_status"] is not None and result["post_status"] >= 400:
                 result.update(result="FAIL", reason="display_save_rejected", mutation_outcome="rejected")
-            elif result["terminal_message"] == SUCCESS_MESSAGE and guard.forwarded == 1:
+            elif result["terminal_message"] in (SUCCESS_MESSAGE, READBACK_MISMATCH_MESSAGE) and guard.forwarded == 1:
                 result["readback"] = observations["post_readback"]
                 result["readback_matches"] = result["readback"] == target
-                if result["post_status"] == 200 and result["readback_matches"]:
+                if result["terminal_message"] == READBACK_MISMATCH_MESSAGE:
+                    result.update(result="FAIL", reason="display_save_readback_mismatch")
+                elif result["post_status"] == 200 and result["readback_matches"]:
                     result.update(result="PASS", reason="saved_and_reloaded", mutation_outcome="confirmed")
                 else:
                     result.update(result="FAIL", reason="successful_save_readback_mismatch")

@@ -161,15 +161,15 @@
     }
 
     async function fetchColors({ detectMode = false } = {}) {
-        if (disposed) return false;
+        if (disposed) return null;
         // A loaded editor owns raw text drafts as well as numeric settings.
         // Keep it mounted during reconciliation so focused edits survive.
         loading = !colorsLoaded;
-        let refreshed = false;
+        let readback = null;
         message = null;
         try {
             const res = await fetchJsonWithTimeout(DISPLAY_SETTINGS_ENDPOINT);
-            if (disposed) return false;
+            if (disposed) return null;
             const snapshot = res.ok ? normalizeColorPayload(res.data) : null;
             if (snapshot) {
                 colors = reconcileSettingsDraft(colors, pendingReadback, snapshot);
@@ -178,17 +178,17 @@
                 syncBarEditorFromColors({ keepMode: !detectMode });
                 colorsLoaded = true;
                 pendingReadback = null;
-                refreshed = true;
+                readback = snapshot;
             } else {
                 message = { type: 'error', text: 'Failed to load colors' };
             }
         } catch (_) {
-            if (disposed) return false;
+            if (disposed) return null;
             message = { type: 'error', text: 'Failed to load colors' };
         }
-        if (refreshed) await fetchStealthEnabled();
+        if (readback) await fetchStealthEnabled();
         loading = false;
-        return refreshed;
+        return readback;
     }
 
     async function retryColors() {
@@ -231,8 +231,13 @@
                 message = { type: 'error', text: 'Failed to save colors' };
                 return;
             }
-            if (await fetchColors() && message === null) {
-                message = { type: 'success', text: 'Colors saved! Previewing on display...' };
+            const readback = await fetchColors();
+            if (readback && !disposed && message === null) {
+                // Later draft edits are separate from what the device saved.
+                const matched = Object.entries(readback).every(([key, value]) => submitted[key] === value);
+                message = matched
+                    ? { type: 'success', text: 'Colors saved! Previewing on display...' }
+                    : { type: 'warning', text: 'The device reports different display settings. Review the values before saving again.' };
             }
             // Firmware owns the save preview's 5.5s hold and expiration.
         } catch (_) {

@@ -3,6 +3,7 @@
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import { createImmediateConfig } from './immediateConfig.svelte.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
+    import StatusAlert from '#lib/components/StatusAlert.svelte';
     import ToggleSetting from '#lib/components/ToggleSetting.svelte';
 
     const BAUD_OPTIONS = [9600, 38400, 115200];
@@ -60,11 +61,7 @@
             subtitle="Adafruit Ultimate GPS v3 position, speed, and UTC source."
         />
 
-        {#if config.message}
-            <div class="alert alert-{config.message.type === 'error' ? 'error' : 'success'} text-sm">
-                {config.message.text}
-            </div>
-        {/if}
+        <StatusAlert message={config.message} />
 
         {#if !config.loaded}
             {#if config.loading}

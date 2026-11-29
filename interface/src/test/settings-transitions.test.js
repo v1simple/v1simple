@@ -137,7 +137,9 @@ describe('same-session editable draft during pending save', () => {
         await fireEvent.input(slider, { target: { value: '120' } });
         expect(slider).toHaveValue('120');
         await settle(pending, jsonResponse({ success: true }));
-        await screen.findByText(action === 'save' ? 'Colors saved! Previewing on display...' : 'Colors reset to defaults!');
+        await screen.findByText(action === 'save'
+            ? 'The device reports different display settings. Review the values before saving again.'
+            : 'Colors reset to defaults!');
         const fresh = await screen.findByRole('slider', { name: 'Screen brightness' });
         expect(fresh).toHaveValue('120');
         await fireEvent.click(screen.getByRole('button', { name: 'Status' }));

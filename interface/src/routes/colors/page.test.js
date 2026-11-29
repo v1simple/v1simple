@@ -250,6 +250,14 @@ describe('colors route page', () => {
                         }
                         return jsonResponse(savedColors);
                     }
+                },
+                {
+                    method: 'POST',
+                    match: DISPLAY_SETTINGS_ENDPOINT,
+                    respond: ({ init }) => {
+                        savedColors.brightness = Number(init.body.get('brightness'));
+                        return jsonResponse({ success: true });
+                    }
                 }
             ]);
             const { unmount } = render(Page);
@@ -268,6 +276,7 @@ describe('colors route page', () => {
             await fireEvent.input(screen.getByRole('slider'), { target: { value: '100' } });
             await fireEvent.click(saveButton);
             await screen.findByText('Colors saved! Previewing on display...');
+            expect(screen.getByRole('slider')).toHaveValue('100');
             const saveCall = fetchMock.mock.calls.find(
                 ([url, init]) => url === DISPLAY_SETTINGS_ENDPOINT && init?.method === 'POST'
             );
@@ -276,6 +285,23 @@ describe('colors route page', () => {
             unmount();
         }
     );
+
+    it('reports a save mismatch and shows the device brightness when an accepted write did not change it', async () => {
+        installDefaultFetch([
+            { method: 'GET', match: DISPLAY_SETTINGS_ENDPOINT, respond: jsonResponse({ ...cloneDefaultColors(), brightness: 70 }) }
+        ]);
+        const { unmount } = render(Page);
+        const brightness = await screen.findByRole('slider', { name: 'Screen brightness' });
+        expect(brightness).toHaveValue('70');
+        await fireEvent.input(brightness, { target: { value: '100' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Save display settings' }));
+
+        expect(await screen.findByText('The device reports different display settings. Review the values before saving again.'))
+            .toBeVisible();
+        expect(screen.queryByText('Colors saved! Previewing on display...')).not.toBeInTheDocument();
+        expect(brightness).toHaveValue('70');
+        unmount();
+    });
 
     it('disables battery percentage when the battery icon is hidden', async () => {
         installDefaultFetch([

@@ -8,14 +8,14 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
     async function readAndApply(fresh, epoch) {
         try {
             const data = await read({ fresh });
-            if (epoch !== publicationEpoch) return false;
+            if (epoch !== publicationEpoch) return null;
             validateAndApply(data);
-            return true;
+            return data;
         } catch (error) {
-            if (epoch !== publicationEpoch) return false;
+            if (epoch !== publicationEpoch) return null;
             console.error(`Failed to load ${name} settings`, error);
             message = { type: 'error', text: `Failed to load ${name} settings.` };
-            return false;
+            return null;
         }
     }
 
@@ -24,7 +24,7 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
         const epoch = publicationEpoch;
         phase = 'loading';
         message = null;
-        const loaded = await readAndApply(fresh, epoch);
+        const loaded = (await readAndApply(fresh, epoch)) !== null;
         if (epoch !== publicationEpoch) return false;
         phase = loaded ? 'ready' : 'unknown';
         return loaded;
@@ -47,11 +47,16 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
         }
         // Complete every admitted readback even after navigation. A shared
         // reader retains its own consumer lifetime; retired pages cannot publish.
-        const refreshed = await readAndApply(true, epoch);
+        const readback = await readAndApply(true, epoch);
         if (epoch !== publicationEpoch) return false;
-        phase = refreshed ? 'ready' : 'unknown';
-        if (saved && refreshed && successText) message = { type: 'success', text: successText };
-        return saved && refreshed;
+        phase = readback === null ? 'unknown' : 'ready';
+        if (!saved || readback === null) return false;
+        if (Object.entries(submitted).some(([key, value]) => readback[key] !== value)) {
+            message = { type: 'warning', text: `The device reports different ${name} settings. Current values are shown.` };
+            return false;
+        }
+        if (successText) message = { type: 'success', text: successText };
+        return true;
     }
 
     function dispose() {

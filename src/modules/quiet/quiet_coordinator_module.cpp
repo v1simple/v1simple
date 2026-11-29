@@ -320,8 +320,9 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
     }
 
     InTheBoxDecision decision;
+    // A newer lamp image can contradict an otherwise recent complete table.
     const bool fresh = !inTheBoxSuspended_ && ble_->hasContinuousV1AlertInput() &&
-                       parser_->hasFreshAlertTable(nowMs);
+                       parser_->hasFreshAlertTable(nowMs) && parser_->canPresentRadarTable();
     if (fresh) {
         const auto& alerts = parser_->getAllAlerts();
         decision = inTheBox_.process(inTheBoxSettings_, alerts.data(),

@@ -8,23 +8,27 @@ function countCalls(fetchMock, url) {
     return fetchMock.mock.calls.filter(([requestUrl]) => requestUrl === url).length;
 }
 
-function installDefaultFetch(overrides = []) {
+function installDefaultFetch({ commit = true } = {}) {
+    const settings = {
+        alpEnabled: true,
+        alpAlertPersistSec: 2,
+        alpDisableV1LaserOnPush: true
+    };
     return installFetchMock(
         [
-            ...overrides,
             {
                 method: 'GET',
                 match: '/api/device/settings',
-                respond: jsonResponse({
-                    alpEnabled: true,
-                    alpAlertPersistSec: 2,
-                    alpDisableV1LaserOnPush: true
-                })
+                respond: () => jsonResponse(settings)
             },
             {
                 method: 'POST',
                 match: '/api/device/settings',
-                respond: jsonResponse({ success: true })
+                respond: ({ init }) => {
+                    const laserPolicy = init.body.get('alpDisableV1LaserOnPush');
+                    if (commit && laserPolicy !== null) settings.alpDisableV1LaserOnPush = laserPolicy === 'true';
+                    return jsonResponse({ success: true });
+                }
             }
         ],
         jsonResponse({})
@@ -65,6 +69,7 @@ describe('alp route page', () => {
         await fireEvent.click(toggle);
 
         await screen.findByText('ALP setting saved.');
+        expect(toggle).not.toBeChecked();
         await waitFor(() => {
             expect(
                 fetchMock.mock.calls.some(
@@ -115,6 +120,23 @@ describe('alp route page', () => {
 
         await screen.findByText('Failed to save ALP setting.');
         await waitFor(() => expect(toggle).toBeChecked());
+
+        unmount();
+    });
+
+    it('does not report a save when the device reads back a different value', async () => {
+        installDefaultFetch({ commit: false });
+        const { unmount } = render(Page);
+
+        const toggle = await screen.findByRole('checkbox', {
+            name: /disable v1 laser alerts on auto-push/i
+        });
+        await fireEvent.click(toggle);
+
+        expect(await screen.findByText('The device reports different ALP settings. Current values are shown.'))
+            .toBeInTheDocument();
+        expect(screen.queryByText('ALP setting saved.')).not.toBeInTheDocument();
+        expect(toggle).toBeChecked();
 
         unmount();
     });

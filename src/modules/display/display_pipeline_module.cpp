@@ -201,62 +201,64 @@ bool DisplayPipelineModule::v1PresentationRefreshDue(uint32_t nowMs) const {
 }
 
 RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Settings& settingsRef) {
-    if (!ble_->isConnected()) {
-        return buildDisconnectedFrame(nowMs);
-    }
-    DisplayState state = parser_->getDisplayState();
-    radarDetailPaused_ = shouldPauseRadarDetail(nowMs);
-    const bool showTable = parser_->canPresentRadarTable();
-    const bool hasAlerts = (showTable && parser_->hasAlerts()) || (state.activeBands & BAND_LASER);
-    const bool displayRadar = parser_->hasDisplayRadar();
+    V1Snapshot v1;
+    if (ble_->isConnected()) {
+        v1.state = parser_->getDisplayState();
+        radarDetailPaused_ = shouldPauseRadarDetail(nowMs);
+        const bool showTable = parser_->canPresentRadarTable();
+        const bool hasAlerts = (showTable && parser_->hasAlerts()) || (v1.state.activeBands & BAND_LASER);
+        const bool displayRadar = parser_->hasDisplayRadar();
+        const bool hasRenderablePriority = hasAlerts && parser_->getRenderablePriorityAlert(v1.priority);
 
-    AlertData priority{};
-    const bool hasRenderablePriority = hasAlerts && parser_->getRenderablePriorityAlert(priority);
-
-    if (settingsRef.activeSlot != lastPersistenceSlot_) {
-        if (lastPersistenceSlot_ >= 0) {
-            // Switching policies must not revive an older completed encounter.
-            lastV1ClearRevision_ = parser_->clearedAlert().revision;
-        }
-        lastPersistenceSlot_ = settingsRef.activeSlot;
-        alertPersistence_->clearPersistence();
-        v1PersistRefreshDeadlineMs_ = 0;
-    }
-
-    const uint8_t persistSec = settings_->getSlotAlertPersistSec(settingsRef.activeSlot);
-    const ClearedV1Alert& cleared = parser_->clearedAlert();
-    if (cleared.revision != lastV1ClearRevision_) {
-        lastV1ClearRevision_ = cleared.revision;
-        if (!hasAlerts) {
+        if (settingsRef.activeSlot != lastPersistenceSlot_) {
+            if (lastPersistenceSlot_ >= 0) {
+                // Switching policies must not revive an older completed encounter.
+                lastV1ClearRevision_ = parser_->clearedAlert().revision;
+            }
+            lastPersistenceSlot_ = settingsRef.activeSlot;
             alertPersistence_->clearPersistence();
             v1PersistRefreshDeadlineMs_ = 0;
-            if (cleared.alert.isValid && persistSec > 0) {
-                alertPersistence_->setPersistedAlert(cleared.alert);
-                alertPersistence_->startPersistence(cleared.clearedAtMs);
-                v1PersistRefreshDeadlineMs_ = std::max<uint32_t>(
-                    1, cleared.clearedAtMs + static_cast<uint32_t>(persistSec) * 1000UL);
+        }
+
+        const uint8_t persistSec = settings_->getSlotAlertPersistSec(settingsRef.activeSlot);
+        const ClearedV1Alert& cleared = parser_->clearedAlert();
+        if (cleared.revision != lastV1ClearRevision_) {
+            lastV1ClearRevision_ = cleared.revision;
+            if (!hasAlerts) {
+                alertPersistence_->clearPersistence();
+                v1PersistRefreshDeadlineMs_ = 0;
+                if (cleared.alert.isValid && persistSec > 0) {
+                    alertPersistence_->setPersistedAlert(cleared.alert);
+                    alertPersistence_->startPersistence(cleared.clearedAtMs);
+                    v1PersistRefreshDeadlineMs_ = std::max<uint32_t>(
+                        1, cleared.clearedAtMs + static_cast<uint32_t>(persistSec) * 1000UL);
+                }
             }
         }
-    }
 
-    // V1 owns its last-alert identity even while ALP owns the primary display.
-    // Duplicate laser suppression belongs to composition, not this source latch.
-    if (hasRenderablePriority) {
-        alertPersistence_->setPersistedAlert(priority);
-    } else if (displayRadar) {
-        alertPersistence_->clearPersistence();
-        v1PersistRefreshDeadlineMs_ = 0;
-    }
-    AlertData persistedAlert = alertPersistence_->getPersistedAlert();
-    bool showPersistedAlert = false;
-    if (!hasAlerts) {
-        if (persistSec > 0 && persistedAlert.isValid) {
-            alertPersistence_->startPersistence(nowMs);
-            const unsigned long persistWindowMs = static_cast<unsigned long>(persistSec) * 1000UL;
-            if (alertPersistence_->shouldShowPersisted(nowMs, persistWindowMs)) {
-                showPersistedAlert = true;
-                if (v1PersistRefreshDeadlineMs_ == 0) {
-                    v1PersistRefreshDeadlineMs_ = std::max<uint32_t>(1, nowMs + persistWindowMs);
+        // V1 owns its last-alert identity even while ALP owns the primary display.
+        // Duplicate laser suppression belongs to composition, not this source latch.
+        if (hasRenderablePriority) {
+            alertPersistence_->setPersistedAlert(v1.priority);
+        } else if (displayRadar) {
+            alertPersistence_->clearPersistence();
+            v1PersistRefreshDeadlineMs_ = 0;
+        }
+        AlertData persistedAlert = alertPersistence_->getPersistedAlert();
+        bool showPersistedAlert = false;
+        if (!hasAlerts) {
+            if (persistSec > 0 && persistedAlert.isValid) {
+                alertPersistence_->startPersistence(nowMs);
+                const unsigned long persistWindowMs = static_cast<unsigned long>(persistSec) * 1000UL;
+                if (alertPersistence_->shouldShowPersisted(nowMs, persistWindowMs)) {
+                    showPersistedAlert = true;
+                    if (v1PersistRefreshDeadlineMs_ == 0) {
+                        v1PersistRefreshDeadlineMs_ = std::max<uint32_t>(1, nowMs + persistWindowMs);
+                    }
+                } else {
+                    alertPersistence_->clearPersistence();
+                    persistedAlert = AlertData{};
+                    v1PersistRefreshDeadlineMs_ = 0;
                 }
             } else {
                 alertPersistence_->clearPersistence();
@@ -264,12 +266,20 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
                 v1PersistRefreshDeadlineMs_ = 0;
             }
         } else {
-            alertPersistence_->clearPersistence();
-            persistedAlert = AlertData{};
             v1PersistRefreshDeadlineMs_ = 0;
         }
+
+        const bool presentRows = showTable && hasAlerts && !radarDetailPaused_;
+        v1.alerts = presentRows ? parser_->getAllAlerts().data() : nullptr;
+        v1.alertCount = presentRows ? static_cast<int>(parser_->getAlertCount()) : 0;
+        v1.hasRenderablePriority = hasRenderablePriority && (!radarDetailPaused_ || (v1.state.activeBands & BAND_LASER));
+        v1.radarDetailPaused = radarDetailPaused_;
+        v1.hasDisplayRadar = displayRadar;
+        v1.hasPersistedAlert = showPersistedAlert;
+        v1.persistedAlert = showPersistedAlert ? persistedAlert : AlertData{};
     } else {
-        v1PersistRefreshDeadlineMs_ = 0;
+        radarDetailPaused_ = false;
+        v1.state = sanitizeDisconnectedState(parser_->getDisplayState());
     }
 
     const AlpLaserEvent& rawAlpEvent = alp_ ? alp_->currentEvent() : sAlpEventEmpty;
@@ -278,18 +288,6 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
     // has its own speaker, so post-engagement display tail is opt-in (default 0).
     const uint8_t alpPersistSec = settings_->getAlpAlertPersistSec();
     updateAlpLatch(displayAlpEvent, nowMs, alpPersistSec);
-
-    V1Snapshot v1;
-    v1.state = state;
-    const bool presentRows = showTable && hasAlerts && !radarDetailPaused_;
-    v1.alerts = presentRows ? parser_->getAllAlerts().data() : nullptr;
-    v1.alertCount = presentRows ? static_cast<int>(parser_->getAlertCount()) : 0;
-    v1.priority = priority;
-    v1.hasRenderablePriority = hasRenderablePriority && (!radarDetailPaused_ || (state.activeBands & BAND_LASER));
-    v1.radarDetailPaused = radarDetailPaused_;
-    v1.hasDisplayRadar = displayRadar;
-    v1.hasPersistedAlert = showPersistedAlert;
-    v1.persistedAlert = showPersistedAlert ? persistedAlert : AlertData{};
 
     AlpSnapshot alp;
     alp.event = displayAlpEvent;
@@ -302,26 +300,6 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
 
 // Callers inject stealth fields after buildRenderFrame() returns to keep the
 // composer pure.
-
-RenderFrame DisplayPipelineModule::buildDisconnectedFrame(uint32_t nowMs) {
-    radarDetailPaused_ = false;
-    const AlpLaserEvent& rawAlpEvent = alp_ ? alp_->currentEvent() : sAlpEventEmpty;
-    const AlpLaserEvent displayAlpEvent = buildPresentedAlpEvent(rawAlpEvent, nowMs);
-    // ALP persistence uses its global setting, independent of the V1 slot.
-    const uint8_t alpPersistSec = settings_->getAlpAlertPersistSec();
-    updateAlpLatch(displayAlpEvent, nowMs, alpPersistSec);
-
-    V1Snapshot v1;
-    v1.state = sanitizeDisconnectedState(parser_->getDisplayState());
-
-    AlpSnapshot alp;
-    alp.event = displayAlpEvent;
-    alp.ownsLaserDisplay = alp_ && alp_->ownsLaserDisplay();
-    alp.isPersistedLatch = !displayAlpEvent.active && alpLatch_ && alpLatch_->isLatched();
-    alp.latchedEvent = alp.isPersistedLatch ? alpLatch_->latchedEvent() : AlpLaserEvent{};
-
-    return composer_.compose(v1, alp);
-}
 
 void DisplayPipelineModule::renderComposedFrame(uint32_t nowMs, const RenderFrame& frame, bool forceRedraw) {
     const bool deferSecondaryCards =

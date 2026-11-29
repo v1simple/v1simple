@@ -262,6 +262,37 @@ static BundledClip missingStockClip(const char* path) {
     return {nullptr, 0};
 }
 
+static bool play_sd_audio_samples(const uint8_t* samples, size_t length, AudioPlaybackReceipt::State& result) {
+    while (length > 0) {
+        if (sd_audio_cancel_requested()) return false;
+        const size_t count = std::min(length, static_cast<size_t>(AUDIO_CHUNK_SAMPLES));
+        for (size_t j = 0; j < count; ++j) {
+            const int16_t sample = mulaw_decode_table[samples[j]];
+            g_stereoChunkBuffer[j * 2] = sample;
+            g_stereoChunkBuffer[j * 2 + 1] = sample;
+        }
+
+        // Volume can change during playback. Stop if we cannot apply it.
+        const AudioI2cResult volumeResult = audio_apply_pending_volume();
+        if (volumeResult != AudioI2cResult::Ok) {
+            audio_log_i2c_failure("sd_audio_playback_task pending volume", volumeResult);
+            result = AudioPlaybackReceipt::State::FailedBeforeStart;
+            return false;
+        }
+        // A failing write can emit partial PCM. Commit before submitting it.
+        if (!start_sd_audio_pcm()) return false;
+        size_t bytesWritten = 0;
+        const AudioWriteResult writeResult = audioWriteWithTimeout([&](TickType_t timeoutTicks) {
+            return i2s_channel_write(i2s_tx_chan, g_stereoChunkBuffer, count * 2 * sizeof(int16_t),
+                                     &bytesWritten, timeoutTicks);
+        });
+        if (writeResult.status != AudioWriteStatus::Ok) return false;
+        samples += count;
+        length -= count;
+    }
+    return true;
+}
+
 static void sd_audio_playback_task(void* pvParameters) {
     (void)pvParameters; // Unused - params are in g_sdAudioTaskParams
 
@@ -280,13 +311,26 @@ static void sd_audio_playback_task(void* pvParameters) {
             continue;
         }
 
-        if (!g_stereoChunkBuffer || !g_mulawChunkBuffer) {
+        if (!g_stereoChunkBuffer || !g_mulawBuffer) {
             Serial.println("[AUDIO] ERROR: PSRAM buffers not allocated!");
             finish_sd_audio_job(AudioPlaybackReceipt::State::Unavailable);
             continue;
         }
         bool writeAborted = false;
         auto result = AudioPlaybackReceipt::State::Unavailable;
+        // LittleFS can stall longer than the queued PCM. Read the phrase
+        // before playback, using the same chunk boundaries on the wire.
+        bool buffering = g_mulawBufferBytes > AUDIO_CHUNK_SAMPLES;
+        size_t bufferedBytes = 0;
+        size_t clipBytes[MAX_AUDIO_CLIPS]{};
+        const auto playBuffered = [&] {
+            size_t offset = 0;
+            for (size_t length : clipBytes) {
+                if (!play_sd_audio_samples(g_mulawBuffer + offset, length, result)) return false;
+                offset += length;
+            }
+            return true;
+        };
         for (int i = 0; i < g_sdAudioTaskParams.numClips; i++) {
             if (sd_audio_cancel_requested()) {
                 writeAborted = true;
@@ -327,19 +371,26 @@ static void sd_audio_playback_task(void* pvParameters) {
                 }
                 bytesRemaining = static_cast<uint64_t>(details.st_size);
             }
-            while (bytesRemaining > 0) {
+            if (buffering && bytesRemaining > g_mulawBufferBytes - bufferedBytes) {
+                // Continue streaming larger installed clips without reopening them.
+                buffering = false;
+                writeAborted = !playBuffered();
+                bufferedBytes = 0;
+            }
+            while (!writeAborted && bytesRemaining > 0) {
                 if (sd_audio_cancel_requested()) {
                     writeAborted = true;
                     break;
                 }
                 const size_t bytesRequested =
                     static_cast<size_t>(std::min<uint64_t>(bytesRemaining, AUDIO_CHUNK_SAMPLES));
+                auto* destination = g_mulawBuffer + bufferedBytes;
                 size_t bytesRead = bytesRequested;
                 if (fallback.bytes) {
-                    memcpy(g_mulawChunkBuffer, fallback.bytes, bytesRequested);
+                    memcpy(destination, fallback.bytes, bytesRequested);
                     fallback.bytes += bytesRequested;
                 } else {
-                    bytesRead = audioFile.read(g_mulawChunkBuffer, bytesRequested);
+                    bytesRead = audioFile.read(destination, bytesRequested);
                 }
                 // The pinned VFS uses fread: a short result before the
                 // stat-verified end is an incomplete clip, not clean EOF.
@@ -349,36 +400,11 @@ static void sd_audio_playback_task(void* pvParameters) {
                     break;
                 }
                 bytesRemaining -= bytesRead;
-                // Decode mu-law to stereo PCM using pre-allocated buffer
-                for (size_t j = 0; j < bytesRead; j++) {
-                    int16_t sample = mulaw_decode_table[g_mulawChunkBuffer[j]];
-                    g_stereoChunkBuffer[j * 2] = sample;     // Left
-                    g_stereoChunkBuffer[j * 2 + 1] = sample; // Right
-                }
-
-                // Volume can change while a clip is playing. Do not continue
-                // emitting samples at a stale level after an I2C failure.
-                const AudioI2cResult volumeResult = audio_apply_pending_volume();
-                if (volumeResult != AudioI2cResult::Ok) {
-                    audio_log_i2c_failure("sd_audio_playback_task pending volume", volumeResult);
-                    result = AudioPlaybackReceipt::State::FailedBeforeStart;
+                if (buffering) {
+                    bufferedBytes += bytesRead;
+                    clipBytes[i] += bytesRead;
+                } else if (!play_sd_audio_samples(destination, bytesRead, result)) {
                     writeAborted = true;
-                    break;
-                }
-                // Once a write is submitted it may have emitted partial PCM,
-                // even if it reports an error. Never retry that announcement.
-                if (!start_sd_audio_pcm()) {
-                    writeAborted = true;
-                    break;
-                }
-                size_t bytes_written = 0;
-                const AudioWriteResult writeResult = audioWriteWithTimeout([&](TickType_t timeoutTicks) {
-                    return i2s_channel_write(i2s_tx_chan, g_stereoChunkBuffer, bytesRead * 2 * sizeof(int16_t),
-                                             &bytes_written, timeoutTicks);
-                });
-                if (writeResult.status != AudioWriteStatus::Ok) {
-                    writeAborted = true;
-                    break;
                 }
             }
 
@@ -387,6 +413,9 @@ static void sd_audio_playback_task(void* pvParameters) {
                 break;
             }
         }
+        // A late read failure still emits just the complete prefix. Pending
+        // cancellation can win until the first PCM submission.
+        if (bufferedBytes && !playBuffered()) writeAborted = true;
 
         if (writeAborted && !sd_audio_cancel_requested()) {
             const unsigned long now = millis();

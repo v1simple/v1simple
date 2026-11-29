@@ -3,6 +3,7 @@
 #include "audio_beep.h"
 #include "audio_i2c_utils.h"
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include "driver/i2s_std.h"
 #include <freertos/FreeRTOS.h>
@@ -12,6 +13,7 @@ inline constexpr bool AUDIO_DEBUG_LOGS = false;
 
 inline constexpr int AUDIO_CHUNK_SAMPLES = 1024;
 inline constexpr int AUDIO_STEREO_CHUNK_SIZE = AUDIO_CHUNK_SAMPLES * 2;
+inline constexpr size_t AUDIO_PHRASE_BUFFER_BYTES = 192 * 1024;
 inline constexpr int SD_AUDIO_TASK_STACK_SIZE = 4096;
 inline constexpr int MAX_AUDIO_CLIPS = 12;
 inline constexpr unsigned long AMP_WARM_TIMEOUT_MS = 3000;
@@ -32,7 +34,8 @@ extern std::atomic<unsigned long> amp_last_used_ms;
 
 // PSRAM is safe here: i2s_channel_write() copies into its internal DMA ring.
 extern int16_t* g_stereoChunkBuffer;
-extern uint8_t* g_mulawChunkBuffer;
+extern uint8_t* g_mulawBuffer;
+extern size_t g_mulawBufferBytes;
 
 extern SDAudioTaskParams g_sdAudioTaskParams;
 

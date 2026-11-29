@@ -125,7 +125,12 @@ void test_parsed_full_phrase_emits_exact_stereo_pcm_once() {
     AudioRuntime runtime;
     configureFullPhrase(runtime);
     audio_set_volume(100);
-    g_mock_i2s_state.onWrite = [] { TEST_ASSERT_EQUAL_UINT8(0xbf, lastVolumeRegister()); };
+    const auto lastClip = (audioRoot / "audio/dir_ahead.mul").string();
+    g_mock_i2s_state.onWrite = [&] {
+        TEST_ASSERT_EQUAL_UINT8(0xbf, lastVolumeRegister());
+        // LittleFS must no longer be needed once the first sample is queued.
+        fs::mock_set_read_budget_for_full_path(lastClip.c_str(), 0);
+    };
     runtime.alert(34700);
     runAcceptedJob();
     const auto expected = referencePhrase({"band_ka.mul", "tens_34.mul", "digit_7.mul", "tens_00.mul", "dir_ahead.mul"});
@@ -136,6 +141,21 @@ void test_parsed_full_phrase_emits_exact_stereo_pcm_once() {
     }
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
     assertPhrase(expected);
+}
+
+void test_phrase_buffer_fallbacks_preserve_exact_pcm() {
+    const auto bandBytes = static_cast<size_t>(std::filesystem::file_size(audioRoot / "audio/band_ka.mul"));
+    const auto expected = referencePhrase({"band_ka.mul", "tens_34.mul", "digit_7.mul", "tens_00.mul", "dir_ahead.mul"});
+    // Both the single-chunk allocation and a phrase that outgrows the buffer.
+    for (size_t capacity : {static_cast<size_t>(AUDIO_CHUNK_SAMPLES), bandBytes}) {
+        setUp();
+        g_mulawBufferBytes = capacity;
+        AudioRuntime runtime;
+        configureFullPhrase(runtime);
+        runtime.alert(34700);
+        runAcceptedJob();
+        assertPhrase(expected);
+    }
 }
 
 void test_detector_zero_then_live_and_new_episode_preserve_exact_pcm() {
@@ -1796,6 +1816,7 @@ int main() {
                           audioRoot / "audio", std::filesystem::copy_options::recursive);
     UNITY_BEGIN();
     RUN_TEST(test_parsed_full_phrase_emits_exact_stereo_pcm_once);
+    RUN_TEST(test_phrase_buffer_fallbacks_preserve_exact_pcm);
     RUN_TEST(test_detector_zero_then_live_and_new_episode_preserve_exact_pcm);
     RUN_TEST(test_local_speaker_zero_keeps_pcm_and_applies_codec_mute_at_every_write);
     RUN_TEST(test_volume_preview_emits_only_ka_ahead_pcm);

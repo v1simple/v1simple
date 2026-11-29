@@ -382,14 +382,21 @@ std::atomic<unsigned long> amp_last_used_ms{0};
 // audio_playing gives one job exclusive access. PSRAM buffers preserve internal
 // DMA headroom; i2s_channel_write() copies them into its internal DMA ring.
 int16_t* g_stereoChunkBuffer = nullptr;
-uint8_t* g_mulawChunkBuffer = nullptr;
+uint8_t* g_mulawBuffer = nullptr;
+size_t g_mulawBufferBytes = 0;
 
 void audio_init_buffers() {
     g_stereoChunkBuffer = static_cast<int16_t*>(
         heap_caps_malloc(AUDIO_STEREO_CHUNK_SIZE * sizeof(int16_t), MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM));
-    g_mulawChunkBuffer = static_cast<uint8_t*>(
-        heap_caps_malloc(AUDIO_CHUNK_SAMPLES * sizeof(uint8_t), MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM));
-    if (!g_stereoChunkBuffer || !g_mulawChunkBuffer) {
+    g_mulawBufferBytes = AUDIO_PHRASE_BUFFER_BYTES;
+    g_mulawBuffer = static_cast<uint8_t*>(
+        heap_caps_malloc(g_mulawBufferBytes, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM));
+    if (!g_mulawBuffer) {
+        g_mulawBufferBytes = AUDIO_CHUNK_SAMPLES;
+        g_mulawBuffer = static_cast<uint8_t*>(
+            heap_caps_malloc(g_mulawBufferBytes, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM));
+    }
+    if (!g_stereoChunkBuffer || !g_mulawBuffer) {
         Serial.println("[AUDIO] FATAL: PSRAM buffer alloc failed");
     }
 }

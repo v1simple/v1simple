@@ -48,7 +48,7 @@ static const std::filesystem::path audioRoot =
 static fs::FS audioFiles{audioRoot};
 static StorageManager audioStorage;
 static int16_t stereoBuffer[AUDIO_STEREO_CHUNK_SIZE];
-static uint8_t mulawBuffer[AUDIO_CHUNK_SAMPLES];
+static uint8_t mulawBuffer[AUDIO_PHRASE_BUFFER_BYTES];
 struct WorkerWaiting {};
 static unsigned workerWaitCalls;
 
@@ -108,7 +108,8 @@ void setUp() {
     amp_last_used_ms = 0;
     amp_disable_fail_count = 0;
     g_stereoChunkBuffer = stereoBuffer;
-    g_mulawChunkBuffer = mulawBuffer;
+    g_mulawBuffer = mulawBuffer;
+    g_mulawBufferBytes = sizeof(mulawBuffer);
     audioStorage.setLittleFS(&audioFiles);
     audio_init_sd(audioStorage);
 }

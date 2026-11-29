@@ -1114,35 +1114,48 @@ void test_completion_holds_sd_lock_and_preserves_request_published_during_old_wr
     prepareCurrentBackupSource(manager);
     manager.mutableSettings().brightness = 61;
     TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+    const uint32_t oldRevision = manager.backupDueRevision();
     manager.serviceDeferredBackup(1000);
-    DeferredBackupJob* old = nullptr;
-    TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(gDeferredSettingsBackupState.queue, &old, 0));
-    struct CompletionProbe {
-        SettingsManager* manager;
-        SerializedSettingsBackupPayload::MarkCompleted complete;
-        void* context;
-        bool locked = false;
+    struct PromotionProbe {
+        SettingsManager& manager;
+        bool promotedUnderLock = false;
         bool published = false;
         bool writingObserved = false;
-    } probe{&manager, old->markCompleted, old->completionContext};
-    old->completionContext = &probe;
-    old->markCompleted = [](uint32_t revision, void* context) {
-        auto& probe = *static_cast<CompletionProbe*>(context);
-        probe.locked = mock_semaphore_is_held(storage.getSDMutex());
-        probe.writingObserved = probe.manager->recoveryStatus().backupWriting;
-        // Model main-task publication while this writer owns SD. No second
-        // promotion occurs here: only real NVS intent + a fresh pending request.
-        probe.manager->mutableSettings().brightness = 99;
-        probe.published = probe.manager->saveDeferredBackup();
-        return probe.complete(revision, probe.context);
+    } probe{manager};
+    static PromotionProbe* activeProbe = nullptr;
+    activeProbe = &probe;
+    fs::g_mock_fs_rename_state.afterRename = [](const char* from, const char* to) {
+        if (std::strcmp(from, SETTINGS_BACKUP_TMP_PATH) != 0 || std::strcmp(to, SETTINGS_BACKUP_PATH) != 0) return;
+        auto& current = *activeProbe;
+        current.promotedUnderLock = mock_semaphore_is_held(storage.getSDMutex());
+        current.writingObserved = current.manager.recoveryStatus().backupWriting;
+        // Publish real NVS intent after promotion, before the worker records completion.
+        current.manager.mutableSettings().brightness = 99;
+        current.published = current.manager.saveDeferredBackup();
     };
-    TEST_ASSERT_TRUE(processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob>(old), storage));
-    TEST_ASSERT_TRUE(probe.locked);
+    bool completedUnderLock = false;
+    bool publishedBeforeCompletion = false;
+    mock_preferences::afterWrite() = [&](const char* key) {
+        if (std::strcmp(key, kNvsBackupCompletedRevision) != 0) return;
+        completedUnderLock = mock_semaphore_is_held(storage.getSDMutex());
+        publishedBeforeCompletion = probe.published;
+    };
+    const bool completed = runDeferredSettingsBackupWriterOnceForTest(storage);
+    mock_preferences::afterWrite() = nullptr;
+    fs::g_mock_fs_rename_state.afterRename = nullptr;
+    activeProbe = nullptr;
+
+    TEST_ASSERT_TRUE(completed);
+    TEST_ASSERT_TRUE(probe.promotedUnderLock);
     TEST_ASSERT_TRUE(probe.writingObserved);
-    TEST_ASSERT_TRUE(probe.published);
+    TEST_ASSERT_TRUE(completedUnderLock);
+    TEST_ASSERT_TRUE(publishedBeforeCompletion);
+    TEST_ASSERT_EQUAL_UINT32(oldRevision,
+                             mock_preferences::getUnsigned(SETTINGS_NS_META, kNvsBackupCompletedRevision, 0));
     TEST_ASSERT_TRUE(manager.deferredBackupPending());
     TEST_ASSERT_TRUE(manager.recoveryStatus().hasWrittenSnapshot);
     TEST_ASSERT_FALSE(manager.recoveryStatus().lastWriteMatchesCurrent);
+    assertBackupBrightness(fs, 61);
     manager.serviceDeferredBackup(2000);
     TEST_ASSERT_TRUE(runDeferredSettingsBackupWriterOnceForTest(storage));
     assertBackupBrightness(fs, 99);

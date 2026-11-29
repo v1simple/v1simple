@@ -50,7 +50,7 @@ describe('obd route page', () => {
         vi.restoreAllMocks();
     });
 
-    it('re-fetches the captured canonical config after an out-of-range save', async () => {
+    it('sends the out-of-range value once and shows the device’s canonical readback', async () => {
         const fetchMock = installFixtureFetchMock('obd_config_invalid_value', [
             {
                 method: 'GET',
@@ -68,7 +68,11 @@ describe('obd route page', () => {
         await fireEvent.change(input);
 
         await waitFor(() => expect(input).toHaveValue(-40));
-        expect(countCalls(fetchMock, '/api/obd/config')).toBe(3);
+        expect(await screen.findByText('The device reports different OBD settings. Current values are shown.'))
+            .toBeInTheDocument();
+        const configCalls = fetchMock.mock.calls.filter(([url]) => url === '/api/obd/config');
+        expect(configCalls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET']);
+        expect(JSON.parse(configCalls[1][1].body)).toEqual({ minRssi: -10 });
 
         unmount();
     });

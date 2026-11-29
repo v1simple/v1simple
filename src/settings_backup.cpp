@@ -16,6 +16,7 @@
 
 namespace {
 uint32_t publishBackupRequest();
+bool markBackupRevisionCompleted(uint32_t revision);
 
 struct BackupObservations {
     BackupWriteObservation lastAttempt = BackupWriteObservation::Unknown;
@@ -649,8 +650,6 @@ void releaseSerializedSettingsBackupPayload(SerializedSettingsBackupPayload& pay
     payload.requestToken = 0;
     payload.observedSettingsRevision = 0;
     payload.observedCatalogRevision = 0;
-    payload.markCompleted = nullptr;
-    payload.completionContext = nullptr;
     payload.profilesBackedUp = 0;
 }
 
@@ -743,7 +742,9 @@ uint32_t SettingsManager::readBackupRevisionCompleted() {
     return revision;
 }
 
-bool SettingsManager::markBackupRevisionCompleted(const uint32_t revision) {
+namespace {
+
+bool markBackupRevisionCompleted(const uint32_t revision) {
     if (revision == 0u) {
         return true;
     }
@@ -761,13 +762,6 @@ bool SettingsManager::markBackupRevisionCompleted(const uint32_t revision) {
     return stored;
 }
 
-bool SettingsManager::markDeferredBackupRevisionCompleted(const uint32_t revision, void* const context) {
-    (void)context;
-    return markBackupRevisionCompleted(revision);
-}
-
-namespace {
-
 constexpr UBaseType_t SETTINGS_DEFERRED_BACKUP_QUEUE_DEPTH = 1;
 constexpr uint32_t SETTINGS_DEFERRED_BACKUP_WRITER_STACK_SIZE = 8192;
 constexpr UBaseType_t SETTINGS_DEFERRED_BACKUP_WRITER_PRIORITY = 1;
@@ -783,8 +777,6 @@ struct DeferredBackupJob {
     uint32_t settingsRevision = 0;
     uint32_t catalogRevision = 0;
     bool protectProvisionalNvs = false;
-    SerializedSettingsBackupPayload::MarkCompleted markCompleted = nullptr;
-    void* completionContext = nullptr;
 
     ~DeferredBackupJob();
 };
@@ -862,23 +854,19 @@ bool writeDeferredBackupPayloadNow(const SerializedSettingsBackupPayload& payloa
         observation.outcome = BackupWriteObservation::Superseded;
         return false; // Rebuild current state; never complete or requeue these old bytes.
     }
-    const auto markCompleted = [&]() {
-        return payload.markCompleted == nullptr ||
-               payload.markCompleted(payload.backupRevision, payload.completionContext);
-    };
-
     const char* existingBackupPath = nullptr;
     const auto admission = admitBackupWrite(*fs, payload.protectExistingBackupFromProvisionalNvs, existingBackupPath);
     if (admission == BackupWriteAdmission::Retry) return false;
     if (admission == BackupWriteAdmission::PreserveExisting) {
         Serial.printf("[Settings] Restore pending; skipping deferred overwrite of SD backup %s from provisional NVS\n",
                       existingBackupPath ? existingBackupPath : "(unknown)");
-        const bool completed = markCompleted();
+        const bool completed = markBackupRevisionCompleted(payload.backupRevision);
         if (completed) observation.outcome = BackupWriteObservation::Preserved;
         return completed;
     }
 
-    const bool written = writeBackupAtomically(fs, payload) && markCompleted();
+    const bool written = writeBackupAtomically(fs, payload) &&
+                         markBackupRevisionCompleted(payload.backupRevision);
     if (written) observation.written(payload);
     return written;
 }
@@ -902,8 +890,6 @@ bool processDeferredBackupQueueItem(std::unique_ptr<DeferredBackupJob> job, Stor
         payload.requestToken = job->requestToken;
         payload.observedSettingsRevision = job->settingsRevision;
         payload.observedCatalogRevision = job->catalogRevision;
-        payload.markCompleted = job->markCompleted;
-        payload.completionContext = job->completionContext;
         ok = writeDeferredBackupPayloadNow(payload, storage, job->profiles, observation);
     }
     if (!ok) {
@@ -1278,7 +1264,6 @@ void SettingsManager::serviceDeferredBackup(uint32_t nowMs, BackupAssembly assem
     snapshot->settingsRevision = backupRevisionCounter_;
     snapshot->catalogRevision = catalogRevision;
     snapshot->protectProvisionalNvs = restorePending_;
-    snapshot->markCompleted = markDeferredBackupRevisionCompleted;
 
     if (!enqueueDeferredBackupJob(std::move(snapshot))) {
         scheduleDeferredBackupRetry(nowMs);

@@ -64,8 +64,6 @@ bool readRecoverableWifiPassword(StorageManager& storage, size_t index, const V1
                                  String& encoded, bool& present);
 
 struct SerializedSettingsBackupPayload {
-    using MarkCompleted = bool (*)(uint32_t, void*);
-
     char* data = nullptr;
     size_t capacity = 0;
     size_t length = 0;
@@ -78,8 +76,6 @@ struct SerializedSettingsBackupPayload {
     // retry semantics, and are never exposed as device identifiers.
     uint32_t observedSettingsRevision = 0;
     uint32_t observedCatalogRevision = 0;
-    MarkCompleted markCompleted = nullptr;
-    void* completionContext = nullptr;
     int profilesBackedUp = 0;
 };
 

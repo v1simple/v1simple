@@ -17,6 +17,7 @@ unsigned long mockMicros = 0;
 #include "src/modules/voice/runtime_voice_observation.h"
 #include "src/modules/alert_persistence/alert_persistence_module.cpp"
 #include "src/modules/alp/alp_event_latch.cpp"
+#include "src/modules/alp/alp_runtime_module.cpp"
 #include "src/modules/display/render_frame_composer.cpp"
 #include "src/modules/display/display_pipeline_module.cpp"
 #include "src/modules/display/display_orchestration_module.h"
@@ -40,7 +41,8 @@ static AlertData alert(uint16_t frequency) {
 AudioPlaybackResult try_play_frequency_voice(AlertBand, uint16_t frequency, AlertDirection,
     VoiceAlertMode, bool, uint8_t, AudioPlaybackReceipt* result) {
     TEST_ASSERT_EQUAL_UINT16(24148, frequency);
-    TEST_ASSERT_EQUAL_INT(0, display.renderFrameCalls);
+    TEST_ASSERT_FALSE(order.empty());
+    TEST_ASSERT_EQUAL_INT(2, order.back());
     order.push_back(3);
     ++attempts;
     receipt = result;
@@ -88,6 +90,7 @@ struct Runtime {
     QuietCoordinatorModule quiet_;
     VoicePlaybackCoordinator voicePlayback_{voice_, parser_, ble_, &quiet_};
     AlertPersistenceModule persistence_;
+    AlpRuntimeModule alp_;
     DisplayMode mode_ = DisplayMode::IDLE;
     ObservedPipeline displayPipeline_;
     struct { bool bootSplashHoldActive = false; } state_;
@@ -117,6 +120,7 @@ struct Runtime {
         dependencies.settings = &settings_;
         dependencies.ble = &ble;
         dependencies.alertPersistence = &persistence_;
+        dependencies.alp = &alp_;
         displayPipeline_.begin(dependencies);
     }
     bool processParsedPolicies(const DisplayEdges&);
@@ -169,10 +173,45 @@ void test_blink_and_owner_restore_never_admit_voice() {
     TEST_ASSERT_EQUAL_UINT(0, runtime.displayPipeline_.preparations);
     TEST_ASSERT_EQUAL_INT(2, display.renderFrameCalls);
 }
+
+void test_disconnected_stale_v1_row_cannot_request_voice_under_live_alp() {
+    Runtime runtime;
+    runtime.alp_.begin(true);
+    const uint8_t frames[]{0xB0, 0x03, 0, alpChecksum(0xB0, 0x03, 0),
+                           0x98, 0, 0xE3, alpChecksum(0x98, 0, 0xE3),
+                           0xC8, 0, 0xD5, alpChecksum(0xC8, 0, 0xD5)};
+    runtime.alp_.testInjectBytes(frames, sizeof(frames));
+    runtime.alp_.testSetLastUartByteMs(mockMillis);
+    runtime.alp_.process(mockMillis);
+
+    // A parsed ALP edge can request a frame even after the V1 link drops.
+    // Leave the old radar row in the parser to exercise frame-level filtering.
+    ble.setConnected(false);
+    TEST_ASSERT_TRUE(parser.hasAlerts());
+    runtime.presentDisplay({1000, true}, false);
+    TEST_ASSERT_EQUAL_UINT(1, runtime.displayPipeline_.preparations);
+    TEST_ASSERT_EQUAL_UINT(0, attempts);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_EQUAL_INT(0, display.lastRenderFrame.cardCount);
+
+    // A fresh radar row on the reconnected link may speak while ALP still owns
+    // the primary display, using the same volume, voice settings and worker.
+    ble.setConnected(true);
+    parser.resetAlertState();
+    parser.setAlerts({alert(24148)});
+    mockMillis = 1001;
+    runtime.presentDisplay({1001, true}, false);
+    TEST_ASSERT_EQUAL_UINT(2, runtime.displayPipeline_.preparations);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_EQUAL_INT(1, display.lastRenderFrame.cardCount);
+    TEST_ASSERT_EQUAL_UINT(1, attempts);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_one_composition_feeds_voice_then_paint_with_fresh_clock);
     RUN_TEST(test_pending_cancellation_precedes_preparation_without_resubmission);
     RUN_TEST(test_blink_and_owner_restore_never_admit_voice);
+    RUN_TEST(test_disconnected_stale_v1_row_cannot_request_voice_under_live_alp);
     return UNITY_END();
 }

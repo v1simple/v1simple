@@ -162,9 +162,8 @@ void test_connected_alp_end_returns_to_resting_not_scan() {
     TEST_ASSERT_FALSE(r.display.ut_alpFreqOverride());
 }
 
-void test_stale_v1_rows_cannot_appear_or_speak_while_disconnected() {
+void test_stale_v1_rows_do_not_appear_while_disconnected() {
     Runtime r(false, 3);
-    r.settings.mutableSettings().muteVoiceIfVolZero = false;
     const uint8_t row[]{0xAA, 0xD8, 0xEA, 0x43, 8, 0x11, 0x5E, 0x56, 0xA0, 0, 0x24, 0x80};
     std::vector<uint8_t> packet(row, row + sizeof(row));
     uint8_t checksum = 0;
@@ -206,6 +205,6 @@ int main() {
     RUN_TEST(test_explicit_restore_expires_disconnected_tail_and_clears_laser_text);
     RUN_TEST(test_connection_changes_preserve_live_and_persisted_alp_then_restore_current_owner);
     RUN_TEST(test_connected_alp_end_returns_to_resting_not_scan);
-    RUN_TEST(test_stale_v1_rows_cannot_appear_or_speak_while_disconnected);
+    RUN_TEST(test_stale_v1_rows_do_not_appear_while_disconnected);
     return UNITY_END();
 }

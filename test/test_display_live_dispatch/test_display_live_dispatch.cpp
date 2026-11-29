@@ -1165,12 +1165,13 @@ void test_idle_steady_counter_does_not_request_extra_transfers() {
     TEST_ASSERT_TRUE(canvas()->flushSnapshots.empty());
 }
 
-void test_live_counter_keeps_existing_blink_cadence() {
+void test_live_counter_paints_raw_symbol_and_dot_through_blink_cycle() {
     CounterBlinkRuntime runtime;
     runtime.feed(PACKET_ID_ALERT_DATA, {0x11, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80});
-    runtime.counter(0x06, 0, 0x22);
-    TEST_ASSERT_TRUE(runtime.parser.hasAlerts());
-    assertCounterBlinkCycle(runtime, "1");
+    runtime.counter(0x9E, 0, 0x22); // J with dot, then a blank blink plane.
+    TEST_ASSERT_EQUAL_UINT(1, runtime.parser.getAlertCount());
+    TEST_ASSERT_EQUAL_INT(DisplayMode::LIVE, runtime.mode);
+    assertCounterBlinkCycle(runtime, "J.");
 }
 
 void test_two_spec_alert_rows_reach_primary_and_secondary_direction_geometry() {
@@ -1590,7 +1591,7 @@ int main() {
     RUN_TEST(test_zero_secondary_hold_does_not_schedule_an_expiry_refresh);
     RUN_TEST(test_secondary_card_expiry_handles_wrapped_and_zero_deadlines);
     RUN_TEST(test_stealth_transition_cancels_expiry_of_an_alp_owned_v1_card);
-    RUN_TEST(test_live_counter_keeps_existing_blink_cadence);
+    RUN_TEST(test_live_counter_paints_raw_symbol_and_dot_through_blink_cycle);
     RUN_TEST(test_two_spec_alert_rows_reach_primary_and_secondary_direction_geometry);
     RUN_TEST(test_changed_spec_priority_swaps_primary_and_card_without_stale_geometry);
     RUN_TEST(test_spec_image_pair_blinks_k_band_and_front_arrow_through_full_pipeline);

@@ -37,19 +37,9 @@ unsigned long mockMicros = 0;
 #include <array>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
-#include <string>
 #include <vector>
 
 namespace {
-
-std::string readTextFile(const char* path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) {
-        return std::string();
-    }
-    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
 
 std::vector<uint8_t> makePacket(uint8_t packetId, const std::vector<uint8_t>& payload) {
     std::vector<uint8_t> packet;
@@ -329,42 +319,35 @@ void test_alert_stream_aux0_decodes_junk_photo_and_priority() {
     TEST_ASSERT_EQUAL_UINT8(3, priority.photoType);
 }
 
-void test_alert_stream_aux0_photo_gated_before_41037() {
-    PacketParser parser;
-
-    const auto versionPacket = makePacket(PACKET_ID_RESP_VERSION, makeVersionPayload('4', '1', '0', '3', '5'));
-    TEST_ASSERT_TRUE(parsePacket(parser, versionPacket));
-
+void test_alert_stream_aux0_uses_exact_firmware_version_boundaries() {
+    const struct VersionCase {
+        char versionDigit;
+        bool hasJunk;
+        uint8_t photoType;
+    } cases[] = {
+        {'1', false, 0}, // 4.1031: neither flag supported
+        {'2', true, 0},  // 4.1032: first version with the junk flag
+        {'6', true, 0},  // 4.1036: photo subtype still gated
+        {'7', true, 3},  // 4.1037: first version with the photo subtype
+    };
     const auto row = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 1, 24150, 0x90, 0x80, 0x84, 0xC3));
-    TEST_ASSERT_TRUE(parsePacket(parser, row));
+    for (const auto& expected : cases) {
+        PacketParser parser;
+        const auto versionPacket = makePacket(PACKET_ID_RESP_VERSION,
+                                              makeVersionPayload('4', '1', '0', '3', expected.versionDigit));
+        TEST_ASSERT_TRUE(parsePacket(parser, versionPacket));
+        TEST_ASSERT_TRUE(parsePacket(parser, row));
+        TEST_ASSERT_EQUAL_UINT32(1, parser.getAlertCount());
 
-    const AlertData priority = parser.getPriorityAlert();
-    TEST_ASSERT_TRUE(priority.isPriority);
-    TEST_ASSERT_TRUE(priority.isJunk);
-    TEST_ASSERT_EQUAL_UINT8(0, priority.photoType);
+        const AlertData priority = parser.getPriorityAlert();
+        TEST_ASSERT_TRUE(priority.isPriority);
+        TEST_ASSERT_EQUAL(expected.hasJunk, priority.isJunk);
+        TEST_ASSERT_EQUAL_UINT8(expected.photoType, priority.photoType);
 
-    const DisplayState& state = parser.getDisplayState();
-    TEST_ASSERT_TRUE(state.hasJunkAlert);
-    TEST_ASSERT_FALSE(state.hasPhotoAlert);
-}
-
-void test_alert_stream_aux0_junk_gated_before_41032() {
-    PacketParser parser;
-
-    const auto versionPacket = makePacket(PACKET_ID_RESP_VERSION, makeVersionPayload('4', '1', '0', '3', '1'));
-    TEST_ASSERT_TRUE(parsePacket(parser, versionPacket));
-
-    const auto row = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 1, 24150, 0x90, 0x80, 0x84, 0xC3));
-    TEST_ASSERT_TRUE(parsePacket(parser, row));
-
-    const AlertData priority = parser.getPriorityAlert();
-    TEST_ASSERT_TRUE(priority.isPriority);
-    TEST_ASSERT_FALSE(priority.isJunk);
-    TEST_ASSERT_EQUAL_UINT8(0, priority.photoType);
-
-    const DisplayState& state = parser.getDisplayState();
-    TEST_ASSERT_FALSE(state.hasJunkAlert);
-    TEST_ASSERT_FALSE(state.hasPhotoAlert);
+        const DisplayState& state = parser.getDisplayState();
+        TEST_ASSERT_EQUAL(expected.hasJunk, state.hasJunkAlert);
+        TEST_ASSERT_EQUAL(expected.photoType != 0, state.hasPhotoAlert);
+    }
 }
 
 void test_alert_stream_malformed_version_does_not_overwrite_gating_state() {
@@ -896,39 +879,6 @@ void test_strict_alert_stream_duplicate_index_replaces_prior_row() {
     assertContainsFrequencies(parser, 24152, 34700);
 }
 
-void test_strict_contract_parser_aux0_fields_exist() {
-    const std::string types = readTextFile("src/packet_parser_types.h");
-    TEST_ASSERT_FALSE_MESSAGE(types.empty(), "strict: failed to read src/packet_parser_types.h");
-    TEST_ASSERT_TRUE_MESSAGE(types.find("bool isJunk") != std::string::npos,
-                             "strict: AlertData must expose aux0 junk bit");
-    TEST_ASSERT_TRUE_MESSAGE(types.find("uint8_t photoType") != std::string::npos,
-                             "strict: AlertData must expose aux0 photo type");
-    TEST_ASSERT_TRUE_MESSAGE(types.find("bool hasJunkAlert") != std::string::npos,
-                             "strict: DisplayState must expose table-level junk state");
-    TEST_ASSERT_TRUE_MESSAGE(types.find("bool hasPhotoAlert") != std::string::npos,
-                             "strict: DisplayState must expose table-level photo state");
-}
-
-void test_strict_contract_parser_aux0_fw_gates_exist() {
-    const std::string src = readTextFile("src/packet_parser_alerts.cpp");
-    TEST_ASSERT_FALSE_MESSAGE(src.empty(), "strict: failed to read src/packet_parser_alerts.cpp");
-    TEST_ASSERT_TRUE_MESSAGE(src.find("41032") != std::string::npos,
-                             "strict: parser must gate junk aux0 bit to >= 4.1032");
-    TEST_ASSERT_TRUE_MESSAGE(src.find("41037") != std::string::npos,
-                             "strict: parser must gate photo aux0 bits to >= 4.1037");
-}
-
-void test_strict_contract_live_top_counter_follows_raw_v1_symbol() {
-    const std::string src = readTextFile("src/display_update.cpp");
-    TEST_ASSERT_FALSE_MESSAGE(src.empty(), "strict: failed to read src/display_update.cpp");
-    TEST_ASSERT_TRUE_MESSAGE(src.find("char liveTopCounterChar = state.bogeyCounterChar;") != std::string::npos,
-                             "strict: live top counter must start from raw V1 symbol");
-    TEST_ASSERT_TRUE_MESSAGE(src.find("bool liveTopCounterDot = state.bogeyCounterDot;") != std::string::npos,
-                             "strict: live top counter dot must follow raw V1 packet");
-    TEST_ASSERT_TRUE_MESSAGE(src.find("static_cast<char>('0' + alertCount)") == std::string::npos,
-                             "strict: live top counter must not normalize to alert count");
-}
-
 void test_audio_table_freshness_requires_complete_recent_uninterrupted_session() {
     PacketParser parser;
     TEST_ASSERT_FALSE(parser.hasFreshAlertTable(0));
@@ -965,8 +915,7 @@ int main() {
     RUN_TEST(test_alert_stream_zero_based_index_is_supported);
     RUN_TEST(test_alert_stream_ambiguous_first_row_does_not_lock_wrong_mode);
     RUN_TEST(test_alert_stream_aux0_decodes_junk_photo_and_priority);
-    RUN_TEST(test_alert_stream_aux0_photo_gated_before_41037);
-    RUN_TEST(test_alert_stream_aux0_junk_gated_before_41032);
+    RUN_TEST(test_alert_stream_aux0_uses_exact_firmware_version_boundaries);
     RUN_TEST(test_alert_stream_malformed_version_does_not_overwrite_gating_state);
     RUN_TEST(test_alert_stream_ku_raw_flag_is_preserved_without_forcing_mute);
     RUN_TEST(test_alert_stream_combined_band_value_is_not_coerced_to_k_or_ku);
@@ -992,8 +941,5 @@ int main() {
     RUN_TEST(test_renderable_priority_alert_returns_false_when_all_rows_unusable);
 
     RUN_TEST(test_strict_alert_stream_duplicate_index_replaces_prior_row);
-    RUN_TEST(test_strict_contract_parser_aux0_fields_exist);
-    RUN_TEST(test_strict_contract_parser_aux0_fw_gates_exist);
-    RUN_TEST(test_strict_contract_live_top_counter_follows_raw_v1_symbol);
     return UNITY_END();
 }

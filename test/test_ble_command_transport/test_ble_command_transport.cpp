@@ -1070,6 +1070,332 @@ struct LossTransport {
 };
 }
 
+void test_pending_ack_write_obeys_newly_parsed_flow_control() {
+    uint32_t writes[2] = {};
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        LossTransport f;
+        V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::VolumeFade);
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+
+        // The admitted task has not run yet. A newer canonical notification
+        // reaches the real callback, queue and parser before its wire write.
+        if (mode == 0) {
+            f.notify(lossFrame(PACKET_ID_DISPLAY_DATA,
+                {0x06, 0x06, 1, 0x24, 0x24, 0x0E, 0x04, 0x53}), 150, false);
+        } else {
+            f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {PACKET_ID_REQ_WRITE_VOLUME}), 150, false);
+        }
+        TEST_ASSERT_TRUE(f.admitted);
+        f.queue.process();
+        TEST_ASSERT_TRUE(f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_REQ_WRITE_VOLUME));
+        TEST_ASSERT_EQUAL(mode == 0, f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_REQ_CURRENT_VOLUME));
+
+        completePendingTask();
+        writes[mode] = f.wire.command.writeValueCalls();
+    }
+    char detail[128];
+    snprintf(detail, sizeof(detail),
+        "Worker wrote after newer flow control: time-slice=%lu, Busy(0x39)=%lu",
+        static_cast<unsigned long>(writes[0]), static_cast<unsigned long>(writes[1]));
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, writes[0] + writes[1], detail);
+}
+
+void test_deferred_flow_control_releases_and_writes_once_without_unsent_receipt() {
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        LossTransport f;
+        V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::VolumeFade);
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+        if (mode == 0) {
+            f.notify(lossFrame(PACKET_ID_DISPLAY_DATA,
+                {0x06, 0x06, 1, 0x24, 0x24, 0x0E, 0x04, 0x53}), 150, false);
+        } else {
+            f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {PACKET_ID_REQ_WRITE_VOLUME}), 150, false);
+        }
+        f.queue.process();
+        completePendingTask();
+        f.wire.client.serviceCommandWrite();
+        TEST_ASSERT_FALSE(f.wire.client.commandInFlight(V1CommandOwner::VolumeFade));
+        TEST_ASSERT_TRUE(f.wire.client.isConnected());
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.client.volumeWriteRevision());
+        TEST_ASSERT_EQUAL_UINT32(0,
+            f.wire.client.commandCompletedIngress_[static_cast<size_t>(V1CommandOwner::VolumeFade)]);
+        TEST_ASSERT_EQUAL(SendResult::NOT_YET, f.wire.client.setVolumeResult(7, 2));
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+
+        f.notify(lossDisplay(), 160, false);
+        f.queue.process();
+        if (mode == 1) {
+            // Busy holds the listed ID through its first following display.
+            TEST_ASSERT_EQUAL(SendResult::NOT_YET, f.wire.client.setVolumeResult(7, 2));
+            f.notify(lossDisplay(), 170, false);
+            f.queue.process();
+        }
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+        completePendingTask();
+        TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.client.volumeWriteRevision());
+        TEST_ASSERT_EQUAL(SendResult::SENT, f.wire.client.setVolumeResult(7, 2));
+        TEST_ASSERT_EQUAL_UINT32(1, f.wire.client.volumeWriteRevision());
+        TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+        TEST_ASSERT_TRUE(f.wire.client.isConnected());
+    }
+}
+
+void test_abandoned_deferred_write_releases_without_timeout_or_retiring_new_intent() {
+    LossTransport f;
+    {
+        V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::VolumeFade);
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+    }
+    f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {PACKET_ID_REQ_WRITE_VOLUME}), 150, false);
+    f.queue.process();
+    completePendingTask();
+    mockMillis += 2000;
+    f.wire.client.serviceCommandWrite();
+    TEST_ASSERT_FALSE(f.wire.client.commandInFlight(V1CommandOwner::VolumeFade));
+    TEST_ASSERT_EQUAL(BLEState::CONNECTED, f.wire.client.bleState_);
+    TEST_ASSERT_TRUE(f.wire.client.isConnected());
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.client.volumeWriteRevision());
+
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f.wire));
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::SENT, sendMute(f.wire));
+    TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOn, f.wire.command.lastWriteValue().data(), sizeof(muteOn));
+    V1BLEClient::CommandScope oldOwner(f.wire.client, V1CommandOwner::VolumeFade);
+    TEST_ASSERT_EQUAL(SendResult::NOT_YET, f.wire.client.setVolumeResult(7, 2));
+}
+
+void test_changed_intent_after_unsent_deferral_never_replays_old_bytes() {
+    LossTransport f;
+    V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::VolumeFade);
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+    f.notify(lossFrame(PACKET_ID_DISPLAY_DATA,
+        {0x06, 0x06, 1, 0x24, 0x24, 0x0E, 0x04, 0x53}), 150, false);
+    f.queue.process();
+    completePendingTask();
+    f.notify(lossDisplay(), 160, false);
+    f.queue.process();
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(8, 3));
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.wire.client.setVolumeResult(8, 3));
+    TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8(8, f.wire.command.lastWriteValue()[5]);
+    TEST_ASSERT_EQUAL_UINT8(3, f.wire.command.lastWriteValue()[6]);
+    TEST_ASSERT_EQUAL_UINT32(1, f.wire.client.volumeWriteRevision());
+    TEST_ASSERT_TRUE(f.wire.client.isConnected());
+}
+
+void test_session_retirement_after_unsent_deferral_cannot_publish_or_write() {
+    LossTransport f;
+    V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::VolumeFade);
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+    f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {PACKET_ID_REQ_WRITE_VOLUME}), 150, false);
+    f.queue.process();
+    completePendingTask();
+    f.wire.client.beginClientQuiesce();
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.wire.client.setVolumeResult(7, 2));
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.client.volumeWriteRevision());
+    TEST_ASSERT_EQUAL(BLEState::QUIESCING, f.wire.client.bleState_);
+}
+
+void test_phone_long_deferred_write_retains_order_until_release() {
+    LossTransport f;
+    preparePhone(f.wire);
+    auto frame = rawLongCommand();
+    TEST_ASSERT_TRUE(f.wire.client.enqueuePhoneCommand(frame.data(), frame.size(), V1_SHORT_UUID_COMMAND_LONG));
+    TEST_ASSERT_TRUE(f.wire.client.enqueuePhoneCommand(muteOn, sizeof(muteOn), 0xB6D4));
+    TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+    f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {0x55}), 150, false);
+    f.queue.process();
+    completePendingTask();
+    TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.commandLong.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+    f.notify(lossDisplay(), 160, false);
+    f.queue.process();
+    TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+    f.notify(lossDisplay(), 170, false);
+    f.queue.process();
+    TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+    completePendingTask();
+    TEST_ASSERT_EQUAL_INT(1, f.wire.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(frame.data(), f.wire.commandLong.lastWriteValue().data(), frame.size());
+    TEST_ASSERT_EQUAL_UINT32(1, f.wire.commandLong.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+    mockMillis += 5;
+    TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+    completePendingTask();
+    TEST_ASSERT_EQUAL_INT(1, f.wire.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOn, f.wire.command.lastWriteValue().data(), sizeof(muteOn));
+    TEST_ASSERT_TRUE(f.wire.client.isConnected());
+}
+
+void test_indexed_phone_non_detector_destination_keeps_its_original_flow_key() {
+    LossTransport f;
+    preparePhone(f.wire);
+    // The fragment's first ESP byte is AA, whose low nibble is also the V1 ID.
+    // Gate the decoded destination D6, never that fragment byte or its index.
+    const uint8_t first[] = {0x12, 0xAA, 0xD6, 0xE6, 0x01};
+    const uint8_t second[] = {0x22, 0x01, 0x68, 0xAB};
+    TEST_ASSERT_TRUE(f.wire.client.enqueuePhoneCommand(first, sizeof(first), V1_SHORT_UUID_COMMAND_LONG));
+    TEST_ASSERT_TRUE(f.wire.client.enqueuePhoneCommand(second, sizeof(second), V1_SHORT_UUID_COMMAND_LONG));
+    f.notify(lossFrame(PACKET_ID_DISPLAY_DATA,
+        {0x06, 0x06, 1, 0x24, 0x24, 0x0E, 0x04, 0x53}), 150, false);
+    f.queue.process();
+    TEST_ASSERT_TRUE(f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_VERSION));
+    TEST_ASSERT_FALSE(f.wire.client.isV1RequestHeldOff(0xD6, PACKET_ID_VERSION));
+    TEST_ASSERT_EQUAL_INT(1, f.wire.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(first, f.wire.commandLong.lastWriteValue().data(), sizeof(first));
+    TEST_ASSERT_EQUAL_INT(1, f.wire.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(second, f.wire.commandLong.lastWriteValue().data(), sizeof(second));
+    TEST_ASSERT_EQUAL_UINT32(2, f.wire.commandLong.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock_task_create_state.capsCalls);
+}
+
+void test_busy_to_time_slice_handoff_stays_blocked_until_clean_release() {
+    LossTransport f;
+    V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::VolumeFade);
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+    f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {PACKET_ID_REQ_WRITE_VOLUME}), 150, false);
+    f.queue.process();
+    TEST_ASSERT_TRUE(f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_REQ_WRITE_VOLUME));
+    TEST_ASSERT_FALSE(f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_REQ_CURRENT_VOLUME));
+    for (uint32_t at : {160u, 170u}) {
+        f.notify(lossFrame(PACKET_ID_DISPLAY_DATA,
+            {0x06, 0x06, 1, 0x24, 0x24, 0x0E, 0x04, 0x53}), at, false);
+        f.queue.process();
+        TEST_ASSERT_TRUE(f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_REQ_WRITE_VOLUME));
+        TEST_ASSERT_TRUE(f.wire.client.isV1RequestHeldOff(0xDA, PACKET_ID_REQ_CURRENT_VOLUME));
+        TEST_ASSERT_TRUE(f.wire.client.isV1RequestHeldOff(0xDA, 0, false));
+    }
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::NOT_YET, f.wire.client.setVolumeResult(7, 2));
+    TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+    f.notify(lossDisplay(), 180, false);
+    f.queue.process();
+    TEST_ASSERT_FALSE(f.wire.client.isV1RequestHeldOff(0xDA, 0, false));
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.setVolumeResult(7, 2));
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.wire.client.setVolumeResult(7, 2));
+    TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+}
+
+void test_unsent_followup_capture_rejects_reply_until_an_actual_retry() {
+    for (bool userBytes : {false, true}) {
+        LossTransport f;
+        const auto targeted = [](uint8_t id, std::initializer_list<uint8_t> payload) {
+            auto bytes = lossFrame(id, payload);
+            bytes[1] = 0xD6;
+            bytes[bytes.size() - 2] = 0;
+            for (size_t i = 0; i < bytes.size() - 2; ++i) bytes[bytes.size() - 2] += bytes[i];
+            return bytes;
+        };
+        const auto userReply = targeted(PACKET_ID_RESP_USER_BYTES, {1, 2, 3, 4, 5, 6});
+        const auto volumeReply = targeted(PACKET_ID_RESP_ALL_VOLUME, {7, 2, 7, 2});
+        const uint32_t earlier = f.wire.client.latestV1NotificationIngressSequence();
+        if (userBytes) f.wire.client.beginSessionAllVolumeCapture(earlier);
+        else f.wire.client.beginSessionUserBytesCapture(earlier);
+        f.notify(userBytes ? volumeReply : userReply, 140, false);
+        f.queue.process();
+        TEST_ASSERT_TRUE(userBytes ? f.wire.client.hasSessionAllVolume() : f.wire.client.hasSessionUserBytes());
+
+        f.wire.client.connectedFollowupStep_ = userBytes
+            ? V1BLEClient::ConnectedFollowupStep::REQUEST_USER_BYTES
+            : V1BLEClient::ConnectedFollowupStep::REQUEST_ALL_VOLUME;
+        f.wire.client.connectedFollowupSendDeadlineMs_ = 1600;
+        f.wire.client.processConnectedFollowup();
+        TEST_ASSERT_TRUE(f.wire.client.commandInFlight(V1CommandOwner::ConnectedFollowup));
+        f.notify(lossFrame(PACKET_ID_INF_V1_BUSY,
+            {static_cast<uint8_t>(userBytes ? PACKET_ID_REQ_USER_BYTES : PACKET_ID_REQ_ALL_VOLUME)}), 150, false);
+        f.queue.process();
+        completePendingTask();
+        f.wire.client.serviceCommandWrite();
+        TEST_ASSERT_FALSE(f.wire.client.commandInFlight(V1CommandOwner::ConnectedFollowup));
+        f.notify(userBytes ? userReply : volumeReply, 160, false);
+        f.queue.process();
+        TEST_ASSERT_FALSE(userBytes ? f.wire.client.hasSessionUserBytes() : f.wire.client.hasSessionAllVolume());
+        TEST_ASSERT_TRUE(userBytes ? f.wire.client.hasSessionAllVolume() : f.wire.client.hasSessionUserBytes());
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+
+        for (uint32_t at : {170u, 180u}) {
+            f.notify(lossDisplay(), at, false);
+            f.queue.process();
+        }
+        f.wire.client.processConnectedFollowup();
+        completePendingTask();
+        TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+        f.notify(userBytes ? userReply : volumeReply, 190, false);
+        f.queue.process();
+        TEST_ASSERT_TRUE(userBytes ? f.wire.client.hasSessionUserBytes() : f.wire.client.hasSessionAllVolume());
+        f.wire.client.processConnectedFollowup();
+        TEST_ASSERT_TRUE(f.wire.client.isConnected());
+        TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+    }
+}
+
+void test_indexed_phone_capture_requires_sent_completion_on_sync_and_ack_fallback() {
+    for (bool acknowledgedFallback : {false, true}) {
+        LossTransport f;
+        const uint32_t initialBoundary = f.wire.client.latestV1NotificationIngressSequence();
+        f.wire.client.beginSessionUserBytesCapture(initialBoundary);
+        {
+            V1BLEClient::CommandScope scope(f.wire.client, V1CommandOwner::ConnectedFollowup);
+            TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.wire.client.requestUserBytesResult());
+        }
+        f.notify(lossFrame(PACKET_ID_INF_V1_BUSY, {PACKET_ID_REQ_USER_BYTES}), 150, false);
+        f.queue.process();
+        completePendingTask();
+        f.wire.client.serviceCommandWrite();
+        TEST_ASSERT_FALSE(f.wire.client.commandInFlight(V1CommandOwner::ConnectedFollowup));
+        preparePhone(f.wire);
+        if (acknowledgedFallback) f.wire.client.pCommandCharLong_ = nullptr;
+        for (uint32_t at : {160u, 170u}) {
+            f.notify(lossDisplay(), at, false);
+            f.queue.process();
+        }
+        const uint8_t first[] = {0x12, 0xAA, 0xDA, 0xE6, 0x11};
+        const uint8_t second[] = {0x22, 0x01, 0x7C, 0xAB};
+        TEST_ASSERT_TRUE(f.wire.client.enqueuePhoneCommand(first, sizeof(first), V1_SHORT_UUID_COMMAND_LONG));
+        TEST_ASSERT_TRUE(f.wire.client.enqueuePhoneCommand(second, sizeof(second), V1_SHORT_UUID_COMMAND_LONG));
+        if (acknowledgedFallback) {
+            TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+            completePendingTask();
+        }
+        TEST_ASSERT_EQUAL_INT(1, f.wire.client.processPhoneCommandQueue());
+        auto reply = lossFrame(PACKET_ID_RESP_USER_BYTES, {1, 2, 3, 4, 5, 6});
+        reply[1] = 0xD6;
+        reply[reply.size() - 2] = 0;
+        for (size_t i = 0; i < reply.size() - 2; ++i) reply[reply.size() - 2] += reply[i];
+        f.notify(reply, 180, false);
+        f.queue.process();
+        TEST_ASSERT_FALSE(f.wire.client.hasSessionUserBytes());
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.client.sessionUserBytesRevision());
+        if (acknowledgedFallback) {
+            TEST_ASSERT_EQUAL_INT(0, f.wire.client.processPhoneCommandQueue());
+            completePendingTask();
+            // A reply after the final actual write may precede its owner's harvest.
+            f.notify(reply, 190, false);
+            f.queue.process();
+            TEST_ASSERT_TRUE(f.wire.client.hasSessionUserBytes());
+            TEST_ASSERT_EQUAL_UINT32(1, f.wire.client.sessionUserBytesRevision());
+        }
+        TEST_ASSERT_EQUAL_INT(1, f.wire.client.processPhoneCommandQueue());
+        const uint32_t revision = f.wire.client.sessionUserBytesRevision();
+        f.notify(reply, 200, false);
+        f.queue.process();
+        TEST_ASSERT_TRUE(f.wire.client.hasSessionUserBytes());
+        TEST_ASSERT_EQUAL_UINT32(revision + 1, f.wire.client.sessionUserBytesRevision());
+        TEST_ASSERT_EQUAL_UINT32(acknowledgedFallback ? 2 : 0, f.wire.command.writeValueCalls());
+        TEST_ASSERT_EQUAL_UINT32(acknowledgedFallback ? 0 : 2, f.wire.commandLong.writeValueCalls());
+        TEST_ASSERT_TRUE(f.wire.client.isConnected());
+    }
+}
+
 void test_known_indexed_tail_loss_blocks_mute_before_and_during_drain() {
     for (uint32_t cadence : {100u, 333u}) {
         LossTransport f;
@@ -1616,6 +1942,16 @@ int main() {
     RUN_TEST(test_task_launch_failure_does_not_pin_or_write);
     RUN_TEST(test_dual_mode_preserves_ack_and_small_no_response_stays_immediate);
     RUN_TEST(test_oversize_no_response_uses_worker_at_negotiated_mtu_boundary);
+    RUN_TEST(test_pending_ack_write_obeys_newly_parsed_flow_control);
+    RUN_TEST(test_deferred_flow_control_releases_and_writes_once_without_unsent_receipt);
+    RUN_TEST(test_abandoned_deferred_write_releases_without_timeout_or_retiring_new_intent);
+    RUN_TEST(test_changed_intent_after_unsent_deferral_never_replays_old_bytes);
+    RUN_TEST(test_session_retirement_after_unsent_deferral_cannot_publish_or_write);
+    RUN_TEST(test_phone_long_deferred_write_retains_order_until_release);
+    RUN_TEST(test_indexed_phone_non_detector_destination_keeps_its_original_flow_key);
+    RUN_TEST(test_busy_to_time_slice_handoff_stays_blocked_until_clean_release);
+    RUN_TEST(test_unsent_followup_capture_rejects_reply_until_an_actual_retry);
+    RUN_TEST(test_indexed_phone_capture_requires_sent_completion_on_sync_and_ack_fallback);
     RUN_TEST(test_early_volume_rejection_survives_ack_receipt_publication);
     RUN_TEST(test_followup_accepts_early_reply_only_after_actual_worker_boundary);
     RUN_TEST(test_completed_but_abandoned_command_has_bounded_ownership);

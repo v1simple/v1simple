@@ -228,8 +228,7 @@ class V1BLEClient {
     // Canonical InfDisplayData owns the ESP time-slice permission. Valentine
     // requires every V1-bound writer to pause while this bit is asserted.
     void onV1DisplayFlowControl(bool timeSliceHoldoff) {
-        v1TimeSliceHoldoff_.store(timeSliceHoldoff, std::memory_order_release);
-        v1RequestFlowControl_.onDisplay();
+        v1RequestFlowControl_.onDisplay(timeSliceHoldoff);
     }
     void onV1Busy(const uint8_t* packetIds, size_t count) {
         v1RequestFlowControl_.onBusy(packetIds, count);
@@ -343,28 +342,33 @@ class V1BLEClient {
         }
     }
     void beginSessionUserBytesCapture(uint32_t ingressBoundary) {
+        unsentCaptureRequests_ &= static_cast<uint8_t>(~commandCaptureBit(0x11));
         sessionUserBytesIngressBoundary_ = ingressBoundary;
         sessionUserBytesCaptureArmed_ = true;
         hasSessionUserBytes_ = false;
         sessionUserBytesIngressSequence_ = 0;
     }
     void beginSessionAllVolumeCapture(uint32_t ingressBoundary) {
+        unsentCaptureRequests_ &= static_cast<uint8_t>(~commandCaptureBit(0x3C));
         sessionAllVolumeIngressBoundary_ = ingressBoundary;
         sessionAllVolumeCaptureArmed_ = true;
         hasSessionAllVolume_ = false;
     }
     void beginSessionSweepSectionsCapture(uint32_t ingressBoundary) {
+        unsentCaptureRequests_ &= static_cast<uint8_t>(~commandCaptureBit(0x22));
         sessionSweepSectionsIngressBoundary_ = ingressBoundary;
         sessionSweepSectionsResetPending_ = true;
         expectsSessionSweeps_ = true;
         hasSessionSweepSections_ = false;
     }
     void beginSessionSweepMaxCapture(uint32_t ingressBoundary) {
+        unsentCaptureRequests_ &= static_cast<uint8_t>(~commandCaptureBit(0x19));
         sessionSweepMaxIngressBoundary_ = ingressBoundary;
         sessionSweepMaxResetPending_ = true;
         hasSessionSweepMax_ = false;
     }
     void beginSessionSweepDefinitionsCapture(uint32_t ingressBoundary) {
+        unsentCaptureRequests_ &= static_cast<uint8_t>(~commandCaptureBit(0x16));
         sessionSweepDefinitionsIngressBoundary_ = ingressBoundary;
         sessionSweepDefinitionsResetPending_ = true;
         hasSessionSweepDefinitions_ = false;
@@ -377,6 +381,8 @@ class V1BLEClient {
     }
     bool sessionSweepResponseEligible(uint8_t packetId, uint32_t ingressSequence) const {
         if (!expectsSessionSweeps_ || ingressSequence == 0) return false;
+        const uint8_t requestId = packetId == 0x23 ? 0x22 : packetId == 0x20 ? 0x19 : packetId == 0x17 ? 0x16 : 0;
+        if (!requestId || !commandCaptureEligible(requestId)) return false;
         const uint32_t boundary = sessionSweepIngressBoundary(packetId);
         return boundary != 0 && static_cast<int32_t>(ingressSequence - boundary) > 0;
     }
@@ -455,6 +461,12 @@ class V1BLEClient {
   private:
     BleVolumeWriteReceipt volumeWriteReceipt_;
     V1CommandOwner commandOwner_ = V1CommandOwner::Legacy;
+    struct CommandFlowKey {
+        uint8_t destination = 0;
+        uint8_t requestId = 0;
+        bool hasRequestId = false;
+        bool completesRequest = true;
+    };
     struct CommandTaskContext {
         V1BLEClient* owner = nullptr;
         NimBLERemoteCharacteristic* characteristic = nullptr;
@@ -464,11 +476,13 @@ class V1BLEClient {
         uint32_t alertInputRevision = 0;
         bool requiresContinuousAlertInput = false;
         uint8_t alertRequestId = 0;
+        CommandFlowKey flowKey;
         uint8_t data[64] = {};
         size_t length = 0;
         bool response = true;
     } commandTaskContext_;
     bool commandActive_ = false; // Main-loop-owned, including completed-but-unharvested work.
+    uint8_t unsentCaptureRequests_ = 0; // Main-loop-owned; no reply authority for deferred, unsent captures.
     uint32_t commandStartedMs_ = 0;
     uint32_t commandLastSentMs_ = 0;
     uint32_t commandRejectionIngress_ = 0;
@@ -477,26 +491,46 @@ class V1BLEClient {
     std::atomic<bool> commandWorkerStarted_{false};
     std::atomic<uint32_t> commandWorkerIngress_{0};
     std::atomic<bool> commandWorkerResult_{false};
+    std::atomic<bool> commandWorkerDeferred_{false};
     std::array<uint32_t, static_cast<size_t>(V1CommandOwner::Count)> commandCompletedIngress_{};
     static constexpr uint32_t COMMAND_WRITE_TIMEOUT_MS = 1000;
     static void commandTaskFunc(void* param);
     void serviceCommandWrite();
     SendResult sendCharacteristicCommand(NimBLERemoteCharacteristic* characteristic, const uint8_t* data,
                                          size_t length, bool response, uint32_t phoneGeneration = 0,
-                                         uint8_t indexedAlertRequestId = 0);
+                                         uint8_t indexedAlertRequestId = 0,
+                                         const CommandFlowKey* indexedFlowKey = nullptr);
     void publishCommandSuccess(const uint8_t* data, size_t length, uint32_t session, uint32_t ingress,
                                uint32_t rejectedIngress = 0);
     void promoteCommandCaptureBoundary(uint8_t requestId, uint32_t boundary);
+    static uint8_t commandCaptureBit(uint8_t requestId) {
+        switch (requestId) {
+        case 0x11: return 1u << 0;
+        case 0x3C: return 1u << 1;
+        case 0x22: return 1u << 2;
+        case 0x19: return 1u << 3;
+        case 0x16: return 1u << 4;
+        default: return 0;
+        }
+    }
+    bool commandCapturesRequest(uint8_t requestId) const {
+        const auto& key = commandTaskContext_.flowKey;
+        return commandActive_ && key.hasRequestId && key.completesRequest &&
+               (key.destination & 0x0F) == 0x0A && key.requestId == requestId;
+    }
+    bool commandCaptureEligible(uint8_t requestId) const {
+        if (commandCapturesRequest(requestId)) return commandWorkerStarted_.load(std::memory_order_acquire);
+        return (unsentCaptureRequests_ & commandCaptureBit(requestId)) == 0;
+    }
     uint32_t commandResponseBoundary(uint8_t requestId, uint32_t fallback) const {
-        if (commandActive_ && commandTaskContext_.length > 3 && commandTaskContext_.data[3] == requestId) {
+        if (commandCapturesRequest(requestId)) {
             return commandWorkerStarted_.load(std::memory_order_acquire)
                 ? commandWorkerIngress_.load(std::memory_order_relaxed) : 0;
         }
         return fallback;
     }
     bool commandResponseEligible(uint8_t requestId, uint32_t ingress, uint32_t fallback) const {
-        if (commandActive_ && commandTaskContext_.length > 3 && commandTaskContext_.data[3] == requestId &&
-            !commandWorkerStarted_.load(std::memory_order_acquire)) return false;
+        if (!commandCaptureEligible(requestId)) return false;
         return static_cast<int32_t>(ingress - commandResponseBoundary(requestId, fallback)) > 0;
     }
     void schedulePostDeleteBondBackup(uint32_t nowMs);
@@ -513,8 +547,8 @@ class V1BLEClient {
         constexpr uint8_t kV1DeviceId = 0x0A;
         const bool v1Bound = (destination & 0x0F) == kV1DeviceId;
         if (!v1Bound) return false;
-        if (v1TimeSliceHoldoff_.load(std::memory_order_acquire)) return true;
-        return hasRequestId && v1RequestFlowControl_.holds(requestId);
+        return hasRequestId ? v1RequestFlowControl_.holds(requestId)
+                            : v1RequestFlowControl_.timeSliceHeldOff();
     }
     class ClientCallbacks : public NimBLEClientCallbacks {
       public:
@@ -677,8 +711,7 @@ class V1BLEClient {
     std::atomic<bool> connected_{false}; // Standalone connection flag; use atomic load/store for all direct accesses
     // Start fail-closed, matching Valentine's library: no V1-bound traffic is
     // emitted until a canonical display packet grants a time slice.
-    std::atomic<bool> v1TimeSliceHoldoff_{true};
-    V1RequestFlowControl v1RequestFlowControl_;
+    V1RequestFlowControl v1RequestFlowControl_{true};
     std::atomic<bool> shouldConnect_{false};             // Atomic for thread safety (set from BLE callbacks)
     std::atomic<bool> pendingConnectStateUpdate_{false}; // Deferred update from BLE callbacks
     std::atomic<uint32_t> pendingConnectStateGeneration_{0};

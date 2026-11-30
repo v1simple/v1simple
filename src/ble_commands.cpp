@@ -37,13 +37,20 @@ void V1BLEClient::commandTaskFunc(void* param) {
         self->sessionPublicationGate_.accepts(context.generation) &&
         (context.phoneGeneration == 0 || self->acceptsPhoneSession(context.phoneGeneration));
     bool result = false;
+    bool deferred = false;
     if (accepted && context.characteristic &&
         (!context.requiresContinuousAlertInput || self->permitsInTheBoxMute(context.alertInputRevision))) {
-        self->commandWorkerIngress_.store(self->latestV1NotificationIngressSequence(), std::memory_order_relaxed);
-        self->commandWorkerStarted_.store(true, std::memory_order_release);
-        result = context.characteristic->writeValue(context.data, context.length, context.response);
+        if (self->isV1RequestHeldOff(context.flowKey.destination, context.flowKey.requestId,
+                                    context.flowKey.hasRequestId)) {
+            deferred = true;
+        } else {
+            self->commandWorkerIngress_.store(self->latestV1NotificationIngressSequence(), std::memory_order_relaxed);
+            self->commandWorkerStarted_.store(true, std::memory_order_release);
+            result = context.characteristic->writeValue(context.data, context.length, context.response);
+        }
     }
     self->commandWorkerResult_.store(result, std::memory_order_relaxed);
+    self->commandWorkerDeferred_.store(deferred, std::memory_order_relaxed);
     self->discoveryTaskRunning_.store(false, std::memory_order_release);
     // The same gate as discovery/subscription pins the client and attributes.
     // No owner/context access after releasing it.
@@ -60,6 +67,20 @@ void V1BLEClient::serviceCommandWrite() {
     const bool stale = !sessionPublicationGate_.accepts(context.generation) ||
         (context.phoneGeneration != 0 && !acceptsPhoneSession(context.phoneGeneration));
     const bool running = discoveryTaskRunning_.load(std::memory_order_acquire);
+    // No attribute write or success receipt exists for a deferred task. Release
+    // its ownership even if its former caller no longer polls this intent.
+    if (!running && commandWorkerDeferred_.load(std::memory_order_relaxed)) {
+        if (context.generation == sessionGeneration_.load(std::memory_order_acquire) &&
+            (context.flowKey.destination & 0x0F) == ESP_PACKET_DEST_V1 && context.flowKey.hasRequestId) {
+            // Initial IN_FLIGHT admission may have armed a settings capture.
+            // Retiring this unsent task must not let a later unsolicited reply
+            // borrow its prequeue boundary, including if the caller abandons it.
+            unsentCaptureRequests_ |= commandCaptureBit(context.flowKey.requestId);
+        }
+        commandActive_ = false;
+        commandWorkerDeferred_.store(false, std::memory_order_relaxed);
+        return;
+    }
     const bool timedOut = static_cast<uint32_t>(millis() - commandStartedMs_) >= COMMAND_WRITE_TIMEOUT_MS;
     if (stale || timedOut || (!running && !commandWorkerResult_.load(std::memory_order_relaxed))) {
         Serial.printf("[BLE] Command %s id=%02X; retiring session\n", timedOut ? "timeout" : "failed",
@@ -69,6 +90,7 @@ void V1BLEClient::serviceCommandWrite() {
 }
 
 void V1BLEClient::promoteCommandCaptureBoundary(uint8_t requestId, uint32_t boundary) {
+    unsentCaptureRequests_ &= static_cast<uint8_t>(~commandCaptureBit(requestId));
     switch (requestId) {
     case PACKET_ID_REQ_USER_BYTES: sessionUserBytesIngressBoundary_ = boundary; break;
     case PACKET_ID_REQ_ALL_VOLUME: sessionAllVolumeIngressBoundary_ = boundary; break;
@@ -92,13 +114,19 @@ void V1BLEClient::publishCommandSuccess(const uint8_t* data, size_t length, uint
 }
 
 SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* characteristic,
-    const uint8_t* data, size_t length, bool response, uint32_t phoneGeneration, uint8_t indexedAlertRequestId) {
+    const uint8_t* data, size_t length, bool response, uint32_t phoneGeneration, uint8_t indexedAlertRequestId,
+    const CommandFlowKey* indexedFlowKey) {
     if (!data || length == 0 || length > sizeof(commandTaskContext_.data)) return SendResult::FAILED;
     serviceCommandWrite();
     if (!isConnected() || !characteristic || bleState_ == BLEState::QUIESCING) return SendResult::FAILED;
+    const CommandFlowKey flowKey = indexedFlowKey ? *indexedFlowKey : CommandFlowKey{
+        length > 1 ? data[1] : uint8_t{0}, length > 3 ? data[3] : uint8_t{0}, length > 3};
     const uint8_t alertRequestId = indexedAlertRequestId ? indexedAlertRequestId : v1AlertRequestId(data, length);
     const auto publish = [&](uint32_t generation, uint32_t boundary, uint32_t rejected) {
         commandCompletedIngress_[static_cast<size_t>(commandOwner_)] = boundary;
+        if (flowKey.hasRequestId && flowKey.completesRequest &&
+            (flowKey.destination & 0x0F) == ESP_PACKET_DEST_V1)
+            promoteCommandCaptureBoundary(flowKey.requestId, boundary);
         if (alertRequestId == PACKET_ID_REQ_STOP_ALERT) {
             if (rejected) alertDataRequestGate_.recordRejectedStop(generation);
             else alertDataRequestGate_.recordStop(generation, phoneGeneration, boundary,
@@ -113,6 +141,9 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         if (context.commandOwner != commandOwner_) return SendResult::NOT_YET;
         if (context.characteristic != characteristic || context.length != length || context.response != response ||
             context.phoneGeneration != phoneGeneration || context.alertRequestId != alertRequestId ||
+            context.flowKey.destination != flowKey.destination || context.flowKey.requestId != flowKey.requestId ||
+            context.flowKey.hasRequestId != flowKey.hasRequestId ||
+            context.flowKey.completesRequest != flowKey.completesRequest ||
             memcmp(context.data, data, length) != 0) {
             // A changed intent cannot leave the previous write queued for later.
             cancelCommand(commandOwner_);
@@ -120,12 +151,13 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         }
         if (discoveryTaskRunning_.load(std::memory_order_acquire)) return SendResult::IN_FLIGHT;
         const uint32_t boundary = commandWorkerIngress_.load(std::memory_order_relaxed);
-        if (length > 3) promoteCommandCaptureBoundary(data[3], boundary);
         publish(context.generation, boundary, commandRejectionIngress_);
         commandActive_ = false;
         return SendResult::SENT;
     }
     if (discoveryTaskRunning_.load(std::memory_order_acquire))
+        return SendResult::NOT_YET;
+    if (isV1RequestHeldOff(flowKey.destination, flowKey.requestId, flowKey.hasRequestId))
         return SendResult::NOT_YET;
     const bool requiresContinuousAlertInput = commandOwner_ == V1CommandOwner::InTheBox &&
         length > 3 && data[3] == PACKET_ID_MUTE_ON;
@@ -169,6 +201,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     commandTaskContext_.alertInputRevision = alertInputRevision;
     commandTaskContext_.requiresContinuousAlertInput = requiresContinuousAlertInput;
     commandTaskContext_.alertRequestId = alertRequestId;
+    commandTaskContext_.flowKey = flowKey;
     commandTaskContext_.length = length;
     commandTaskContext_.response = response;
     memcpy(commandTaskContext_.data, data, length);
@@ -176,6 +209,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     commandRejectionIngress_ = 0;
     commandWorkerStarted_.store(false, std::memory_order_relaxed);
     commandWorkerResult_.store(false, std::memory_order_relaxed);
+    commandWorkerDeferred_.store(false, std::memory_order_relaxed);
     commandActive_ = true;
     discoveryTaskRunning_.store(true, std::memory_order_release);
     if (xTaskCreatePinnedToCoreWithCaps(commandTaskFunc, "cmd", 4096, &commandTaskContext_, 1,
@@ -566,6 +600,7 @@ void V1BLEClient::onUserBytesReceived(const uint8_t* bytes, uint32_t ingressSequ
 }
 
 void V1BLEClient::resetSessionSettingsCapture() {
+    unsentCaptureRequests_ = 0;
     hasSessionUserBytes_ = false;
     memset(sessionUserBytes_, 0xFF, sizeof(sessionUserBytes_));
     sessionUserBytesRevision_ = 0;

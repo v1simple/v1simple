@@ -14,6 +14,22 @@ queue processing, command completion, and verified application are separate even
 | Frame becomes an observation | [`PacketParser::parseInternal`](../../src/packet_parser.cpp) validates framing and packet-specific destination/origin/width, then records canonical observations with ingress/revision. User-byte capture has a specialized canonical path in the queue. |
 | Main-loop consumers run | [`DriveLoopCoordinator::tick`](../../src/runtime_coordinator.h) drains the queue before display composition and connection dispatch. AutoPush runs from `DriveRuntime::processPeriodicMaintenance`, after durable-operation timeout handling, including while local settings own presentation. Acknowledged BLE writes run on an attribute worker, so queue parsing and presentation continue while the acknowledgment is pending. |
 
+Acknowledged command tasks recheck current V1 time-slice and request-specific
+Busy permission before starting the attribute write. The worker reads an atomic
+projection of the main loop's request policy; indexed phone fragments retain the
+decoded destination and request ID. New holdoff leaves the command unsent and
+retryable without a success receipt or detector disconnect. Completed unsent
+work releases ownership even if its caller stops polling. A matching settings
+capture remains ineligible until a real completing write starts; deferral does
+not let an unsolicited reply borrow its old admission boundary. Indexed phone
+requests use their logical key and gain that authority only on the final sent
+fragment, on either the synchronous channel or acknowledged fallback. Existing owner and
+session cancellation still apply; a write already started retains its existing
+completion and failure handling. `test_ble_command_transport` checks newer
+canonical display/Busy packets, release and single delivery, changed intent,
+abandonment, session retirement and long-phone ordering through the real queue
+and parser, with worker scheduling and transport substituted.
+
 A complete B4E0 frame waits only for short frames already started when its final
 chunk was staged. It then uses the same parser/callback path and processing budget
 before newer B2CE frames, including when an older short tail and a newer frame

@@ -1020,6 +1020,8 @@ int V1BLEClient::processPhoneCommandQueue() {
         ? !hasHeader || isV1RequestHeldOff(longOwner.destination, longOwner.requestId)
         : isV1WriteHeldOff(pktCopy.data, pktCopy.length);
     const uint8_t indexedAlertRequestId = indexed && hasHeader ? longOwner.collectAlertRequest(pktCopy, chunkBit) : 0;
+    const CommandFlowKey indexedFlowKey{longOwner.destination, longOwner.requestId, true,
+        !indexed || (longOwner.sentMask | chunkBit) == ((uint16_t{1} << longOwner.count) - 1)};
 
     // Send outside queue lock - BLE write can take time
     // HOT PATH: try-lock only, skip if busy
@@ -1041,7 +1043,8 @@ int V1BLEClient::processPhoneCommandQueue() {
             charUUID == V1_SHORT_UUID_COMMAND_LONG && pCommandCharLong_ ? pCommandCharLong_ : pCommandChar_;
         const bool response = characteristic && characteristic == pCommandChar_ && characteristic->canWrite();
         result = sendCharacteristicCommand(characteristic, pktCopy.data, pktCopy.length, response,
-                                           pktCopy.phoneSessionGeneration, indexedAlertRequestId);
+                                           pktCopy.phoneSessionGeneration, indexedAlertRequestId,
+                                           indexed ? &indexedFlowKey : nullptr);
     } else {
         // Handles are main-loop-owned. The shared worker gate pins them until
         // completion, including raw B8D2 frames larger than MTU - 3.
@@ -1049,7 +1052,8 @@ int V1BLEClient::processPhoneCommandQueue() {
             charUUID == V1_SHORT_UUID_COMMAND_LONG && pCommandCharLong_ ? pCommandCharLong_ : pCommandChar_;
         const bool response = characteristic && characteristic == pCommandChar_ && characteristic->canWrite();
         result = sendCharacteristicCommand(characteristic, pktCopy.data, pktCopy.length, response,
-                                           pktCopy.phoneSessionGeneration, indexedAlertRequestId);
+                                           pktCopy.phoneSessionGeneration, indexedAlertRequestId,
+                                           indexed ? &indexedFlowKey : nullptr);
     }
 
     switch (result) {

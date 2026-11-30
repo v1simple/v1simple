@@ -48,8 +48,11 @@ simulated sockets, time and watchdog state; it does not measure physical WiFi
 scheduling or reset behavior.
 
 `ProductEventLog::pruneRetention` admits a writer only after a clean directory
-scan and successful metadata accounting. Child-open failure cannot masquerade
-as EOF, and a failed scan leaves logging disabled until a successful later boot.
+scan and successful metadata accounting. It selects the retained paths without
+deleting files, so a failed preflight preserves existing logs. Approved pruning
+runs in a second scan under the same SD lock; a later failure may leave some
+approved old files removed, but never admits the writer. Child-open failure
+cannot masquerade as EOF, and a failed scan leaves logging disabled until a successful later boot.
 Resume appends to the existing log without using read-open failure as evidence
 of absence. `test_product_event_log` covers failure, disabled admission,
 recovery, oldest-first reclamation and the 2 MiB/file-count bounds.

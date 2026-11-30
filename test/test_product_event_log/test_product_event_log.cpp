@@ -661,6 +661,176 @@ void test_incomplete_retention_scan_closes_admission_then_next_boot_recovers() {
     }
 }
 
+void test_late_retention_scan_failure_preserves_all_existing_files() {
+    const auto events = root / "events";
+    std::filesystem::create_directories(events);
+    std::string before[ProductEventLog::kMaxFiles];
+    for (uint32_t bootId = 1; bootId <= ProductEventLog::kMaxFiles; ++bootId) {
+        char row[256];
+        const size_t length = serializeProductEventRow(endEvent(bootId * 100), 0, row, sizeof(row));
+        TEST_ASSERT_GREATER_THAN_UINT64(0, length);
+        before[bootId - 1] = std::string(kProductEventSchemaHeader) + std::string(row, length);
+        std::ofstream(events / ("events_" + std::to_string(bootId) + ".csv"), std::ios::binary)
+            << before[bootId - 1];
+    }
+
+    fs::FS filesystem(root);
+    StorageManager storage = makeStorage(filesystem);
+    StorageDirectoryTest::failRead(ProductEventLog::kMaxFiles);
+    ProductEventLog log;
+    const bool began = log.begin(ProductEventLog::kMaxFiles + 1, storage);
+    const bool enabled = log.enabled();
+    const bool accepting = log.accepting();
+    bool present[ProductEventLog::kMaxFiles]{};
+    std::string after[ProductEventLog::kMaxFiles];
+    for (uint32_t bootId = 1; bootId <= ProductEventLog::kMaxFiles; ++bootId) {
+        present[bootId - 1] = std::filesystem::exists(events / ("events_" + std::to_string(bootId) + ".csv"));
+        after[bootId - 1] = readEventFile(bootId);
+    }
+    const size_t fileCount = static_cast<size_t>(std::distance(std::filesystem::directory_iterator(events),
+                                                              std::filesystem::directory_iterator{}));
+    // Release mock writer/queue ownership before any assertion can leave this test.
+    log.resetForTest();
+    StorageDirectoryTest::reset();
+
+    TEST_ASSERT_FALSE(began);
+    TEST_ASSERT_FALSE(enabled);
+    TEST_ASSERT_FALSE(accepting);
+    TEST_ASSERT_EQUAL_UINT32(ProductEventLog::kMaxFiles, fileCount);
+    for (uint32_t bootId = 1; bootId <= ProductEventLog::kMaxFiles; ++bootId) {
+        const std::string path = "events_" + std::to_string(bootId) + ".csv";
+        TEST_ASSERT_TRUE_MESSAGE(present[bootId - 1], path.c_str());
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(before[bootId - 1].c_str(), after[bootId - 1].c_str(), path.c_str());
+    }
+
+    const bool recovered = log.begin(ProductEventLog::kMaxFiles + 2, storage);
+    const size_t retainedCount = static_cast<size_t>(std::distance(std::filesystem::directory_iterator(events),
+                                                                  std::filesystem::directory_iterator{}));
+    const bool oldestRemoved = !std::filesystem::exists(events / "events_1.csv");
+    const bool queued = recovered && log.enqueueForTest(endEvent(3000));
+    const bool wrote = queued && log.drainOneForTest();
+    const size_t countAfterWrite = static_cast<size_t>(std::distance(std::filesystem::directory_iterator(events),
+                                                                    std::filesystem::directory_iterator{}));
+    log.resetForTest();
+    TEST_ASSERT_TRUE(recovered);
+    TEST_ASSERT_EQUAL_UINT32(ProductEventLog::kMaxFiles - 1, retainedCount);
+    TEST_ASSERT_TRUE(oldestRemoved);
+    TEST_ASSERT_TRUE(wrote);
+    TEST_ASSERT_EQUAL_UINT32(ProductEventLog::kMaxFiles, countAfterWrite);
+    for (uint32_t bootId = 2; bootId <= ProductEventLog::kMaxFiles; ++bootId) {
+        TEST_ASSERT_EQUAL_STRING(before[bootId - 1].c_str(), readEventFile(bootId).c_str());
+    }
+}
+
+void test_late_retention_metadata_failure_preserves_existing_files() {
+    const auto events = root / "events";
+    std::filesystem::create_directories(events);
+    for (uint32_t bootId = 1; bootId <= ProductEventLog::kMaxFiles + 1; ++bootId) {
+        std::ofstream(events / ("events_" + std::to_string(bootId) + ".csv")) << "old=" << bootId << '\n';
+    }
+    fs::FS filesystem(root);
+    // Make the last actual directory entry unreadable, rather than assuming
+    // that creation order or a particular spelling determines readdir order.
+    std::string unavailable;
+    {
+        StorageDirectory order(filesystem, "/events");
+        while (const char* name = order.next()) unavailable = name;
+        TEST_ASSERT_TRUE(order.complete());
+    }
+    TEST_ASSERT_FALSE(unavailable.empty());
+    std::filesystem::remove(events / unavailable);
+    std::filesystem::create_symlink("missing-target", events / unavailable);
+    size_t beforeUnavailable = 0;
+    {
+        StorageDirectory order(filesystem, "/events");
+        while (const char* name = order.next()) {
+            if (unavailable == name) break;
+            ++beforeUnavailable;
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(ProductEventLog::kMaxFiles, beforeUnavailable);
+    StorageManager storage = makeStorage(filesystem);
+    ProductEventLog log;
+    const bool began = log.begin(40, storage);
+    const bool enabled = log.enabled();
+    const bool accepting = log.accepting();
+    log.resetForTest();
+    TEST_ASSERT_FALSE(began);
+    TEST_ASSERT_FALSE(enabled);
+    TEST_ASSERT_FALSE(accepting);
+    TEST_ASSERT_TRUE(std::filesystem::is_symlink(events / unavailable));
+    for (uint32_t bootId = 1; bootId <= ProductEventLog::kMaxFiles + 1; ++bootId) {
+        if (unavailable == "events_" + std::to_string(bootId) + ".csv") continue;
+        const std::string expected = "old=" + std::to_string(bootId) + "\n";
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), readEventFile(bootId).c_str());
+    }
+}
+
+void test_retention_deletion_pass_failure_keeps_newest_files() {
+    for (unsigned failure = 0; failure < 3; ++failure) {
+        setUp();
+        const auto events = root / "events";
+        std::filesystem::create_directories(events);
+        for (uint32_t bootId = 1; bootId <= ProductEventLog::kMaxFiles; ++bootId) {
+            std::ofstream(events / ("events_" + std::to_string(bootId) + ".csv")) << "old=" << bootId << '\n';
+        }
+        fs::FS filesystem(root);
+        StorageManager storage = makeStorage(filesystem);
+        if (failure < 2) StorageDirectoryTest::failRead(failure == 0 ? 0 : ProductEventLog::kMaxFiles, 2);
+        else fs::mock_fail_next_remove("/events/events_1.csv");
+        ProductEventLog log;
+        const bool began = log.begin(40, storage);
+        const bool enabled = log.enabled();
+        const bool accepting = log.accepting();
+        log.resetForTest();
+        StorageDirectoryTest::reset();
+        TEST_ASSERT_FALSE(began);
+        TEST_ASSERT_FALSE(enabled);
+        TEST_ASSERT_FALSE(accepting);
+        TEST_ASSERT_FALSE(std::filesystem::exists(events / "events_40.csv"));
+        // A late deletion-pass error may follow an already-approved old-file
+        // removal. It must never remove a retained newer file or admit writes.
+        if (failure == 1) TEST_ASSERT_FALSE(std::filesystem::exists(events / "events_1.csv"));
+        else TEST_ASSERT_EQUAL_STRING("old=1\n", readEventFile(1).c_str());
+        for (uint32_t bootId = 2; bootId <= ProductEventLog::kMaxFiles; ++bootId) {
+            const std::string expected = "old=" + std::to_string(bootId) + "\n";
+            TEST_ASSERT_EQUAL_STRING(expected.c_str(), readEventFile(bootId).c_str());
+        }
+    }
+}
+
+void test_retention_keeps_exact_paths_for_duplicate_boot_id_spellings() {
+    const auto events = root / "events";
+    std::filesystem::create_directories(events);
+    std::ofstream(events / "events_1.csv") << "plain\n";
+    std::ofstream(events / "events_01.csv") << "leading-zero\n";
+    for (uint32_t bootId = 2; bootId < ProductEventLog::kMaxFiles; ++bootId) {
+        std::ofstream(events / ("events_" + std::to_string(bootId) + ".csv")) << "old=" << bootId << '\n';
+    }
+    fs::FS filesystem(root);
+    StorageManager storage = makeStorage(filesystem);
+    ProductEventLog log;
+    const bool began = log.begin(40, storage);
+    const size_t retainedCount = static_cast<size_t>(std::distance(std::filesystem::directory_iterator(events),
+                                                                  std::filesystem::directory_iterator{}));
+    const bool plain = std::filesystem::exists(events / "events_1.csv");
+    const bool leadingZero = std::filesystem::exists(events / "events_01.csv");
+    log.resetForTest();
+    TEST_ASSERT_TRUE(began);
+    TEST_ASSERT_EQUAL_UINT32(ProductEventLog::kMaxFiles - 1, retainedCount);
+    TEST_ASSERT_NOT_EQUAL(plain, leadingZero);
+    if (plain) TEST_ASSERT_EQUAL_STRING("plain\n", readEventFile(1).c_str());
+    if (leadingZero) {
+        std::ifstream input(events / "events_01.csv");
+        const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        TEST_ASSERT_EQUAL_STRING("leading-zero\n", contents.c_str());
+    }
+    for (uint32_t bootId = 2; bootId < ProductEventLog::kMaxFiles; ++bootId) {
+        const std::string expected = "old=" + std::to_string(bootId) + "\n";
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), readEventFile(bootId).c_str());
+    }
+}
+
 void test_directory_open_failure_cannot_be_treated_as_no_retained_files() {
     std::ofstream(root / "events") << "unavailable directory";
     fs::FS filesystem(root);
@@ -771,6 +941,10 @@ int main() {
     RUN_TEST(test_failed_maintenance_exit_keeps_health_open_and_resumes_writing_before_retry);
     RUN_TEST(test_child_open_failure_cannot_hide_retained_bytes);
     RUN_TEST(test_incomplete_retention_scan_closes_admission_then_next_boot_recovers);
+    RUN_TEST(test_late_retention_scan_failure_preserves_all_existing_files);
+    RUN_TEST(test_late_retention_metadata_failure_preserves_existing_files);
+    RUN_TEST(test_retention_deletion_pass_failure_keeps_newest_files);
+    RUN_TEST(test_retention_keeps_exact_paths_for_duplicate_boot_id_spellings);
     RUN_TEST(test_directory_open_failure_cannot_be_treated_as_no_retained_files);
     RUN_TEST(test_unreadable_retained_metadata_blocks_writes_until_recovery);
     RUN_TEST(test_resume_read_open_failure_cannot_truncate_existing_event_file);

@@ -546,6 +546,7 @@ bool ProductEventLog::pruneRetention() {
 
     RetainedEventFile retained[kMaxFiles]{};
     size_t retainedCount = 0;
+    bool needsPruning = false;
     while (const char* name = directory.next()) {
         uint32_t fileBootId = 0;
         if (!parseEventFilename(name, fileBootId)) continue;
@@ -565,12 +566,10 @@ bool ProductEventLog::pruneRetention() {
         if (retainedCount < kMaxFiles - 1U) {
             retained[retainedCount++] = candidate;
         } else {
+            needsPruning = true;
             const size_t oldest = oldestIndex(retained, retainedCount);
             if (candidate.bootId > retained[oldest].bootId) {
-                if (!fs.remove(retained[oldest].path)) return false;
                 retained[oldest] = candidate;
-            } else if (!fs.remove(candidate.path)) {
-                return false;
             }
         }
     }
@@ -583,13 +582,46 @@ bool ProductEventLog::pruneRetention() {
         totalBytes += retained[i].size;
     }
     while (retainedCount > 0 && totalBytes > kMaxTotalBytes - kBootWriteReserveBytes) {
+        needsPruning = true;
         const size_t oldest = oldestIndex(retained, retainedCount);
-        if (!fs.remove(retained[oldest].path)) {
-            return false;
-        }
         totalBytes -= retained[oldest].size;
         retained[oldest] = retained[retainedCount - 1];
         --retainedCount;
+    }
+
+    if (needsPruning) {
+        // The complete preflight above decides which files may be discarded.
+        // Keep the same SD lock through deletion; no product writer can change
+        // the directory between passes. A failed preflight never removes data.
+        StorageDirectory pruningDirectory(fs, "/events");
+        if (!pruningDirectory) return false;
+        size_t retainedSeen = 0;
+        while (const char* name = pruningDirectory.next()) {
+            uint32_t fileBootId = 0;
+            if (!parseEventFilename(name, fileBootId)) continue;
+            char path[sizeof(RetainedEventFile::path)];
+            const int length = std::snprintf(path, sizeof(path), "/events/%s", name);
+            if (length <= 0 || static_cast<size_t>(length) >= sizeof(path)) return false;
+            struct stat info {};
+            if (storagePathStatus(fs, path, &info) != StoragePathStatus::Present) return false;
+            if (!S_ISREG(info.st_mode)) continue;
+            if (info.st_size < 0 || static_cast<uint64_t>(info.st_size) > SIZE_MAX) return false;
+            bool keep = false;
+            for (size_t i = 0; i < retainedCount; ++i) {
+                // Leading-zero spellings can share a boot ID; retain the exact
+                // selected path, not every spelling of that ID.
+                if (std::strcmp(path, retained[i].path) == 0) {
+                    if (static_cast<size_t>(info.st_size) != retained[i].size) return false;
+                    keep = true;
+                    ++retainedSeen;
+                    break;
+                }
+            }
+            if (!keep && !fs.remove(path)) return false;
+        }
+        // Deletions already approved by the preflight are not rolled back if
+        // this pass fails. Logging stays disabled until a complete later boot.
+        if (!pruningDirectory.complete() || retainedSeen != retainedCount) return false;
     }
     retainedBytes_ = totalBytes;
     return true;

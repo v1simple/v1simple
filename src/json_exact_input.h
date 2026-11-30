@@ -73,7 +73,6 @@ inline bool validSemanticString(const char* data, size_t length, size_t* validPr
 namespace Detail {
 
 struct KeyRecord {
-    uint32_t objectId;
     uint32_t codePoints;
     uint64_t hash;
     size_t rawStart;
@@ -112,23 +111,31 @@ class Parser {
     }
 
     bool parseObject(uint8_t depth) {
-        const uint32_t objectId = ++nextObjectId_;
+        // Keep only keys from active objects. A child owns the suffix after
+        // this object's keys and releases that suffix before its parent resumes.
+        const size_t scopeBegin = keyCount_;
         ++position_;
         skipWhitespace();
-        if (consume('}')) return true;
+        if (consume('}')) {
+            keyCount_ = scopeBegin;
+            return true;
+        }
         while (position_ < length_) {
             uint64_t hash = kFnvOffset;
             uint32_t codePoints = 0;
             size_t rawStart = 0;
             size_t rawEnd = 0;
             if (!parseString(&hash, &codePoints, &rawStart, &rawEnd) ||
-                !rememberUniqueKey(objectId, hash, codePoints, rawStart, rawEnd)) return false;
+                !rememberUniqueKey(scopeBegin, hash, codePoints, rawStart, rawEnd)) return false;
             skipWhitespace();
             if (!consume(':')) return invalid();
             skipWhitespace();
             if (!parseValue(static_cast<uint8_t>(depth + 1u))) return false;
             skipWhitespace();
-            if (consume('}')) return true;
+            if (consume('}')) {
+                keyCount_ = scopeBegin;
+                return true;
+            }
             if (!consume(',')) return invalid();
             skipWhitespace();
         }
@@ -371,10 +378,10 @@ class Parser {
         return true;
     }
 
-    bool rememberUniqueKey(uint32_t objectId, uint64_t hash, uint32_t codePoints,
+    bool rememberUniqueKey(size_t scopeBegin, uint64_t hash, uint32_t codePoints,
                            size_t rawStart, size_t rawEnd) {
-        for (size_t index = 0; index < keyCount_; ++index) {
-            if (keys_[index].objectId == objectId && keys_[index].hash == hash &&
+        for (size_t index = scopeBegin; index < keyCount_; ++index) {
+            if (keys_[index].hash == hash &&
                 keys_[index].codePoints == codePoints &&
                 decodedKeysEqual(keys_[index].rawStart, keys_[index].rawEnd, rawStart, rawEnd)) {
                 return invalid();
@@ -392,7 +399,7 @@ class Parser {
             keys_ = static_cast<KeyRecord*>(resized);
             keyCapacity_ = nextCapacity;
         }
-        keys_[keyCount_++] = KeyRecord{objectId, codePoints, hash, rawStart, rawEnd};
+        keys_[keyCount_++] = KeyRecord{codePoints, hash, rawStart, rawEnd};
         return true;
     }
 
@@ -423,7 +430,6 @@ class Parser {
     KeyRecord* keys_ = nullptr;
     size_t keyCount_ = 0;
     size_t keyCapacity_ = 0;
-    uint32_t nextObjectId_ = 0;
     Status status_ = Status::Ok;
 };
 

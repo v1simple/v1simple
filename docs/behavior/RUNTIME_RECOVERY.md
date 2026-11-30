@@ -153,6 +153,10 @@ durability and leaves newer in-memory edits pending. An
 explicit detector save or restart into Maintenance first settles any admitted
 worker and then requires its existing durability check.
 
+The background event writer waits for the SD mutex without blocking Drive
+producers; the shutdown caller keeps its deadline, and actual file I/O failure
+still disables logging.
+
 Drive shutdown settles the detector writer, drains the event writer, saves
 settings and stops deferred backup writes. It then flushes any pending detector
 snapshots and recency, taking the nonblocking SD lock when applicable. A

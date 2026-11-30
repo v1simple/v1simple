@@ -58,6 +58,9 @@ struct MockSemaphoreState {
     // Opt into nonrecursive mutex ownership in callback/consumer interleavings.
     // Legacy fixtures can continue scripting takes without modeling ownership.
     bool enforceOwnership = false;
+    // Optional real host mutex operations for writer contention lifecycle tests.
+    int (*takeHook)(SemaphoreHandle_t, TickType_t) = nullptr;
+    int (*giveHook)(SemaphoreHandle_t) = nullptr;
     uintptr_t nextHandle = 1;
 };
 
@@ -90,6 +93,7 @@ inline int xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t timeoutTicks) 
     g_mock_semaphore_state.takeCalls++;
     g_mock_semaphore_state.lastTakeTimeout = timeoutTicks;
     g_mock_semaphore_state.takeHandles.push_back(semaphore);
+    if (g_mock_semaphore_state.takeHook) return g_mock_semaphore_state.takeHook(semaphore, timeoutTicks);
     if (g_mock_semaphore_state.enforceOwnership &&
         (!semaphore || mock_semaphore_is_held(semaphore))) {
         return pdFALSE;
@@ -107,6 +111,7 @@ inline int xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t timeoutTicks) 
 inline int xSemaphoreGive(SemaphoreHandle_t semaphore) {
     g_mock_semaphore_state.giveCalls++;
     g_mock_semaphore_state.giveHandles.push_back(semaphore);
+    if (g_mock_semaphore_state.giveHook) return g_mock_semaphore_state.giveHook(semaphore);
     const auto held = std::find(g_mock_semaphore_state.heldHandles.rbegin(),
                                 g_mock_semaphore_state.heldHandles.rend(),
                                 semaphore);

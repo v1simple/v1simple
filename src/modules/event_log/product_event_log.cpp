@@ -345,12 +345,21 @@ void ProductEventLog::writerLoop() {
     if (failed) {
         writerState_.store(WriterState::CLOSING, std::memory_order_release);
     }
+    // A forced stop may leave queued events after the current write finishes.
+    // Admission is already closed; account for those discarded records without
+    // extending the caller's shutdown deadline to drain them.
+    const uint32_t pending = static_cast<uint32_t>(uxQueueMessagesWaiting(queue_));
+    if (pending > 0) {
+        HealthCounters::recordEventDrop(pending);
+        xQueueReset(queue_);
+    }
+
     bool cleanExit = !failed;
     if (eventFile_) {
         if (!failed && !flushIfDue(true)) {
             cleanExit = false;
         }
-        StorageManager::SDLockTimed lock(storage_->getSDMutex(), kWriterLockTimeoutMs);
+        StorageManager::SDLockBlocking lock(storage_->getSDMutex());
         if (lock) {
             eventFile_.close();
             dirty_ = false;
@@ -370,7 +379,7 @@ bool ProductEventLog::writeEvent(const ProductEvent& event) {
     if (!storage_ || !storage_->getFilesystem()) {
         return false;
     }
-    StorageManager::SDLockTimed lock(storage_->getSDMutex(), kWriterLockTimeoutMs);
+    StorageManager::SDLockBlocking lock(storage_->getSDMutex());
     if (!lock || !ensureFileOpenLocked()) {
         if (retentionExhausted_.load(std::memory_order_acquire)) {
             recordRetentionExhaustion(1 + static_cast<uint32_t>(uxQueueMessagesWaiting(queue_)));
@@ -487,7 +496,7 @@ bool ProductEventLog::flushIfDue(bool force) {
     if (!force && static_cast<uint32_t>(millis() - lastFlushMs_) < kFlushIntervalMs) {
         return true;
     }
-    StorageManager::SDLockTimed lock(storage_->getSDMutex(), kWriterLockTimeoutMs);
+    StorageManager::SDLockBlocking lock(storage_->getSDMutex());
     if (!lock) {
         return false;
     }

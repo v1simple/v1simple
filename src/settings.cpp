@@ -53,14 +53,6 @@ static bool isDeferredPersistDue(uint32_t nowMs, uint32_t targetMs) {
     return static_cast<int32_t>(nowMs - targetMs) >= 0;
 }
 
-String sanitizeApPasswordValue(const String& raw) {
-    String value = clampStringLength(raw, MAX_AP_PASSWORD_LEN);
-    if (value.length() < MIN_AP_PASSWORD_LEN) {
-        return "setupv1simple";
-    }
-    return value;
-}
-
 String sanitizeLastV1AddressValue(const String& raw) {
     String value = clampStringLength(raw, MAX_V1_ADDRESS_LEN);
     value.trim();

@@ -10,15 +10,11 @@ static constexpr const char* DEVICE_NAME_CX = "OBDLink CX";
 
 // ── Direct-connect (saved address) ──────────────────────────────
 static constexpr uint32_t CONNECT_TIMEOUT_MS = 5000;
-static constexpr uint32_t RECONNECT_BACKOFF_MS = 5000;
 static constexpr uint8_t MAX_DIRECT_CONNECT_FAILURES = 3;
 
 // ── Post-connect settle (DA14531 BLE 4.2 needs time before GATT) ─
 static constexpr uint32_t POST_CONNECT_SETTLE_MS = 500;
 static constexpr uint32_t POST_SUBSCRIBE_SETTLE_MS = 150;
-
-// ── Boot dwell (V1 gets priority) ───────────────────────────────
-static constexpr uint32_t POST_BOOT_DWELL_MS = 10000;
 
 // ── Speed polling ───────────────────────────────────────────────
 static constexpr uint32_t POLL_INTERVAL_MS = 500;
@@ -29,18 +25,9 @@ static constexpr uint32_t SPEED_MAX_AGE_MS = 3000;
 static constexpr uint8_t MAX_CONSECUTIVE_ERRORS = 5;
 static constexpr uint32_t ERROR_PAUSE_MS = 5000;
 static constexpr uint8_t ERRORS_BEFORE_DISCONNECT = 10;
-static constexpr uint32_t AUX_INTERVAL_MS = 2000;
-static constexpr uint32_t AUX_WINDOW_MIN_MS = 200;
-static constexpr uint32_t AUX_COMMAND_TIMEOUT_MS = 180;
-static constexpr uint32_t EOT_STALE_MS = 10000;
 
 // ── ECU idle detection (car-off / petrol stop) ─────────────────
 static constexpr uint8_t ECU_IDLE_BACKOFF_THRESHOLD = 6;      // backoff cycles before entering ECU_IDLE
-static constexpr uint32_t ECU_IDLE_PROBE_INTERVAL_MS = 30000; // slow reconnect probe while idling
-static constexpr uint8_t EOT_INVALID_STREAK_CLEAR_CACHE = 3;
-static constexpr uint8_t EOT_CACHE_PERSIST_SAMPLES = 3;
-static constexpr uint8_t CORE_READY_MIN_SPEED_SAMPLES = 3;
-static constexpr uint32_t CORE_READY_MIN_CONNECTED_MS = 5000;
 
 // ── RSSI ────────────────────────────────────────────────────────
 static constexpr int8_t DEFAULT_MIN_RSSI = -80;

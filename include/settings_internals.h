@@ -31,7 +31,6 @@ inline constexpr int SETTINGS_VERSION = 12;
 extern const char* OBFUSCATION_HEX_PREFIX;
 
 VoiceAlertMode clampVoiceAlertModeValue(int raw);
-String sanitizeApPasswordValue(const String& raw);
 String sanitizeLastV1AddressValue(const String& raw);
 bool prepareObdSavedName(const String& raw, String& output);
 

@@ -3,6 +3,24 @@
 This is the short version of changes users and integrators may notice. Git and
 GitHub Releases retain the complete commit history.
 
+## v2.5.0 — pending
+
+- See and tap to mute radar warnings from the detector's lamps before detailed
+  frequencies arrive; keep that manual mute when matching alert details follow.
+- Retry an interrupted preserving update in the same installer dialog using the
+  verified download, with recovery instructions that retain saved device data.
+- Use the Power and BOOT exit controls during Maintenance downloads, and reduce
+  Drive-loop interruptions from background detector-catalog backups.
+- Keep an established OBD speed-polling link through detector reconnections,
+  improve manual pairing, and reject incomplete or stale speed responses.
+- Buffer spoken alerts to avoid pauses caused by flash reads, speak only supplied
+  radar frequencies, and supply missing stock Ku and Photo announcements on
+  preserving upgrades.
+- Protect newer saved profile revisions and preserve unrelated Wi-Fi and profile
+  slot settings during edits, uncertain saves, and partial backup imports.
+- Preserve existing event logs when retention checks fail, keep logging through
+  SD writer contention, and retain successive ALP encounters.
+
 ## v2.4.4
 
 - Prevented new profile saves from overwriting an existing profile, including

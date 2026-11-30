@@ -41,7 +41,27 @@ and sizes, and qualified Arduino inputs. The packager checks the staged images
 and layout against that record, verifies the embedded firmware version, and
 produces a [corresponding source archive](ARDUINO_ESP32_REBUILD.md).
 
-Read-only release packaging can run without PlatformIO when supplied
+Package the completed build into a new or empty directory selected by
+`--release-dir`. Use the version selected by `scripts/prepare_release.py --prepare`
+and the full source commit in its name, for example:
+
+```sh
+release_version=2.5.0
+release_sha="$(git rev-parse HEAD)"
+python3 scripts/package_release_artifacts.py --version "v${release_version}" \
+  --release-dir "../v1simple-release-v${release_version}-${release_sha}"
+```
+
+The packager rejects a nonempty destination. An existing ignored `release/`
+directory may contain an older package; each package belongs to its recorded
+commit and build variant. For the car edition, build with
+`PIO_ENV=esp32-s3-car-install`, package with `--env esp32-s3-car-install`, and
+choose a separate output directory with a `-car` suffix. See
+[installation and recovery](INSTALLATION.md#upgrading-existing-device-data) for
+standard versus car updates, preserving versus fresh installs, and retrying an
+interrupted transfer.
+
+Read-only standalone release packaging can run without PlatformIO when supplied
 `--build-dir`, `--partitions`, `--flash-mode`, `--flash-freq`, `--flash-size`
 and the build's installed `--arduino-source-dir`.
 Without those explicit inputs, `scripts/package_release_artifacts.py` resolves
@@ -115,10 +135,27 @@ in this repository.
 ### Local checks
 
 ```sh
-./scripts/ci-test.sh                   # complete pre-push/release code, test, and build gate
-./scripts/run_device_tests.sh --quick  # connected-board boot and heap checks
-./bench.sh --replay --camera          # raw replay/camera evidence, then sampled visual fields
+./scripts/ci-test.sh  # complete pre-push/release code, test, and build gate
+# Uploads a test application; without DEVICE_PORT it can select the first compatible port.
+DEVICE_PORT=/dev/cu.usbmodemXXXX ./scripts/run_device_tests.sh --quick
+# Uploads the current checkout's application, then collects replay/camera evidence.
+DEVICE_PORT=/dev/cu.usbmodemXXXX ./bench.sh --replay --camera
 ```
+
+Replace the example port with the intended DUT's USB port before either upload.
+For checks of firmware already installed on the device, use
+[behavior-bench.sh](../behavior-bench.sh) with its installed git and image
+identities and explicit `--port`; see the
+[unattended behavior bench](behavior/UNATTENDED_BENCH.md) for setup and suites.
+To reanalyze a retained recording without a device, replace the example path with
+the existing private run directory:
+
+```sh
+./behavior-bench.sh analyze --out-dir "$HOME/private-bench/retained-run"
+```
+
+Audio and K-volume reanalysis also require a new `--analysis-dir` outside the
+original capture, as shown in the bench guide.
 
 Automated tests establish code behavior. Device tests and bench runs establish
 only what happened on the connected setup. Camera evidence establishes visible

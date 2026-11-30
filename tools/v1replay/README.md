@@ -27,8 +27,12 @@ defense in depth. Do not bypass it with a forced Git add.
 
 The repository's staged-snapshot privacy scanner independently enforces this
 source allowlist and detects replay-shaped JSON even when it is renamed. The
-tracked pre-commit and pre-push hooks both run that scanner; activate them once
-per clone with `./scripts/setup-hooks.sh` from the repository root.
+tracked pre-commit and pre-push hooks both run that scanner. For an
+[official publisher checkout](../../docs/DEVELOPMENT.md#official-publisher-checkouts),
+activate them once per clone with `./scripts/setup-hooks.sh` from the repository
+root; the script requires the official repository as `origin`. Fork contributors
+should follow the [contributor-fork privacy checks](../../docs/DEVELOPMENT.md#contributor-forks)
+while keeping their fork as `origin`.
 
 ## Build
 

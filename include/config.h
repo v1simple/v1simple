@@ -3,7 +3,7 @@
 #include "display_driver.h"
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "2.4.0"
+#define FIRMWARE_VERSION "2.5.0"
 #endif
 
 // BLE Configuration

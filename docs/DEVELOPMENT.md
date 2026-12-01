@@ -134,6 +134,19 @@ in this repository.
 
 ### Local checks
 
+To reproduce GitHub's Ubuntu gate, start Docker and run this from a clean
+checkout:
+
+```sh
+./scripts/run_clean_linux_ci.sh --engine docker
+```
+
+The script uses the declared Ubuntu x86-64 image and tool versions, tests the
+exact commit in an isolated clone, and checks the built web interface pages. Keep
+the native macOS gate for the Swift, Bluetooth and recorder checks. Package
+acquisition gets at most three attempts for recognized transient download
+failures; tests and analysis failures stop the gate.
+
 ```sh
 ./scripts/ci-test.sh  # complete pre-push/release code, test, and build gate
 # Uploads a test application; without DEVICE_PORT it can select the first compatible port.

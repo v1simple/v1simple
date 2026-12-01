@@ -127,6 +127,9 @@ else
   (cd "$ROOT_DIR/interface" && npm ci)
 fi
 
+"$VALIDATION_PYTHON" "$ROOT_DIR/scripts/bootstrap_platformio_packages.py" \
+  --env "${PIO_ENV:-waveshare-349}"
+
 MANIFEST_PATH="${V1_VALIDATION_MANIFEST:-$ROOT_DIR/.artifacts/linux-validation-environment.txt}"
 "$VALIDATION_PYTHON" "$ROOT_DIR/scripts/check_linux_validation_environment.py" \
   "$PROFILE" --root "$ROOT_DIR" --manifest "$MANIFEST_PATH"

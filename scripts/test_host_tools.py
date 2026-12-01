@@ -29,6 +29,7 @@ class HostToolsTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         for name in ("config/host_tools.json", "scripts/host_tools.py", "scripts/bootstrap_linux_validation.sh",
+                     "scripts/bootstrap_platformio_packages.py",
                      "scripts/check_platformio_core_version.py", "scripts/check_esptool_version.py",
                      "scripts/platformio_ca_bundle.sh", "scripts/run_clean_linux_ci.sh"):
             target = self.root / name
@@ -124,7 +125,9 @@ class HostToolsTests(unittest.TestCase):
         self.assertIn("ruff_version is missing; required 0.16.0",
                       environment.validate_snapshot(valid_snapshot("release", ruff_version=""), changed))
 
-    def bootstrap(self, profile: str, observed_python: str = "3.12", observed_node: str | None = None, checksum_fails: bool = False) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    def bootstrap(self, profile: str, observed_python: str = "3.12", observed_node: str | None = None,
+                  checksum_fails: bool = False, pio_env: str | None = None,
+                  prepare_returncode: int = 0) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         # Substitute only the host OS file and executable effects. The complete
         # production bootstrap body and declaration reader execute unchanged.
         release_file = self.root / "os-release"
@@ -151,6 +154,7 @@ if name in ('python', 'python3'):
         shutil.copyfile(sys.argv[0], target)
         target.chmod(0o755)
     elif args[:2] == ['-m', 'pip']: pass
+    elif args[0].endswith('bootstrap_platformio_packages.py'): raise SystemExit({prepare_returncode!r})
     elif args[0].endswith('check_linux_validation_environment.py'): pass
     else: raise SystemExit('unexpected Python effect')
 elif name == 'uname': print('Linux')
@@ -168,6 +172,9 @@ elif name == 'sha256sum':
             path.chmod(0o755)
         env = dict(os.environ, PATH=str(binary) + ":/usr/bin:/bin", PYTHON_CMD=str(binary / "python3"),
                    V1_PIO_VENV=str(self.root / "pio-env"), V1_SWIFT_ROOT=str(self.root / "swift-env"))
+        env.pop("PIO_ENV", None)
+        if pio_env is not None:
+            env["PIO_ENV"] = pio_env
         result = subprocess.run(["/bin/bash", str(bootstrap), profile], env=env, capture_output=True, text=True)
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return result, calls
@@ -177,7 +184,7 @@ elif name == 'sha256sum':
         self.data["python_packages"]["pioarduino"] = "==6.3.1"
         self.data["swift"]["version"] = "6.3.4"
         self.save()
-        result, calls = self.bootstrap("ci")
+        result, calls = self.bootstrap("ci", pio_env="esp32-s3-car-install")
         self.assertEqual(result.returncode, 0, result.stderr)
         pip = [call for call in calls if call[1:4] == ["-m", "pip", "install"]]
         self.assertEqual(len(pip), 1)
@@ -188,6 +195,18 @@ elif name == 'sha256sum':
         self.assertTrue(any(call[0] == "apt-get" and "libpcre3" in call and "ffmpeg" in call for call in calls))
         self.assertTrue(any("check_linux_validation_environment.py" in call[1] and call[2] == "ci"
                             for call in calls if len(call) > 2))
+        preparation = next(call for call in calls if len(call) > 1 and call[1].endswith("bootstrap_platformio_packages.py"))
+        self.assertEqual(preparation, ["python", str(self.root / "scripts/bootstrap_platformio_packages.py"),
+                                      "--env", "esp32-s3-car-install"])
+        manifest = next(call for call in calls if len(call) > 1 and call[1].endswith("check_linux_validation_environment.py"))
+        self.assertLess(calls.index(pip[0]), calls.index(preparation))
+        self.assertLess(calls.index(preparation), calls.index(manifest))
+
+    def test_failed_package_preparation_stops_before_environment_manifest(self) -> None:
+        result, calls = self.bootstrap("ci", prepare_returncode=23)
+        self.assertEqual(result.returncode, 23)
+        self.assertTrue(any(len(call) > 1 and call[1].endswith("bootstrap_platformio_packages.py") for call in calls))
+        self.assertFalse(any(len(call) > 1 and call[1].endswith("check_linux_validation_environment.py") for call in calls))
 
     def test_wrong_observed_python_or_node_fails_before_install(self) -> None:
         for python_version, node_version, diagnostic in (("3.11", "22.23.3", "Python 3.12"),
@@ -256,6 +275,12 @@ if name == 'docker' and args[0] == 'run':
         pip = next(call for call in calls if call[1:4] == ["-m", "pip", "install"])
         self.assertEqual(pip[4:], ["pioarduino==6.2.0", "esptool==5.4.0", "esp-idf-size==2.2.1", "Pillow>=13,<14", "littlefs-python==0.18.0"])
         self.assertIn(["npm", "ci"], calls)
+        preparation = next(call for call in calls if len(call) > 1 and call[1].endswith("bootstrap_platformio_packages.py"))
+        self.assertEqual(preparation, ["python3", str(self.root / "scripts/bootstrap_platformio_packages.py"),
+                                      "--env", "waveshare-349"])
+        manifest = next(call for call in calls if len(call) > 1 and call[1].endswith("check_linux_validation_environment.py"))
+        self.assertLess(calls.index(pip), calls.index(preparation))
+        self.assertLess(calls.index(preparation), calls.index(manifest))
 
     def test_ca_discovery_reads_optional_fallback_with_only_base_python(self) -> None:
         binary = self.root / "bin"

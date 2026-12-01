@@ -95,6 +95,8 @@ enum V1 {
     enum PacketID: UInt8 {
         case reqVersion = 0x01
         case respVersion = 0x02
+        case reqSerialNumber = 0x03
+        case respSerialNumber = 0x04
         case reqUserBytes = 0x11
         case respUserBytes = 0x12
         case reqWriteUserBytes = 0x13
@@ -506,6 +508,14 @@ enum V1 {
         return frame(header: header, id: PacketID.respVersion.rawValue, payload: payload, checksum: checksum)
     }
 
+    /// ESP 3.016, page 14: ten ASCII serial characters, then the checksum.
+    /// This fixed synthetic identity never comes from a physical detector.
+    /// https://github.com/ValentineResearch/AndroidESPLibrary2/blob/master/Specification/ESP%20Specification%203_016.pdf
+    static func serialNumberPacket(header: Header, checksum: Bool) -> [UInt8] {
+        return frame(header: header, id: PacketID.respSerialNumber.rawValue,
+                     payload: Array("REPLAY0001".utf8), checksum: checksum)
+    }
+
     /// respAllVolume — exactly four bytes: main, muted, savedMain, savedMuted.
     static func allVolumePacket(header: Header,
                                 main: UInt8,
@@ -657,18 +667,23 @@ enum V1 {
                               version: String,
                               header: Header = .v1ToApp,
                               checksum: Bool = true) -> ReplyDecision? {
-        guard request.id == PacketID.reqVersion.rawValue,
-              request.payload.isEmpty,
+        guard request.payload.isEmpty,
               request.raw.count >= 7,
               request.raw[1] == 0xDA,
               request.raw[2] == 0xE6 else {
             return nil
         }
 
-        return ReplyDecision(
-            channel: .displayShort,
-            bytes: versionPacket(header: header, version: version, checksum: checksum)
-        )
+        switch request.id {
+        case PacketID.reqVersion.rawValue:
+            return ReplyDecision(channel: .displayShort,
+                bytes: versionPacket(header: header, version: version, checksum: checksum))
+        case PacketID.reqSerialNumber.rawValue:
+            return ReplyDecision(channel: .displayShort,
+                bytes: serialNumberPacket(header: header, checksum: checksum))
+        default:
+            return nil
+        }
     }
 
     /// Pull complete AA…AB frames out of a rolling buffer. Leaves any partial
@@ -712,6 +727,8 @@ enum V1 {
         switch id {
         case 0x01: return "reqVersion"
         case 0x02: return "respVersion"
+        case 0x03: return "reqSerialNumber"
+        case 0x04: return "respSerialNumber"
         case 0x11: return "reqUserBytes"
         case 0x12: return "respUserBytes"
         case 0x13: return "reqWriteUserBytes"

@@ -134,6 +134,7 @@ public final class CBPeripheralManager {
     public var invalidOperations: [String] = []
     public var addCount = 0
     public var startCount = 0
+    public var deferAdvertisingStop = false
     private var advertisingPaused = false
     public init(delegate: CBPeripheralManagerDelegate?, queue: DispatchQueue?, options: [String: Any]?) {
         Self.latest = self
@@ -159,7 +160,11 @@ public final class CBPeripheralManager {
         if state != .poweredOn { invalidOperations.append("advertise while unavailable") }
         isAdvertising = true; startCount += 1
     }
-    public func stopAdvertising() { isAdvertising = false; advertisingPaused = false }
+    public func stopAdvertising() {
+        if !deferAdvertisingStop { isAdvertising = false }
+        advertisingPaused = false
+    }
+    public func completeAdvertisingStop() { isAdvertising = false }
     public func removeAllServices() { services.removeAll() }
     public func respond(to: CBATTRequest, withResult: CBATTError.Code) { responses.append(to) }
     public func updateValue(_ data: Data, for characteristic: CBMutableCharacteristic,

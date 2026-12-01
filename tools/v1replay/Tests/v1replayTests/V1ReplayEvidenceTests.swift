@@ -76,6 +76,46 @@ final class V1ReplayEvidenceTests: XCTestCase {
         }
     }
 
+    func testExternalPhasesKeepClearAndBandChangesWithoutDetectorCheckpoints() throws {
+        let samples: [[String: Any]] = [
+            ["offsetSeconds": 0.0, "strength": 6, "direction": "FRONT",
+             "active": false, "phaseIndex": 0],
+            ["offsetSeconds": 120.0, "strength": 6, "direction": "FRONT",
+             "band": "Ka", "frequencyGHz": 34.7, "phaseIndex": 1],
+            ["offsetSeconds": 240.0, "strength": 6, "direction": "FRONT",
+             "active": false, "phaseIndex": 2],
+            ["offsetSeconds": 360.0, "strength": 6, "direction": "FRONT",
+             "band": "K", "frequencyGHz": 24.15, "phaseIndex": 3],
+        ]
+        let encounter = try loadExternal(samples)
+        XCTAssertEqual(encounter.samples.map(\.phase), ["external_0", "external_1", "external_2", "external_3"])
+        XCTAssertEqual(encounter.samples.map { $0.alerts.count }, [0, 1, 0, 1])
+        XCTAssertEqual(encounter.samples[1].priorityAlert?.band.mask, V1.Band.ka.mask)
+        XCTAssertEqual(encounter.samples[1].priorityAlert?.frequencyMHz, 34700)
+        XCTAssertEqual(encounter.samples[3].priorityAlert?.band.mask, V1.Band.k.mask)
+        XCTAssertEqual(encounter.samples[3].priorityAlert?.frequencyMHz, 24150)
+        XCTAssertEqual(encounter.changeIndices, [0, 1, 2, 3])
+        XCTAssertTrue(encounter.detectorModeCheckpoints.isEmpty)
+        XCTAssertTrue(encounter.detectorVolumeCheckpoints.isEmpty)
+        XCTAssertTrue(encounter.detectorMuteCheckpoints.isEmpty)
+        let control = V1.Session.ControlState(mode: .allBogeys, mainVolume: 4,
+            mutedVolume: 0, savedMainVolume: 4, savedMutedVolume: 0)
+        let clear = V1.PlaybackPacketPlan(sample: encounter.samples[0], controlState: control,
+            displayOn: true, muted: false, blinkBogey: false, blinkArrow: false)
+        XCTAssertEqual(clear.emissions.count, 2)
+        XCTAssertEqual(clear.emissions[0].bytes[3], 0x43)
+        XCTAssertEqual(clear.emissions[0].bytes[5], 0, "clear must be count zero, not a strength-zero alert")
+        XCTAssertEqual(clear.emissions[1].bytes[3], 0x31)
+    }
+
+    func testExternalPhasesRejectUnknownBandAndInvalidPhaseIdentity() throws {
+        for patch: [String: Any] in [["band": "unknown"], ["phaseIndex": -1], ["phaseIndex": 10000]] {
+            let sample = ["offsetSeconds": 0.0, "strength": 6, "direction": "FRONT"]
+                .merging(patch) { _, replacement in replacement }
+            XCTAssertThrowsError(try loadExternal([sample]))
+        }
+    }
+
     func testExternalInputRejectsFrequencyConversionOverflow() throws {
         // Both an out-of-range integer conversion and overflow during GHz-to-MHz
         // scaling must be ordinary input errors, not process traps.

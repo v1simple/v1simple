@@ -611,10 +611,11 @@ claim a packet-free tail while the terminal clear is still queued asynchronously
     return candidates[-1] if candidates else None
 
 
-def is_idle_notification(event: dict[str, Any]) -> bool:
-    """A checksum-valid, untagged terminal idle display, not an alert-table clear."""
+def is_idle_notification(event: dict[str, Any], *, require_untagged: bool = True) -> bool:
+    """A checksum-valid idle display; terminal callers require it untagged."""
     if (event.get("state") != "notification_accepted" or event.get("characteristic") != "B2CE"
-            or event.get("stimulusSequence") is not None or event.get("emissionOrdinal") is not None):
+            or (require_untagged and (event.get("stimulusSequence") is not None
+                                     or event.get("emissionOrdinal") is not None))):
         return False
     try:
         raw = bytes.fromhex(event.get("payloadHex", ""))
@@ -666,6 +667,28 @@ def warning_scenario() -> dict[str, Any]:
         for index in range(28)]}
 
 
+def jbv1_scenario() -> dict[str, Any]:
+    """Bounded continuous phases advanced by the app runner's observed results.
+
+    Numeric phase indices become generic external_N labels in replay evidence;
+    no source label is imported from runtime input. Mode and volume are left to
+    actual accessory commands rather than detector-authored checkpoints.
+    This first round trip uses distinct Ka frequencies; other bands and their
+    app policies require their own selected cases.
+    """
+    phases = [(False, "Ka", 34700), (True, "Ka", 34700),
+              (False, "Ka", 34700), (True, "Ka", 34850),
+              (False, "K", 24150), (True, "Ka", 34700),
+              (False, "Ka", 34700)]
+    return {"band": "Ka", "frequencyMHz": 34700, "samples": [
+        {"offsetSeconds": (phase * 360 + tick) / 3,
+         "strength": 6, "direction": "FRONT", "muteState": "off",
+         "active": active, "band": band, "frequencyGHz": frequency / 1000,
+         "phaseIndex": phase}
+        for phase, (active, band, frequency) in enumerate(phases)
+        for tick in range(360)]}
+
+
 def accepted_capture_replies(events: list[dict[str, Any]], detector_volume: int) -> dict[str, Any] | None:
     """The paused audio lead must deliver the emulator's complete settings reply set.
 
@@ -710,11 +733,11 @@ class ReplaySession:
                  process_factory: Callable[..., Any] = subprocess.Popen,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
-        if scenario not in {"clearance", "persistence", "audio", "warning"}:
+        if scenario not in {"clearance", "persistence", "audio", "warning", "jbv1"}:
             raise ValueError("unknown behavior replay scenario")
-        if ((scenario in {"audio", "warning"}) != (authored is not None)
+        if ((scenario in {"audio", "warning", "jbv1"}) != (authored is not None)
                 or type(detector_volume) is not int or not 0 <= detector_volume <= 9):
-            raise ValueError("audio replay requires an authored input and valid detector volume")
+            raise ValueError("authored replay requires input and valid detector volume")
         self.executable, self.out_dir = Path(executable).resolve(), Path(out_dir).resolve()
         if any((ancestor / ".git").exists() for ancestor in (self.out_dir, *self.out_dir.parents)):
             raise ValueError("behavior replay evidence must be outside Git checkouts")
@@ -727,6 +750,7 @@ class ReplaySession:
         self.lease = self.process = self.log_handle = None
         self.master_fd: int | None = None
         self.events: list[dict[str, Any]] = []
+        self.control_requests: list[dict[str, Any]] = []
         self._offset, self._pending = 0, b""
         self._completion_target = 1
         self.result: dict[str, Any] | None = None
@@ -757,6 +781,8 @@ class ReplaySession:
                 _write_json(path, self.authored)
                 command += ["--scenario", str(path), "--paused", "--idle-lead", "3",
                             "--volume", f"{self.detector_volume},0"]
+                if self.scenario == "jbv1":
+                    command += ["--hide-after-subscribe"]
             _write_json(self.out_dir / "launch-intent.json", {
                 "command": command, "executable_sha256": hashlib.sha256(self.executable.read_bytes()).hexdigest(),
                 "host_monotonic_ns": round(self.clock() * 1e9)})
@@ -824,13 +850,13 @@ class ReplaySession:
 
     def paused_ready(self) -> bool:
         """Require the real START handshake and accepted idle pixels' stimulus."""
-        if self.scenario not in {"audio", "warning"} or self._released:
-            raise CaptureError("readiness requires the owned unreleased audio replay")
+        if self.scenario not in {"audio", "warning", "jbv1"} or self._released:
+            raise CaptureError("readiness requires the owned unreleased authored replay")
         problem = self.health_problem()
         if problem:
             raise CaptureError(problem)
         if any(event["state"] == "stimulus_requested" for event in self.events):
-            raise CaptureError("audio stimulus began before automatic release")
+            raise CaptureError("authored stimulus began before automatic release")
         transports = [event for event in self.events if event["state"] == "session_transport"]
         log = self.log_path.read_text(errors="replace")
         return bool(transports and transports[-1].get("active") is True
@@ -842,7 +868,7 @@ class ReplaySession:
                            pump: Callable[[], None] | None = None) -> dict[str, Any]:
         """Automatically release once a continuous connected idle is observed."""
         if not math.isfinite(seconds) or seconds < 3 or not math.isfinite(timeout_s) or timeout_s <= 0:
-            raise ValueError("audio readiness requires at least three idle seconds and a bounded timeout")
+            raise ValueError("readiness requires at least three idle seconds and a bounded timeout")
         deadline = self.clock() + timeout_s
         while self.clock() < deadline:
             if pump:
@@ -851,7 +877,7 @@ class ReplaySession:
                 break
             self.sleep(.05)
         else:
-            raise CaptureError("audio replay did not reach paused handshake readiness")
+            raise CaptureError("authored replay did not reach paused handshake readiness")
         ready = round(self.clock() * 1e9)
         capture_replies = accepted_capture_replies(self.events, self.detector_volume)
         event_index = len(self.events)
@@ -860,15 +886,15 @@ class ReplaySession:
                 pump()
             if not self.paused_ready() or any(event.get("state") == "session_transport"
                     and event.get("active") is False for event in self.events[event_index:]):
-                raise CaptureError("audio connected-idle control lost transport")
+                raise CaptureError("connected-idle control lost transport")
             self.sleep(.05)
         if pump:
             pump()
         if not self.paused_ready() or any(event.get("state") == "session_transport"
                 and event.get("active") is False for event in self.events[event_index:]):
-            raise CaptureError("audio connected-idle control lost transport")
+            raise CaptureError("connected-idle control lost transport")
         if self.master_fd is None:
-            raise CaptureError("audio replay has no owned input channel")
+            raise CaptureError("authored replay has no owned input channel")
         before = round(self.clock() * 1e9)
         if self.scenario == "warning":
             zero = [event["hostMonotonicNs"] for event in self.events if is_idle_notification(event)
@@ -881,6 +907,60 @@ class ReplaySession:
                 "release_after_ns": round(self.clock() * 1e9),
                 "capture_replies": capture_replies,
                 "readiness": "accepted idle display and complete capture replies, active transport, parsed START log, paused timeline"}
+
+    def next_change(self) -> dict[str, Any]:
+        """Request one JBV1 phase transition; callers must observe its delivery.
+
+        The write bracket records host input only. A later stimulus request and
+        matching accepted notifications establish which transition occurred.
+        """
+        if self.scenario != "jbv1" or not self._released or self.master_fd is None:
+            raise CaptureError("phase control requires the released owned JBV1 replay")
+        problem = self.health_problem()
+        if problem:
+            raise CaptureError(problem)
+        transports = [event for event in self.events if event.get("state") == "session_transport"]
+        stimuli = [event for event in self.events if event.get("state") == "stimulus_requested"]
+        if not transports or transports[-1].get("active") is not True or not stimuli:
+            raise CaptureError("phase control has no current transport/stimulus evidence")
+        last = stimuli[-1]
+        phase = last.get("expected", {}).get("phase")
+        expected_current = f"external_{len(self.control_requests)}"
+        if phase != expected_current or len(self.control_requests) >= 6:
+            raise CaptureError("previous JBV1 phase transition is unobserved or timeline advanced unexpectedly")
+        record = {"control": "next_change", "control_sequence": len(self.control_requests) + 1,
+                  "from_phase": phase, "expected_phase": f"external_{len(self.control_requests) + 1}",
+                  "after_event_index": len(self.events), "after_stimulus_sequence": last.get("stimulusSequence"),
+                  "request_before_ns": round(self.clock() * 1e9)}
+        count = os.write(self.master_fd, b".")
+        record["request_after_ns"] = round(self.clock() * 1e9)
+        if count != 1:
+            raise CaptureError("JBV1 phase-control input was not written completely")
+        self.control_requests.append(record)
+        return dict(record)
+
+    def _jbv1_controlled_completion(self, phases: list[dict[str, Any]]) -> bool:
+        if ([phase["phase"] for phase in phases] != [f"external_{index}" for index in range(7)]
+                or [request["expected_phase"] for request in self.control_requests]
+                    != [f"external_{index}" for index in range(1, 7)]):
+            return False
+        final = [event for event in self.events if event.get("state") == "stimulus_requested"
+                 and event.get("expected", {}).get("phase") == "external_6"
+                 and event.get("expected", {}).get("alerts") == []]
+        for request in final:
+            accepted = [event for event in self.events
+                        if event.get("state") == "notification_accepted"
+                        and event.get("stimulusSequence") == request.get("stimulusSequence")]
+            clear = [event for event in accepted if event.get("emissionOrdinal") == 0
+                     and is_clear_notification(event)]
+            idle = [event for event in accepted if event.get("emissionOrdinal") == 1
+                    and is_idle_notification(event, require_untagged=False)]
+            if (len(clear) == len(idle) == 1
+                    and type(request.get("requestedHostMonotonicNs")) is int
+                    and request["requestedHostMonotonicNs"] <= clear[0]["hostMonotonicNs"]
+                    <= idle[0]["hostMonotonicNs"]):
+                return True
+        return False
 
     def hold_quiet(self, seconds: float = 6, *, pump: Callable[[], None] | None = None,
                    delivery_timeout_s: float = 2) -> dict[str, Any]:
@@ -985,8 +1065,15 @@ class ReplaySession:
         except CaptureError as exc:
             errors.append(str(exc))
             phases = []
+        authored_complete = complete_count >= self._completion_target
+        controlled_complete = self.scenario == "jbv1" and self._jbv1_controlled_completion(phases)
+        collection_complete = controlled_complete if self.scenario == "jbv1" else authored_complete
         self.result = {"scenario": self.scenario, "lifecycle_completed": bool(
-            completed and was_running and graceful and complete_count >= self._completion_target and not errors),
+            completed and was_running and graceful and collection_complete and not errors),
+            "completion_kind": "controlled_phases" if self.scenario == "jbv1" else "authored_timeline",
+            "authored_timeline_completed": authored_complete,
+            "controlled_phases_completed": controlled_complete,
+            "control_requests": self.control_requests,
             "returncode": code, "graceful_stop_confirmed": graceful, "errors": errors,
             "complete_count": complete_count, "events": self.events,
             "accepted_clear_events": [event for event in self.events if is_clear_notification(event)],

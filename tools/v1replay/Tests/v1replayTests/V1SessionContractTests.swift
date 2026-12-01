@@ -4,6 +4,30 @@ import XCTest
 
 final class V1SessionContractTests: XCTestCase {
 
+    func testSerialRequestWaitsForCompleteFrameAndRejectsMalformedCommands() {
+        let serial: [UInt8] = [0xAA, 0xDA, 0xE6, 0x03, 0x01, 0x6E, 0xAB]
+        let expected = V1.Session.Effect.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x04, 0x0B,
+            0x52, 0x45, 0x50, 0x4C, 0x41, 0x59, 0x30, 0x30, 0x30, 0x31,
+            0x07, 0xAB,
+        ]))
+        for split in 1..<serial.count {
+            var session = V1.Session()
+            let before = session.persistentState
+            XCTAssertEqual(session.receive(Array(serial.prefix(split))), [])
+            XCTAssertEqual(session.receive(Array(serial.dropFirst(split)) + serial).map(\.effects),
+                           [[expected], [expected]])
+            XCTAssertEqual(session.persistentState, before)
+        }
+        var session = V1.Session()
+        var badChecksum = serial
+        badChecksum[5] ^= 1
+        XCTAssertEqual(session.receive(badChecksum)[0].effects, [.rejected(.invalidChecksum)])
+        let extra = request(.reqSerialNumber, payload: [0])
+        XCTAssertEqual(session.receive(extra)[0].effects,
+                       [.rejected(.unexpectedPayload(packetID: 0x03, count: 1))])
+    }
+
     func testEveryVersionRequestSplitPointProducesOneLiteralShortReply() {
         let request: [UInt8] = [0xAA, 0xDA, 0xE6, 0x01, 0x01, 0x6C, 0xAB]
         let expected = V1.Session.Effect.reply(V1.ReplyDecision(

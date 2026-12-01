@@ -65,6 +65,24 @@ final class V1ProtocolContractTests: XCTestCase {
         XCTAssertEqual(reply.payload, Array("v4.1038".utf8))
     }
 
+    func testSerialReplyUsesTenSyntheticASCIIBytesAndCanonicalFraming() throws {
+        var buffer: [UInt8] = [0xAA, 0xDA, 0xE6, 0x03, 0x01, 0x6E, 0xAB]
+        let request = try XCTUnwrap(V1.drainFrames(from: &buffer).first)
+        let decision = try XCTUnwrap(V1.replyDecision(for: request, version: "4.1038"))
+        XCTAssertEqual(decision.channel, .displayShort)
+        XCTAssertEqual(decision.bytes, [
+            0xAA, 0xD6, 0xEA, 0x04, 0x0B,
+            0x52, 0x45, 0x50, 0x4C, 0x41, 0x59, 0x30, 0x30, 0x30, 0x31,
+            0x07, 0xAB,
+        ])
+        let reply = try ContractFrame.decode(decision.bytes)
+        XCTAssertEqual(reply.destination, 0xD6)
+        XCTAssertEqual(reply.origin, 0xEA)
+        XCTAssertEqual(reply.packetID, 0x04)
+        XCTAssertEqual(reply.payload, Array("REPLAY0001".utf8))
+        XCTAssertEqual(reply.payload.count, 10)
+    }
+
     func testManualCribRepliesUseCanonicalTargetedFraming() throws {
         let replies = V1.cribReplyPackets(version: "4.1038", main: 4, muted: 0)
         XCTAssertEqual(replies.version, [

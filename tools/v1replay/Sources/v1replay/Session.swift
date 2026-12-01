@@ -362,7 +362,7 @@ extension V1 {
 
             let effects: [Effect]
             switch packet.id {
-            case PacketID.reqVersion.rawValue:
+            case PacketID.reqVersion.rawValue, PacketID.reqSerialNumber.rawValue:
                 guard let reply = V1.replyDecision(
                     for: packet,
                     version: config.version,

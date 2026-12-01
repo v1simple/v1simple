@@ -271,6 +271,12 @@ and discarded. Other consumed sample fields are `strength`, `frequencyGHz`,
 `direction`, and `muteState`; top-level protocol fields are `band` and
 `frequencyMHz`.
 
+Generated integration inputs may override `band` per sample, set `active: false`
+for a real count-zero clear, and provide `phaseIndex` from 0 through 9999. A phase
+index is exposed as the generic label `external_N`; arbitrary source labels and
+notes are not imported. Omitted fields preserve the legacy single-band active
+row and `external` phase. These fields do not create mode or volume checkpoints.
+
 The `export` command prints derived packet streams to standard output. Bench
 export intentionally supports only the machine-readable CSV format. Keep any
 redirected output outside Git as well. A later external bench runner can save:
@@ -320,12 +326,16 @@ optional because the packets generated here fit B2CE.
 
 The emulator retains incomplete command frames and drains complete frames in
 wire order. Incoming v1simple commands require a valid checksum and the
-`DA E6` request header. The connect handshake answers version and all-volume
+`DA E6` request header. The connect handshake answers version, serial and all-volume
 queries, and alert rows are withheld until `reqStartAlertData` unless
 `--always-alerts` is selected. While managed playback is waiting for that
 request, it emits idle `infDisplayData` packets with TS Holdoff cleared, as a
 physical V1 does to grant accessories a transmission time slice. Those baseline
 packets do not start or advance the authored encounter.
+
+The serial reply uses the fixed synthetic identity `REPLAY0001`. ESP 3.016,
+page 14 specifies ten ASCII bytes and a checksum (payload length 11); no physical
+detector serial is read or retained by the emulator.
 
 Each active bench step sends a complete alert table with one priority row,
 followed by display data derived from that row. Empty steps send an explicit
@@ -338,6 +348,40 @@ reproduce historical host fixtures; current firmware rejects its noncanonical
 With `--machine-events`, notification events include sequence, characteristic,
 payload identity, and host monotonic time. CoreBluetooth accepting an update
 does not prove that the DUT received, parsed, or rendered it.
+
+`detector_command` records each complete request decoded at the emulated
+detector, including its exact frame and payload, command sequence, transport
+generation, the characteristic whose write completed it, model acceptance or
+rejection, and the resulting modeled settings. It is emitted before the next
+queued request changes that state. Its host monotonic timestamp is taken after
+complete-frame decoding, rather than at on-air receipt. Acceptance means the
+model handled the request without a syntax rejection; verify reply notifications
+and result fields separately. The event does not establish durable state-file
+storage or physical detector behavior. A partial frame produces no command
+event. No central identifier is included.
+
+For an event-driven external controller, give stdin a PTY: `n` steps, `.` seeks
+to the next change, and `r` restarts. These use the same controls as the
+interactive console; a plain pipe does not enable key input. Pausing does not
+refresh the held sample. For continuous detector traffic during external UI
+operations, run a scenario with generously bounded phases and repeated samples,
+then seek to the next phase when its assertions complete. Wait for
+`stimulus_requested` and the associated notification evidence after each action,
+and use `q` for graceful shutdown and state-file flushing.
+
+For a bench with both a DUT and a companion app, `--hide-after-subscribe` stops
+the emulator's advertisement once the DUT subscribes to short notifications.
+The service, replies and existing BLE link remain active. Advertising resumes
+after the last short subscriber leaves, permitting upstream recovery. This
+prevents the app from discovering the upstream fixture instead of the DUT;
+confirm the app's actual selected device as well. The default remains visible.
+`advertising_state` machine events report the local CoreBluetooth advertising
+flag, whether the option is configured, display subscription and
+`hiddenAfterSubscribe`, with a host monotonic timestamp. These are local stack
+observations, rather than an independent on-air capture. Each snapshot reads
+the current CoreBluetooth property on its owned queue; a stop request alone
+cannot set the hidden observation. Asynchronous stop completion is reobserved
+for up to half a second without issuing another stop request.
 
 Host tests cover packet construction and session decisions. Physical BLE subscription,
 notification delivery, firmware rendering, and visible pixels require

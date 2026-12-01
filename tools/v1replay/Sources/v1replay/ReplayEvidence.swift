@@ -42,6 +42,77 @@ struct ReplayMuteCommandEvent: Encodable, Equatable {
     var machineEventLine: String { encodedMachineEventLine(self) }
 }
 
+/// One complete ESP request decoded by the emulated detector. State is captured
+/// immediately after that request, before the next queued request is applied.
+/// Acceptance means the model handled the request without a syntax rejection;
+/// it does not prove reply delivery, durable file storage, or physical V1 state.
+struct ReplayDetectorCommandEvent: Encodable, Equatable {
+    let state = "detector_command"
+    let schemaVersion = 1
+    let commandSequence: Int
+    let transportGeneration: UInt64
+    let completingCharacteristic: String
+    let commandID: UInt8
+    let commandHex: String
+    let payloadHex: String
+    let accepted: Bool
+    let rejectionReason: String?
+    let alertDataRequested: Bool
+    let modelState: V1.Session.PersistentState
+    /// Host time after complete-frame decoding, not an on-air receipt time.
+    let hostMonotonicNs: UInt64
+
+    init(outcome: V1.Session.CommandOutcome,
+         commandSequence: Int,
+         transportGeneration: UInt64,
+         completingCharacteristic: String,
+         alertDataRequested: Bool,
+         modelState: V1.Session.PersistentState,
+         hostMonotonicNs: UInt64) {
+        self.commandSequence = commandSequence
+        self.transportGeneration = transportGeneration
+        self.completingCharacteristic = completingCharacteristic
+        commandID = outcome.packet.id
+        commandHex = outcome.packet.raw.map { String(format: "%02X", $0) }.joined()
+        payloadHex = outcome.packet.payload.map { String(format: "%02X", $0) }.joined()
+        rejectionReason = outcome.effects.compactMap { effect in
+            switch effect {
+            case .rejected(let reason): return String(describing: reason)
+            case .unhandled: return "unhandled"
+            default: return nil
+            }
+        }.first
+        accepted = rejectionReason == nil
+        self.alertDataRequested = alertDataRequested
+        self.modelState = modelState
+        self.hostMonotonicNs = hostMonotonicNs
+    }
+
+    var machineEventLine: String { encodedMachineEventLine(self) }
+}
+
+/// CoreBluetooth's local advertiser state, not an independent on-air capture.
+struct ReplayAdvertisingStateEvent: Encodable, Equatable {
+    let state = "advertising_state"
+    let schemaVersion = 1
+    let advertising: Bool
+    let hideAfterSubscribeConfigured: Bool
+    let displaySubscribed: Bool
+    let hiddenAfterSubscribe: Bool
+    let hostMonotonicNs: UInt64
+
+    init(advertising: Bool, hideAfterSubscribeConfigured: Bool,
+         displaySubscribed: Bool, hostMonotonicNs: UInt64) {
+        self.advertising = advertising
+        self.hideAfterSubscribeConfigured = hideAfterSubscribeConfigured
+        self.displaySubscribed = displaySubscribed
+        hiddenAfterSubscribe = hideAfterSubscribeConfigured && displaySubscribed && !advertising
+        self.hostMonotonicNs = hostMonotonicNs
+    }
+
+    var machineEventLine: String { encodedMachineEventLine(self) }
+}
+
 /// Controlled ATT-response fault. No central identifiers are recorded.
 struct ReplayCommandAckFaultEvent: Encodable, Equatable {
     enum State: String, Encodable {

@@ -69,6 +69,67 @@ the ten-second warning. It temporarily silences the speaker, restores all owned
 settings, and never starts a microphone recorder. It requires 5 GB, a qualified
 candidate, and `--real-v1-off`; `all` and `acceptance` keep their existing scope.
 
+`--suite jbv1` operates the installed Android JBV1 app through the physical DUT
+proxy and the controlled detector emulator. Select the tablet explicitly:
+
+```sh
+./behavior-bench.sh run --suite jbv1 \
+  --android-serial <authorized-device-serial> --adb <adb-executable> \
+  --git <installed-git> --image <installed-image> \
+  --out-dir <private-new-run-directory>
+```
+
+ADB must already be authorized on the unlocked tablet. This initial recipe
+admits the supported app version on its disconnected Main screen, with proxy
+mode enabled and local OBD and AutoPush disabled on the DUT. It preserves app
+preferences, uses fresh semantic UI observations, and records exact app/Android
+identities. Missing controls, a changed app version or an uncertain observation
+cannot pass. The emulator hides its upstream advertisement after the DUT
+subscribes, so JBV1 cannot select the upstream test peer instead of the physical
+proxy. Independent physical Bluetooth-indicator observations also establish
+the phone's attachment and departure.
+
+Build and install the [Android observer/control helper](../../tools/android-observer/README.md)
+once on the selected tablet. The JBV1 recipe defaults to its immediate hierarchy
+backend and verifies the installed APK against the local built file. An explicit
+`--android-observer-apk-sha256` can pin a retained helper from another build host.
+The recipe explicitly uses the helper's separate accessibility controller for
+clicks and mode long-clicks. It revalidates the exact visible, enabled node and
+its supported action, then sends one action, retaining Android's delivery
+receipt. There is no gesture fallback or input retry. Navigation waits for a
+fresh observed destination within the original action deadline. The generic
+Android adapter also supports the standard `uiautomator` observation backend;
+the JBV1 recipe requires the observer backend for its explicit semantic control.
+A missing or partial tree cannot establish an app-state pass.
+
+The initial recipe checks two distinct Ka frequencies, actual JBV1 app mute and
+volume restoration with returned detector feedback, the complete detector mode
+cycle with fresh readback and restoration, clear/reappearance, and app reconnect.
+It uses the existing camera, DUT/radio leases and restoration
+journal. Private evidence includes original Android XML, command and notification
+records, physical camera pixels and cleanup receipts. Android restoration
+returns the admitted disconnected Main screen without clearing app data; future
+recipes that mutate preferences need owned-field recovery before making those
+changes. The DUT's owned display/persistence settings and original profile bytes
+are checked after restoration.
+
+The physical reader checks the complete MUTED badge and gray band/arrow shapes
+separately from the app's mute label and detector volume feedback. Its templates
+come from the shipping font and display geometry; expected values enter only
+after pixel reading. Partial glyphs and uncertain mute presentation cannot pass.
+
+This first recipe grades long, controlled states. Its bounded UI observations
+do not qualify short-alert loss, precise Android rendering latency, JBV1 speech,
+GPS/OBD inputs, or physical-detector settings behavior. The separate Mac replay
+proxy is not part of its timing path. A camera-only `analyze` command cannot
+requalify the app, command and cleanup portions of a JBV1 run; its original
+complete result remains authoritative. The existing `all` selection keeps its
+previous meaning.
+
+The Android adapter and JBV1 evidence regression tests run in `ci-test.sh`.
+The device recipe records the exact installed app, helper, Android and DUT
+identities alongside its actual-app, protocol, camera and restoration results.
+
 A fade exposure can remain unreadable between a complete glyph and blank.
 Only then, the analyzer inspects every retained native frame in a bounded
 neighborhood. Opposite complete endpoints must be within 50 ms, with intact

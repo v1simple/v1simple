@@ -8,10 +8,12 @@ final class Fixture {
     let first = CBCentral()
     let second = CBCentral()
 
-    init(deferred: Bool = false, publish: Bool = true, commandAckHoldMs: Int? = nil) {
+    init(deferred: Bool = false, publish: Bool = true, commandAckHoldMs: Int? = nil,
+         hideAfterSubscribe: Bool = false) {
         var config = V1Peripheral.Config()
         config.deferAdvertising = deferred
         config.commandAckHoldMs = commandAckHoldMs
+        config.hideAfterSubscribe = hideAfterSubscribe
         peripheral = V1Peripheral(config: config)
         manager = CBPeripheralManager.latest!
         peripheral.queue.sync {
@@ -87,6 +89,174 @@ final class Fixture {
 }
 
 final class PeripheralLifecycleTests: XCTestCase {
+    @objc func testSerialRequestReachesActualShortNotificationAndCommandEvidence() {
+        let f = Fixture(hideAfterSubscribe: true)
+        var events: [ReplayDetectorCommandEvent] = []
+        f.peripheral.onDetectorCommandEvent = { events.append($0) }
+        f.peripheral.queue.sync {
+            f.subscribe(f.first)
+            f.write(f.first, id: 0x03)
+            XCTAssertEqual(f.received(f.first), [[
+                0xAA, 0xD6, 0xEA, 0x04, 0x0B,
+                0x52, 0x45, 0x50, 0x4C, 0x41, 0x59, 0x30, 0x30, 0x30, 0x31,
+                0x07, 0xAB,
+            ]])
+            XCTAssertEqual(events.count, 1)
+            XCTAssertEqual(events.first?.commandID, 0x03)
+            XCTAssertEqual(events.first?.accepted, true)
+        }
+    }
+
+    @objc func testDeferredAdvertisingStopReportsActualFlagUntilLaterObservation() {
+        let f = Fixture(hideAfterSubscribe: true)
+        let observed = expectation(description: "actual asynchronous stop is observed")
+        var fulfilled = false
+        f.peripheral.onStateChange = {
+            let event = f.peripheral.advertisingStateEvent
+            if event.hiddenAfterSubscribe && !fulfilled {
+                fulfilled = true
+                observed.fulfill()
+            }
+        }
+        f.peripheral.queue.sync {
+            f.manager.deferAdvertisingStop = true
+            f.subscribe(f.first)
+            let immediate = f.peripheral.advertisingStateEvent
+            XCTAssertTrue(immediate.advertising, "a stop request is not a confirmed stop")
+            XCTAssertFalse(immediate.hiddenAfterSubscribe)
+            f.manager.completeAdvertisingStop()
+        }
+        // No further BLE callback is required to refresh the evidence.
+        wait(for: [observed], timeout: 2)
+        let fresh = f.peripheral.advertisingStateEvent
+        XCTAssertFalse(fresh.advertising)
+        XCTAssertTrue(fresh.hiddenAfterSubscribe)
+        f.peripheral.stop()
+    }
+
+    @objc func testHiddenAdvertiserKeepsShortOwnerTrafficAndResumesAfterLastDeparture() {
+        let f = Fixture(hideAfterSubscribe: true)
+        var states: [ReplayAdvertisingStateEvent] = []
+        f.peripheral.onStateChange = { states.append(f.peripheral.advertisingStateEvent) }
+        f.peripheral.queue.sync {
+            f.subscribe(f.first, to: V1.displayLongUUID)
+            XCTAssertTrue(f.manager.isAdvertising, "a long-only subscriber must not claim isolation")
+            f.subscribe(f.first)
+            XCTAssertFalse(f.manager.isAdvertising)
+            XCTAssertTrue(states.last!.hiddenAfterSubscribe)
+            XCTAssertTrue(f.peripheral.sessionTransportActive)
+            f.write(f.first, id: V1.PacketID.reqAllVolume.rawValue)
+            XCTAssertTrue(f.received(f.first).contains { $0.count > 3 && $0[3] == 0x3D },
+                          "hiding must preserve the existing settings/reply link")
+            f.peripheral.beginAdvertising()
+            XCTAssertFalse(f.manager.isAdvertising, "another caller cannot expose an owned fixture")
+            f.subscribe(f.second)
+            f.unsubscribe(f.first)
+            XCTAssertFalse(f.manager.isAdvertising, "a remaining short owner keeps isolation")
+            f.unsubscribe(f.first, from: V1.displayLongUUID)
+            XCTAssertFalse(f.manager.isAdvertising)
+            f.unsubscribe(f.second)
+            XCTAssertTrue(f.manager.isAdvertising, "last short departure permits detector recovery")
+            f.peripheral.peripheralManagerDidStartAdvertising(f.manager, error: nil)
+            XCTAssertFalse(states.last!.hiddenAfterSubscribe)
+            XCTAssertTrue(states.last!.advertising)
+            XCTAssertEqual(f.manager.addCount, 1, "do not rebuild or remove the service")
+            XCTAssertEqual(f.manager.services.count, 1)
+            XCTAssertTrue(f.manager.invalidOperations.isEmpty)
+        }
+    }
+
+    @objc func testHiddenAdvertiserCancelsPendingStartAndRejectsItsDelayedCompletion() {
+        let f = Fixture(publish: false, hideAfterSubscribe: true)
+        f.peripheral.queue.sync {
+            f.peripheral.peripheralManager(f.manager, didAdd: f.manager.services.last!, error: nil)
+            XCTAssertTrue(f.manager.isAdvertising)
+            XCTAssertEqual(f.manager.startCount, 1)
+            // The first subscribe precedes the queued advertising-completion callback.
+            f.subscribe(f.first)
+            XCTAssertFalse(f.manager.isAdvertising)
+            f.peripheral.peripheralManagerDidStartAdvertising(f.manager, error: nil)
+            XCTAssertFalse(f.manager.isAdvertising)
+            XCTAssertFalse(f.peripheral.isAdvertising)
+            XCTAssertTrue(f.peripheral.advertisingStateEvent.hiddenAfterSubscribe)
+            f.peripheral.beginAdvertising()
+            XCTAssertEqual(f.manager.startCount, 1)
+            f.unsubscribe(f.first)
+            XCTAssertEqual(f.manager.startCount, 2)
+            f.peripheral.peripheralManagerDidStartAdvertising(f.manager, error: nil)
+            XCTAssertTrue(f.peripheral.isAdvertising)
+            XCTAssertTrue(f.manager.invalidOperations.isEmpty)
+        }
+    }
+
+    @objc func testCompleteCommandEvidencePreservesWireOrderStateAndRejections() throws {
+        let f = Fixture()
+        var events: [ReplayDetectorCommandEvent] = []
+        f.peripheral.onDetectorCommandEvent = { events.append($0) }
+        let mode = V1.frame(header: .init(dest: 0xDA, src: 0xE6),
+                            id: V1.PacketID.changeMode.rawValue, payload: [1])
+        let volume = V1.frame(header: .init(dest: 0xDA, src: 0xE6),
+                              id: V1.PacketID.reqWriteVolume.rawValue, payload: [6, 2, 4])
+        func deliver(_ bytes: [UInt8]) {
+            f.peripheral.peripheralManager(f.manager, didReceiveWrite: [CBATTRequest(
+                characteristic: f.characteristic(V1.commandUUID), central: f.first,
+                value: Data(bytes)
+            )])
+        }
+        f.peripheral.queue.sync {
+            f.subscribe(f.first)
+            deliver(Array(mode.prefix(4)))
+            XCTAssertTrue(events.isEmpty, "a fragment is not a complete command")
+            deliver(Array(mode.dropFirst(4)) + volume)
+            XCTAssertEqual(events.count, 2)
+            guard events.count == 2 else { return }
+            XCTAssertEqual(events.map(\.commandSequence), [1, 2])
+            XCTAssertEqual(events.map(\.commandID), [V1.PacketID.changeMode.rawValue,
+                                                       V1.PacketID.reqWriteVolume.rawValue])
+            XCTAssertTrue(events.allSatisfy(\.accepted))
+            XCTAssertEqual(events[0].commandHex, mode.hexString.replacingOccurrences(of: " ", with: ""))
+            XCTAssertEqual(events[0].modelState.mode, V1.ModeGlyph.allBogeys.rawValue)
+            XCTAssertEqual(events[0].modelState.mainVolume, 4,
+                           "first event must precede the next command's state change")
+            XCTAssertEqual(events[1].modelState.mainVolume, 6)
+            XCTAssertEqual(events[1].modelState.mutedVolume, 2)
+            XCTAssertEqual(events[1].modelState.savedMainVolume, 6)
+            XCTAssertEqual(events[1].completingCharacteristic, "B6D4")
+
+            var invalid = volume
+            invalid[invalid.count - 2] ^= 1
+            deliver(invalid)
+            f.write(f.first, id: 0xFE)
+            f.write(f.first, id: V1.PacketID.reqAllVolume.rawValue)
+            XCTAssertEqual(events.count, 5)
+            guard events.count == 5 else { return }
+            XCTAssertFalse(events[2].accepted)
+            XCTAssertEqual(events[2].rejectionReason, "invalidChecksum")
+            XCTAssertEqual(events[2].modelState, events[1].modelState)
+            XCTAssertFalse(events[3].accepted)
+            XCTAssertEqual(events[3].rejectionReason, "unhandled")
+            XCTAssertTrue(events[4].accepted)
+            XCTAssertEqual(events[4].modelState, events[1].modelState)
+            let previousGeneration = events[4].transportGeneration
+            f.unsubscribe(f.first)
+            f.subscribe(f.first)
+            f.write(f.first, id: V1.PacketID.reqAllVolume.rawValue)
+            XCTAssertGreaterThan(events.last!.transportGeneration, previousGeneration)
+            XCTAssertEqual(events.last!.commandSequence, 6)
+            XCTAssertTrue(events.allSatisfy { $0.hostMonotonicNs > 0 })
+        }
+
+        let event = try XCTUnwrap(events.first)
+        let json = String(event.machineEventLine.dropFirst("V1REPLAY_EVENT ".count))
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8))
+                                       as? [String: Any])
+        XCTAssertEqual(decoded["state"] as? String, "detector_command")
+        XCTAssertEqual(decoded["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(decoded["payloadHex"] as? String, "01")
+        XCTAssertNil(decoded["rejectionReason"])
+        XCTAssertFalse(json.contains(f.first.identifier.uuidString), "do not serialize central identities")
+    }
+
     @objc func testCommandAckFaultIsOneShotWithoutBlockingNotifications() {
         let f = Fixture(commandAckHoldMs: 50)
         let released = expectation(description: "held START ACK is released")

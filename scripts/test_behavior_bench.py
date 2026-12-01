@@ -277,6 +277,33 @@ class Fixture:
             return ([{"check": name, "result": "PASS"} for name in sorted(bench.required_checks(self.suite))]
                     if audio_analysis is None else audio_analysis)
 
+        def collect_jbv1(runner):
+            self.events.append("jbv1_collect")
+            bench.atomic_json(self.directory / "jbv1-android-awake.json", {"fixture": True})
+            if "jbv1_before_app_snapshot" in self.failures:
+                raise bench.Incomplete("fixture unavailable initial app snapshot")
+            current = runner.http.display()
+            runner.journal.validate_display_change(current, {"freq": 0xF800})
+            runner.journal.display_intent({"freq": 0xF800})
+            runner.http.request("/api/display/settings", {"freq": 0xF800})
+            bench.atomic_json(self.directory / "jbv1-android-recovery.json", {"fixture": True})
+            if "jbv1_collection" in self.failures:
+                raise bench.Incomplete("fixture app unavailable after setup")
+            return [{"check": name, "result": "PASS"}
+                    for name in sorted(bench.required_checks("jbv1") - {
+                        "jbv1_visual", "jbv1_topology", "jbv1_android_restoration"})]
+
+        def restore_jbv1(runner):
+            self.events.append("jbv1_restore")
+            if "jbv1_restoration" in self.failures:
+                raise bench.Incomplete("fixture app readback unavailable")
+            runner.checks.append({"check": "jbv1_android_restoration", "result": "PASS"})
+
+        def analyze_jbv1(_directory):
+            self.events.append("jbv1_analysis")
+            return [{"check": name, "result": "PASS"}
+                    for name in sorted(bench.required_checks("jbv1") & {"jbv1_visual", "jbv1_topology"})]
+
         with ExitStack() as stack:
             for name, value in (("HttpDevice", self.Http), ("LoggedLink", self.Link),
                                 ("CaptureSession", self.Camera), ("BrowserDriver", self.Browser),
@@ -292,6 +319,10 @@ class Fixture:
             if self.suite == "warning":
                 stack.enter_context(patch.object(bench, "analyze_warning", side_effect=lambda *a, **kw:
                     [{"check": name, "result": "PASS"} for name in bench.WARNING_CHECKS]))
+            if self.suite == "jbv1":
+                stack.enter_context(patch("jbv1.run_round_trip", side_effect=collect_jbv1, create=True))
+                stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
+                stack.enter_context(patch("jbv1.analyze_round_trip", side_effect=analyze_jbv1, create=True))
             self.runner = bench.Runner(args, self.directory)
             self.runner.colors = MethodType(lambda runner: self.colors(runner), self.runner)
             if self.suite in ("audio", "k-volume"):
@@ -858,6 +889,47 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(result["restoration"], "verified")
             self.assertEqual(fixture.config, fixture.initial)
 
+    def test_jbv1_uses_existing_camera_and_restores_before_independent_analysis(self):
+        fixture = Fixture(self.directory, suite="jbv1")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1"))
+        self.assertLess(fixture.events.index("camera_start"), fixture.events.index("jbv1_collect"))
+        self.assertLess(fixture.events.index("jbv1_restore"),
+                        max(index for index, event in enumerate(fixture.events) if event == "restore_write"))
+        self.assertLess(fixture.events.index("usb_close"), fixture.events.index("jbv1_analysis"))
+
+    def test_jbv1_app_failure_never_skips_dut_recovery_or_becomes_a_pass(self):
+        for failure in ("jbv1_before_app_snapshot", "jbv1_collection", "jbv1_restoration"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                fixture = Fixture(Path(temporary), (failure,), suite="jbv1")
+                result = fixture.execute()
+                self.assertEqual(result["result"], "INCOMPLETE", result)
+                self.assertEqual(fixture.config, fixture.initial)
+                self.assertIn("jbv1_restore", fixture.events)
+                if failure != "jbv1_before_app_snapshot":
+                    self.assertIn("restore_write", fixture.events)
+                self.assertEqual(result["restoration"],
+                                 "unverified" if failure == "jbv1_restoration" else "verified")
+
+    def test_jbv1_recovery_import_failure_still_restores_owned_dut_fields(self):
+        fixture = Fixture(self.directory, suite="jbv1")
+        self.assertEqual(fixture.execute()["result"], "PASS")
+        fixture.config["display"]["freq"] = 0xF800
+        original_import = __import__
+
+        def failed_import(name, *args, **kwargs):
+            if name == "jbv1":
+                raise ImportError("fixture unavailable Android adapter")
+            return original_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=failed_import):
+            with self.assertRaisesRegex(bench.Incomplete, "Android restoration"):
+                fixture.runner.restore()
+        self.assertEqual(fixture.config, fixture.initial)
+
     def test_audio_only_runner_collects_with_camera_then_restores_before_analysis(self):
         fixture = Fixture(self.directory, suite="audio")
         result = fixture.execute()
@@ -950,6 +1022,20 @@ class AcceptanceAdmissionTests(unittest.TestCase):
                                git="a" * 7, image=image[:9])
         return root, retained, identity, args
 
+    def test_jbv1_rejects_observation_only_backend_before_creating_run_or_starting_hardware(self):
+        base = ["run", "--suite", "jbv1", "--android-serial", "fixture-tablet",
+                "--android-observation", "uiautomator", "--git", IDENTITY["git"],
+                "--image", IDENTITY["image"], "--out-dir", str(self.directory / "new-jbv1")]
+        with patch.object(bench, "Runner") as runner, patch.object(bench, "DutLease") as lease, \
+                redirect_stderr(io.StringIO()) as error:
+            with self.assertRaises(SystemExit) as caught:
+                bench.main(base)
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("explicit semantic app control", error.getvalue())
+        runner.assert_not_called()
+        lease.assert_not_called()
+        self.assertFalse((self.directory / "new-jbv1").exists())
+
     def test_audio_cli_requires_same_candidate_microphone_and_fixture_admission(self):
         base = ["run", "--suite", "audio", "--git", IDENTITY["git"], "--image", IDENTITY["image"],
                 "--out-dir", str(self.directory / "new-audio")]
@@ -1014,6 +1100,9 @@ class AcceptanceAdmissionTests(unittest.TestCase):
 
     def test_exact_candidate_is_separate_from_dirty_host_tool_identity(self):
         root, _, identity, args = self.candidate()
+        font = root / "include/FreeSansBold24pt7b.h"
+        font.parent.mkdir()
+        font.write_bytes(b"fixture camera reader font")
         with patch.object(bench, "ROOT", root), patch.object(bench.subprocess, "check_output", side_effect=["b" * 40, b" M scripts/behavior_bench.py"]):
             receipt = bench.qualify_candidate(args, self.directory)
         self.assertEqual(receipt["candidate"], identity)
@@ -1022,6 +1111,8 @@ class AcceptanceAdmissionTests(unittest.TestCase):
         self.assertIn("scripts/usb_profiles.py", receipt["host_files"])
         self.assertEqual(receipt["host_files"]["scripts/fatfs_names.py"],
                          hashlib.sha256(b"fixture filename rules").hexdigest())
+        self.assertEqual(receipt["host_files"]["include/FreeSansBold24pt7b.h"],
+                         hashlib.sha256(b"fixture camera reader font").hexdigest())
 
     def test_wrong_ci_artifact_or_embedded_image_is_rejected_before_device(self):
         for failure in ("ci", "artifact", "descriptor", "git", "image"):
@@ -1235,7 +1326,7 @@ class WarningEvidenceTests(unittest.TestCase):
 
 class AnalysisTests(unittest.TestCase):
     def test_cli_refuses_partial_acceptance_and_campaign_reanalysis(self):
-        for kind in ("acceptance", "profiles", "audio", "campaign"):
+        for kind in ("acceptance", "profiles", "audio", "jbv1", "campaign"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory).resolve()
                 filename = "campaign.json" if kind == "campaign" else "observations.json"

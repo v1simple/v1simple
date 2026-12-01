@@ -26,7 +26,7 @@ struct Arguments {
         "no-checksum", "log-packets", "blink-bogey", "blink-arrow", "synthetic", "bench",
         "exit-on-complete", "machine-events", "handshake-only", "reader-qualification", "persistence-coverage",
         "ku-qualification", "photo-label-qualification", "junk-qualification", "quiet-after-complete",
-        "profile-controls-qualification",
+        "profile-controls-qualification", "hide-after-subscribe",
         "help", "h", "version"
     ]
 
@@ -370,6 +370,8 @@ func runHelp() {
       --v1-version <ver>   version reported to reqVersion (default 4.1038)
       --state-file <path>  persist detector settings, mode, volume, and sweeps;
                            interactive modes default beside the executable
+      --hide-after-subscribe  bench only: hide the upstream advertisement while
+                           short notifications have a subscriber; retain its link
       --muted-when <val>   input muteState value that means muted (default 2)
       --band <ka|k|x|ku|laser>   override the input's band
       --log-packets        log every packet in and out
@@ -624,6 +626,9 @@ func runPlay(idleOnly: Bool,
              handshakeNotificationHoldMs: Int = 0,
              commandAckHoldMs: Int? = nil,
              ownerProcess: ProcessOwnerGuard? = nil) throws {
+    if args.bool("hide-after-subscribe") && !bench {
+        throw ReplayError.message("--hide-after-subscribe is available only in bench mode")
+    }
     if args.bool("handshake-only") && !bench {
         throw ReplayError.message("--handshake-only is available only in bench mode")
     }
@@ -691,6 +696,7 @@ func runPlay(idleOnly: Bool,
     peripheralConfig.logPackets = args.bool("log-packets")
     peripheralConfig.handshakeNotificationHoldMs = handshakeNotificationHoldMs
     peripheralConfig.commandAckHoldMs = commandAckHoldMs
+    peripheralConfig.hideAfterSubscribe = args.bool("hide-after-subscribe")
 
     let statePath = args.optionalString("state-file")
         ?? (bench ? nil : defaultDetectorStatePath(version: peripheralConfig.version))
@@ -778,6 +784,7 @@ func runPlay(idleOnly: Bool,
     }
     if machineEvents {
         peripheral.onCommandAckFaultEvent = { console.print($0.machineEventLine) }
+        peripheral.onDetectorCommandEvent = { console.print($0.machineEventLine) }
     }
     detectorStateStore?.save(peripheral.persistentState)
     let player = Player(encounter: encounter, peripheral: peripheral, options: playerOptions)
@@ -805,6 +812,7 @@ func runPlay(idleOnly: Bool,
     if machineEvents {
         peripheral.onStateChange = {
             sessionTransportEvents?.emit(peripheral.sessionTransportActive)
+            console.print(peripheral.advertisingStateEvent.machineEventLine)
             if playerOptions.handshakeOnly {
                 let active = peripheral.handshakeTransportActive
                 console.print("V1REPLAY_EVENT {\"state\":\"handshake_transport\","
@@ -812,6 +820,7 @@ func runPlay(idleOnly: Bool,
             }
         }
         sessionTransportEvents?.emit(peripheral.sessionTransportActive)
+        console.print(peripheral.advertisingStateEvent.machineEventLine)
     }
     if machineEvents && !idleOnly {
         player.onDetectorVolumeCheckpoint = { checkpoint in

@@ -65,6 +65,9 @@ def required_checks(suite: str) -> set[str]:
         checks.update(audio_check_names("k-volume" if suite == "k-volume" else "audio"))
     if suite == "warning":
         checks.update(WARNING_CHECKS)
+    if suite == "jbv1":
+        from jbv1 import CHECKS
+        checks.update(CHECKS)
     return checks
 
 
@@ -109,9 +112,11 @@ def qualify_candidate(args, directory: Path) -> dict:
     tools = [item for folder, suffixes in (("scripts", {".py", ".sh", ".swift", ".txt"}),
                                             ("interface/src", {".js", ".ts", ".svelte"}),
                                             ("tools/v1replay/Sources", {".swift"}),
+                                            ("tools/android-observer", {".java", ".xml", ".py"}),
                                             ("tools/freq_audio/mulaw", {".mul"}))
              for item in (ROOT / folder).rglob("*") if item.is_file() and item.suffix in suffixes]
-    for relative in ("tools/v1replay/Package.swift", "interface/package-lock.json", "behavior-bench.sh"):
+    for relative in ("tools/v1replay/Package.swift", "interface/package-lock.json", "behavior-bench.sh",
+                     "include/FreeSansBold24pt7b.h"):
         if (ROOT / relative).is_file():
             tools.append(ROOT / relative)
     receipt = {"result": "PASS", "candidate": candidate, "manifest_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -212,7 +217,10 @@ class Runner:
         self.plan["host_tool_sha256"] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in [Path(__file__), ROOT / "scripts/usb_profiles.py", ROOT / "scripts/fatfs_names.py",
-                         *(ROOT / "scripts/bench").glob("behavior_*.py")]}
+                         *(ROOT / "scripts/bench").glob("*.py"),
+                         *(path for path in (ROOT / "include/FreeSansBold24pt7b.h",) if path.is_file()),
+                         *(path for path in (ROOT / "tools/android-observer").rglob("*")
+                           if path.is_file() and path.suffix in {".java", ".xml", ".py"})]}
         self._last_progress = 0.0
 
     def status(self):
@@ -586,6 +594,16 @@ class Runner:
         if self.journal is None:
             return "not_needed"
         progress("restoring and checking the original configuration")
+        android_error = None
+        if any((self.directory / name).exists() for name in
+               ("jbv1-android-recovery.json", "jbv1-android-awake.json")):
+            try:
+                from jbv1 import restore_android
+                restore_android(self)
+            except BaseException as exc:
+                # Android and DUT recovery are independent. An app failure must
+                # never prevent restoration of the admitted physical device.
+                android_error = exc
         self.mode("maintenance")
         self.http.request("/api/display/preview/clear", {})
         # One authoritative read follows each recovery write; a lost response
@@ -645,6 +663,8 @@ class Runner:
         if drift:
             raise Incomplete("Final configuration differs from the saved baseline: " + ", ".join(drift[:12]))
         final = self.mode(self.journal.value["identity"]["mode"])
+        if android_error is not None:
+            raise Incomplete("Android restoration could not be verified: " + str(android_error)) from android_error
         self.journal.save(restoration="verified", stage="restored", final_status=final, runtime_metadata=metadata)
         return "verified"
 
@@ -711,13 +731,14 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning"):
+                if self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", "jbv1"):
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
                     self.camera.start()
                     self.mode("maintenance")
-                self.browser_open()
+                if self.args.suite != "jbv1":
+                    self.browser_open()
                 if self.args.suite in ("profiles", "acceptance"):
                     self.profiles()
                 if self.args.suite in ("all", "colors", "acceptance"):
@@ -729,6 +750,9 @@ class Runner:
                     self.checks.extend(run_audio_cases(self))
                 if self.args.suite == "warning":
                     self.warning()
+                if self.args.suite == "jbv1":
+                    from jbv1 import run_round_trip
+                    self.checks.extend(run_round_trip(self))
                 completed = True
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -767,6 +791,9 @@ class Runner:
                     self.checks.extend(analyze_audio_cases(self.directory))
                 if self.args.suite == "warning":
                     self.checks.extend(analyze_warning(self.directory, tolerance=self.args.tolerance))
+                if self.args.suite == "jbv1":
+                    from jbv1 import analyze_round_trip
+                    self.checks.extend(analyze_round_trip(self.directory))
             except Exception as exc:
                 error = error or f"Visual analysis incomplete: {exc}"
         if self.args.command == "run":
@@ -1152,7 +1179,13 @@ def main(argv=None):
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
-    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning"), default="all")
+    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", "jbv1"), default="all")
+    parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
+    parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
+    parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
+                        help="fresh Android hierarchy backend; observer avoids waiting for a stable alert screen")
+    parser.add_argument("--android-observer-apk-sha256",
+                        help="expected installed observer hash; defaults to the local built observer APK")
     parser.add_argument("--analysis-dir", help="new private destination for audio/K reanalysis; originals stay unchanged")
     parser.add_argument("--cycles", type=int, default=1, help="complete independent suite cycles, each restored before advancing")
     parser.add_argument("--microphone", help="explicit external acoustic capture input for audio/acceptance")
@@ -1178,6 +1211,18 @@ def main(argv=None):
     if args.command == "run" and args.suite == "warning":
         if not (args.candidate_manifest or args.firmware) or not args.real_v1_off:
             parser.error("warning requires a retained qualified candidate and real-V1-off attestation")
+    if args.command == "run" and args.suite == "jbv1" and not args.android_serial:
+        parser.error("jbv1 requires an explicit --android-serial")
+    if args.command == "run" and args.suite == "jbv1" and args.android_observation != "observer":
+        parser.error("jbv1 requires the observer backend for explicit semantic app control")
+    if args.command == "run" and args.suite == "jbv1" and args.android_observation == "observer":
+        if not args.android_observer_apk_sha256:
+            helper = ROOT / ".artifacts/android-observer/observer.apk"
+            if not helper.is_file():
+                parser.error("build the Android observer helper or supply its expected APK SHA-256")
+            args.android_observer_apk_sha256 = hashlib.sha256(helper.read_bytes()).hexdigest()
+        if not re.fullmatch(r"[0-9a-f]{64}", args.android_observer_apk_sha256):
+            parser.error("android-observer-apk-sha256 requires a lowercase SHA-256 digest")
     if args.command == "run" and (not re.fullmatch(r"[0-9a-f]{7,40}", args.git)
                                    or not re.fullmatch(r"[0-9a-f]{9}", args.image)):
         parser.error("run requires a pinned --git and --image identity")
@@ -1218,6 +1263,8 @@ def main(argv=None):
                 return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
             if plan.get("suite") in ("profiles", "acceptance"):
                 raise Incomplete("This command cannot requalify an acceptance/profile run")
+            if plan.get("suite") == "jbv1":
+                raise Incomplete("A camera-only reread cannot requalify the JBV1 app, command and restoration checks; retain the original result")
             if args.analysis_dir:
                 raise Incomplete("analysis-dir currently applies to the audio and K recipes")
             checks = (analyze_warning(directory, tolerance=args.tolerance) if plan.get("suite") == "warning"
@@ -1226,9 +1273,9 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
-            if args.suite in ("all", "clearance", "warning", *AUDIO_SUITES) and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
+            if args.suite in ("all", "clearance", "warning", "jbv1", *AUDIO_SUITES) and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)

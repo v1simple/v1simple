@@ -159,6 +159,9 @@ final class V1Peripheral: NSObject {
         /// Proxy mode publishes the service but holds off advertising until the
         /// real V1 is connected, so v1simple cannot win the race to it.
         var deferAdvertising: Bool = false
+        /// Bench isolation: the first short subscriber keeps its connection,
+        /// while other centrals can no longer discover this upstream fixture.
+        var hideAfterSubscribe: Bool = false
     }
 
     // Callbacks (always delivered on `queue`).
@@ -171,6 +174,7 @@ final class V1Peripheral: NSObject {
     var onNotificationEvent: ((ReplayNotificationEvent) -> Void)?
     var onPersistentStateChange: ((V1.Session.PersistentState) -> Void)?
     var onCommandAckFaultEvent: ((ReplayCommandAckFaultEvent) -> Void)?
+    var onDetectorCommandEvent: ((ReplayDetectorCommandEvent) -> Void)?
 
     /// Proxy hook. Receives every inbound write before it is parsed, with the
     /// characteristic it arrived on preserved. Returning true suppresses the
@@ -205,6 +209,22 @@ final class V1Peripheral: NSObject {
 
     var isPoweredOn: Bool { return withState { $0.isPoweredOn } }
     var isAdvertising: Bool { return withState { $0.isAdvertising } }
+    var advertisingStateEvent: ReplayAdvertisingStateEvent {
+        let snapshot = {
+            // stopAdvertising may complete after its immediate return. Read
+            // the adapter's current property, rather than repeating that cache.
+            let advertising = self.manager.isAdvertising
+            return self.withState {
+                $0.isAdvertising = advertising
+                return ReplayAdvertisingStateEvent(advertising: advertising,
+                    hideAfterSubscribeConfigured: self.config.hideAfterSubscribe,
+                    displaySubscribed: $0.session.readiness.displaySubscribed,
+                    hostMonotonicNs: hostMonotonicNanoseconds())
+            }
+        }
+        return DispatchQueue.getSpecific(key: queueIdentityKey) == queueIdentityValue
+            ? snapshot() : queue.sync(execute: snapshot)
+    }
     var subscriberCount: Int { return withState { $0.session.subscriberCount } }
     var displaySubscribed: Bool {
         return withState { $0.session.readiness.displaySubscribed }
@@ -692,12 +712,37 @@ final class V1Peripheral: NSObject {
 
     private func startAdvertising() {
         guard !isStopping, manager.state == .poweredOn, servicePublished,
-              advertisingRequested, !manager.isAdvertising, !advertisingStarting else { return }
+              advertisingRequested, !manager.isAdvertising, !advertisingStarting,
+              !config.hideAfterSubscribe || !displaySubscribed else { return }
         advertisingStarting = true
         manager.startAdvertising([
             CBAdvertisementDataLocalNameKey: config.localName,
             CBAdvertisementDataServiceUUIDsKey: [CBUUID(string: V1.serviceUUID)]
         ])
+    }
+
+    private func hideAdvertisingForSubscriber() {
+        guard config.hideAfterSubscribe, displaySubscribed else { return }
+        // Stop even while startAdvertising's completion is queued. The service,
+        // subscriptions and pending notifications stay owned by the same link.
+        manager.stopAdvertising()
+        advertisingStarting = false
+        withState { $0.isAdvertising = manager.isAdvertising }
+        observeAdvertisingStop(remaining: 10)
+    }
+
+    private func observeAdvertisingStop(remaining: Int) {
+        guard remaining > 0, manager.isAdvertising else { return }
+        let generation = withState { $0.transportGeneration }
+        queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
+            guard let self, !self.isStopping, self.config.hideAfterSubscribe,
+                  self.displaySubscribed,
+                  self.withState({ $0.transportGeneration == generation }) else { return }
+            // Publish a fresh actual flag even if no command/subscribe callback
+            // occurs after the asynchronous advertiser stop finishes.
+            self.onStateChange?()
+            self.observeAdvertisingStop(remaining: remaining - 1)
+        }
     }
 
     func stop(onStopping: ((Bool) -> Void)? = nil) {
@@ -718,9 +763,24 @@ final class V1Peripheral: NSObject {
 
     private func handle(
         _ outcome: V1.Session.CommandOutcome,
+        completingCharacteristic: CBUUID,
         belongsToHandshakeSubscriber: Bool
     ) {
         withState { $0.commandsReceived += 1 }
+        if let onDetectorCommandEvent {
+            let event = withState { state in
+                ReplayDetectorCommandEvent(
+                    outcome: outcome,
+                    commandSequence: state.commandsReceived,
+                    transportGeneration: state.transportGeneration,
+                    completingCharacteristic: Self.shortName(completingCharacteristic),
+                    alertDataRequested: state.session.alertDataRequested,
+                    modelState: state.session.persistentState,
+                    hostMonotonicNs: hostMonotonicNanoseconds()
+                )
+            }
+            onDetectorCommandEvent(event)
+        }
         let packet = outcome.packet
         let commandName = V1.name(forPacketID: packet.id)
         if config.logPackets {
@@ -913,6 +973,11 @@ extension V1Peripheral: CBPeripheralManagerDelegate {
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
         guard !isStopping, peripheral.state == .poweredOn,
               servicePublished, advertisingRequested else { return }
+        if config.hideAfterSubscribe && displaySubscribed {
+            hideAdvertisingForSubscriber()
+            onStateChange?()
+            return
+        }
         advertisingStarting = false
         if let error = error {
             onLog?("Advertising failed: \(error.localizedDescription)")
@@ -943,6 +1008,7 @@ extension V1Peripheral: CBPeripheralManagerDelegate {
             discardPendingHandshakeClear()
             handshakeSubscriberID = central.identifier
             handshakeNotificationHold.beginEpoch()
+            hideAdvertisingForSubscriber()
         } else if addedSecondShortSubscriber {
             // Notification delivery is broadcast, so attribution becomes
             // ambiguous until every short subscriber leaves.
@@ -985,6 +1051,9 @@ extension V1Peripheral: CBPeripheralManagerDelegate {
         }
         if endedShortSession || remaining == 0 {
             endHandshakeEpoch()
+        }
+        if config.hideAfterSubscribe && endedShortSession {
+            startAdvertising()
         }
         onStateChange?()
     }
@@ -1053,6 +1122,7 @@ extension V1Peripheral: CBPeripheralManagerDelegate {
                 }
                 handle(
                     outcome,
+                    completingCharacteristic: request.characteristic.uuid,
                     belongsToHandshakeSubscriber: belongsToHandshakeSubscriber
                 )
             }

@@ -240,6 +240,97 @@ class CaptureTests(unittest.TestCase):
                              {"state": "complete"})
         session.wait_complete(1)
 
+    def jbv1(self):
+        from test_behavior_audio_runner import capture_replies
+        session = subject.ReplaySession(self.executable, self.root / f"jbv1-{len(self.sessions)}",
+            "jbv1", authored=subject.jbv1_scenario(), lease_factory=Lease, process_factory=Process,
+            clock=self.clock, sleep=self.clock.sleep)
+        self.sessions.append(session)
+        session.start()
+        session.process.output.write("paused\nreqStartAlertData — alert table enabled\n".encode())
+        session.process.feed({"state": "session_transport", "active": True}, idle_event(),
+                             *capture_replies(4, 1_000_000_000))
+        return session
+
+    def jbv1_phase(self, session, index, *, final_display=True):
+        self.clock.now += .1
+        when = round(self.clock() * 1e9)
+        session.process.feed({"state": "stimulus_requested", "stimulusSequence": index + 1,
+            "requestedHostMonotonicNs": when, "sourceIndex": index * 360,
+            "expected": {"phase": f"external_{index}", "alerts": [] if index % 2 == 0 else ["active"]}})
+        if index == 6:
+            session.process.feed({**clear_event(when + 10_000_000), "stimulusSequence": 7,
+                                  "emissionOrdinal": 0})
+            if final_display:
+                session.process.feed({**idle_event(when + 20_000_000), "stimulusSequence": 7,
+                                      "emissionOrdinal": 1})
+        session.poll()
+
+    def test_jbv1_uses_distinct_authored_input_and_observed_phase_controls(self):
+        session = self.jbv1()
+        command = session.process.command
+        self.assertIn("--paused", command)
+        self.assertIn("--hide-after-subscribe", command)
+        self.assertIn("jbv1-input.json", Path(command[command.index("--scenario") + 1]).name)
+        authored = json.loads((session.out_dir / "jbv1-input.json").read_text())
+        self.assertEqual(len(authored["samples"]), 2520)
+        self.assertEqual([(sample["active"], sample["band"], sample["frequencyGHz"])
+                          for sample in authored["samples"][::360]],
+                         [(False, "Ka", 34.7), (True, "Ka", 34.7), (False, "Ka", 34.7),
+                          (True, "Ka", 34.85), (False, "K", 24.15), (True, "Ka", 34.7),
+                          (False, "Ka", 34.7)])
+        with self.assertRaisesRegex(subject.CaptureError, "released"):
+            session.next_change()
+        with mock.patch.object(subject.os, "write", return_value=1) as write:
+            released = session.release_after_idle(3, timeout_s=1)
+            self.assertGreaterEqual(released["release_before_ns"] - released["idle_started_ns"], 3_000_000_000)
+            write.assert_called_once_with(session.master_fd, b" ")
+            self.jbv1_phase(session, 0)
+            for phase in range(1, 7):
+                bracket = session.next_change()
+                self.assertEqual(bracket["expected_phase"], f"external_{phase}")
+                self.assertLessEqual(bracket["request_before_ns"], bracket["request_after_ns"])
+                self.assertEqual(bracket["after_stimulus_sequence"], phase)
+                write.assert_called_with(session.master_fd, b".")
+                with self.assertRaisesRegex(subject.CaptureError, "unobserved"):
+                    session.next_change()
+                self.jbv1_phase(session, phase)
+        result = session.finish(True)
+        self.assertTrue(result["lifecycle_completed"])
+        self.assertTrue(result["controlled_phases_completed"])
+        self.assertFalse(result["authored_timeline_completed"])
+        self.assertEqual(result["completion_kind"], "controlled_phases")
+        self.assertEqual(len(result["control_requests"]), 6)
+
+    def test_jbv1_cannot_complete_without_final_accepted_display(self):
+        session = self.jbv1()
+        with mock.patch.object(subject.os, "write", return_value=1):
+            session.release_after_idle(3, timeout_s=1)
+            self.jbv1_phase(session, 0)
+            for phase in range(1, 7):
+                session.next_change()
+                self.jbv1_phase(session, phase, final_display=False)
+        result = session.finish(True)
+        self.assertFalse(result["lifecycle_completed"])
+        self.assertFalse(result["controlled_phases_completed"])
+        self.assertTrue(result["graceful_stop_confirmed"])
+
+    def test_jbv1_readiness_and_failed_control_do_not_claim_transition(self):
+        session = self.jbv1()
+        session.process.feed({"state": "session_transport", "active": False})
+        with mock.patch.object(subject.os, "write", return_value=1) as write:
+            with self.assertRaisesRegex(subject.CaptureError, "readiness"):
+                session.release_after_idle(3, timeout_s=.2)
+            write.assert_not_called()
+            session.process.feed({"state": "session_transport", "active": True})
+            session.release_after_idle(3, timeout_s=1)
+        self.jbv1_phase(session, 0)
+        with mock.patch.object(subject.os, "write", return_value=0):
+            with self.assertRaisesRegex(subject.CaptureError, "written completely"):
+                session.next_change()
+        self.assertEqual(session.control_requests, [])
+        self.assertFalse(session.finish(True)["lifecycle_completed"])
+
     def test_canonical_clear_requires_acceptance_exact_payload_channel_checksum_and_time(self):
         self.assertTrue(subject.is_clear_notification(clear_event()))
         for patch in ({"state": "notification_requested"}, {"characteristic": "B8D2"},
@@ -259,6 +350,7 @@ class CaptureTests(unittest.TestCase):
         self.assertNotIn("--exit-on-complete", command)
         self.assertNotIn("--always-alerts", command)
         self.assertNotIn("--no-wait", command)
+        self.assertNotIn("--hide-after-subscribe", command)
 
     def test_persistence_uses_existing_multi_alert_scenario(self):
         replay = self.replay("persistence")

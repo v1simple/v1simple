@@ -20,6 +20,9 @@ private struct EncounterFile: Decodable {
         let frequencyGHz: Double?
         let direction: String
         let muteState: String?
+        let band: String?
+        let active: Bool?
+        let phaseIndex: Int?
     }
 }
 
@@ -363,6 +366,12 @@ struct Encounter {
             guard let direction = V1.Direction.named(sample.direction) else {
                 throw ReplayError.message("external replay input contains an unknown direction")
             }
+            guard let sampleBand = sample.band.map(V1.Band.named) ?? band else {
+                throw ReplayError.message("external replay input contains an unknown sample band")
+            }
+            if let phaseIndex = sample.phaseIndex, !(0...9999).contains(phaseIndex) {
+                throw ReplayError.message("external replay input contains an invalid phase index")
+            }
             let mhz: UInt16
             if let ghz = sample.frequencyGHz, ghz > 0 {
                 guard let roundedMHz = Int(exactly: (ghz * 1000.0).rounded()) else {
@@ -374,10 +383,10 @@ struct Encounter {
             }
             timed.append(TimedSample(
                 offset: offsets[index],
-                phase: "external",
+                phase: sample.phaseIndex.map { "external_\($0)" } ?? "external",
                 muted: (sample.muteState ?? "") == mutedWhen,
-                alerts: [ReplayAlert(
-                    band: band,
+                alerts: sample.active == false ? [] : [ReplayAlert(
+                    band: sampleBand,
                     frequencyMHz: mhz,
                     strength: sample.strength,
                     direction: direction,

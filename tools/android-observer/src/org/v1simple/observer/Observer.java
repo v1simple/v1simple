@@ -181,7 +181,7 @@ public final class Observer extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("observer_protocol", "1");
-        result.putString("observer_version", "1.1");
+        result.putString("observer_version", "1.4");
         result.putString("device_start_ns", Long.toString(startedNs));
         result.putString("device_end_ns", Long.toString(SystemClock.elapsedRealtimeNanos()));
         result.putString("node_count", Integer.toString(nodeCount));

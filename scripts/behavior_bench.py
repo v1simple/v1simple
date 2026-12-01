@@ -46,6 +46,7 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
+JBV1_SUITES = ("jbv1", "jbv1-timing")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 AUDIO_CHECKS = audio_check_names("audio")
 
@@ -68,6 +69,9 @@ def required_checks(suite: str) -> set[str]:
     if suite == "jbv1":
         from jbv1 import CHECKS
         checks.update(CHECKS)
+    if suite == "jbv1-timing":
+        from jbv1 import TIMING_CHECKS
+        checks.update(TIMING_CHECKS)
     return checks
 
 
@@ -731,13 +735,13 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", "jbv1"):
+                if self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES):
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
                     self.camera.start()
                     self.mode("maintenance")
-                if self.args.suite != "jbv1":
+                if self.args.suite not in JBV1_SUITES:
                     self.browser_open()
                 if self.args.suite in ("profiles", "acceptance"):
                     self.profiles()
@@ -753,6 +757,9 @@ class Runner:
                 if self.args.suite == "jbv1":
                     from jbv1 import run_round_trip
                     self.checks.extend(run_round_trip(self))
+                if self.args.suite == "jbv1-timing":
+                    from jbv1 import run_timing_train
+                    self.checks.extend(run_timing_train(self))
                 completed = True
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -794,6 +801,9 @@ class Runner:
                 if self.args.suite == "jbv1":
                     from jbv1 import analyze_round_trip
                     self.checks.extend(analyze_round_trip(self.directory))
+                if self.args.suite == "jbv1-timing":
+                    from jbv1 import analyze_timing_train
+                    self.checks.extend(analyze_timing_train(self.directory))
             except Exception as exc:
                 error = error or f"Visual analysis incomplete: {exc}"
         if self.args.command == "run":
@@ -1179,7 +1189,7 @@ def main(argv=None):
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
-    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", "jbv1"), default="all")
+    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", *JBV1_SUITES), default="all")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
     parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
@@ -1211,11 +1221,11 @@ def main(argv=None):
     if args.command == "run" and args.suite == "warning":
         if not (args.candidate_manifest or args.firmware) or not args.real_v1_off:
             parser.error("warning requires a retained qualified candidate and real-V1-off attestation")
-    if args.command == "run" and args.suite == "jbv1" and not args.android_serial:
-        parser.error("jbv1 requires an explicit --android-serial")
-    if args.command == "run" and args.suite == "jbv1" and args.android_observation != "observer":
-        parser.error("jbv1 requires the observer backend for explicit semantic app control")
-    if args.command == "run" and args.suite == "jbv1" and args.android_observation == "observer":
+    if args.command == "run" and args.suite in JBV1_SUITES and not args.android_serial:
+        parser.error(args.suite + " requires an explicit --android-serial")
+    if args.command == "run" and args.suite in JBV1_SUITES and args.android_observation != "observer":
+        parser.error(args.suite + " requires the observer backend for explicit semantic app control")
+    if args.command == "run" and args.suite in JBV1_SUITES and args.android_observation == "observer":
         if not args.android_observer_apk_sha256:
             helper = ROOT / ".artifacts/android-observer/observer.apk"
             if not helper.is_file():
@@ -1263,7 +1273,7 @@ def main(argv=None):
                 return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
             if plan.get("suite") in ("profiles", "acceptance"):
                 raise Incomplete("This command cannot requalify an acceptance/profile run")
-            if plan.get("suite") == "jbv1":
+            if plan.get("suite") in JBV1_SUITES:
                 raise Incomplete("A camera-only reread cannot requalify the JBV1 app, command and restoration checks; retain the original result")
             if args.analysis_dir:
                 raise Incomplete("analysis-dir currently applies to the audio and K recipes")
@@ -1273,9 +1283,9 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
-            if args.suite in ("all", "clearance", "warning", "jbv1", *AUDIO_SUITES) and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
+            if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)

@@ -278,7 +278,7 @@ class Fixture:
                     if audio_analysis is None else audio_analysis)
 
         def collect_jbv1(runner):
-            self.events.append("jbv1_collect")
+            self.events.append(self.suite + "_collect")
             bench.atomic_json(self.directory / "jbv1-android-awake.json", {"fixture": True})
             if "jbv1_before_app_snapshot" in self.failures:
                 raise bench.Incomplete("fixture unavailable initial app snapshot")
@@ -290,8 +290,9 @@ class Fixture:
             if "jbv1_collection" in self.failures:
                 raise bench.Incomplete("fixture app unavailable after setup")
             return [{"check": name, "result": "PASS"}
-                    for name in sorted(bench.required_checks("jbv1") - {
-                        "jbv1_visual", "jbv1_topology", "jbv1_android_restoration"})]
+                    for name in sorted(bench.required_checks(self.suite) - {
+                        "jbv1_visual", "jbv1_topology", "jbv1_timing_android",
+                        "jbv1_timing_visual", "jbv1_android_restoration"})]
 
         def restore_jbv1(runner):
             self.events.append("jbv1_restore")
@@ -300,9 +301,10 @@ class Fixture:
             runner.checks.append({"check": "jbv1_android_restoration", "result": "PASS"})
 
         def analyze_jbv1(_directory):
-            self.events.append("jbv1_analysis")
+            self.events.append(self.suite + "_analysis")
             return [{"check": name, "result": "PASS"}
-                    for name in sorted(bench.required_checks("jbv1") & {"jbv1_visual", "jbv1_topology"})]
+                    for name in sorted(bench.required_checks(self.suite) & {
+                        "jbv1_visual", "jbv1_topology", "jbv1_timing_android", "jbv1_timing_visual"})]
 
         with ExitStack() as stack:
             for name, value in (("HttpDevice", self.Http), ("LoggedLink", self.Link),
@@ -319,10 +321,12 @@ class Fixture:
             if self.suite == "warning":
                 stack.enter_context(patch.object(bench, "analyze_warning", side_effect=lambda *a, **kw:
                     [{"check": name, "result": "PASS"} for name in bench.WARNING_CHECKS]))
-            if self.suite == "jbv1":
-                stack.enter_context(patch("jbv1.run_round_trip", side_effect=collect_jbv1, create=True))
+            if self.suite in bench.JBV1_SUITES:
+                collector = "run_round_trip" if self.suite == "jbv1" else "run_timing_train"
+                analyzer = "analyze_round_trip" if self.suite == "jbv1" else "analyze_timing_train"
+                stack.enter_context(patch("jbv1." + collector, side_effect=collect_jbv1, create=True))
                 stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
-                stack.enter_context(patch("jbv1.analyze_round_trip", side_effect=analyze_jbv1, create=True))
+                stack.enter_context(patch("jbv1." + analyzer, side_effect=analyze_jbv1, create=True))
             self.runner = bench.Runner(args, self.directory)
             self.runner.colors = MethodType(lambda runner: self.colors(runner), self.runner)
             if self.suite in ("audio", "k-volume"):
@@ -901,6 +905,27 @@ class CoordinatorTests(unittest.TestCase):
                         max(index for index, event in enumerate(fixture.events) if event == "restore_write"))
         self.assertLess(fixture.events.index("usb_close"), fixture.events.index("jbv1_analysis"))
 
+    def test_jbv1_timing_reuses_camera_and_restores_before_android_and_pixel_analysis(self):
+        fixture = Fixture(self.directory, suite="jbv1-timing")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS")
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1-timing"))
+        self.assertLess(fixture.events.index("camera_start"), fixture.events.index("jbv1-timing_collect"))
+        self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
+        self.assertLess(fixture.events.index("usb_close"), fixture.events.index("jbv1-timing_analysis"))
+
+    def test_jbv1_timing_failure_keeps_independent_android_and_dut_recovery(self):
+        for failure in ("jbv1_before_app_snapshot", "jbv1_collection", "jbv1_restoration"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                fixture = Fixture(Path(temporary), (failure,), suite="jbv1-timing")
+                result = fixture.execute()
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertIn("jbv1_restore", fixture.events)
+                self.assertIn("usb_close", fixture.events)
+                self.assertEqual(result["restoration"],
+                                 "unverified" if failure == "jbv1_restoration" else "verified")
+
     def test_jbv1_app_failure_never_skips_dut_recovery_or_becomes_a_pass(self):
         for failure in ("jbv1_before_app_snapshot", "jbv1_collection", "jbv1_restoration"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
@@ -1023,18 +1048,20 @@ class AcceptanceAdmissionTests(unittest.TestCase):
         return root, retained, identity, args
 
     def test_jbv1_rejects_observation_only_backend_before_creating_run_or_starting_hardware(self):
-        base = ["run", "--suite", "jbv1", "--android-serial", "fixture-tablet",
-                "--android-observation", "uiautomator", "--git", IDENTITY["git"],
-                "--image", IDENTITY["image"], "--out-dir", str(self.directory / "new-jbv1")]
-        with patch.object(bench, "Runner") as runner, patch.object(bench, "DutLease") as lease, \
-                redirect_stderr(io.StringIO()) as error:
-            with self.assertRaises(SystemExit) as caught:
-                bench.main(base)
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("explicit semantic app control", error.getvalue())
-        runner.assert_not_called()
-        lease.assert_not_called()
-        self.assertFalse((self.directory / "new-jbv1").exists())
+        for suite in bench.JBV1_SUITES:
+            with self.subTest(suite=suite):
+                base = ["run", "--suite", suite, "--android-serial", "fixture-tablet",
+                        "--android-observation", "uiautomator", "--git", IDENTITY["git"],
+                        "--image", IDENTITY["image"], "--out-dir", str(self.directory / "new-jbv1")]
+                with patch.object(bench, "Runner") as runner, patch.object(bench, "DutLease") as lease, \
+                        redirect_stderr(io.StringIO()) as error:
+                    with self.assertRaises(SystemExit) as caught:
+                        bench.main(base)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("explicit semantic app control", error.getvalue())
+                runner.assert_not_called()
+                lease.assert_not_called()
+                self.assertFalse((self.directory / "new-jbv1").exists())
 
     def test_audio_cli_requires_same_candidate_microphone_and_fixture_admission(self):
         base = ["run", "--suite", "audio", "--git", IDENTITY["git"], "--image", IDENTITY["image"],
@@ -1326,7 +1353,7 @@ class WarningEvidenceTests(unittest.TestCase):
 
 class AnalysisTests(unittest.TestCase):
     def test_cli_refuses_partial_acceptance_and_campaign_reanalysis(self):
-        for kind in ("acceptance", "profiles", "audio", "jbv1", "campaign"):
+        for kind in ("acceptance", "profiles", "audio", "jbv1", "jbv1-timing", "campaign"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory).resolve()
                 filename = "campaign.json" if kind == "campaign" else "observations.json"

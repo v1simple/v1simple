@@ -4,6 +4,53 @@ import XCTest
 
 final class V1SessionContractTests: XCTestCase {
 
+    func testBatteryVoltageSplitAndCoalescedQueriesCannotChangeDetectorStateOrReadiness() {
+        let query: [UInt8] = [0xAA, 0xDA, 0xE6, 0x62, 0x01, 0xCD, 0xAB]
+        let expected = V1.Session.Effect.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x63, 0x03, 0x0D, 0x08, 0xE5, 0xAB,
+        ]))
+        for split in 1..<query.count {
+            var config = V1.Session.Config()
+            config.mode = .allBogeys
+            config.mainVolume = 7
+            config.mutedVolume = 2
+            config.savedMainVolume = 3
+            config.savedMutedVolume = 1
+            var session = V1.Session(config: config)
+            session.subscribe(central: UUID(), channel: .displayShort)
+            _ = session.receive([0xAA, 0xDA, 0xE6, 0x41, 0x01, 0xAC, 0xAB])
+            let before = session.persistentState
+            let readiness = session.readiness
+            XCTAssertTrue(readiness.alertStreamReady)
+            XCTAssertEqual(session.receive(Array(query.prefix(split))), [])
+            let outcomes = session.receive(Array(query.dropFirst(split)) + query)
+            XCTAssertEqual(outcomes.map(\.packet.id), [0x62, 0x62])
+            XCTAssertEqual(outcomes.map(\.effects), [[expected], [expected]])
+            XCTAssertEqual(session.persistentState, before)
+            XCTAssertEqual(session.readiness, readiness)
+            XCTAssertEqual(session.bufferedByteCount, 0)
+        }
+    }
+
+    func testMalformedOrForeignBatteryVoltageRequestsCannotReplyOrChangeState() {
+        var session = V1.Session()
+        let before = session.persistentState
+        let readiness = session.readiness
+        let invalidRequests: [([UInt8], V1.Session.Rejection)] = [
+            ([0xAA, 0xDA, 0xE6, 0x62, 0x01, 0xCC, 0xAB], .invalidChecksum),
+            ([0xAA, 0xDA, 0xE6, 0x62, 0x02, 0x00, 0xCE, 0xAB],
+             .unexpectedPayload(packetID: 0x62, count: 1)),
+            ([0xAA, 0xD0, 0xE6, 0x62, 0x01, 0xC3, 0xAB], .invalidRequestHeader),
+            ([0xAA, 0xD1, 0xE6, 0x62, 0x01, 0xC4, 0xAB], .invalidRequestHeader),
+        ]
+        for (request, rejection) in invalidRequests {
+            let outcomes = session.receive(request)
+            XCTAssertEqual(outcomes.map(\.effects), [[.rejected(rejection)]])
+            XCTAssertEqual(session.persistentState, before)
+            XCTAssertEqual(session.readiness, readiness)
+        }
+    }
+
     func testSerialRequestWaitsForCompleteFrameAndRejectsMalformedCommands() {
         let serial: [UInt8] = [0xAA, 0xDA, 0xE6, 0x03, 0x01, 0x6E, 0xAB]
         let expected = V1.Session.Effect.reply(V1.ReplyDecision(channel: .displayShort, bytes: [

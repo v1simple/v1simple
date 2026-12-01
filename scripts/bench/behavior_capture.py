@@ -689,6 +689,24 @@ def jbv1_scenario() -> dict[str, Any]:
         for tick in range(360)]}
 
 
+def jbv1_timing_scenario() -> dict[str, Any]:
+    """One held clear prefix, then a fixed three-pulse Ka train and clear hold.
+
+    Only the prefix may be sought. Exact segment edges preserve500ms pulses
+    while repeated notifications retain the ordinary approximately3Hz cadence.
+    """
+    phases = [(600., False, 34700), (.5, True, 34700), (1., False, 34700),
+              (.5, True, 34750), (1., False, 34700), (.5, True, 34800), (600., False, 34700)]
+    samples, start = [], 0.
+    for index, (duration, active, frequency) in enumerate(phases):
+        for tick in range(math.ceil(duration*3)):
+            samples.append({"offsetSeconds": start+tick/3, "strength": 6, "direction": "FRONT",
+                "muteState": "off", "active": active, "band": "Ka", "frequencyGHz": frequency/1000,
+                "phaseIndex": index})
+        start += duration
+    return {"band": "Ka", "frequencyMHz": 34700, "samples": samples}
+
+
 def accepted_capture_replies(events: list[dict[str, Any]], detector_volume: int) -> dict[str, Any] | None:
     """The paused audio lead must deliver the emulator's complete settings reply set.
 
@@ -733,9 +751,9 @@ class ReplaySession:
                  process_factory: Callable[..., Any] = subprocess.Popen,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
-        if scenario not in {"clearance", "persistence", "audio", "warning", "jbv1"}:
+        if scenario not in {"clearance", "persistence", "audio", "warning", "jbv1", "jbv1-timing"}:
             raise ValueError("unknown behavior replay scenario")
-        if ((scenario in {"audio", "warning", "jbv1"}) != (authored is not None)
+        if ((scenario in {"audio", "warning", "jbv1", "jbv1-timing"}) != (authored is not None)
                 or type(detector_volume) is not int or not 0 <= detector_volume <= 9):
             raise ValueError("authored replay requires input and valid detector volume")
         self.executable, self.out_dir = Path(executable).resolve(), Path(out_dir).resolve()
@@ -781,7 +799,7 @@ class ReplaySession:
                 _write_json(path, self.authored)
                 command += ["--scenario", str(path), "--paused", "--idle-lead", "3",
                             "--volume", f"{self.detector_volume},0"]
-                if self.scenario == "jbv1":
+                if self.scenario in {"jbv1", "jbv1-timing"}:
                     command += ["--hide-after-subscribe"]
             _write_json(self.out_dir / "launch-intent.json", {
                 "command": command, "executable_sha256": hashlib.sha256(self.executable.read_bytes()).hexdigest(),
@@ -850,7 +868,7 @@ class ReplaySession:
 
     def paused_ready(self) -> bool:
         """Require the real START handshake and accepted idle pixels' stimulus."""
-        if self.scenario not in {"audio", "warning", "jbv1"} or self._released:
+        if self.scenario not in {"audio", "warning", "jbv1", "jbv1-timing"} or self._released:
             raise CaptureError("readiness requires the owned unreleased authored replay")
         problem = self.health_problem()
         if problem:
@@ -914,7 +932,7 @@ class ReplaySession:
         The write bracket records host input only. A later stimulus request and
         matching accepted notifications establish which transition occurred.
         """
-        if self.scenario != "jbv1" or not self._released or self.master_fd is None:
+        if self.scenario not in {"jbv1", "jbv1-timing"} or not self._released or self.master_fd is None:
             raise CaptureError("phase control requires the released owned JBV1 replay")
         problem = self.health_problem()
         if problem:
@@ -926,7 +944,8 @@ class ReplaySession:
         last = stimuli[-1]
         phase = last.get("expected", {}).get("phase")
         expected_current = f"external_{len(self.control_requests)}"
-        if phase != expected_current or len(self.control_requests) >= 6:
+        controls = 1 if self.scenario == "jbv1-timing" else 6
+        if phase != expected_current or len(self.control_requests) >= controls:
             raise CaptureError("previous JBV1 phase transition is unobserved or timeline advanced unexpectedly")
         record = {"control": "next_change", "control_sequence": len(self.control_requests) + 1,
                   "from_phase": phase, "expected_phase": f"external_{len(self.control_requests) + 1}",
@@ -944,6 +963,18 @@ class ReplaySession:
                 or [request["expected_phase"] for request in self.control_requests]
                     != [f"external_{index}" for index in range(1, 7)]):
             return False
+        return self._jbv1_final_bundle()
+
+    def _jbv1_timing_completion(self, phases: list[dict[str, Any]]) -> bool:
+        final = [event.get("requestedHostMonotonicNs") for event in self.events
+                 if event.get("state") == "stimulus_requested"
+                 and event.get("expected", {}).get("phase") == "external_6"]
+        return bool([phase["phase"] for phase in phases] == [f"external_{index}" for index in range(7)]
+            and [request["expected_phase"] for request in self.control_requests] == ["external_1"]
+            and len(final) >= 2 and all(type(when) is int for when in final)
+            and final[-1]-final[0] >= 2_000_000_000 and self._jbv1_final_bundle())
+
+    def _jbv1_final_bundle(self) -> bool:
         final = [event for event in self.events if event.get("state") == "stimulus_requested"
                  and event.get("expected", {}).get("phase") == "external_6"
                  and event.get("expected", {}).get("alerts") == []]
@@ -1067,12 +1098,16 @@ class ReplaySession:
             phases = []
         authored_complete = complete_count >= self._completion_target
         controlled_complete = self.scenario == "jbv1" and self._jbv1_controlled_completion(phases)
-        collection_complete = controlled_complete if self.scenario == "jbv1" else authored_complete
+        train_complete = self.scenario == "jbv1-timing" and self._jbv1_timing_completion(phases)
+        collection_complete = (controlled_complete if self.scenario == "jbv1" else
+                               train_complete if self.scenario == "jbv1-timing" else authored_complete)
         self.result = {"scenario": self.scenario, "lifecycle_completed": bool(
             completed and was_running and graceful and collection_complete and not errors),
-            "completion_kind": "controlled_phases" if self.scenario == "jbv1" else "authored_timeline",
+            "completion_kind": ("controlled_phases" if self.scenario == "jbv1" else
+                                "fixed_train" if self.scenario == "jbv1-timing" else "authored_timeline"),
             "authored_timeline_completed": authored_complete,
             "controlled_phases_completed": controlled_complete,
+            "fixed_train_completed": train_complete,
             "control_requests": self.control_requests,
             "returncode": code, "graceful_stop_confirmed": graceful, "errors": errors,
             "complete_count": complete_count, "events": self.events,

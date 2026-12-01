@@ -120,6 +120,8 @@ enum V1 {
         case reqStartAlertData = 0x41
         case reqStopAlertData = 0x42
         case alertData = 0x43         // respAlertData
+        case reqBatteryVoltage = 0x62
+        case respBatteryVoltage = 0x63
         case respRequestNotProcessed = 0x65
         case infV1Busy = 0x66
     }
@@ -516,6 +518,14 @@ enum V1 {
                      payload: Array("REPLAY0001".utf8), checksum: checksum)
     }
 
+    /// ESP 3.016, page 39: integer volts, decimal portion, then checksum.
+    /// Fixed synthetic 13.8 V at the modeled V1 connector, never a host reading.
+    /// https://github.com/ValentineResearch/AndroidESPLibrary2/blob/50fe7ba105b10adc69f29ac74053a17e3066c6e4/Specification/ESP%20Specification%203_016.pdf
+    static func batteryVoltagePacket(header: Header, checksum: Bool) -> [UInt8] {
+        return frame(header: header, id: PacketID.respBatteryVoltage.rawValue,
+                     payload: [0x0D, 0x08], checksum: checksum)
+    }
+
     /// respAllVolume — exactly four bytes: main, muted, savedMain, savedMuted.
     static func allVolumePacket(header: Header,
                                 main: UInt8,
@@ -681,6 +691,9 @@ enum V1 {
         case PacketID.reqSerialNumber.rawValue:
             return ReplyDecision(channel: .displayShort,
                 bytes: serialNumberPacket(header: header, checksum: checksum))
+        case PacketID.reqBatteryVoltage.rawValue:
+            return ReplyDecision(channel: .displayShort,
+                bytes: batteryVoltagePacket(header: header, checksum: checksum))
         default:
             return nil
         }
@@ -752,6 +765,8 @@ enum V1 {
         case 0x41: return "reqStartAlertData"
         case 0x42: return "reqStopAlertData"
         case 0x43: return "respAlertData"
+        case 0x62: return "reqBatteryVoltage"
+        case 0x63: return "respBatteryVoltage"
         case 0x65: return "respRequestNotProcessed"
         case 0x66: return "infV1Busy"
         default: return String(format: "0x%02X", id)

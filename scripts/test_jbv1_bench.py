@@ -327,6 +327,655 @@ class AcceptedPhaseTests(unittest.TestCase):
             subject.accepted_phase(events, 0)
 
 
+class TimingDeliveryTests(unittest.TestCase):
+    def evidence(self, directory):
+        import hashlib
+        from behavior_capture import jbv1_timing_scenario
+        source = jbv1_timing_scenario()["samples"]
+        samples = [{"sourceIndex":index,"offsetSeconds":row["offsetSeconds"],
+            "phase":f"external_{row['phaseIndex']}","muted":False,"scenarioArrowBlink":False,
+            "alerts":[{"band":"Ka","frequencyMHz":round(row["frequencyGHz"]*1000),"strength":6,
+                       "direction":"FRONT","priority":True,"junk":False,"bandMask":2,"directionMask":32}] if row["active"] else []}
+                   for index,row in enumerate(source)]
+        path = directory/"replay_scenario.json"
+        subject.atomic_json(path,{"schemaVersion":2,"samples":samples})
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        events = [{"state":"scenario_resolved","sha256":digest,"sampleCount":len(samples),"byteCount":len(raw)},
+                  {"state":"configured","scenarioSha256":digest,"totalSamples":len(samples),"blinkProfile":"steady"},
+                  {"state":"detector_command","transportGeneration":1,"hostMonotonicNs":NS//2},
+                  {"state":"advertising_state","hiddenAfterSubscribe":True,"hideAfterSubscribeConfigured":True,
+                   "displaySubscribed":True,"advertising":False}]
+        indices = [*range(7),*range(1800,1819)]
+        global_sequence = 0
+        for sequence,index in enumerate(indices,1):
+            sample = samples[index]
+            phase = source[index]["phaseIndex"]
+            when = round((1+sample["offsetSeconds"] if phase == 0 else 5+sample["offsetSeconds"]-600)*NS)
+            bundle = phase_events(phase,when)
+            if phase == 5:
+                packet = bytearray.fromhex(bundle[1]["payloadHex"])
+                packet[6:8] = (34800).to_bytes(2,"big")
+                packet[-2] = sum(packet[:-2]) % 256
+                bundle[1]["payloadHex"] = packet.hex().upper()
+                bundle[0]["notifications"][0]["bytesHex"] = packet.hex().upper()
+            if phase == 3:
+                packet = bytearray.fromhex(bundle[1]["payloadHex"])
+                packet[6:8] = (34750).to_bytes(2,"big")
+                packet[-2] = sum(packet[:-2]) % 256
+                bundle[1]["payloadHex"] = packet.hex().upper()
+                bundle[0]["notifications"][0]["bytesHex"] = packet.hex().upper()
+            bundle[0].update(stimulusSequence=sequence,sourceIndex=index,replayOffsetSeconds=sample["offsetSeconds"],
+                             intendedHostMonotonicNs=when)
+            bundle[0]["expected"].update(alerts=[{**row,"bars":row["strength"]} for row in sample["alerts"]],
+                                         muted=False,displayOn=True,arrowBlink=False,bandBlink=False)
+            for event in bundle[1:]:
+                global_sequence += 1
+                event.update(stimulusSequence=sequence,globalTxSequence=global_sequence,
+                             payloadSha256=hashlib.sha256(bytes.fromhex(event["payloadHex"])).hexdigest())
+            events.extend(bundle)
+        result = {"lifecycle_completed":True,"completion_kind":"fixed_train","fixed_train_completed":True,
+                  "control_requests":[{"from_phase":"external_0","expected_phase":"external_1",
+                                       "request_before_ns":5*NS-1000,"request_after_ns":5*NS}],"events":events}
+        return result,path
+
+    def test_exact_fixed_train_joins_all_actual_requests_and_accepted_packets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result,path = self.evidence(Path(temporary))
+            report = subject.timing_delivery(result,path)
+            self.assertEqual(report["result"],"PASS")
+            self.assertEqual([pulse["actual_requested_hold_ns"] for pulse in report["pulses"]],[NS//2]*3)
+            self.assertEqual(report["accepted_packets"],52)
+            self.assertFalse(report["latency_limit_applied"])
+
+    def test_native_initial_transport_epoch_zero_is_valid_with_unchanged_isolation_guards(self):
+        # Peripheral.State.transportGeneration is UInt64 initialized to zero;
+        # reset/unsubscribe advances it. Zero identifies the first live epoch.
+        with tempfile.TemporaryDirectory() as temporary:
+            result,path = self.evidence(Path(temporary))
+            command = next(row for row in result["events"] if row.get("state") == "detector_command")
+            command["transportGeneration"] = 0
+            self.assertEqual(subject.timing_delivery(result,path)["result"],"PASS")
+            for field in ("hiddenAfterSubscribe","hideAfterSubscribeConfigured","displaySubscribed","advertising"):
+                bad = deepcopy(result)
+                advertisement = next(row for row in bad["events"] if row.get("state") == "advertising_state")
+                advertisement[field] = field == "advertising"
+                with self.subTest(field=field),self.assertRaises(subject.Incomplete):
+                    subject.timing_delivery(bad,path)
+
+    def test_invalid_missing_and_mixed_transport_epochs_cannot_hide_behind_zero_equality(self):
+        cases = ([-1],[False],[True],[0.0],["0"],[None],[[]],[0,1],[0,False],[0,0.0],[])
+        with tempfile.TemporaryDirectory() as temporary:
+            original,path = self.evidence(Path(temporary))
+            template = next(row for row in original["events"] if row.get("state") == "detector_command")
+            for values in cases:
+                result = deepcopy(original)
+                result["events"] = [row for row in result["events"] if row.get("state") != "detector_command"]
+                result["events"] += [{**template,"transportGeneration":value} for value in values]
+                with self.subTest(values=values),self.assertRaises(subject.Incomplete):
+                    subject.timing_delivery(result,path)
+            missing = deepcopy(original)
+            next(row for row in missing["events"] if row.get("state") == "detector_command").pop("transportGeneration")
+            with self.assertRaises(subject.Incomplete):
+                subject.timing_delivery(missing,path)
+
+    def test_missing_wrong_duplicate_skipped_and_cross_session_evidence_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            original,path = self.evidence(Path(temporary))
+            for change in ("missing","duplicate","wrong_bytes","skipped","retired","extra_control","wrong_source"):
+                with self.subTest(change=change):
+                    result = deepcopy(original)
+                    event = next(row for row in result["events"] if row.get("state") == "notification_accepted")
+                    if change == "missing":
+                        result["events"].remove(event)
+                    elif change == "duplicate":
+                        result["events"].append(deepcopy(event))
+                    elif change == "wrong_bytes":
+                        event["payloadHex"] = "AAD8EA430800000000000001B8AB"
+                    elif change == "skipped":
+                        result["events"].append({"state":"notification_skipped"})
+                    elif change == "retired":
+                        result["events"].append({"state":"session_transport","active":False,"hostMonotonicNs":6*NS})
+                    elif change == "extra_control":
+                        result["control_requests"].append(deepcopy(result["control_requests"][0]))
+                    else:
+                        next(row for row in result["events"] if row.get("sourceIndex") == 1801)["sourceIndex"] = 1803
+                    with self.assertRaises(subject.Incomplete):
+                        subject.timing_delivery(result,path)
+
+    def test_reordered_actual_callbacks_and_late_polled_retirement_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            original,path = self.evidence(Path(temporary))
+            reversed_result = deepcopy(original)
+            tagged = [row for row in reversed_result["events"] if row.get("state") == "notification_accepted"]
+            others = [row for row in reversed_result["events"] if row.get("state") != "notification_accepted"]
+            tagged.reverse()
+            for index,row in enumerate(tagged,1):
+                row.update(hostMonotonicNs=20*NS+index*1_000_000,globalTxSequence=index)
+            reversed_result["events"] = others+tagged
+            with self.assertRaises(subject.Incomplete):
+                subject.timing_delivery(reversed_result,path)
+            retired = deepcopy(original)
+            retired["events"].insert(12,{"state":"session_transport","active":False,"observerHostMonotonicNs":1000*NS})
+            with self.assertRaises(subject.Incomplete):
+                subject.timing_delivery(retired,path)
+
+    def test_self_consistent_sparse_scenario_cannot_replace_the_full_selected_preset(self):
+        import json
+        import hashlib
+        with tempfile.TemporaryDirectory() as temporary:
+            result,path = self.evidence(Path(temporary))
+            document = json.loads(path.read_text())
+            selected = (0,1800,1802,1805,1807,1810,1812,1818)
+            samples,events = [],result["events"][:4]
+            global_sequence = 0
+            for new_index,old_index in enumerate(selected):
+                sample = deepcopy(document["samples"][old_index])
+                sample["sourceIndex"] = new_index
+                samples.append(sample)
+                request = deepcopy(next(row for row in result["events"] if row.get("sourceIndex") == old_index))
+                previous_seq = request["stimulusSequence"]
+                request.update(sourceIndex=new_index,stimulusSequence=new_index+1)
+                events.append(request)
+                for row in result["events"]:
+                    if row.get("state") == "notification_accepted" and row.get("stimulusSequence") == previous_seq:
+                        global_sequence += 1
+                        events.append({**row,"stimulusSequence":new_index+1,"globalTxSequence":global_sequence})
+            subject.atomic_json(path,{"schemaVersion":2,"samples":samples})
+            events[0].update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),sampleCount=len(samples),byteCount=path.stat().st_size)
+            events[1].update(scenarioSha256=events[0]["sha256"],totalSamples=len(samples))
+            result["events"] = events
+            with self.assertRaises(subject.Incomplete):
+                subject.timing_delivery(result,path)
+
+
+class TimingTraceTests(unittest.TestCase):
+    def trace(self, *, camera=False):
+        period = 5_000_000 if camera else 50_000_000
+        starts = [12*NS+500_000_000,13*NS,14*NS,14*NS+500_000_000,15*NS+500_000_000,16*NS]
+        rows = []
+        for index in range(int(8.5*NS/period)):
+            when = 10*NS+index*period
+            active = next((i for i in (0,2,4) if starts[i]+50_000_000 <= when < starts[i+1]+50_000_000),None)
+            fields = {"connected":True,"has_alert":active is not None}
+            if active is None:
+                fields.update(primary_idle_observed=True,primary_idle_label="L")
+            if active is not None:
+                fields.update(frequency=f"{subject.TIMING_FREQUENCIES[active//2]/1000:.3f}",band="ka",counter="1",
+                              direction="FRONT",physical_muted=False)
+            rows.append({"seq":index+1,"device_bounds_ns":[when,when+(0 if camera else 10_000_000)],
+                         "host_bounds_ns":[when-1_000_000,when+(0 if camera else 11_000_000)],"fields":fields})
+        delivery = {"phases":[{"phase_index":index,"request":{"requestedHostMonotonicNs":when},
+                               "accepted_ns":when+2_000_000} for index,when in enumerate([NS,*starts])]}
+        return rows,delivery
+
+    def test_all_identities_and_clear_edges_have_conservative_intervals_without_performance_deadlines(self):
+        for camera in (False,True):
+            rows,delivery = self.trace(camera=camera)
+            report = subject.grade_timing_trace(rows,delivery,camera=camera)
+            self.assertEqual(report["result"],"PASS")
+            self.assertEqual(len(report["transitions"]),6)
+            self.assertEqual(report["samples"],len(rows))
+            self.assertFalse(report["not_observed_is_on_air_loss"])
+            self.assertFalse(report["percentile_estimated"])
+            self.assertTrue(all(edge["host_onset_bounds_ns"][0] <= edge["host_onset_bounds_ns"][1]
+                                for edge in report["transitions"]))
+
+    def test_unexpected_frequency_fails_but_unobserved_identity_is_incomplete(self):
+        for replacement,wanted in (("34.751","FAIL"),(None,"INCOMPLETE")):
+            rows,delivery = self.trace()
+            for row in rows:
+                if row["fields"].get("frequency") == "34.750":
+                    row["fields"] = ({**row["fields"],"frequency":replacement} if replacement else {})
+            self.assertEqual(subject.grade_timing_trace(rows,delivery)["result"],wanted)
+
+    def test_complete_but_stale_trace_and_short_clear_tail_cannot_pass(self):
+        rows,delivery = self.trace()
+        stale = deepcopy(delivery)
+        for phase in stale["phases"]:
+            phase["request"]["requestedHostMonotonicNs"] += 20*NS
+        self.assertEqual(subject.grade_timing_trace(rows,stale)["result"],"INCOMPLETE")
+        short = [row for row in rows if row["device_bounds_ns"][0] < 16*NS+100_000_000]
+        self.assertEqual(subject.grade_timing_trace(short,delivery)["result"],"INCOMPLETE")
+
+    def test_android_clear_uses_only_explicit_primary_idle_flag_without_changing_table_state(self):
+        rows,delivery = self.trace()
+        for row in rows:
+            if row['fields'].get('primary_idle_observed') is True:
+                row['fields'].update(has_alert=True,table_frequencies=['34.700'])
+        self.assertEqual(subject.grade_timing_trace(rows,delivery)['result'],'PASS')
+        for row in rows:
+            if row['fields'].get('primary_idle_observed') is True:
+                row['fields'].pop('primary_idle_observed')
+                row['fields']['has_alert'] = False
+        self.assertEqual(subject.grade_timing_trace(rows,delivery)['result'],'INCOMPLETE')
+
+    def test_single_camera_read_is_retained_but_cannot_establish_a_missing_pulse(self):
+        rows,delivery = self.trace(camera=True)
+        pulse = [row for row in rows if row["fields"].get("frequency") == "34.750"]
+        for row in pulse[1:]:
+            row["fields"] = {}
+        report = subject.grade_timing_trace(rows,delivery,camera=True)
+        self.assertEqual(report["result"],"INCOMPLETE")
+        self.assertIn("34.750",report["raw_observed_sequence"])
+        self.assertTrue(any(group["identity"] == "34.750" for group in report["unconfirmed_groups"]))
+
+    def test_isolated_contradictory_camera_read_is_retained_as_uncertainty_not_silently_dropped(self):
+        rows,delivery = self.trace(camera=True)
+        row = next(row for row in rows if row["fields"].get("frequency") == "34.750")
+        row["fields"]["frequency"] = "34.751"
+        report = subject.grade_timing_trace(rows,delivery,camera=True)
+        self.assertEqual(report["result"],"INCOMPLETE")
+        self.assertTrue(any(group["identity"] == "34.751" for group in report["unconfirmed_groups"]))
+
+
+class TimingStreamSourceTests(unittest.TestCase):
+    def projected(self, fields, *, hidden_empty_priority=False):
+        from android import parse_ui
+        from xml.sax.saxutils import quoteattr
+        ui = SemanticAppTests().ui(fields) if fields else SimpleNamespace(nodes=())
+        queries = [{"resource_id":resource,"match_count":sum(node.resource_id == resource for node in ui.nodes)}
+                   for resource in subject.TIMING_RESOURCE_IDS]
+        xml = ('<hierarchy scope="resource_ids"><node observation-role="active_root" package="'+subject.PACKAGE
+               +'" window-id="3" bounds="[0,0][80,80]"/>')
+        for node in ui.nodes:
+            attrs = {**node.attributes,"observation-role":"resource_match","query-resource-id":node.resource_id,"window-id":"3"}
+            if hidden_empty_priority and node.resource_id.endswith('/tvPriorityFrequency') and node.text == '':
+                attrs['visible-to-user'] = 'false'
+            xml += '<node '+" ".join(key+"="+quoteattr(value) for key,value in attrs.items())+'/>'
+        xml += '</hierarchy>'
+        return SimpleNamespace(state="complete",root_package=subject.PACKAGE,window_id=3,nodes=parse_ui(xml),raw_xml=xml,
+                               observation_scope="resource_ids",resource_queries=tuple(queries))
+
+    def test_versioned_scope_covers_every_resource_consumed_by_shared_parser(self):
+        resources = set()
+        original = subject._selector
+        def tracked(name,**kwargs):
+            resources.add(subject.PACKAGE+":id/"+name)
+            return original(name,**kwargs)
+        from android import UiNode
+        from types import MappingProxyType
+        volume = SemanticAppTests().ui([('tvAlertV1','4'),('tvAlertV1Muted','0'),('ivSound',''),('ivClose','')])
+        volume.nodes = tuple(UiNode(MappingProxyType({**node.attributes,'clickable':'true','enabled':'true'}),node.bounds,None)
+                             if node.resource_id.rsplit('/',1)[-1] in ('ivSound','ivClose') else node for node in volume.nodes)
+        cases = (SemanticAppTests().ui([('tvStatus','L')]),volume,
+                 SemanticAppTests().ui([('tvStatus','1'),('tvPriorityFrequency','34.700'),('tvPriorityBand','Ka band')]))
+        with patch.object(subject,"_selector",side_effect=tracked):
+            for ui in cases:
+                subject._read_v1_nodes(ui.nodes)
+        self.assertEqual(resources,set(subject.TIMING_RESOURCE_IDS))
+        self.assertEqual(len(subject.TIMING_RESOURCE_IDS),13)
+
+    def test_clear_requires_positive_primary_idle_metadata_and_every_query_receipt(self):
+        fields = [('tvJBV1info',subject.SUPPORTED_VERSION+' fixture'),('tvV1C','GN2'),('tvStatus','L'),('tvPriorityFrequency','')]
+        sample = self.projected(fields,hidden_empty_priority=True)
+        result = subject.read_stream_fields(sample)
+        self.assertIs(result['has_alert'],False)
+        self.assertEqual(result['clear_semantics'],subject.TIMING_CLEAR_SEMANTICS)
+        for resource in subject.TIMING_RESOURCE_IDS:
+            missing = self.projected(fields,hidden_empty_priority=True)
+            missing.resource_queries = tuple(query for query in missing.resource_queries if query['resource_id'] != resource)
+            with self.subTest(resource=resource),self.assertRaises(subject.Incomplete):
+                subject.read_stream_fields(missing)
+        self.assertEqual(subject.read_stream_fields(self.projected([])),{})
+        for missing in ('tvJBV1info','tvV1C','tvStatus'):
+            result = subject.read_stream_fields(self.projected([row for row in fields if row[0] != missing],hidden_empty_priority=True))
+            self.assertIsNot(result.get('primary_idle_observed'),True)
+        alert = subject.read_stream_fields(self.projected([*fields,('tvFreq','24.125'),('tvMuted','LO')]))
+        self.assertIs(alert['has_alert'],True)
+
+    def test_primary_idle_is_independent_of_retained_table_entries_and_preserves_global_alert_state(self):
+        fields = [('tvJBV1info',subject.SUPPORTED_VERSION+' fixture'),('tvV1C','GN2'),('tvStatus','L'),
+                  ('tvPriorityFrequency',''),('tvFreq','34.700'),('tvFreq','34.750'),('tvMuted','')]
+        result = subject.read_stream_fields(self.projected(fields,hidden_empty_priority=True))
+        self.assertIs(result['primary_idle_observed'],True)
+        self.assertEqual(result['primary_idle_label'],'L')
+        self.assertIs(result['has_alert'],True)
+        self.assertEqual(result['table_frequencies'],['34.700','34.750'])
+
+    def test_primary_idle_needs_captured_unique_empty_priority_not_zero_or_cached_value(self):
+        baseline = [('tvJBV1info',subject.SUPPORTED_VERSION+' fixture'),('tvV1C','GN2'),('tvStatus','L')]
+        for priority in ([],[('tvPriorityFrequency',''),('tvPriorityFrequency','')],[('tvPriorityFrequency','34.700')]):
+            sample = self.projected([*baseline,*priority],hidden_empty_priority=True)
+            if priority and priority[0][1]:
+                from android import UiNode
+                from types import MappingProxyType
+                sample.nodes = tuple(UiNode(MappingProxyType({**node.attributes,'visible-to-user':'false'}),node.bounds,None)
+                                     if node.resource_id.endswith('/tvPriorityFrequency') else node for node in sample.nodes)
+            with self.subTest(priority=priority):
+                self.assertIsNot(subject.read_stream_fields(sample).get('primary_idle_observed'),True)
+        sample = self.projected([*baseline,('tvPriorityFrequency','')],hidden_empty_priority=True)
+        sample.resource_queries = tuple({**query,'match_count':0} if query['resource_id'].endswith('/tvPriorityFrequency')
+                                        else query for query in sample.resource_queries)
+        with self.assertRaises(subject.Incomplete):
+            subject.read_stream_fields(sample)
+
+    def test_secondary_mode_counter_and_mixed_priority_states_cannot_establish_primary_idle(self):
+        metadata = [('tvJBV1info',subject.SUPPORTED_VERSION+' fixture'),('tvV1C','GN2')]
+        cases = ([('tvStatus2','L'),('tvPriorityFrequency','')],
+                 [('tvStatus','1'),('tvStatus2','L'),('tvPriorityFrequency','34.750'),('tvFreq','34.700')],
+                 [('tvStatus','L'),('tvStatus2','L'),('tvPriorityFrequency','34.800'),('tvPriorityBand','Ka band')],
+                 [('tvStatus','L'),('tvPriorityFrequency',''),('tvPriorityBand','Ka band')],
+                 [('tvStatus','L'),('tvStatus2','L'),('tvPriorityFrequency','')])
+        for fields in cases:
+            with self.subTest(fields=fields):
+                result = subject.read_stream_fields(self.projected([*metadata,*fields],hidden_empty_priority=True))
+                self.assertIsNot(result.get('primary_idle_observed'),True)
+
+    def test_foreign_or_wrong_window_resource_match_cannot_be_ignored_as_absence(self):
+        from android import UiNode
+        from types import MappingProxyType
+        for field,value in (('package','other.app'),('window-id','4')):
+            changed = self.projected([('tvJBV1info',subject.SUPPORTED_VERSION+' fixture'),('tvV1C','GN2'),('tvStatus','L')])
+            node = changed.nodes[-1]
+            changed.nodes = (*changed.nodes[:-1],UiNode(MappingProxyType({**node.attributes,field:value}),node.bounds,None))
+            with self.subTest(field=field),self.assertRaises(subject.Incomplete):
+                subject.read_stream_fields(changed)
+
+    def evidence(self, directory):
+        import base64
+        import hashlib
+        from android import ClockProbe,ClockBridge
+        stream = directory/"jbv1/android-stream"
+        stream.mkdir(parents=True)
+        before = (ClockProbe("boot-one",9*NS+5_000_000,9*NS+7_000_000,8*NS,8*NS+10_000_000,"8.00 100.00"),)
+        after = (ClockProbe("boot-one",31*NS+5_000_000,31*NS+7_000_000,30*NS,30*NS+10_000_000,"30.00 100.00"),)
+        identity = {"request":"fixture-request","stream_protocol":1,"helper_version":"1.4","helper_apk_sha256":"a"*64}
+        header = {**identity,"kind":"header","device_start_ns":10*NS,"duration_ms":15000,"interval_ms":50,
+                  "clock":"elapsedRealtimeNanos","cache_mode":"clearCache_before_each_attempt",
+                  "child_prefetching_strategy":"not_applicable","child_prefetching_flags":0,
+                  "observation_scope":"resource_ids","resource_ids":list(subject.TIMING_RESOURCE_IDS),
+                  "query_completion_semantics":"public_api_returned_list"}
+        events = [{"host_receipt_bounds_ns":[10*NS,10*NS+1],"event":header}]
+        records = []
+        for seq,when in enumerate((10*NS,12*NS+100_000_000,13*NS),1):
+            ui = self.projected([("tvJBV1info",subject.SUPPORTED_VERSION+" fixture"),("tvV1C","GN2"),
+                                 ("tvStatus","L"),("tvPriorityFrequency","")],hidden_empty_priority=True)
+            queries = list(ui.resource_queries)
+            xml = ui.raw_xml.encode()
+            path = stream/f"sample-{seq:05d}.xml"
+            path.write_bytes(xml)
+            host = when+NS+50_000_000
+            sample = SimpleNamespace(seq=seq,state="complete",device_start_ns=when,device_end_ns=when+10_000_000,
+                root_package=subject.PACKAGE,window_id=3,nodes=ui.nodes,raw_xml=ui.raw_xml,
+                host_received_ns=host,host_receipt_bounds_ns=(host-1_000_000,host),boot_id="boot-one",observer_apk_sha256="a"*64,
+                request="fixture-request",error=None,xml_path=str(path),xml_sha256=hashlib.sha256(xml).hexdigest(),
+                observation_scope="resource_ids",resource_queries=tuple(queries))
+            records.append(subject._timing_sample_record(sample))
+            event = {**identity,"kind":"sample","seq":seq,"state":"complete","root_package":subject.PACKAGE,
+                "window_id":3,"device_start_ns":when,"device_end_ns":when+10_000_000,
+                "root_observed_ns":when+1_000_000,"xml_base64":base64.b64encode(xml).decode(),"node_count":len(ui.nodes),
+                "resource_queries":queries}
+            events.append({"host_receipt_bounds_ns":[host-1_000_000,host],"event":event})
+        final = {**identity,"kind":"final","completed":True,"sample_count":3,"device_start_ns":10*NS,
+                 "device_end_ns":25*NS,"reason":"duration_elapsed","complete_count":3,"error_count":0}
+        events.append({"host_receipt_bounds_ns":[26*NS,26*NS+1],"event":final})
+        event_path = stream/"events.ndjson"
+        event_path.write_text("".join(__import__('json').dumps(row)+"\n" for row in events))
+        raw = stream/"adb-output.txt"
+        raw.write_text("retained original instrumentation transport\n")
+        def digest(path):
+            return {"path":str(path.resolve()),"sha256":hashlib.sha256(path.read_bytes()).hexdigest(),"size_bytes":path.stat().st_size}
+        receipt = {"collection_complete":True,"identity_verified":True,"sample_count":3,"header":header,"final":final,
+                   "complete_count":3,"error_count":0,"boot_id":"boot-one","observer_apk_sha256":"a"*64,
+                   "events":digest(event_path),"raw_output":digest(raw),"host_process_returncode":0,
+                   "instrumentation_code":-1,"errors":[],"cleanup":{"host_process_exited":True,"reader_joined":True,
+                    "normal_instrumentation_finish":True,"helper_force_stop":False}}
+        receipt_path = stream/"stream-receipt.json"
+        subject.atomic_json(receipt_path,receipt)
+        return {"samples":records,"stream_receipt":receipt,"stream_receipt_sha256":hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
+                "clock_before":[probe.to_dict() for probe in before],"clock_after":[probe.to_dict() for probe in after],
+                "clock_bridge":ClockBridge.from_probes(before,after).to_dict(),"android_boot_id":"boot-one","observer_apk_sha256":"a"*64,
+                "stream_duration_ms":15000,"stream_interval_ms":50,
+                "resource_scope":{"version":subject.TIMING_RESOURCE_SCOPE_VERSION,"resource_ids":list(subject.TIMING_RESOURCE_IDS),
+                                  "clear_semantics":subject.TIMING_CLEAR_SEMANTICS},
+                "warmup":{"sample_seq":[1,2]},"control":{"request_before_ns":13*NS+200_000_000}},stream
+
+    def test_offline_stream_reparses_every_original_xml_and_maps_actual_clock_bounds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            proof,stream = self.evidence(directory)
+            rows,receipt,clock = subject._timing_stream_sources(directory,proof)
+            self.assertEqual(len(rows),3)
+            self.assertTrue(all(row["fields"]["has_alert"] is False for row in rows))
+            self.assertTrue(all(row["fields"]["clear_semantics"] == subject.TIMING_CLEAR_SEMANTICS for row in rows))
+            self.assertTrue(all("foreground_activity" not in row for row in rows))
+            self.assertGreater(clock["offset_uncertainty_ns"],0)
+
+    def test_modified_missing_wrong_root_clock_and_xml_evidence_cannot_pass(self):
+        from android import AndroidError
+        for change in ("timestamp","missing","root","request","xml","boot","projection"):
+            with self.subTest(change=change),tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                proof,stream = self.evidence(directory)
+                if change == "timestamp":
+                    proof["samples"][0]["device_bounds_ns"][1] += 1
+                elif change == "missing":
+                    proof["samples"].pop()
+                elif change == "root":
+                    proof["samples"][0]["root_package"] = "other.app"
+                elif change == "request":
+                    proof["samples"][0]["request"] = "retired-request"
+                elif change == "xml":
+                    (stream/proof["samples"][0]["xml_path"]).write_text("<hierarchy/>")
+                elif change == "boot":
+                    proof["clock_after"][0]["boot_id"] = "another-boot"
+                else:
+                    proof["samples"][0]["fields"]["has_alert"] = True
+                with self.assertRaises((subject.Incomplete,AndroidError)):
+                    subject._timing_stream_sources(directory,proof)
+
+    def test_visible_root_and_real_ids_are_required_without_inventing_foreground(self):
+        ui = SemanticAppTests().ui([("tvStatus","L")])
+        sample = SimpleNamespace(state="complete",root_package=subject.PACKAGE,nodes=ui.nodes)
+        with self.assertRaises(subject.Incomplete):
+            subject.read_stream_fields(sample)
+        ui = SemanticAppTests().ui([("tvJBV1info",subject.SUPPORTED_VERSION+" fixture"),("tvV1C","GN2"),("tvStatus","L")])
+        sample.nodes = ui.nodes
+        sample.root_package = "other.app"
+        self.assertEqual(subject.read_stream_fields(sample),{})
+
+    def test_native_error_sample_is_retained_without_reusing_earlier_widget_values(self):
+        import json
+        import hashlib
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            proof,stream = self.evidence(directory)
+            stored = proof["samples"][-1]
+            stored.update(state="error",root_package=None,window_id=None,error="root_unavailable",
+                          xml_path=None,xml_sha256=None,fields={},resource_queries=[])
+            path = stream/"events.ndjson"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            event = next(row["event"] for row in events if row["event"].get("seq") == 3)
+            for key in ("xml_base64","node_count","root_observed_ns"):
+                event.pop(key)
+            event.update(state="error",root_package="",window_id=-1,error="root_unavailable",resource_queries=[])
+            events[-1]["event"].update(complete_count=2,error_count=1)
+            path.write_text("".join(json.dumps(row)+"\n" for row in events))
+            receipt = proof["stream_receipt"]
+            receipt.update(complete_count=2,error_count=1,final=events[-1]["event"])
+            receipt["events"].update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),size_bytes=path.stat().st_size)
+            subject.atomic_json(stream/"stream-receipt.json",receipt)
+            proof["stream_receipt_sha256"] = hashlib.sha256((stream/"stream-receipt.json").read_bytes()).hexdigest()
+            rows,actual,clock = subject._timing_stream_sources(directory,proof)
+            self.assertEqual(len(rows),3)
+            self.assertEqual(rows[-1]["state"],"error")
+            self.assertEqual(rows[-1]["fields"],{})
+            self.assertEqual(actual["error_count"],1)
+
+    def test_old_helper_or_changed_scope_cannot_satisfy_current_stream_admission(self):
+        import json
+        import hashlib
+        for key,value in (("helper_version","1.2"),("child_prefetching_flags",40),
+                          ("child_prefetching_strategy","depth_first"),("resource_ids",list(subject.TIMING_RESOURCE_IDS[:-1])),
+                          ("observation_scope","full_hierarchy")):
+            with self.subTest(key=key),tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                proof,stream = self.evidence(directory)
+                path = stream/"events.ndjson"
+                events = [json.loads(line) for line in path.read_text().splitlines()]
+                for row in events:
+                    if key == "helper_version" or row["event"]["kind"] == "header":
+                        row["event"][key] = value
+                path.write_text("".join(json.dumps(row)+"\n" for row in events))
+                receipt = proof["stream_receipt"]
+                receipt.update(header=events[0]["event"],final=events[-1]["event"])
+                receipt["events"].update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),size_bytes=path.stat().st_size)
+                subject.atomic_json(stream/"stream-receipt.json",receipt)
+                proof["stream_receipt_sha256"] = hashlib.sha256((stream/"stream-receipt.json").read_bytes()).hexdigest()
+                with self.assertRaises(subject.Incomplete):
+                    subject._timing_stream_sources(directory,proof)
+
+
+class TimingCollectionTests(unittest.TestCase):
+    def test_native_camera_watch_is_decoded_in_bounded_chunks_without_duplicate_or_lost_exposures(self):
+        class Frames:
+            def __init__(self):
+                self.calls = []
+            def native_observations(self,start,end,observe,allow_missing):
+                self.calls.append((start,end))
+                self.asserted = end-start <= 10*NS
+                return [{"frame_seq":index,"host_monotonic_ns":100*NS+index*5_000_000}
+                        for index in range(3001) if start <= 100*NS+index*5_000_000 <= end]
+        frames = Frames()
+        rows = subject._timing_native_frames(frames,100*NS,115*NS)
+        self.assertEqual([row["frame_seq"] for row in rows],list(range(3001)))
+        self.assertEqual(len(frames.calls),2)
+        self.assertTrue(frames.asserted)
+
+    def test_failed_native_stream_is_finished_before_replay_and_original_failure_is_retained(self):
+        device = AndroidRestorationTests().device()
+        initial = device.snapshot()
+        device.info = lambda: SimpleNamespace(serial="fixture-tablet",boot_id="boot-one",android_release="15",sdk=35)
+        device.screen_timeout_ms = lambda: 2_147_483_647
+        device.wake = lambda: None
+        device.clock_probes = lambda count: (SimpleNamespace(to_dict=lambda: {"fixture":True}),)
+        calls = []
+        class Stream:
+            done = False
+            samples = []
+            def poll(self,timeout_s):
+                calls.append("stream_poll")
+                raise RuntimeError("fixture stream failed")
+            def finish(self):
+                calls.append("stream_finish")
+                return {"collection_complete":False}
+        def start_stream(*,duration_ms,interval_ms,output_directory,resource_ids):
+            self.assertEqual(resource_ids,subject.TIMING_RESOURCE_IDS)
+            output_directory.mkdir()
+            subject.atomic_json(output_directory/"stream-receipt.json",{"collection_complete":False})
+            return Stream()
+        device.start_observations = start_stream
+        class Replay:
+            latest = None
+            def __init__(self,executable,directory,scenario,authored):
+                self.directory = Path(directory)
+                self.directory.mkdir()
+                self.events = [*phase_events(0),{"state":"advertising_state","hiddenAfterSubscribe":True,
+                    "hideAfterSubscribeConfigured":True,"displaySubscribed":True,"advertising":False}]
+                self.controls = 0
+                Replay.latest = self
+            def start(self):
+                pass
+            def release_after_idle(self,seconds,pump):
+                return {}
+            def health_problem(self):
+                return ""
+            def next_change(self):
+                self.controls += 1
+                raise AssertionError("failed stream cannot authorize a train release")
+            def finish(self,completed):
+                calls.append("replay_finish")
+                result = {"lifecycle_completed":False,"events":self.events}
+                subject.atomic_json(self.directory/"behavior_replay_result.json",result)
+                return result
+        class Driver:
+            def __init__(self,*args,**kwargs):
+                self.observations,self.actions = [],[]
+            def _record(self,ui,label):
+                self.observations.append({"label":label})
+            def semantic_click(self,label,selector):
+                self.actions.append({"kind":label})
+                return action("connect",None)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            slots = {"activeSlot":0,"enabled":False,"slots":[{"alertPersist":0}]}
+            normal = {"git":"fixture","image":"fixture","mode":"normal","boot":1,"slot":0,"persist":0,"enabled":False}
+            runner = SimpleNamespace(directory=directory,expected=subject._identity(normal),checks=[],
+                camera=SimpleNamespace(mark=lambda *args,**kwargs: None),capture_finished=False,
+                journal=SimpleNamespace(value={"baseline":{"device":{"proxy_ble":True},"obd":{"enabled":False},"slots":slots}}),
+                args=SimpleNamespace(android_serial="fixture-tablet",adb="adb",android_observation="observer",
+                                     android_observer_apk_sha256="a"*64),plan={},replay=None,
+                http=SimpleNamespace(request=lambda endpoint: slots),mode=lambda target:normal,pump=lambda:None,
+                browser_open=lambda:None,save_display=lambda patch,label:dict(patch))
+            device.snapshot = lambda: initial
+            with patch("android.AndroidDevice.select",return_value=device), \
+                 patch("behavior_capture.ReplaySession",Replay),patch.object(subject,"Jbv1Driver",Driver), \
+                 patch.object(subject,"_wait_navigation",return_value={"result":"PASS"}):
+                with self.assertRaisesRegex(RuntimeError,"fixture stream failed"):
+                    subject.run_timing_train(runner)
+            self.assertEqual(calls,["stream_poll","stream_finish","replay_finish"])
+            self.assertEqual(Replay.latest.controls,0)
+            proof = subject._load(directory/"jbv1/timing.json")
+            self.assertFalse(proof["collection_completed"])
+            self.assertEqual(proof["stream_receipt"],{"collection_complete":False})
+            saved = subject._load(directory/subject.RECOVERY_FILE)
+            self.assertEqual(saved["baseline"]["foreground_activity"],subject.PACKAGE+"/.MainActivity")
+            self.assertEqual(saved["settings_intents"],[])
+
+    def test_timing_analyzer_rejects_red_or_partial_proxy_rune_despite_correct_alert_and_android_trace(self):
+        import hashlib
+        for kind,wanted in (("green","PASS"),("red","FAIL"),("partial","INCOMPLETE")):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                replay_dir = directory/"jbv1/replay"
+                replay_dir.mkdir(parents=True)
+                result,path = TimingDeliveryTests().evidence(replay_dir)
+                shift = 7*NS+500_000_000
+                for event in result["events"]:
+                    for key in ("hostMonotonicNs","requestedHostMonotonicNs","intendedHostMonotonicNs"):
+                        if key in event:
+                            event[key] += shift
+                for control in result["control_requests"]:
+                    control["request_before_ns"] += shift
+                    control["request_after_ns"] += shift
+                replay_path = replay_dir/"behavior_replay_result.json"
+                subject.atomic_json(replay_path,result)
+                proof = {"identity":{"git":"fixture","image":"fixture"},"collection_completed":True,
+                    "replay_sha256":hashlib.sha256(replay_path.read_bytes()).hexdigest(),"stream_interval_ms":50,
+                    "topology_settings":{"bleConnected":0x07E0,"bleDisconnected":0xF800,"hideBleIcon":False,"brightness":200}}
+                subject.atomic_json(directory/"jbv1/timing.json",proof)
+                subject.atomic_json(directory/"observations.json",{"identity":proof["identity"],"capture_completed":True})
+                badges = BluetoothGlyphTests()
+                color = (240,20,10) if kind == "red" else (10,235,10)
+                badge = subject.observe_ble_badge(badges.image(color,partial=kind == "partial"),badges.registration())
+                rows,delivery = TimingTraceTests().trace(camera=True)
+                pixels = []
+                for row in rows:
+                    fields,when = row["fields"],row["device_bounds_ns"][0]
+                    frequency = fields.get("frequency")
+                    pixels.append({"host_monotonic_ns":when,"frame_seq":row["seq"],"source_frame":{"frame_seq":row["seq"]},
+                        "frequency":frequency,"primary_frequency":frequency,"band":fields.get("band"),
+                        "direction":fields.get("direction"),"counter":fields.get("counter"),
+                        "physical_muted":fields.get("physical_muted"),"guards":{"counter":200,"status":200},
+                        "activity":{name:0 for name in ("frequency_vertical","main_bars","card0","card1","arrows")},
+                        "frequency_grid":[1.]*120,"ble_badge":badge})
+                class Frames:
+                    def __init__(self,path):
+                        pass
+                    def native_observations(self,start,end,observe,allow_missing):
+                        return [row for row in pixels if start <= row["host_monotonic_ns"] <= end]
+                semantic,_ = TimingTraceTests().trace()
+                with patch("behavior_capture.RecordedFrames",Frames), \
+                     patch.object(subject,"_timing_stream_sources",return_value=(semantic,{"error_count":0},{})):
+                    checks = subject.analyze_timing_train(directory)
+                visual = next(check for check in checks if check["check"] == "jbv1_timing_visual")
+                self.assertEqual(visual["result"],wanted)
+                if kind != "green":
+                    key = "wrong_color_frames" if kind == "red" else "unreadable_frames"
+                    self.assertEqual(visual["proxy_connection"][key],visual["native_frames"])
+
+
 class AndroidRestorationTests(unittest.TestCase):
     def saved(self):
         return {"schema": 1, "identity": {"git": "fixture", "image": "fixture"},
@@ -947,6 +1596,50 @@ class MutedPixelTests(unittest.TestCase):
                 result = subject.observe_muted_primary(self.image(text=text))
                 self.assertNotEqual(result["badge"]["state"], "readable")
                 self.assertEqual(result["state"], "unreadable")
+
+    def font_pair(self, text, width=86, height=54):
+        import numpy as np
+        from PIL import Image
+
+        image = self.image().copy()
+        image[247:323,315:430] = 0
+        source = (subject._muted_source_mask("lattice:0:"+text[0])
+                  | subject._muted_source_mask("lattice:1:"+text[1]))
+        ink = np.asarray(Image.fromarray(source.astype(np.uint8)*255).resize(
+            (width,height),Image.Resampling.BILINEAR))
+        image[259:259+height,332:332+width] = (ink[:,:,None].astype(float)*110/255).astype(np.uint8)
+        return image
+
+    def test_two_letter_band_keeps_source_baseline_and_cells_across_ink_fringe_changes(self):
+        for width in range(84,88):
+            for fringe in (False,True):
+                with self.subTest(width=width,fringe=fringe):
+                    image = self.font_pair("Ka",width)
+                    if fringe:
+                        # Remove a sparse antialiased outer column, retaining
+                        # the fixed ROI and all interior strokes of both glyphs.
+                        image[259:313,332+width-1] = 0
+                    result = subject.observe_muted_primary(image)
+                    candidate = next(row for row in result["band_candidates"] if row["kind"] == "Ka")
+                    self.assertEqual(result["band"],"ka")
+                    self.assertEqual(candidate["decoded_text"],"Ka")
+                    self.assertGreaterEqual(candidate["score"],.87)
+                    self.assertGreaterEqual(min(candidate["component_scores"]),.87)
+
+    def test_two_letter_band_rejects_wrong_missing_partial_blank_or_solid_glyphs(self):
+        for width in range(84,88):
+            for text in ("Ko","Ku","Kx","Ke","Xa","Na"):
+                with self.subTest(width=width,text=text):
+                    self.assertEqual(subject.observe_muted_primary(self.font_pair(text,width))["state"],"unreadable")
+        for rectangle in ((382,259,420,315),(332,259,379,315),(382,259,420,286),
+                          (382,286,420,315),(332,259,420,315)):
+            image = self.font_pair("Ka")
+            x0,y0,x1,y1 = rectangle
+            image[y0:y1,x0:x1] = 0
+            self.assertEqual(subject.observe_muted_primary(image)["state"],"unreadable")
+        image = self.font_pair("Ka")
+        image[259:314,332:419] = 110
+        self.assertEqual(subject.observe_muted_primary(image)["state"],"unreadable")
 
     def test_badge_envelope_keeps_character_pitch_when_ink_fringe_changes(self):
         bounds = []

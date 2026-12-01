@@ -18,11 +18,18 @@ import time
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
 
 CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv1_clear",
-          "jbv1_reconnect", "jbv1_setting_readback", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
+          "jbv1_reconnect", "jbv1_setting_readback", "jbv1_voltage", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
 PACKAGE = "com.johnboysoftware.jbv1"
 SUPPORTED_VERSION = "2026.11.04"
 RECOVERY_FILE = "jbv1-android-recovery.json"
 AWAKE_FILE = "jbv1-android-awake.json"
+TIMING_CHECKS = ("jbv1_timing_delivery", "jbv1_timing_android", "jbv1_timing_visual", "jbv1_android_restoration")
+TIMING_FREQUENCIES = (34700, 34750, 34800)
+TIMING_RESOURCE_SCOPE_VERSION = 1
+TIMING_RESOURCE_IDS = tuple(PACKAGE+":id/"+name for name in (
+    "tvAlertV1", "tvAlertV1Muted", "ivSound", "ivClose", "tvAutoVolumeMode", "tvJBV1info", "tvV1C",
+    "tvStatus", "tvStatus2", "tvPriorityFrequency", "tvPriorityBand", "tvFreq", "tvMuted"))
+TIMING_CLEAR_SEMANTICS = "primary_idle_label_not_full_tree_absence"
 
 
 def _selector(resource_id, **attributes):
@@ -48,21 +55,28 @@ def read_v1_fields(snapshot):
     from this projection is deliberate; a command or expected value must not
     manufacture an app observation for them.
     """
-    def text(resource_id):
-        matches = [node for node in snapshot.nodes if _selector(resource_id).matches(node)]
-        if len(matches) > 1:
-            raise Incomplete("JBV1 semantic field is ambiguous: " + resource_id)
-        return matches[0].text if matches else None
     if _disconnected_main(snapshot):
         return {"connected": False, "screen": "main"}
     if snapshot.foreground_activity != PACKAGE + "/.V1Screen":
         return {"screen": "other"}
+    from jbv1_voltage import read_voltage_field
+    fields = _read_v1_nodes(snapshot.nodes)
+    fields.update(read_voltage_field(snapshot))
+    return fields
+
+
+def _read_v1_nodes(nodes):
+    def text(resource_id):
+        matches = [node for node in nodes if _selector(resource_id).matches(node)]
+        if len(matches) > 1:
+            raise Incomplete("JBV1 semantic field is ambiguous: " + resource_id)
+        return matches[0].text if matches else None
     fields = {"screen": "v1"}
     current_volume, mute_volume = text("tvAlertV1"), text("tvAlertV1Muted")
     if (current_volume is not None and mute_volume is not None
             and re.fullmatch(r"[0-9]", current_volume) and re.fullmatch(r"[0-9]", mute_volume)):
-        sound = [node for node in snapshot.nodes if _selector("ivSound", clickable=True).matches(node)]
-        close = [node for node in snapshot.nodes if _selector("ivClose", clickable=True).matches(node)]
+        sound = [node for node in nodes if _selector("ivSound", clickable=True).matches(node)]
+        close = [node for node in nodes if _selector("ivClose", clickable=True).matches(node)]
         if len(sound) == len(close) == 1:
             label = text("tvAutoVolumeMode")
             if label in (None, "APP MUTED"):
@@ -90,16 +104,75 @@ def read_v1_fields(snapshot):
     else:
         # A locked-out/muted table row can remain visible without a priority
         # header. Its count/status2 still describes an alert, not an idle mode.
-        rows = [node.text for node in snapshot.nodes if _selector("tvFreq").matches(node) and node.text]
+        rows = [node.text for node in nodes if _selector("tvFreq").matches(node) and node.text]
         positive_count = bool(status and re.fullmatch(r"[1-9][0-9]?", status))
         if rows or positive_count:
             fields.update(has_alert=True, table_frequencies=rows)
             if positive_count:
                 fields["counter"] = status
         elif (frequency is None and band is None and status in modes and secondary is None
-              and not any(_selector("tvMuted").matches(node) for node in snapshot.nodes)):
+              and not any(_selector("tvMuted").matches(node) for node in nodes)):
             fields["has_alert"] = False
     return fields
+
+
+def read_stream_fields(sample):
+    """Read the complete selected query scope, without an activity or absence claim."""
+    if sample.state != "complete" or sample.root_package != PACKAGE:
+        return {}
+    if getattr(sample,"observation_scope",None) != "resource_ids":
+        raise Incomplete("JBV1 timing requires the explicit resource query scope")
+    _timing_resource_nodes(sample.nodes,getattr(sample,"resource_queries",()),sample.root_package,sample.window_id)
+    matches = [node for node in sample.nodes if node.attributes.get("observation-role") == "resource_match"]
+    fields = _read_v1_nodes(matches)
+    if fields.get("connected") is not True:
+        return {}
+    fields.update(_timing_primary_idle(matches,fields))
+    fields["clear_semantics"] = TIMING_CLEAR_SEMANTICS
+    return fields
+
+
+def _timing_primary_idle(nodes, fields):
+    """Identify only the primary idle presentation; retain overall/table state."""
+    primary = [node for node in nodes if _selector("tvStatus").matches(node)]
+    priority = [node for node in nodes if _selector("tvPriorityFrequency",visible=None).matches(node)]
+    secondary = [node for node in nodes if _selector("tvStatus2").matches(node)]
+    bands = [node for node in nodes if _selector("tvPriorityBand").matches(node)]
+    label = primary[0].text if len(primary) == 1 and fields.get("mode_text") == primary[0].text else None
+    if fields.get("mode") is None:
+        label = None
+    observed = (label is not None and len(priority) == 1 and priority[0].text == ""
+                and not secondary and not any(node.text for node in bands) and fields.get("counter") is None
+                and fields.get("frequency") is None and fields.get("band") is None)
+    return {"primary_idle_observed":True if observed else None,"primary_idle_label":label}
+
+
+def _timing_primary_idle_observed(fields):
+    return (fields.get("connected") is True and fields.get("primary_idle_observed") is True
+            and isinstance(fields.get("primary_idle_label"),str) and bool(fields["primary_idle_label"]))
+
+
+def _timing_resource_nodes(nodes, queries, package, window):
+    """Verify every requested query and raw match, including explicit zero counts."""
+    if (not isinstance(queries,(list,tuple)) or any(not isinstance(row,dict) for row in queries)
+            or [row.get("resource_id") for row in queries] != list(TIMING_RESOURCE_IDS)
+            or any(type(row.get("match_count")) is not int or row["match_count"] < 0 for row in queries)):
+        raise Incomplete("JBV1 resource query coverage is missing, partial or changed")
+    roots = [node for node in nodes if node.attributes.get("observation-role") == "active_root"]
+    matches = [node for node in nodes if node.attributes.get("observation-role") == "resource_match"]
+    if (len(roots) != 1 or len(nodes) != 1+len(matches) or not nodes or roots[0] is not nodes[0]
+            or roots[0].package != package or roots[0].attributes.get("window-id") != str(window)
+            or any(node.parent_index is not None for node in nodes)):
+        raise Incomplete("JBV1 resource observation lacks its actual flat root/window context")
+    for query in queries:
+        captured = [node for node in matches if node.attributes.get("query-resource-id") == query["resource_id"]]
+        if len(captured) != query["match_count"]:
+            raise Incomplete("JBV1 query count differs from its original captured matches")
+    if any(node.package != package or node.resource_id not in TIMING_RESOURCE_IDS
+           or node.attributes.get("query-resource-id") != node.resource_id
+           or node.attributes.get("window-id") != str(window) for node in matches):
+        raise Incomplete("JBV1 captured match differs from its queried resource or window")
+    return matches
 
 
 def _restore_app(runner, path):
@@ -700,7 +773,7 @@ def grade_detector_volume(events, action, before_model, expected_model, *, deadl
             "timing_scope": "upstream callback and accepted reply timestamps; no physical BLE receipt"}
 
 
-def accepted_phase(events, phase_index):
+def accepted_phase(events, phase_index, *, active_frequencies=(34700, 34850, 34700)):
     """Find one exact complete accepted table/display bundle for a fixed phase."""
     phase = f"external_{phase_index}"
     requests = [event for event in events if event.get("state") == "stimulus_requested"
@@ -734,7 +807,7 @@ def accepted_phase(events, phase_index):
                 alerts = request.get("expected", {}).get("alerts", [])
                 active = phase_index in (1, 3, 5)
                 band = "ka"
-                frequency = 34850 if phase_index == 3 else 34700
+                frequency = active_frequencies[(phase_index-1)//2] if active else 34700
                 if active and (len(alerts) != 1 or alerts[0].get("band", "").lower() != band
                                or alerts[0].get("frequencyMHz") != frequency
                                or alerts[0].get("direction") != "FRONT"):
@@ -760,6 +833,177 @@ def accepted_phase(events, phase_index):
                         "expected": ({"band": band, "frequency": f"{frequency/1000:.3f}",
                                       "direction": "FRONT", "counter": "1"} if active else None)}
     return None
+
+
+def timing_delivery(result, scenario_path):
+    """Pin the one-control train to every actual request and accepted packet."""
+    from behavior_capture import jbv1_timing_scenario
+    def require(condition, reason):
+        if not condition:
+            raise Incomplete("JBV1 timing delivery: "+reason)
+    raw = Path(scenario_path).read_bytes()
+    require(len(raw) <= 8_000_000, "resolved scenario exceeds its read bound")
+    document = json.loads(raw)
+    samples, events = document.get("samples", []), result.get("events", [])
+    require(result.get("lifecycle_completed") is True and result.get("completion_kind") == "fixed_train"
+            and result.get("fixed_train_completed") is True, "fixed train lifecycle did not complete")
+    require(document.get("schemaVersion") == 2 and 0 < len(samples) <= 10000 and 0 < len(events) <= 200000,
+            "scenario or event bounds are invalid")
+    preset = jbv1_timing_scenario()["samples"]
+    require(len(samples) == len(preset), "resolved sample count differs from the complete selected preset")
+    for index,(sample,selected) in enumerate(zip(samples,preset)):
+        alerts = sample.get("alerts",[])
+        require(set(sample) == {"sourceIndex","offsetSeconds","phase","muted","alerts","scenarioArrowBlink"}
+                and sample.get("scenarioArrowBlink") is False and type(sample.get("sourceIndex")) is int
+                and type(sample.get("offsetSeconds")) in (int,float) and sample.get("sourceIndex") == index
+                and abs(sample.get("offsetSeconds",-1)-selected["offsetSeconds"]) <= .000001
+                and sample.get("phase") == f"external_{selected['phaseIndex']}" and sample.get("muted") is False
+                and len(alerts) == int(selected["active"]), "resolved schedule/content differs from the selected preset")
+        if alerts:
+            require(alerts[0].get("frequencyMHz") == round(selected["frequencyGHz"]*1000)
+                    and alerts[0].get("band", "").lower() == "ka" and alerts[0].get("strength") == 6
+                    and alerts[0].get("direction") == "FRONT" and alerts[0].get("priority") is True
+                    and alerts[0].get("junk") is False and alerts[0].get("bandMask") == 2
+                    and alerts[0].get("directionMask") == 32,
+                    "resolved alert projection differs from the selected preset")
+    phase_offsets = {}
+    for sample in samples:
+        phase_offsets.setdefault(sample.get("phase"), sample.get("offsetSeconds"))
+    require(phase_offsets == {f"external_{index}": offset for index,offset in
+                             enumerate((0.,600.,600.5,601.5,602.,603.,603.5))},
+            "authored phase edges differ from the selected fixed500ms preset")
+    resolved = [event for event in events if event.get("state") == "scenario_resolved"]
+    configured = [event for event in events if event.get("state") == "configured"]
+    digest = hashlib.sha256(raw).hexdigest()
+    require(len(resolved) == len(configured) == 1 and resolved[0].get("sha256") == digest
+            and configured[0].get("scenarioSha256") == digest
+            and resolved[0].get("sampleCount") == configured[0].get("totalSamples") == len(samples)
+            and resolved[0].get("byteCount") == len(raw) and configured[0].get("blinkProfile") == "steady",
+            "resolved input identity differs from the launched scenario")
+    controls = result.get("control_requests", [])
+    require(len(controls) == 1 and controls[0].get("from_phase") == "external_0"
+            and controls[0].get("expected_phase") == "external_1"
+            and _bounds([controls[0].get("request_before_ns"), controls[0].get("request_after_ns")]),
+            "train needs exactly one owned prefix advance")
+    require(not any(event.get("state") in ("notification_dropped", "notification_skipped") for event in events),
+            "a required notification was dropped or skipped")
+    generations = [event.get("transportGeneration") for event in events if event.get("state") == "detector_command"]
+    hidden = [event for event in events if event.get("state") == "advertising_state"
+              and event.get("hiddenAfterSubscribe") is True and event.get("hideAfterSubscribeConfigured") is True
+              and event.get("displaySubscribed") is True and event.get("advertising") is False]
+    # Peripheral.State starts its UInt64 transport epoch at zero. Validate
+    # every value before deduplication so bool/float equality cannot hide one.
+    require(generations and all(type(value) is int and value >= 0 for value in generations)
+            and len(set(generations)) == 1 and hidden,
+            "upstream isolation or unchanged session identity is absent")
+    accepted, globals_seen, previous_accept, previous_tag, previous_global = {}, set(), 0, (0,-1), 0
+    for event in events:
+        if event.get("state") != "notification_accepted":
+            continue
+        when, global_seq = event.get("hostMonotonicNs"), event.get("globalTxSequence")
+        require(type(when) is int and when >= previous_accept and type(global_seq) is int
+                and global_seq > previous_global and global_seq not in globals_seen, "acceptance identity/time is duplicated or unordered")
+        previous_accept = when
+        previous_global = global_seq
+        globals_seen.add(global_seq)
+        seq, ordinal = event.get("stimulusSequence"), event.get("emissionOrdinal")
+        if seq is None and ordinal is None:
+            continue
+        require(type(seq) is int and type(ordinal) is int and (seq,ordinal) not in accepted,
+                "notification stimulus identity is missing or repeated")
+        require((seq,ordinal) > previous_tag, "actual tagged acceptances are reordered")
+        previous_tag = (seq,ordinal)
+        accepted[(seq,ordinal)] = event
+    requests = [event for event in events if event.get("state") == "stimulus_requested"]
+    anchors, matched, groups, previous_request = {}, set(), [], 0
+    train_start = next((i for i,sample in enumerate(samples) if sample.get("phase") == "external_1"), None)
+    require(train_start is not None, "authored train start is absent")
+    indices, train, previous_intended, previous_offset = [], [], None, None
+    for sequence, request in enumerate(requests, 1):
+        index, when = request.get("sourceIndex"), request.get("requestedHostMonotonicNs")
+        require(type(request.get("stimulusSequence")) is int and request.get("stimulusSequence") == sequence
+                and type(index) is int and 0 <= index < len(samples)
+                and samples[index].get("sourceIndex") == index and type(when) is int and when > previous_request,
+                "sample sequence/source/time is discontinuous")
+        previous_request = when
+        sample = samples[index]
+        require(type(request.get("replayOffsetSeconds")) in (int,float)
+                and abs(request.get("replayOffsetSeconds", -1)-sample.get("offsetSeconds", -2)) <= .000001
+                and request.get("expected", {}).get("phase") == sample.get("phase")
+                and request.get("expected", {}).get("muted") is sample.get("muted")
+                and request.get("expected", {}).get("displayOn") is True
+                and request.get("expected", {}).get("arrowBlink") is False
+                and request.get("expected", {}).get("bandBlink") is False, "requested source offset/phase/policy changed")
+        try:
+            phase_index = int(sample["phase"].removeprefix("external_"))
+        except (ValueError, KeyError):
+            raise Incomplete("JBV1 timing delivery: unsupported phase label") from None
+        require(0 <= phase_index <= 6, "phase index is outside the authored train")
+        if not groups or groups[-1] != phase_index:
+            groups.append(phase_index)
+        (indices if phase_index == 0 else train).append(index)
+        intended = request.get("intendedHostMonotonicNs")
+        require(type(intended) is int and intended <= when, "source request lacks its planned emission clock")
+        if phase_index > 0 and previous_intended is not None:
+            require(abs((intended-previous_intended)-round((sample["offsetSeconds"]-previous_offset)*1e9)) <= 10,
+                    "fixed train planned deadlines differ from the selected source schedule")
+        if phase_index > 0:
+            previous_intended,previous_offset = intended,sample["offsetSeconds"]
+        notifications = request.get("notifications", [])
+        require(len(notifications) == 2 and [row.get("ordinal") for row in notifications] == [0,1]
+                and all(type(row.get("ordinal")) is int for row in notifications),
+                "a complete table/display bundle was not requested")
+        bundle = []
+        for ordinal, notification in enumerate(notifications):
+            event = accepted.get((sequence,ordinal))
+            require(event is not None and event.get("payloadHex") == notification.get("bytesHex"),
+                    "a planned packet has no exact single acceptance")
+            payload = bytes.fromhex(event["payloadHex"])
+            require(event.get("payloadSha256") == hashlib.sha256(payload).hexdigest(), "accepted payload hash differs")
+            bundle.append(event)
+            matched.add((sequence,ordinal))
+        phase = accepted_phase([request,*bundle], phase_index, active_frequencies=TIMING_FREQUENCIES)
+        require(phase is not None, "bundle lacks complete canonical accepted detector content")
+        actual_alerts = request.get("expected", {}).get("alerts")
+        authored_alerts = sample.get("alerts", [])
+        require(isinstance(actual_alerts, list) and len(actual_alerts) == len(authored_alerts)
+                and all(actual.get("frequencyMHz") == authored.get("frequencyMHz")
+                        and actual.get("band", "").lower() == authored.get("band", "").lower()
+                        and actual.get("direction") == authored.get("direction")
+                        and actual.get("bars") == authored.get("strength")
+                        and actual.get("priority") == authored.get("priority")
+                        and actual.get("junk") == authored.get("junk")
+                        for actual,authored in zip(actual_alerts,authored_alerts)), "authored content was filtered or changed")
+        anchors.setdefault(phase_index, phase)
+    require(groups == list(range(7)) and indices == list(range(len(indices)))
+            and train == list(range(train_start,train_start+len(train))), "train was sought, skipped, repeated or truncated")
+    require(matched == set(accepted), "tagged acceptance has no corresponding request")
+    require(anchors[1]["request"]["requestedHostMonotonicNs"] >= controls[0]["request_before_ns"],
+            "train began before its owned advance")
+    final = [request for request in requests if request.get("expected", {}).get("phase") == "external_6"]
+    require(final[-1]["requestedHostMonotonicNs"]-final[0]["requestedHostMonotonicNs"] >= 2_000_000_000,
+            "final clear has less than two seconds of actual source coverage")
+    first_event = next(index for index,event in enumerate(events) if event.get("state") == "stimulus_requested")
+    last_event = max(index for index,event in enumerate(events) if event.get("state") == "notification_accepted"
+                     and (event.get("stimulusSequence"),event.get("emissionOrdinal")) in matched)
+    require(not any(event.get("state") == "session_transport" and event.get("active") is False
+                    for event in events[first_event:last_event+1])
+            and not _transport_retired(events, requests[0]["requestedHostMonotonicNs"], previous_accept),
+            "upstream session retired during the trace")
+    holds = [{"phase_index": index, "frequency": f"{frequency/1000:.3f}",
+              "request_ns": anchors[index]["request"]["requestedHostMonotonicNs"],
+              "accepted_ns": anchors[index]["accepted_ns"],
+              "next_request_ns": anchors[index+1]["request"]["requestedHostMonotonicNs"],
+              "nominal_planned_hold_ns":500_000_000,
+              "actual_requested_hold_ns": anchors[index+1]["request"]["requestedHostMonotonicNs"]
+                                           -anchors[index]["request"]["requestedHostMonotonicNs"],
+              "host_accepted_bundle_hold_ns":anchors[index+1]["accepted_ns"]-anchors[index]["accepted_ns"]}
+             for index,frequency in zip((1,3,5), TIMING_FREQUENCIES)]
+    return {"check": "jbv1_timing_delivery", "result": "PASS", "phases": list(anchors.values()), "pulses": holds,
+            "requests": len(requests), "accepted_packets": len(matched), "control": controls[0],
+            "source_watch_ns": [requests[0]["requestedHostMonotonicNs"], previous_request],
+            "scope": "host requests and exact CoreBluetooth notification acceptance; no physical BLE receipt",
+            "latency_limit_applied": False}
 
 
 def _load(path):
@@ -1117,6 +1361,10 @@ def run_round_trip(runner):
         if any(after[key] != normal[key] for key in ("git", "image", "boot", "mode", "slot", "persist", "enabled")):
             raise Incomplete("DUT identity or admitted configuration changed during the app round trip")
         proof["normal_after"] = after
+        from jbv1_voltage import grade_voltage_round_trip
+        voltage = grade_voltage_round_trip(runner.replay.events,driver.observations)
+        proof["checks"].append(voltage)
+        _require_pass(voltage)
         proof["collection_completed"] = True
     finally:
         if original_model is not None and runner.replay is not None:
@@ -1144,6 +1392,536 @@ def run_round_trip(runner):
         raise Incomplete("JBV1 collection, source lifecycle or owned APP MUTED restoration is incomplete")
     runner.observe_replay_target()
     return []
+
+
+def _timing_sample_record(sample):
+    """Retain native stream identity separately from semantic interpretation."""
+    record = {key: getattr(sample,key) for key in ("seq", "state", "root_package", "window_id", "host_received_ns",
+        "boot_id", "observer_apk_sha256", "request", "error", "xml_sha256")}
+    record.update(device_bounds_ns=[sample.device_start_ns,sample.device_end_ns],
+                  host_receipt_bounds_ns=list(sample.host_receipt_bounds_ns),
+                  xml_path=Path(sample.xml_path).name if sample.xml_path else None,
+                  observation_scope=getattr(sample,"observation_scope",None),
+                  resource_queries=deepcopy(list(getattr(sample,"resource_queries",()))))
+    try:
+        record["fields"] = read_stream_fields(sample)
+    except Exception as exc:
+        record.update(fields={}, field_error=type(exc).__name__)
+    return record
+
+
+def _timing_warmup(samples):
+    """Require two actual clear seconds before the one source advance."""
+    if not samples:
+        return None
+    admitted = []
+    for sample in reversed(samples):
+        try:
+            clear = _timing_primary_idle_observed(read_stream_fields(sample))
+        except Incomplete:
+            clear = False
+        if sample.state != "complete" or sample.root_package != PACKAGE or not clear:
+            break
+        admitted.append(sample)
+    admitted.reverse()
+    if admitted and admitted[-1].device_start_ns-admitted[0].device_end_ns >= 2_000_000_000:
+        return {"sample_seq": [sample.seq for sample in admitted],
+                "device_bounds_ns": [admitted[0].device_start_ns,admitted[-1].device_end_ns]}
+    return None
+
+
+def run_timing_train(runner):
+    """Observe one passive fixed train with the existing DUT/camera/recovery owners."""
+    from android import AndroidDevice, AndroidError, ClockBridge
+    from behavior_capture import ReplaySession, jbv1_timing_scenario
+
+    if runner.camera is None or runner.capture_finished or runner.journal is None:
+        raise Incomplete("JBV1 timing requires the admitted camera and DUT journal")
+    baseline = runner.journal.value["baseline"]
+    if (baseline["device"].get("proxy_ble") is not True or baseline["obd"].get("enabled") is not False
+            or baseline["slots"].get("enabled") is not False):
+        raise Incomplete("JBV1 timing requires saved BLE proxy enabled, OBD and AutoPush disabled")
+    backend = getattr(runner.args,"android_observation","uiautomator")
+    apk_hash = getattr(runner.args,"android_observer_apk_sha256",None)
+    if backend != "observer":
+        raise Incomplete("JBV1 continuous timing requires the explicit observer backend")
+    device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb or "adb",
+                                  observation_backend=backend, observer_apk_sha256=apk_hash)
+    info, package = device.info(), device.package_info(PACKAGE)
+    if package.version_name != SUPPORTED_VERSION:
+        raise Incomplete("JBV1 timing has no semantic adapter for this app version")
+    directory = Path(runner.directory)/"jbv1"
+    directory.mkdir(mode=0o700,exist_ok=False)
+    proof_path = directory/"timing.json"
+    proof = {"schema": 1, "case": "jbv1-timing", "identity": _identity(runner.expected),
+             "collection_completed": False, "frequencies_mhz": list(TIMING_FREQUENCIES),
+             "pulse_ms": 500, "interclear_ms": 1000, "minimum_prefix_ms": 2000, "minimum_suffix_ms": 2000,
+             "stream_duration_ms": 15000, "stream_interval_ms": 50,
+             "app_version": package.version_name, "android_boot_id": info.boot_id,"observer_apk_sha256":apk_hash}
+    proof["resource_scope"] = {"version":TIMING_RESOURCE_SCOPE_VERSION,"resource_ids":list(TIMING_RESOURCE_IDS),
+                               "clear_semantics":TIMING_CLEAR_SEMANTICS}
+    atomic_json(proof_path,proof)
+    _prepare_awake(runner,device,info,backend=backend,observer_sha256=apk_hash)
+    device.launch(PACKAGE)
+    initial = device.snapshot()
+    if not _disconnected_main(initial):
+        raise Incomplete("JBV1 timing requires the observed original disconnected Main screen")
+    atomic_json(Path(runner.directory)/RECOVERY_FILE, {"schema":1,"identity":_identity(runner.expected),
+        "package":PACKAGE,"serial":info.serial,"adb":runner.args.adb or "adb","version_name":package.version_name,
+        "version_code":package.version_code,"observation_backend":backend,"observer_apk_sha256":apk_hash,
+        "boot_id":info.boot_id,"baseline":{"connected":False,"foreground_activity":initial.foreground_activity},
+        "settings_intents":[],"app_mute_intents":[],"restoration":"required","stage":"backed_up"})
+    driver = Jbv1Driver(device,directory/"android",session_id="timing-"+str(time.monotonic_ns()),
+                        package=PACKAGE,read_fields=read_v1_fields)
+    driver._record(initial,"original_disconnected_main")
+    runner.plan["jbv1_timing"] = {"proof_file":"jbv1/timing.json"}
+    atomic_json(Path(runner.directory)/"observations.json",runner.plan)
+    stream, receipt, completed = None, None, False
+    try:
+        runner.browser_open()
+        proof["topology_settings"] = runner.save_display({"bleConnected":0x07E0,"bleDisconnected":0xF800,
+            "hideBleIcon":False,"brightness":200},"jbv1-timing-topology")
+        atomic_json(proof_path,proof)
+        slots = runner.http.request("/api/autopush/slots")
+        slot = slots["activeSlot"]
+        if slots["slots"][slot]["alertPersist"] != 0:
+            runner.journal.validate_persistence_change(slots,slot)
+            runner.journal.persistence_intent(slot,0)
+            runner.http.persistence(slot,slots,0)
+        normal = runner.mode("normal")
+        if normal["persist"] != 0 or normal["enabled"] is not False:
+            raise Incomplete("JBV1 timing requires zero persistence and disabled AutoPush")
+        proof["normal_before"] = normal
+        runner.replay = ReplaySession(Path(__file__).resolve().parents[2]/"tools/v1replay/.build/v1replay",
+            directory/"replay",scenario="jbv1-timing",authored=jbv1_timing_scenario())
+        runner.replay.start()
+        proof["initial_idle"] = runner.replay.release_after_idle(3,pump=runner.pump)
+        _wait_phase(runner,0)
+        hidden = [event for event in runner.replay.events if event.get("state") == "advertising_state"]
+        if not hidden or not (hidden[-1].get("hiddenAfterSubscribe") is True
+                and hidden[-1].get("hideAfterSubscribeConfigured") is True
+                and hidden[-1].get("displaySubscribed") is True and hidden[-1].get("advertising") is False):
+            raise Incomplete("upstream advertisement was not isolated before Android Connect")
+        proof["hidden_upstream"] = hidden[-1]
+        action = driver.semantic_click("connect",_selector("btConnect",text="Connect",clickable=True))
+        proof["connection"] = _wait_navigation(runner,driver,action,{"connected":True,"has_alert":False},
+                                               label="timing_connected",seconds=60)
+        before = device.clock_probes(count=5)
+        proof["clock_before"] = [probe.to_dict() for probe in before]
+        atomic_json(proof_path,proof)
+        started = time.monotonic_ns()
+        stream = device.start_observations(duration_ms=proof["stream_duration_ms"],interval_ms=proof["stream_interval_ms"],
+                                           output_directory=directory/"android-stream",resource_ids=TIMING_RESOURCE_IDS)
+        deadline = started+40_000_000_000
+        while not stream.done and time.monotonic_ns() < deadline:
+            stream.poll(timeout_s=.1)
+            _pump(runner)
+            if "control" not in proof:
+                warmup = _timing_warmup(stream.samples)
+                if warmup is not None:
+                    latest = [event for event in runner.replay.events if event.get("state") == "stimulus_requested"]
+                    if not latest or latest[-1].get("expected",{}).get("phase") != "external_0":
+                        raise Incomplete("held timing prefix advanced before stream warmup")
+                    proof["warmup"] = warmup
+                    proof["control"] = runner.replay.next_change()
+                    runner.camera.mark("jbv1_timing_train_released")
+                    atomic_json(proof_path,proof)
+        if not stream.done:
+            raise Incomplete("Android timing stream exceeded its original host watchdog")
+        receipt = stream.finish()
+        if receipt.get("collection_complete") is not True or "control" not in proof:
+            raise Incomplete("continuous observer did not complete its owned fixed watch")
+        try:
+            after = device.clock_probes(count=5)
+            proof["clock_after"] = [probe.to_dict() for probe in after]
+            proof["clock_bridge"] = ClockBridge.from_probes(before,after).to_dict()
+        except AndroidError as exc:
+            # The completed source and native camera remain independently
+            # useful. Retain the clock failure for the Android check rather
+            # than relabeling all original observations as an aborted capture.
+            proof["clock_bridge_error"] = str(exc)
+        _pump(runner)
+        status = runner.status()
+        if any(status[key] != normal[key] for key in ("git","image","boot","mode","slot","persist","enabled")):
+            raise Incomplete("DUT identity/configuration changed during passive timing observation")
+        proof["normal_after"] = status
+        completed = True
+    finally:
+        if stream is not None:
+            try:
+                receipt = stream.finish()
+                proof["stream_receipt"] = receipt
+                proof["stream_receipt_sha256"] = hashlib.sha256((directory/"android-stream/stream-receipt.json").read_bytes()).hexdigest()
+                proof["samples"] = [_timing_sample_record(sample) for sample in stream.samples]
+            except Exception as exc:
+                proof["stream_cleanup_error"] = type(exc).__name__
+                completed = False
+        proof["android_setup_observations"], proof["android_setup_actions"] = driver.observations,driver.actions
+        if runner.replay is not None:
+            replay_result = runner.replay.finish(completed)
+            runner.replay = None
+            proof["replay_sha256"] = hashlib.sha256((directory/"replay/behavior_replay_result.json").read_bytes()).hexdigest()
+            completed = completed and replay_result["lifecycle_completed"]
+        proof["collection_completed"] = completed
+        atomic_json(proof_path,proof)
+    if not completed:
+        raise Incomplete("JBV1 passive timing collection or owned source lifecycle is incomplete")
+    delivery = timing_delivery(replay_result,directory/"replay/replay_scenario.json")
+    runner.checks.append(delivery)
+    runner.observe_replay_target()
+    return []
+
+
+def _verify_timing_blob(directory, record):
+    name = record.get("path", "")
+    supplied = Path(name)
+    path = supplied if supplied.is_absolute() else directory/supplied
+    owned = path.parent.resolve() == directory.resolve()
+    if (not name or not owned or path.is_symlink() or not path.is_file()
+            or path.stat().st_size != record.get("size_bytes") or path.stat().st_size > 40_000_000
+            or hashlib.sha256(path.read_bytes()).hexdigest() != record.get("sha256")):
+        raise Incomplete("JBV1 timing source artifact changed or is outside the owned directory")
+    return path
+
+
+def _timing_stream_sources(directory, proof):
+    """Rejoin all semantic reads to the hashed native stream, XML and clock probes."""
+    import base64
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+    from android import ClockBridge, ClockProbe, parse_ui
+
+    stream_dir = directory/"jbv1/android-stream"
+    receipt_path = stream_dir/"stream-receipt.json"
+    if hashlib.sha256(receipt_path.read_bytes()).hexdigest() != proof.get("stream_receipt_sha256"):
+        raise Incomplete("JBV1 stream receipt changed after collection")
+    receipt = _load(receipt_path)
+    if receipt != proof.get("stream_receipt") or not (receipt.get("collection_complete") is True
+            and receipt.get("identity_verified") is True and receipt.get("host_process_returncode") == 0
+            and receipt.get("instrumentation_code") == -1 and receipt.get("errors") == []
+            and all(receipt.get("cleanup",{}).get(name) is True for name in
+                    ("host_process_exited","reader_joined","normal_instrumentation_finish"))
+            and receipt.get("cleanup",{}).get("helper_force_stop") is False):
+        raise Incomplete("JBV1 stream identity or owned completion is incomplete")
+    _verify_timing_blob(stream_dir,receipt["raw_output"])
+    events_path = _verify_timing_blob(stream_dir,receipt["events"])
+    source_rows = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
+    headers = [row["event"] for row in source_rows if row.get("event",{}).get("kind") == "header"]
+    finals = [row["event"] for row in source_rows if row.get("event",{}).get("kind") == "final"]
+    if headers != [receipt.get("header")] or finals != [receipt.get("final")]:
+        raise Incomplete("JBV1 stream lifecycle differs from the original native event stream")
+    native = [row for row in source_rows if row.get("event",{}).get("kind") == "sample"]
+    records = proof.get("samples", [])
+    if len(native) != len(records) or len(records) != receipt.get("sample_count") or not records:
+        raise Incomplete("JBV1 stream samples are missing or were omitted from analysis")
+    if proof.get("clock_bridge_error"):
+        raise Incomplete("JBV1 Android clock bridge is inadmissible: "+proof["clock_bridge_error"])
+    bridge = ClockBridge.from_probes(tuple(ClockProbe.from_dict(row) for row in proof["clock_before"]),
+                                    tuple(ClockProbe.from_dict(row) for row in proof["clock_after"]))
+    if bridge.to_dict() != proof.get("clock_bridge") or bridge.to_dict()["boot_id"] != proof.get("android_boot_id"):
+        raise Incomplete("JBV1 clock bridge or Android boot identity changed")
+    header = receipt["header"]
+    final = receipt["final"]
+    expected_scope = {"version":TIMING_RESOURCE_SCOPE_VERSION,"resource_ids":list(TIMING_RESOURCE_IDS),
+                      "clear_semantics":TIMING_CLEAR_SEMANTICS}
+    if (header.get("helper_apk_sha256") != proof.get("observer_apk_sha256")
+            or receipt.get("observer_apk_sha256") != proof.get("observer_apk_sha256")
+            or receipt.get("boot_id") != proof.get("android_boot_id")
+            or header.get("stream_protocol") != 1 or header.get("helper_version") != "1.4"
+            or header.get("child_prefetching_strategy") != "not_applicable" or header.get("child_prefetching_flags") != 0
+            or header.get("observation_scope") != "resource_ids" or header.get("resource_ids") != list(TIMING_RESOURCE_IDS)
+            or header.get("query_completion_semantics") != "public_api_returned_list"
+            or proof.get("resource_scope") != expected_scope
+            or header.get("duration_ms") != proof.get("stream_duration_ms")
+            or header.get("interval_ms") != proof.get("stream_interval_ms")
+            or header.get("clock") != "elapsedRealtimeNanos" or header.get("cache_mode") != "clearCache_before_each_attempt"
+            or final.get("completed") is not True or final.get("reason") != "duration_elapsed"
+            or final.get("device_start_ns") != header.get("device_start_ns")
+            or final.get("device_end_ns",0)-header.get("device_start_ns",0) < header.get("duration_ms",0)*1_000_000):
+        raise Incomplete("JBV1 stream helper differs from the admitted APK")
+    rows, previous_end = [], 0
+    for sequence, (stored,source) in enumerate(zip(records,native),1):
+        event = source["event"]
+        bounds = [event.get("device_start_ns"),event.get("device_end_ns")]
+        package = event.get("root_package") or None
+        window = event.get("window_id")
+        window = window if type(window) is int and window >= 0 else None
+        if (stored.get("seq") != event.get("seq") or event.get("seq") != sequence or not _bounds(bounds)
+                or bounds[0] < previous_end or stored.get("device_bounds_ns") != bounds
+                or stored.get("state") != event.get("state") or stored.get("root_package") != package
+                or stored.get("window_id") != window
+                or stored.get("request") != event.get("request") or event.get("request") != header.get("request")
+                or event.get("helper_apk_sha256") != header.get("helper_apk_sha256")
+                or stored.get("observer_apk_sha256") != header.get("helper_apk_sha256")
+                or stored.get("boot_id") != proof["android_boot_id"]
+                or stored.get("host_received_ns") != source.get("host_receipt_bounds_ns",[None,None])[1]
+                or event.get("stream_protocol") != header.get("stream_protocol")
+                or event.get("helper_version") != header.get("helper_version")
+                or stored.get("observation_scope") != header["observation_scope"]
+                or stored.get("resource_queries") != event.get("resource_queries")
+                or stored.get("host_receipt_bounds_ns") != source.get("host_receipt_bounds_ns")):
+            raise Incomplete("JBV1 native stream source sequence, identity or timestamps changed")
+        previous_end = bounds[1]
+        mapped = list(bridge.map_interval(*bounds))
+        if mapped[0] > source["host_receipt_bounds_ns"][1]:
+            raise Incomplete("JBV1 sample clock maps after its actual host receipt")
+        fields, field_error = {}, None
+        if event["state"] == "complete":
+            if not bounds[0] <= event.get("root_observed_ns",-1) <= bounds[1]:
+                raise Incomplete("JBV1 native root observation is outside its actual read bounds")
+            xml = base64.b64decode(event["xml_base64"],validate=True)
+            name = stored.get("xml_path", "")
+            path = stream_dir/name
+            if (not name or Path(name).name != name or path.is_symlink() or not path.is_file()
+                    or path.read_bytes() != xml or hashlib.sha256(xml).hexdigest() != stored.get("xml_sha256")):
+                raise Incomplete("JBV1 semantic observation differs from its original native XML")
+            nodes = parse_ui(xml.decode())
+            if len(nodes) != event.get("node_count") or ET.fromstring(xml).get("scope") != "resource_ids":
+                raise Incomplete("JBV1 native resource XML scope/count differs from its source event")
+            _timing_resource_nodes(nodes,event.get("resource_queries"),package,window)
+            sample = SimpleNamespace(state="complete",root_package=package,window_id=window,nodes=nodes,
+                                     observation_scope=header["observation_scope"],resource_queries=event["resource_queries"])
+            try:
+                fields = read_stream_fields(sample)
+            except Incomplete as exc:
+                field_error = type(exc).__name__
+        elif (event["state"] != "error" or stored.get("error") != event.get("error")
+              or event.get("error") not in {"root_unavailable","cache_clear_failed","hierarchy_changed",
+                  "hierarchy_limit_exceeded","hierarchy_too_large","hierarchy_text_limit_exceeded",
+                  "sample_deadline","window_changed","observation_failed","resource_query_failed"}
+              or "xml_base64" in event or stored.get("xml_path") is not None or stored.get("xml_sha256") is not None):
+            raise Incomplete("JBV1 stream contains an unknown, partial or altered error sample")
+        if fields != stored.get("fields") or field_error != stored.get("field_error"):
+            raise Incomplete("JBV1 semantic projection changed independently of the source capture")
+        rows.append({**stored,"fields":fields,"host_bounds_ns":mapped})
+    complete = sum(row["state"] == "complete" for row in rows)
+    errors = sum(row["state"] == "error" for row in rows)
+    if (final.get("sample_count") != len(rows) or final.get("complete_count") != complete
+            or receipt.get("complete_count") != complete or final.get("error_count") != errors
+            or receipt.get("error_count") != errors):
+        raise Incomplete("JBV1 stream completion counts omit an actual complete/error observation")
+    warmup = proof.get("warmup",{})
+    warmed = [row for row in rows if row["seq"] in warmup.get("sample_seq",[])]
+    if (not warmed or [row["seq"] for row in warmed] != warmup.get("sample_seq")
+            or any(not _timing_primary_idle_observed(row["fields"]) for row in warmed)
+            or warmed[-1]["device_bounds_ns"][0]-warmed[0]["device_bounds_ns"][1] < 2_000_000_000
+            or warmed[-1]["host_receipt_bounds_ns"][1] > proof["control"]["request_before_ns"]):
+        raise Incomplete("JBV1 train was not preceded by two actual clear observation seconds")
+    return rows,receipt,bridge.to_dict()
+
+
+def grade_timing_trace(rows, delivery, *, camera=False):
+    """Describe observed identities and conservative onset bounds without a latency deadline."""
+    from statistics import median
+    expected = ["clear",*[value for frequency in TIMING_FREQUENCIES for value in (f"{frequency/1000:.3f}","clear")]]
+    if not rows or any(not _bounds(row.get("host_bounds_ns")) for row in rows):
+        return {"result":"INCOMPLETE","reason":"observation watch has no bounded source samples"}
+    groups, unknown, previous, gaps = [], [], None, []
+    for row in rows:
+        fields = row.get("fields",{})
+        key = None
+        if ((camera and fields.get("connected") is True and fields.get("has_alert") is False)
+                or (not camera and _timing_primary_idle_observed(fields))):
+            key = "clear"
+        elif fields.get("connected") is True and fields.get("has_alert") is True:
+            if all(fields.get(name) is not None for name in ("frequency","band","counter")):
+                if camera and (fields.get("direction") is None or fields.get("physical_muted") is None):
+                    key = None
+                elif fields["band"] == "ka" and fields["counter"] == "1" and (not camera or
+                        fields.get("direction") == "FRONT" and fields.get("physical_muted") is False):
+                    key = fields["frequency"]
+                else:
+                    key = "unexpected:"+json.dumps(fields,sort_keys=True)
+        if previous is not None:
+            gaps.append(row["device_bounds_ns"][0]-previous["device_bounds_ns"][0])
+        previous = row
+        if key is None:
+            unknown.append(row)
+            continue
+        if not groups or groups[-1]["identity"] != key:
+            groups.append({"identity":key,"observations":[]})
+        groups[-1]["observations"].append(row)
+    raw_identities = [group["identity"] for group in groups]
+    qualified, unconfirmed = [], []
+    for group in groups:
+        observations = group["observations"]
+        first = 0
+        if camera:
+            first = next((index for index in range(len(observations)-2)
+                if all(right["seq"] == left["seq"]+1
+                    and right["device_bounds_ns"][0]-left["device_bounds_ns"][0] <= 10_000_000
+                    for left,right in zip(observations[index:index+2],observations[index+1:index+3]))),None)
+        if first is None:
+            unconfirmed.append({"identity":group["identity"],"samples":len(observations),
+                                "first_seq":observations[0]["seq"]})
+            continue
+        admitted = {**group,"first_confirmed":observations[first]}
+        if qualified and qualified[-1]["identity"] == admitted["identity"]:
+            qualified[-1]["observations"].extend(admitted["observations"])
+        else:
+            qualified.append(admitted)
+    groups = qualified
+    identities = [group["identity"] for group in groups]
+    missing = [identity for identity in expected[1::2] if identity not in identities]
+    active_order = [identity for identity in identities if identity != "clear"]
+    selected_order = expected[1::2]
+    wrong = [identity for identity in active_order if identity not in selected_order]
+    reordered = len(active_order) != len(set(active_order)) or [selected_order.index(value)
+        for value in active_order if value in selected_order] != sorted(selected_order.index(value)
+        for value in active_order if value in selected_order)
+    result = "FAIL" if wrong or reordered else "PASS" if identities == expected else "INCOMPLETE"
+    if unconfirmed and result == "PASS":
+        result = "INCOMPLETE"
+    clear_spans = {}
+    if groups and identities[0] == "clear" and identities[-1] == "clear":
+        for name,group in (("prefix",groups[0]),("suffix",groups[-1])):
+            clear_spans[name] = group["observations"][-1]["device_bounds_ns"][0]-group["observations"][0]["device_bounds_ns"][1]
+        if min(clear_spans.values()) < 2_000_000_000 and result == "PASS":
+            result = "INCOMPLETE"
+    transitions, causal_errors = [], []
+    for index,group in enumerate(groups[1:],1):
+        first, prior = group["first_confirmed"], groups[index-1]["observations"][-1]
+        bounds = [prior["host_bounds_ns"][0],first["host_bounds_ns"][1]]
+        phase_index = expected.index(group["identity"]) if group["identity"] in expected and group["identity"] != "clear" else None
+        if phase_index is None:
+            previous_identity = groups[index-1]["identity"]
+            phase_index = expected.index(previous_identity)+1 if previous_identity in expected and previous_identity != "clear" else None
+        anchor = next((phase for phase in delivery["phases"] if phase["phase_index"] == phase_index),None)
+        transition = {"from":groups[index-1]["identity"],"to":group["identity"],"host_onset_bounds_ns":bounds,
+                      "preceding_seq":prior["seq"],"first_observed_seq":first["seq"],
+                      "intervening_unknown_samples":[row["seq"] for row in unknown
+                          if prior["seq"] < row["seq"] < first["seq"]]}
+        if anchor:
+            request_ns = anchor["request"]["requestedHostMonotonicNs"]
+            causal = first["host_bounds_ns"][1] >= request_ns and any(
+                row["host_bounds_ns"][0] >= request_ns for row in group["observations"])
+            if not causal:
+                causal_errors.append({"phase_index":phase_index,"first_seq":first["seq"],
+                                      "reason":"identity predates its source or has no wholly post-request observation"})
+            transition.update(request_to_observable_ms=[(when-request_ns)/1e6 for when in bounds],
+                accepted_bundle_to_observable_ms=[(when-anchor["accepted_ns"])/1e6 for when in bounds],
+                causal_observation_admitted=causal)
+        transitions.append(transition)
+    traversals = [row["device_bounds_ns"][1]-row["device_bounds_ns"][0] for row in rows]
+    if causal_errors and result == "PASS":
+        result = "INCOMPLETE"
+    reason = None
+    if result == "FAIL":
+        reason = "readable identities or their order contradict the selected fixed train"
+    elif result == "INCOMPLETE":
+        reason = ("observed identity lacks source-causal timing evidence" if causal_errors else
+                  "one or more selected identities were not confirmed within the retained watch" if missing else
+                  "isolated readable camera content remains unconfirmed" if unconfirmed else
+                  "required clear/identity sequence or two-second clear controls were not fully observed")
+    return {"result":result,"reason":reason,"expected_sequence":expected,"observed_sequence":identities,"missing_observed_identities":missing,
+            "causal_errors":causal_errors,
+            "raw_observed_sequence":raw_identities,"unconfirmed_groups":unconfirmed,"clear_observation_spans_ns":clear_spans,
+            "groups":[{"identity":group["identity"],"observations":len(group["observations"]),
+                       "first_seq":group["observations"][0]["seq"],"last_seq":group["observations"][-1]["seq"]} for group in groups],
+            "transitions":transitions,"samples":len(rows),"unknown_samples":len(unknown),"wrong_complete_identities":wrong,
+            "max_start_gap_ns":max(gaps,default=0),"max_traversal_ns":max(traversals,default=0),
+            "sample_start_interval_ns":{"minimum":min(gaps,default=0),"median":median(gaps) if gaps else 0,"maximum":max(gaps,default=0)},
+            "observation_duration_ns":{"minimum":min(traversals,default=0),"median":median(traversals) if traversals else 0,
+                                       "maximum":max(traversals,default=0)},
+            "scope":"retained camera readability" if camera else
+                    "queried visible primary alert/idle labels; no full-tree absence or Android scanout claim",
+            "clear_semantics":"visible camera idle reference and alert-region absence" if camera else TIMING_CLEAR_SEMANTICS,
+            "not_observed_is_on_air_loss":False,"latency_limit_applied":False,"percentile_estimated":False}
+
+
+def _timing_native_frames(frames,start,end):
+    """Preserve every original exposure through the decoder's bounded windows."""
+    if end-start > 60_000_000_000:
+        raise Incomplete("JBV1 native timing watch exceeds its bounded analysis span")
+    rows = []
+    while start < end:
+        stop = min(end,start+10_000_000_000)
+        chunk = frames.native_observations(start,stop,observe_jbv1_primary,allow_missing=True)
+        if rows and chunk and rows[-1]["frame_seq"] == chunk[0]["frame_seq"]:
+            if rows[-1] != chunk[0]:
+                raise Incomplete("JBV1 native chunk boundary changed an original exposure")
+            chunk = chunk[1:]
+        if rows and chunk and chunk[0]["frame_seq"] <= rows[-1]["frame_seq"]:
+            raise Incomplete("JBV1 native source order changed across bounded decoder windows")
+        rows.extend(chunk)
+        start = stop
+    return rows
+
+
+def analyze_timing_train(directory):
+    """Rejoin the complete passive source, semantic stream and original DUT exposures."""
+    from behavior_capture import RecordedFrames
+    from behavior_visual import _reference,_absent,_visible
+
+    directory = Path(directory)
+    proof = _load(directory/"jbv1/timing.json")
+    plan = _load(directory/"observations.json")
+    if (proof.get("collection_completed") is not True or plan.get("capture_completed") is not True
+            or proof.get("identity") != plan.get("identity")):
+        raise Incomplete("JBV1 timing needs a completed identity-bound capture")
+    topology_settings = {"bleConnected":0x07E0,"bleDisconnected":0xF800,"hideBleIcon":False,"brightness":200}
+    if any(not _same(proof.get("topology_settings",{}).get(key),value) for key,value in topology_settings.items()):
+        raise Incomplete("JBV1 timing lacks the owned proxy-color fixture readback")
+    replay_path = directory/"jbv1/replay/behavior_replay_result.json"
+    if hashlib.sha256(replay_path.read_bytes()).hexdigest() != proof.get("replay_sha256"):
+        raise Incomplete("JBV1 timing replay source changed")
+    delivery = timing_delivery(_load(replay_path),directory/"jbv1/replay/replay_scenario.json")
+    checks = []
+    first = delivery["phases"][1]["request"]["requestedHostMonotonicNs"]
+    final = delivery["phases"][-1]["request"]["requestedHostMonotonicNs"]
+    start,end = first-2_000_000_000,final+2_000_000_000
+    receipt_bounds = proof.get("stream_receipt",{}).get("host_bounds_ns")
+    if _bounds(receipt_bounds):
+        start,end = min(start,receipt_bounds[0]),max(end,receipt_bounds[1])
+    try:
+        rows,receipt,clock = _timing_stream_sources(directory,proof)
+        start,end = min(start,rows[0]["host_bounds_ns"][0]),max(end,rows[-1]["host_bounds_ns"][1])
+        android = {**grade_timing_trace(rows,delivery),"check":"jbv1_timing_android","clock_bridge":clock,
+                   "stream_error_count":receipt.get("error_count"),"requested_interval_ms":proof["stream_interval_ms"]}
+        atomic_json(directory/"jbv1/timing-semantic-rows.json",{"observations":rows})
+    except Exception as exc:
+        android = {"check":"jbv1_timing_android","result":"INCOMPLETE","reason":f"{type(exc).__name__}: {exc}"}
+    checks.append(android)
+    frames = RecordedFrames(directory/"camera")
+    pixels = _timing_native_frames(frames,start,end)
+    prefix = [{**row,"time_s":row["host_monotonic_ns"]/1e9} for row in pixels
+              if row["host_monotonic_ns"] < first]
+    reference,error = _reference(prefix)
+    observations = []
+    for row in pixels:
+        fields = {"connected":_visible(row)}
+        if reference is not None and _absent(row,reference)[0] == "absent":
+            fields["has_alert"] = False
+        elif row.get("frequency") is not None:
+            fields.update(has_alert=True,**{name:row.get(name) for name in
+                          ("frequency","band","counter","direction","physical_muted")})
+        when = row["host_monotonic_ns"]
+        observations.append({"seq":row["frame_seq"],"device_bounds_ns":[when,when],"host_bounds_ns":[when,when],
+                             "fields":fields,"source_frame":row["source_frame"]})
+    visual = {**grade_timing_trace(observations,delivery,camera=True),"check":"jbv1_timing_visual",
+              "native_frames":len(pixels),"window_ns":[start,end],"idle_reference_error":error,
+              "clock_scope":"original camera sample clock; no calibrated panel scanout or BLE receipt"}
+    if error:
+        visual.update(result="INCOMPLETE",reason=error)
+    wrong_badges = [row for row in pixels if row.get("ble_badge",{}).get("state") == "readable"
+                    and row["ble_badge"].get("color") != "green"]
+    missing_badges = [row for row in pixels if row.get("ble_badge",{}).get("state") != "readable"]
+    def badge_witness(row):
+        return {key:row[key] for key in ("host_monotonic_ns","frame_seq","source_frame","ble_badge")}
+    visual["proxy_connection"] = {"expected_color":"green","native_frames":len(pixels),
+        "green_frames":len(pixels)-len(wrong_badges)-len(missing_badges),
+        "wrong_color_frames":len(wrong_badges),"unreadable_frames":len(missing_badges),
+        "wrong_color_witnesses":[badge_witness(row) for row in wrong_badges[:3]],
+        "unreadable_witnesses":[badge_witness(row) for row in missing_badges[:3]],
+        "scope":"complete physical DUT proxy rune throughout the owned green/red sentinel watch"}
+    if wrong_badges:
+        visual.update(result="FAIL",reason="physical DUT proxy rune shows a disconnected or wrong color during the timing watch")
+    elif missing_badges and visual["result"] != "FAIL":
+        visual.update(result="INCOMPLETE",reason="physical DUT proxy rune is not completely readable throughout the timing watch")
+    atomic_json(directory/"jbv1/timing-native-pixels.json",{"observations":pixels})
+    checks.append(visual)
+    atomic_json(directory/"jbv1/timing-analysis.json",{"checks":checks,"delivery":delivery})
+    return checks
 
 
 @lru_cache(maxsize=32)
@@ -1236,7 +2014,7 @@ def _muted_source_mask(kind):
                         on = column < 5 and bool(glyphs[character][column] & (1 << row))
                         ink[row*2:(row+1)*2, shift+index*12+column*2:shift+index*12+(column+1)*2] = on
         return ink[:14, :59].astype(bool)
-    elif kind in {"Ka", "K", "X", "L"}:
+    elif kind in {"Ka", "K", "X", "L"} or kind.startswith("lattice:"):
         font = (Path(__file__).resolve().parents[2]/"include/FreeSansBold24pt7b.h").read_text()
         bitmap = font.split("FreeSansBold24pt7bBitmaps[] PROGMEM = {", 1)[1].split("};", 1)[0]
         bits = np.unpackbits(np.array([int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]{2})", bitmap)],
@@ -1245,12 +2023,17 @@ def _muted_source_mask(kind):
             r"\{\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(-?\d+),\s*(-?\d+)\s*\}", font)]
         if len(metrics) != 95:
             raise Incomplete("shipping band font metrics are unavailable")
-        ink, cursor = np.zeros((70, 150), dtype=np.uint8), 0
-        for character in kind:
+        lattice = kind.split(":") if kind.startswith("lattice:") else None
+        ink, cursor = np.zeros((70, 150), dtype=np.uint8), 34*int(lattice[1]) if lattice else 0
+        for character in lattice[2] if lattice else kind:
             offset, width, height, advance, xoff, yoff = metrics[ord(character)-32]
             ink[40+yoff:40+yoff+height, cursor+xoff:cursor+xoff+width] = (
                 bits[offset*8:offset*8+width*height].reshape(height, width))
             cursor += advance
+        if lattice:
+            # A shared baseline/cursor grid, including blank pixels. In
+            # particular, the second letter never rescales to its own ink box.
+            return ink[7:42, 4:60].astype(bool)
     else:
         image = Image.new("L", (125, 80))
         draw = ImageDraw.Draw(image)
@@ -1305,6 +2088,8 @@ def _read_neutral_shape(pixels, rectangle, kind, extent, threshold=.87):
     result["bounds"] = [rectangle[0]+int(xs.min()), rectangle[1]+int(ys.min()), width, height]
     if not (extent[0] <= width <= extent[1] and extent[2] <= height <= extent[3]):
         return result
+    if kind == "Ka":
+        return _read_neutral_ka(mask, rectangle, result, threshold)
     template = _muted_source_mask(kind)
     score = _shape_score(glyph, template)
     # Ka has two independent glyphs. Neither may disappear into an aggregate
@@ -1314,6 +2099,70 @@ def _read_neutral_shape(pixels, rectangle, kind, extent, threshold=.87):
                                 template[:, left:right]) for left, right in parts]
     result.update(score=score, component_scores=part_scores)
     if score >= threshold and min(part_scores) >= threshold:
+        result["state"] = "readable"
+    return result
+
+
+@lru_cache(maxsize=64)
+def _ka_lattice_bank(width, height):
+    import numpy as np
+    from PIL import Image
+
+    result = []
+    for index, names, source_left, source_right in ((0, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", 0, 30),
+                                                    (1, "abcdefghijklmnopqrstuvwxyz", 32, 56)):
+        left, right = round(source_left*width/56), round(source_right*width/56)
+        masks = np.array([np.asarray(Image.fromarray(_muted_source_mask(
+            f"lattice:{index}:{character}").astype(np.uint8)*255).resize(
+                (width,height), Image.Resampling.BILINEAR))[:,left:right] >= 100 for character in names])
+        result.append((left,right,names,masks,masks.sum(axis=(1,2))))
+    return result
+
+
+def _read_neutral_ka(mask, rectangle, result, threshold):
+    """Fit one bounded source-font canvas; decode both cells before naming Ka."""
+    import numpy as np
+
+    x,y,width,height = result["bounds"]
+    x,y = x-rectangle[0],y-rectangle[1]
+    total = int(mask.sum())
+    best = None
+    # The canvas retains at most four threshold-fringe columns. Its small
+    # shared translation/scale range cannot enlarge an isolated partial a.
+    for fitted_height in range(height-1,height+2):
+        for fitted_width in range(width,width+5):
+            if not .9*56/35 <= fitted_width/fitted_height <= 1.1*56/35:
+                continue
+            bank = _ka_lattice_bank(fitted_width,fitted_height)
+            for top in range(y-1,y+2):
+                for left in range(x-1,x+2):
+                    if (left < 0 or top < 0 or left+fitted_width > mask.shape[1]
+                            or top+fitted_height > mask.shape[0]):
+                        continue
+                    canvas = mask[top:top+fitted_height,left:left+fitted_width]
+                    decoded,parts,intersections,totals = [],[],[],[]
+                    for cell_left,cell_right,names,masks,counts in bank:
+                        cell = canvas[:,cell_left:cell_right]
+                        overlap = (masks & cell).sum(axis=(1,2))
+                        scores = 2*overlap/np.maximum(1,counts+cell.sum())
+                        choice = int(np.argmax(scores))
+                        decoded.append(names[choice])
+                        parts.append(float(scores[names.index("Ka"[len(parts)])]))
+                        intersections.append(int(overlap[choice]))
+                        totals.append(int(counts[choice]))
+                    # Competing glyphs choose the common pose; fitting never
+                    # optimizes the requested band or the literal word Ka.
+                    fit = 2*sum(intersections)/max(1,total+sum(totals))
+                    candidate = (fit,"".join(decoded),parts,[left,top,fitted_width,fitted_height])
+                    if best is None or candidate[0] > best[0]:
+                        best = candidate
+    if best is None:
+        return result
+    fit,decoded,parts,pose = best
+    result.update(score=fit,component_scores=parts,decoded_text=decoded,
+                  font_canvas=[rectangle[0]+pose[0],rectangle[1]+pose[1],pose[2],pose[3]],
+                  geometry="bounded shared source-font lattice")
+    if decoded == "Ka" and fit >= threshold and min(parts) >= threshold:
         result["state"] = "readable"
     return result
 

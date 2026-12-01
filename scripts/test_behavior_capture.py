@@ -240,10 +240,11 @@ class CaptureTests(unittest.TestCase):
                              {"state": "complete"})
         session.wait_complete(1)
 
-    def jbv1(self):
+    def jbv1(self, scenario="jbv1"):
         from test_behavior_audio_runner import capture_replies
         session = subject.ReplaySession(self.executable, self.root / f"jbv1-{len(self.sessions)}",
-            "jbv1", authored=subject.jbv1_scenario(), lease_factory=Lease, process_factory=Process,
+            scenario, authored=subject.jbv1_timing_scenario() if scenario == "jbv1-timing" else subject.jbv1_scenario(),
+            lease_factory=Lease, process_factory=Process,
             clock=self.clock, sleep=self.clock.sleep)
         self.sessions.append(session)
         session.start()
@@ -252,17 +253,18 @@ class CaptureTests(unittest.TestCase):
                              *capture_replies(4, 1_000_000_000))
         return session
 
-    def jbv1_phase(self, session, index, *, final_display=True):
+    def jbv1_phase(self, session, index, *, final_display=True, sequence=None):
         self.clock.now += .1
         when = round(self.clock() * 1e9)
-        session.process.feed({"state": "stimulus_requested", "stimulusSequence": index + 1,
+        sequence = index+1 if sequence is None else sequence
+        session.process.feed({"state": "stimulus_requested", "stimulusSequence": sequence,
             "requestedHostMonotonicNs": when, "sourceIndex": index * 360,
             "expected": {"phase": f"external_{index}", "alerts": [] if index % 2 == 0 else ["active"]}})
         if index == 6:
-            session.process.feed({**clear_event(when + 10_000_000), "stimulusSequence": 7,
+            session.process.feed({**clear_event(when + 10_000_000), "stimulusSequence": sequence,
                                   "emissionOrdinal": 0})
             if final_display:
-                session.process.feed({**idle_event(when + 20_000_000), "stimulusSequence": 7,
+                session.process.feed({**idle_event(when + 20_000_000), "stimulusSequence": sequence,
                                       "emissionOrdinal": 1})
         session.poll()
 
@@ -314,6 +316,51 @@ class CaptureTests(unittest.TestCase):
         self.assertFalse(result["lifecycle_completed"])
         self.assertFalse(result["controlled_phases_completed"])
         self.assertTrue(result["graceful_stop_confirmed"])
+
+    def test_timing_train_has_exact_edges_distinct_pulses_and_no_setting_checkpoints(self):
+        source = subject.jbv1_timing_scenario()["samples"]
+        groups = [[row for row in source if row["phaseIndex"] == index] for index in range(7)]
+        self.assertEqual([group[0]["offsetSeconds"] for group in groups], [0.,600.,600.5,601.5,602.,603.,603.5])
+        self.assertEqual([len(group) for group in groups], [1800,2,3,2,3,2,1800])
+        self.assertEqual([groups[index][0]["frequencyGHz"] for index in (1,3,5)], [34.7,34.75,34.8])
+        self.assertTrue(all(right["offsetSeconds"] > left["offsetSeconds"] for left,right in zip(source,source[1:])))
+        self.assertFalse(any("mode" in row or "volume" in row for row in source))
+
+    def test_timing_session_owns_exactly_one_control_and_fixed_train_completion(self):
+        session = self.jbv1("jbv1-timing")
+        self.assertIn("--hide-after-subscribe", session.process.command)
+        with mock.patch.object(subject.os, "write", return_value=1) as write:
+            session.release_after_idle(3, timeout_s=1)
+            self.jbv1_phase(session, 0)
+            session.next_change()
+            self.jbv1_phase(session, 1)
+            with self.assertRaises(subject.CaptureError):
+                session.next_change()
+            for index in range(2,7):
+                self.jbv1_phase(session,index)
+            self.clock.now += 2
+            self.jbv1_phase(session,6,sequence=8)
+            self.assertEqual([call.args[1] for call in write.call_args_list], [b" ",b"."])
+        result = session.finish(True)
+        self.assertTrue(result["lifecycle_completed"])
+        self.assertTrue(result["fixed_train_completed"])
+        self.assertEqual(result["completion_kind"], "fixed_train")
+        self.assertFalse(result["authored_timeline_completed"])
+
+    def test_timing_train_cannot_complete_with_missing_phase_or_short_final_clear(self):
+        for missing in (None,3):
+            session = self.jbv1("jbv1-timing")
+            with mock.patch.object(subject.os, "write", return_value=1):
+                session.release_after_idle(3, timeout_s=1)
+                self.jbv1_phase(session,0)
+                session.next_change()
+                for index in range(1,7):
+                    if index != missing:
+                        self.jbv1_phase(session,index)
+                if missing is not None:
+                    self.clock.now += 2
+                    self.jbv1_phase(session,6,sequence=8)
+            self.assertFalse(session.finish(True)["lifecycle_completed"])
 
     def test_jbv1_readiness_and_failed_control_do_not_claim_transition(self):
         session = self.jbv1()

@@ -10,10 +10,13 @@ import math
 import base64
 import binascii
 import json
+import hashlib
 import os
+import queue
 import re
 import subprocess
 import time
+import threading
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
@@ -22,10 +25,11 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.1"
-OBSERVER_VERSION_CODE = "2"
+OBSERVER_VERSION = "1.4"
+OBSERVER_VERSION_CODE = "5"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
+STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
 
 
 class AndroidError(RuntimeError):
@@ -201,6 +205,121 @@ class PackageInfo:
     version_code: str
 
 
+@dataclass(frozen=True)
+class ClockProbe:
+    boot_id: str
+    host_start_ns: int
+    host_end_ns: int
+    device_lower_ns: int
+    device_upper_ns: int
+    raw_uptime: str
+
+    def __post_init__(self):
+        values = (self.host_start_ns, self.host_end_ns, self.device_lower_ns, self.device_upper_ns)
+        if (not isinstance(self.boot_id, str) or not self.boot_id or any(type(v) is not int for v in values)
+                or self.host_start_ns <= 0 or self.host_end_ns < self.host_start_ns
+                or self.device_lower_ns < 0 or self.device_upper_ns-self.device_lower_ns != 10_000_000
+                or not isinstance(self.raw_uptime, str)):
+            raise AndroidError("clock probe has invalid identity or bounds")
+        match = re.fullmatch(r"(0|[1-9][0-9]*)\.([0-9]{2})\s+[0-9]+\.[0-9]{2}", self.raw_uptime)
+        if (match is None or int(match[1])*1_000_000_000+int(match[2])*10_000_000 != self.device_lower_ns):
+            raise AndroidError("clock probe bounds do not match its original proc value")
+
+    def to_dict(self):
+        return dict(vars(self), quantization_ns=10_000_000, device_clock="CLOCK_BOOTTIME")
+
+    @classmethod
+    def from_dict(cls, value):
+        try:
+            if not isinstance(value, Mapping):
+                raise AndroidError("clock probe evidence is not an object")
+            if (value.get("quantization_ns", 10_000_000) != 10_000_000
+                    or value.get("device_clock", "CLOCK_BOOTTIME") != "CLOCK_BOOTTIME"):
+                raise AndroidError("clock probe uses an unsupported clock or quantization")
+            return cls(**{name: value[name] for name in
+                          ("boot_id", "host_start_ns", "host_end_ns", "device_lower_ns", "device_upper_ns", "raw_uptime")})
+        except (KeyError, TypeError) as exc:
+            raise AndroidError("clock probe evidence is incomplete") from exc
+
+
+@dataclass(frozen=True)
+class ClockBridge:
+    """Equal-rate boottime bridge admitted only by consistent bracketing probes.
+
+    Every offset bound includes the full host request/return interval and the
+    proc file's 10 ms truncation. No symmetric ADB delay is assumed. Mapping
+    outside the pre/post calibration span or inconsistent offsets is refused.
+    """
+    before: tuple[ClockProbe, ...]
+    after: tuple[ClockProbe, ...]
+    boot_id: str
+    offset_lower_ns: int
+    offset_upper_ns: int
+    device_lower_ns: int
+    device_upper_ns: int
+
+    @classmethod
+    def from_probes(cls, before, after):
+        try:
+            before, after = tuple(before), tuple(after)
+        except TypeError as exc:
+            raise AndroidError("clock bridge requires pre/post probe collections") from exc
+        probes = before + after
+        if not before or not after or any(not isinstance(p, ClockProbe) for p in probes):
+            raise AndroidError("clock bridge requires pre- and post-capture boottime probes")
+        boots = {p.boot_id for p in probes}
+        if (len(boots) != 1 or not next(iter(boots))
+                or any(p.host_start_ns <= 0 or p.host_end_ns < p.host_start_ns
+                       or p.device_lower_ns < 0 or p.device_upper_ns-p.device_lower_ns != 10_000_000 for p in probes)
+                or any(b.host_start_ns < a.host_end_ns or b.device_lower_ns < a.device_lower_ns
+                       for a, b in zip(probes, probes[1:]))):
+            raise AndroidError("clock bridge probes changed boot, regressed or have invalid bounds")
+        low = max(p.host_start_ns-p.device_upper_ns for p in probes)
+        high = min(p.host_end_ns-p.device_lower_ns for p in probes)
+        first, last = max(p.device_upper_ns for p in before), min(p.device_lower_ns for p in after)
+        if low > high or first >= last:
+            raise AndroidError("clock bridge has inconsistent offsets or no bracketed capture span")
+        return cls(before, after, next(iter(boots)), low, high, first, last)
+
+    def map_interval(self, start_ns: int, end_ns: int) -> tuple[int, int]:
+        if (type(start_ns) is not int or type(end_ns) is not int
+                or not self.device_lower_ns <= start_ns <= end_ns <= self.device_upper_ns):
+            raise AndroidError("Android observation is outside its admitted clock bridge")
+        return start_ns+self.offset_lower_ns, end_ns+self.offset_upper_ns
+
+    def to_dict(self):
+        return {"schema": 1, "boot_id": self.boot_id, "device_clock": "CLOCK_BOOTTIME",
+                "mapping": "equal-rate offset bounded by consistent pre/post probes; no extrapolation",
+                "offset_bounds_ns": [self.offset_lower_ns, self.offset_upper_ns],
+                "device_bounds_ns": [self.device_lower_ns, self.device_upper_ns],
+                "offset_uncertainty_ns": self.offset_upper_ns-self.offset_lower_ns,
+                "before": [p.to_dict() for p in self.before], "after": [p.to_dict() for p in self.after]}
+
+
+@dataclass(frozen=True)
+class StreamSample:
+    seq: int
+    state: str
+    device_start_ns: int
+    device_end_ns: int
+    root_package: str | None
+    window_id: int | None
+    nodes: tuple[UiNode, ...]
+    raw_xml: str | None
+    host_received_ns: int
+    host_receipt_bounds_ns: tuple[int, int]
+    boot_id: str
+    observer_apk_sha256: str
+    request: str
+    error: str | None
+    xml_path: str | None
+    xml_sha256: str | None
+    root_observed_ns: int | None = None
+    nodes_visited: int | None = None
+    observation_scope: str = "full_hierarchy"
+    resource_queries: tuple[dict, ...] = ()
+
+
 def parse_ui(xml: str) -> tuple[UiNode, ...]:
     try:
         root = ET.fromstring(xml)
@@ -236,10 +355,23 @@ def _package(package: str) -> str:
     return package
 
 
+def _resource_ids(values):
+    if values is None:
+        return ()
+    if not isinstance(values, (tuple, list)) or not 1 <= len(values) <= 20:
+        raise ValueError("resource queries require one to twenty explicit resource IDs")
+    if (any(not isinstance(value, str) or re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*:id/[A-Za-z_][A-Za-z0-9_]*",value) is None
+            or len(value) > 256 for value in values) or len(set(values)) != len(values)):
+        raise ValueError("resource IDs must be distinct canonical package:id/name strings")
+    return tuple(values)
+
+
 class AndroidDevice:
     def __init__(self, serial: str, *, adb: str = "adb", timeout_s: float = 15,
                  runner: Callable = subprocess.run, clock_ns: Callable = time.monotonic_ns,
-                 observation_backend: str = "uiautomator", observer_apk_sha256: str | None = None):
+                 observation_backend: str = "uiautomator", observer_apk_sha256: str | None = None,
+                 popen_factory: Callable = subprocess.Popen):
         if not serial or serial.startswith("-") or any(char.isspace() for char in serial):
             raise ValueError("an explicit Android serial is required")
         if not math.isfinite(timeout_s) or timeout_s <= 0:
@@ -255,6 +387,12 @@ class AndroidDevice:
         self.observer_apk_sha256 = observer_apk_sha256
         self._runner = runner
         self._clock_ns = clock_ns
+        self._popen_factory = popen_factory
+        self._active_stream = None
+
+    def _no_stream(self):
+        if self._active_stream is not None:
+            raise AndroidError("Android input and one-shot observation are unavailable during the owned read-only stream")
 
     @classmethod
     def select(cls, serial: str, **kwargs) -> AndroidDevice:
@@ -336,6 +474,7 @@ class AndroidDevice:
         return PackageInfo(package, names.pop(), codes.pop())
 
     def launch(self, package: str) -> None:
+        self._no_stream()
         package = _package(package)
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
         output = self._text(["shell", "cmd", "package", "resolve-activity", "--brief", "-a",
@@ -349,6 +488,8 @@ class AndroidDevice:
             raise AndroidError("Android activity launch did not report success")
 
     def force_stop(self, package: str) -> None:
+        if package != OBSERVER_PACKAGE:
+            self._no_stream()
         self._run(["shell", "am", "force-stop", _package(package)])
 
     def screen_timeout_ms(self, *, deadline_ns: int | None = None) -> int:
@@ -364,6 +505,7 @@ class AndroidDevice:
         The caller must durably journal the original value before this method.
         An uncertain write or failed readback is never retried here.
         """
+        self._no_stream()
         if type(value) is not int or not 0 <= value <= 2147483647:
             raise ValueError("Android screen timeout must be an integer from 0 to 2147483647")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
@@ -376,7 +518,51 @@ class AndroidDevice:
 
     def wake(self) -> None:
         """Request wake-up without a power toggle, unlocking or settings changes."""
+        self._no_stream()
         self._run(["shell", "input", "keyevent", "224"])
+
+    def clock_probes(self, *, count: int = 5) -> tuple[ClockProbe, ...]:
+        """Fast read-only proc boottime probes, pinned to one Android boot."""
+        if type(count) is not int or not 1 <= count <= 20:
+            raise ValueError("clock probe count must be an integer from 1 to 20")
+        deadline = self._clock_ns()+int(self.timeout_s*1e9)
+        boot = self._boot_id(deadline)
+        probes = []
+        for _ in range(count):
+            start = self._clock_ns()
+            raw = self._text(["shell", "cat", "/proc/uptime"], deadline)
+            end = self._clock_ns()
+            match = re.fullmatch(r"(0|[1-9][0-9]*)\.([0-9]{2})\s+[0-9]+\.[0-9]{2}", raw)
+            if match is None:
+                raise AndroidError("proc boottime probe does not have its supported 10 ms format")
+            low = int(match[1])*1_000_000_000+int(match[2])*10_000_000
+            probes.append(ClockProbe(boot, start, end, low, low+10_000_000, raw))
+        if self._boot_id(deadline) != boot:
+            raise AndroidError("Android boot changed during clock probes")
+        return tuple(probes)
+
+    def start_observations(self, *, duration_ms: int, interval_ms: int = 50,
+                           output_directory: str | Path, resource_ids=None) -> AndroidObservationStream:
+        """Start one bounded passive session; actions remain disabled until finish."""
+        self._no_stream()
+        resource_ids = _resource_ids(resource_ids)
+        if self.observation_backend != "observer":
+            raise AndroidError("continuous observation requires the explicit observer backend")
+        if type(duration_ms) is not int or not 100 <= duration_ms <= 60000:
+            raise ValueError("observation duration must be 100..60000 integer milliseconds")
+        if type(interval_ms) is not int or not 20 <= interval_ms <= 1000:
+            raise ValueError("observation interval must be 20..1000 integer milliseconds")
+        deadline = self._clock_ns()+int(self.timeout_s*1e9)
+        try:
+            sdk = int(self._text(["shell", "getprop", "ro.build.version.sdk"], deadline))
+        except ValueError as exc:
+            raise AndroidError("Android stream SDK version is unavailable") from exc
+        if sdk < 34:
+            raise AndroidError("fresh continuous observations require Android API 34 cache control")
+        boot, digest = self._boot_id(deadline), self._observer_identity(deadline)
+        stream = AndroidObservationStream(self, output_directory, duration_ms, interval_ms, boot, digest, resource_ids)
+        self._active_stream = stream
+        return stream
 
     def _observer_identity(self, deadline_ns: int) -> str:
         package = self.package_info(OBSERVER_PACKAGE, deadline_ns=deadline_ns)
@@ -447,6 +633,7 @@ class AndroidDevice:
 
     def snapshot(self, *, deadline_ns: int | None = None) -> UiSnapshot:
         """Return one complete fresh read, retaining bounded transient attempts."""
+        self._no_stream()
         start = self._clock_ns()
         deadline = start + int(self.timeout_s * 1e9)
         if deadline_ns is not None:
@@ -703,3 +890,390 @@ class AndroidDevice:
             temporary.unlink(missing_ok=True)
         return {"path": str(destination), "host_start_ns": start,
                 "host_end_ns": self._clock_ns()}
+
+
+class AndroidObservationStream:
+    """Own one passive instrumentation process and bounded private evidence.
+
+    Samples identify the native active-window root, never an inferred activity.
+    A sample's host receipt time is not its Android observation timestamp.
+    Always finish the stream before actions or one-shot instrumentation.
+    """
+    MAX_OUTPUT_BYTES = 32*1024*1024
+    MAX_LINE_BYTES = 400000
+
+    def __init__(self, device, directory, duration_ms, interval_ms, boot_id, digest, resource_ids=()):
+        self.device, self.duration_ms, self.interval_ms = device, duration_ms, interval_ms
+        self.boot_id, self.digest, self.request = boot_id, digest, uuid.uuid4().hex
+        self.resource_ids = tuple(resource_ids)
+        self.observation_scope = "resource_ids" if self.resource_ids else "full_hierarchy"
+        self.directory = Path(directory).resolve()
+        if any((p/".git").exists() for p in (self.directory, *self.directory.parents)):
+            raise AndroidError("continuous UI evidence requires a private destination outside the repository")
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        self.header = self.final = self.receipt = None
+        self.samples, self.errors = [], []
+        self._queue = queue.Queue(maxsize=2005)
+        self._reader_done = threading.Event()
+        self._reader_errors = []
+        self._instrumentation_code = None
+        self._total_xml_bytes = 0
+        self._start_ns = device._clock_ns()
+        self._deadline_ns = self._start_ns+(duration_ms+10000)*1_000_000
+        self._raw_path, self._event_path = self.directory/"adb-output.txt", self.directory/"events.ndjson"
+        raw = self._raw_path.open("xb")
+        self._events = self._event_path.open("xb")
+        self._raw_path.chmod(0o600)
+        self._event_path.chmod(0o600)
+        command = [device.adb, "-s", device.serial, "shell", "am", "instrument", "-w", "-r",
+                   "-e", "request", self.request, "-e", "duration_ms", str(duration_ms),
+                   "-e", "interval_ms", str(interval_ms), STREAM_COMPONENT]
+        if self.resource_ids:
+            encoded = base64.b64encode(json.dumps(self.resource_ids).encode()).decode()
+            command[-1:-1] = ["-e", "resource_ids_base64", encoded]
+        try:
+            self._process = device._popen_factory(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except (OSError, ValueError) as exc:
+            raw.close()
+            self._events.close()
+            raise AndroidError("Android stream process could not start") from exc
+
+        def read_output():
+            total = 0
+            try:
+                while True:
+                    start = device._clock_ns()
+                    line = self._process.stdout.readline(self.MAX_LINE_BYTES+1)
+                    end = device._clock_ns()
+                    if not line:
+                        break
+                    total += len(line)
+                    if len(line) > self.MAX_LINE_BYTES or total > self.MAX_OUTPUT_BYTES:
+                        self._reader_errors.append("output_limit_exceeded")
+                        self._process.terminate()
+                        break
+                    raw.write(line)
+                    raw.flush()
+                    if (line.startswith(b"INSTRUMENTATION_STATUS: stream_event=")
+                            or line.startswith(b"INSTRUMENTATION_RESULT: stream_event=")
+                            or line.startswith(b"INSTRUMENTATION_CODE:")):
+                        self._queue.put_nowait((line, start, end))
+            except (OSError, ValueError, queue.Full):
+                self._reader_errors.append("output_read_failed")
+            finally:
+                raw.close()
+                self._reader_done.set()
+
+        self._reader = threading.Thread(target=read_output, name="android-observation-reader", daemon=True)
+        try:
+            self._reader.start()
+        except BaseException as exc:
+            # The caller has not received a stream handle yet. This constructor
+            # must release its already spawned process and helper itself.
+            cleanup = {"reader_started": False, "helper_force_stop": False,
+                       "host_process_exited": False, "pipes_closed": False, "errors": []}
+            try:
+                try:
+                    device.force_stop(OBSERVER_PACKAGE)
+                    cleanup["helper_force_stop"] = True
+                except AndroidError:
+                    cleanup["errors"].append("helper_force_stop_failed")
+                try:
+                    if self._process.poll() is None:
+                        self._process.terminate()
+                    try:
+                        self._process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self._process.kill()
+                        self._process.wait(timeout=2)
+                    cleanup["host_process_exited"] = True
+                except (OSError, subprocess.TimeoutExpired):
+                    cleanup["errors"].append("host_process_cleanup_failed")
+            finally:
+                close = getattr(self._process.stdout, "close", None)
+                try:
+                    if close is not None:
+                        close()
+                    cleanup["pipes_closed"] = True
+                except OSError:
+                    cleanup["errors"].append("host_pipe_close_failed")
+                raw.close()
+                self._events.close()
+                self._reader_done.set()
+            record = {"schema": 1, "request": self.request, "boot_id": boot_id,
+                      "observer_apk_sha256": digest, "collection_complete": False,
+                      "error": "output_reader_start_failed", "error_type": type(exc).__name__,
+                      "host_bounds_ns": [self._start_ns, device._clock_ns()], "cleanup": cleanup}
+            path = self.directory/"stream-start-error.json"
+            with path.open("x") as handle:
+                json.dump(record, handle, sort_keys=True, indent=2)
+                handle.write("\n")
+            path.chmod(0o600)
+            if not isinstance(exc, Exception):
+                raise
+            error = AndroidError("Android stream reader could not start; owned cleanup receipt retained")
+            error.stream_start_receipt = record
+            raise error from exc
+
+    @property
+    def done(self):
+        return self._reader_done.is_set() and self._process.poll() is not None
+
+    @staticmethod
+    def _json_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON field")
+            result[key] = value
+        return result
+
+    def _consume(self, line, host_start, host_end):
+        if type(host_start) is not int or type(host_end) is not int or not 0 < host_start <= host_end:
+            raise AndroidError("Android stream host receipt clock regressed")
+        if line.startswith(b"INSTRUMENTATION_CODE:"):
+            match = re.fullmatch(rb"INSTRUMENTATION_CODE:\s*(-?[0-9]+)\s*", line)
+            if self._instrumentation_code is not None or match is None:
+                raise AndroidError("Android stream has an invalid completion code")
+            self._instrumentation_code = int(match[1])
+            return None
+        try:
+            value = base64.b64decode(line.split(b"=", 1)[1].strip(), validate=True)
+            if len(value) > 300000:
+                raise ValueError()
+            event = json.loads(value, object_pairs_hook=self._json_pairs)
+            if (not isinstance(event, dict) or event.get("request") != self.request
+                    or type(event.get("stream_protocol")) is not int or event["stream_protocol"] != 1
+                    or event.get("helper_version") != OBSERVER_VERSION
+                    or event.get("helper_apk_sha256") != self.digest):
+                raise ValueError()
+        except (ValueError, IndexError, binascii.Error, UnicodeDecodeError) as exc:
+            raise AndroidError("Android stream event is stale, malformed or has the wrong helper identity") from exc
+        kind = event.get("kind")
+        if self.final is not None:
+            raise AndroidError("Android stream emitted content after its final receipt")
+        if kind == "header":
+            if (not line.startswith(b"INSTRUMENTATION_STATUS:") or self.header is not None
+                    or event.get("duration_ms") != self.duration_ms
+                    or event.get("interval_ms") != self.interval_ms
+                    or event.get("max_nodes") != 5000 or event.get("max_xml_bytes") != 196608
+                    or event.get("max_samples") != 2000 or event.get("max_total_xml_bytes") != 16777216
+                    or event.get("window_identity_source") != "UiAutomation.active_window_root"
+                    or event.get("cache_mode") != "clearCache_before_each_attempt"
+                    or event.get("clock") != "elapsedRealtimeNanos" or event.get("sample_timeout_ms") != 500
+                    or event.get("child_prefetching_strategy") != ("not_applicable" if self.resource_ids else "hybrid")
+                    or event.get("child_prefetching_flags") != (0 if self.resource_ids else 4)
+                    or event.get("observation_scope") != self.observation_scope
+                    or event.get("resource_ids") != list(self.resource_ids)
+                    or event.get("query_completion_semantics") != ("public_api_returned_list" if self.resource_ids else "not_applicable")
+                    or type(event.get("device_start_ns")) is not int or event["device_start_ns"] <= 0
+                    or type(event.get("helper_pid")) is not int or event["helper_pid"] <= 0):
+                raise AndroidError("Android stream header has unsupported limits or observation sources")
+            self.header = event
+        elif kind == "sample":
+            if not line.startswith(b"INSTRUMENTATION_STATUS:") or self.header is None or len(self.samples) >= 2000:
+                raise AndroidError("Android stream sample lacks admission or exceeds its count limit")
+            seq, start, end = event.get("seq"), event.get("device_start_ns"), event.get("device_end_ns")
+            if (type(seq) is not int or seq != len(self.samples)+1
+                    or type(start) is not int or type(end) is not int or not 0 < start <= end
+                    or start < self.header["device_start_ns"]
+                    or self.samples and start < self.samples[-1].device_end_ns):
+                raise AndroidError("Android stream samples are missing, reordered or have invalid clock bounds")
+            state, error = event.get("state"), event.get("error")
+            package, window_id = event.get("root_package"), event.get("window_id")
+            root_time = event.get("root_observed_ns")
+            visited = event.get("nodes_visited")
+            if type(visited) is not int or not 0 <= visited <= 5001:
+                raise AndroidError("Android stream sample has invalid traversal progress")
+            queries = event.get("resource_queries")
+            if (not isinstance(queries, list) or len(queries) > len(self.resource_ids)
+                    or any(not isinstance(row,dict) or row.get("resource_id") != self.resource_ids[index]
+                           or type(row.get("match_count")) is not int or not 0 <= row["match_count"] <= 5000
+                           for index,row in enumerate(queries))):
+                raise AndroidError("Android stream resource query returns are missing, duplicated or invalid")
+            xml = xml_path = xml_sha = None
+            nodes = ()
+            if state == "complete":
+                try:
+                    data = base64.b64decode(event["xml_base64"], validate=True)
+                    if not 0 < len(data) <= 196608:
+                        raise ValueError()
+                    xml = data.decode("utf-8")
+                    nodes = parse_ui(xml)
+                    if ET.fromstring(xml).get("scope") != self.observation_scope:
+                        raise ValueError()
+                    if (type(event.get("node_count")) is not int or len(nodes) != event["node_count"]
+                            or len(nodes) > 5000
+                            or type(window_id) is not int or window_id < 0
+                            or not isinstance(package, str) or not package or nodes[0].package != package
+                            or nodes[0].attributes.get("window-id") != str(window_id) or error is not None
+                            or type(root_time) is not int or not start <= root_time <= end):
+                        raise ValueError()
+                    if visited != len(nodes):
+                        raise ValueError()
+                    if self.resource_ids:
+                        if (len(queries) != len(self.resource_ids) or any(n.parent_index is not None for n in nodes)
+                                or nodes[0].attributes.get("observation-role") != "active_root"
+                                or any(n.attributes.get("observation-role") != "resource_match"
+                                       or n.attributes.get("query-resource-id") != n.resource_id
+                                       or n.resource_id not in self.resource_ids
+                                       or n.package != package
+                                       or n.attributes.get("window-id") != str(window_id) for n in nodes[1:])
+                                or any(sum(n.resource_id == row["resource_id"] for n in nodes[1:]) != row["match_count"]
+                                       for row in queries)):
+                            raise ValueError()
+                    elif sum(n.parent_index is None for n in nodes) != 1 or queries:
+                        raise ValueError()
+                except (ValueError, TypeError, KeyError, binascii.Error, RecursionError) as exc:
+                    raise AndroidError("Android stream complete hierarchy is invalid or lacks its native root identity") from exc
+                path = self.directory/f"sample-{seq:05d}.xml"
+                with path.open("xb") as stream:
+                    stream.write(data)
+                path.chmod(0o600)
+                xml_path, xml_sha = str(path), hashlib.sha256(data).hexdigest()
+                self._total_xml_bytes += len(data)
+            elif state == "error":
+                if (error not in {"root_unavailable", "cache_clear_failed", "hierarchy_changed", "hierarchy_limit_exceeded",
+                                  "hierarchy_too_large", "hierarchy_text_limit_exceeded", "sample_deadline",
+                                  "window_changed", "observation_failed", "resource_query_failed"} or "xml_base64" in event):
+                    raise AndroidError("Android stream error sample is unsupported or contains a partial hierarchy")
+                package = package if isinstance(package, str) and package else None
+                window_id = window_id if type(window_id) is int and window_id >= 0 else None
+            else:
+                raise AndroidError("Android stream sample has no complete/error state")
+            sample = StreamSample(seq, state, start, end, package, window_id, nodes, xml, host_end,
+                                  (host_start, host_end), self.boot_id, self.digest, self.request, error, xml_path, xml_sha,
+                                  root_time if type(root_time) is int else None, visited,
+                                  self.observation_scope, tuple(dict(row) for row in queries))
+            self.samples.append(sample)
+        elif kind == "final":
+            if self.header is None or not line.startswith(b"INSTRUMENTATION_RESULT:"):
+                raise AndroidError("Android stream final result has no admitted session")
+            gaps = [b.device_start_ns-a.device_end_ns for a, b in zip(self.samples, self.samples[1:])]
+            end = event.get("device_end_ns")
+            if (any(type(event.get(key)) is not int for key in
+                    ("sample_count", "complete_count", "error_count", "total_xml_bytes", "max_device_gap_ns"))
+                    or event.get("sample_count") != len(self.samples)
+                    or event.get("complete_count") != sum(s.state == "complete" for s in self.samples)
+                    or event.get("error_count") != sum(s.state == "error" for s in self.samples)
+                    or event.get("cleanup") != "Instrumentation.finish"
+                    or event.get("total_xml_bytes") != self._total_xml_bytes
+                    or event.get("max_device_gap_ns") != max(gaps, default=0)
+                    or event.get("device_start_ns") != self.header["device_start_ns"]
+                    or type(end) is not int or end < self.header["device_start_ns"]
+                    or self.samples and end < self.samples[-1].device_end_ns
+                    or type(event.get("completed")) is not bool
+                    or event.get("completed") is True and end < self.header["device_start_ns"]+self.duration_ms*1_000_000):
+                raise AndroidError("Android stream final counts or lifecycle owner do not match its evidence")
+            self.final = event
+        else:
+            raise AndroidError("Android stream emitted an unsupported event kind")
+        self._events.write(json.dumps({"host_receipt_bounds_ns": [host_start, host_end], "event": event},
+                                      sort_keys=True).encode()+b"\n")
+        self._events.flush()
+        return sample if kind == "sample" else None
+
+    def poll(self, *, timeout_s: float = .1) -> list[StreamSample]:
+        if not math.isfinite(timeout_s) or not 0 <= timeout_s <= .1:
+            raise ValueError("stream poll wait must be between zero and 0.1 seconds")
+        if self.receipt is not None:
+            return []
+        if self.device._clock_ns() > self._deadline_ns:
+            self.errors.append("host_deadline_exceeded")
+            raise AndroidError("Android stream exceeded its host deadline")
+        rows = []
+        try:
+            item = self._queue.get(timeout=timeout_s)
+        except queue.Empty:
+            return rows
+        while True:
+            try:
+                row = self._consume(*item)
+                if row is not None:
+                    rows.append(row)
+            except AndroidError as exc:
+                self.errors.append(str(exc))
+                raise
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                return rows
+
+    def finish(self):
+        if self.receipt is not None:
+            return self.receipt
+        helper_stop = False
+        try:
+            self.poll(timeout_s=0)
+        except AndroidError:
+            pass
+        if not self.done:
+            self.errors.append("stopped_before_natural_completion")
+            try:
+                self.device.force_stop(OBSERVER_PACKAGE)
+                helper_stop = True
+            except AndroidError:
+                self.errors.append("helper_force_stop_failed")
+            self._process.terminate()
+        try:
+            returncode = self._process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            try:
+                returncode = self._process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                returncode = None
+                self.errors.append("host_process_did_not_exit")
+        self._reader.join(timeout=2)
+        try:
+            self.poll(timeout_s=0)
+        except AndroidError:
+            pass
+        self.errors.extend(self._reader_errors)
+        verified = False
+        try:
+            deadline = self.device._clock_ns()+int(self.device.timeout_s*1e9)
+            verified = (self.device._boot_id(deadline) == self.boot_id
+                        and self.device._observer_identity(deadline) == self.digest)
+            if not verified:
+                self.errors.append("boot_or_helper_identity_changed")
+        except AndroidError:
+            self.errors.append("post_stream_identity_unavailable")
+        self._events.close()
+        self.device._active_stream = None
+        def artifact(path):
+            data = path.read_bytes()
+            return {"path": str(path), "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        gaps = [b.device_start_ns-a.device_end_ns for a, b in zip(self.samples, self.samples[1:])]
+        periods = [b.device_start_ns-a.device_start_ns for a, b in zip(self.samples, self.samples[1:])]
+        cleanup = {"host_process_exited": returncode is not None, "reader_joined": not self._reader.is_alive(),
+                   "helper_force_stop": helper_stop,
+                   "normal_instrumentation_finish": self._instrumentation_code == -1 and returncode == 0}
+        complete = (not self.errors and verified and all((cleanup["host_process_exited"], cleanup["reader_joined"],
+                    cleanup["normal_instrumentation_finish"])) and self.final is not None
+                    and self.final.get("completed") is True and self.final.get("reason") == "duration_elapsed")
+        self.receipt = {"schema": 1, "request": self.request, "boot_id": self.boot_id,
+                        "observer_apk_sha256": self.digest, "collection_complete": complete,
+                        "identity_verified": verified, "header": self.header, "final": self.final,
+                        "host_bounds_ns": [self._start_ns, self.device._clock_ns()],
+                        "host_process_returncode": returncode, "instrumentation_code": self._instrumentation_code,
+                        "raw_output": artifact(self._raw_path),
+                        "events": artifact(self._event_path), "sample_count": len(self.samples),
+                        "complete_count": sum(s.state == "complete" for s in self.samples),
+                        "error_count": sum(s.state == "error" for s in self.samples),
+                        "max_device_gap_ns": max(gaps, default=0),
+                        "max_device_start_interval_ns": max(periods, default=0),
+                        "max_observation_duration_ns": max((s.device_end_ns-s.device_start_ns for s in self.samples),default=0),
+                        "cleanup": cleanup, "errors": list(self.errors)}
+        path = self.directory/"stream-receipt.json"
+        with path.open("x") as handle:
+            json.dump(self.receipt, handle, sort_keys=True, indent=2)
+            handle.write("\n")
+        path.chmod(0o600)
+        return self.receipt
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.finish()

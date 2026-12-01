@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.v1simple.observer" android:versionCode="2" android:versionName="1.1">
+    package="org.v1simple.observer" android:versionCode="5" android:versionName="1.4">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <application android:label="V1Simple bench observer" android:allowBackup="false"
         android:debuggable="false" android:hasCode="true" />
@@ -7,4 +7,6 @@
         android:label="V1Simple UI observation" android:functionalTest="true" />
     <instrumentation android:name=".Control" android:targetPackage="org.v1simple.observer"
         android:label="V1Simple explicit semantic control" android:functionalTest="true" />
+    <instrumentation android:name=".Stream" android:targetPackage="org.v1simple.observer"
+        android:label="V1Simple passive UI observations" android:functionalTest="true" />
 </manifest>

@@ -326,7 +326,7 @@ optional because the packets generated here fit B2CE.
 
 The emulator retains incomplete command frames and drains complete frames in
 wire order. Incoming v1simple commands require a valid checksum and the
-`DA E6` request header. The connect handshake answers version, serial and all-volume
+`DA E6` request header. The connect handshake answers version, serial, voltage and all-volume
 queries, and alert rows are withheld until `reqStartAlertData` unless
 `--always-alerts` is selected. While managed playback is waiting for that
 request, it emits idle `infDisplayData` packets with TS Holdoff cleared, as a
@@ -336,6 +336,14 @@ packets do not start or advance the authored encounter.
 The serial reply uses the fixed synthetic identity `REPLAY0001`. ESP 3.016,
 page 14 specifies ten ASCII bytes and a checksum (payload length 11); no physical
 detector serial is read or retained by the emulator.
+
+`reqBatteryVoltage` (`0x62`) returns a fixed synthetic 13.8 V in
+`respBatteryVoltage` (`0x63`). ESP 3.016, page 39 encodes integer volts and the
+decimal portion as two bytes: `0D 08`. This models voltage at the V1 connector;
+it does not measure the host, tablet battery, or physical DUT supply. The normal
+checksummed short reply is `AA D6 EA 63 03 0D 08 E5 AB`. Protocol and software
+transport tests cover that reply; JBV1 displaying it requires separate app
+observations.
 
 Each active bench step sends a complete alert table with one priority row,
 followed by display data derived from that row. Empty steps send an explicit

@@ -6,6 +6,8 @@ from __future__ import annotations
 import subprocess
 import base64
 import json
+import io
+import threading
 import sys
 import tempfile
 import unittest
@@ -17,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
 
 from android import (  # noqa: E402
     AndroidDevice, AndroidError, AndroidControlError, AndroidObservationDeadline, AndroidObservationTransient,
-    OBSERVER_PACKAGE, CONTROL_COMPONENT, Selector, parse_ui,
+    OBSERVER_PACKAGE, OBSERVER_VERSION, OBSERVER_VERSION_CODE, CONTROL_COMPONENT, STREAM_COMPONENT,
+    ClockProbe, ClockBridge, Selector, parse_ui,
 )
 
 
@@ -45,8 +48,8 @@ class FakeAdb:
         self.fail_args = None
         self.timeout_args = None
         self.png = PNG
-        self.observer_version = "1.1"
-        self.observer_code = "2"
+        self.observer_version = OBSERVER_VERSION
+        self.observer_code = OBSERVER_VERSION_CODE
         self.observer_path = "/data/app/~~fixture/org.v1simple.observer-fixture/base.apk"
         self.observer_hash = "a" * 64
         self.observer_overrides = {}
@@ -109,7 +112,7 @@ class FakeAdb:
                 if self.control_timeout:
                     raise subprocess.TimeoutExpired(command, kwargs["timeout"])
                 fields = {"request": args[args.index("request") + 1], "control_protocol": "2",
-                          "control_version": "1.1", "control_action": args[args.index("action") + 1],
+                          "control_version": OBSERVER_VERSION, "control_action": args[args.index("action") + 1],
                           "device_start_ns": "20300000000", "before_ns": "20320000000",
                           "action_start_ns": "20330000000", "action_end_ns": "20340000000",
                           "device_end_ns": "20350000000", "action_attempted": "true", "accepted": "true",
@@ -124,7 +127,7 @@ class FakeAdb:
             if self.observer_timeout:
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
             fields = {"request": args[args.index("request") + 1], "observer_protocol": "1",
-                      "observer_version": "1.1", "device_start_ns": "20100000000",
+                      "observer_version": OBSERVER_VERSION, "device_start_ns": "20100000000",
                       "device_end_ns": "20200000000", "node_count": str(self.xml.count("<node")),
                       "xml_base64": base64.b64encode(self.xml.encode()).decode()}
             fields.update(self.observer_overrides)
@@ -151,6 +154,398 @@ class FakeAdb:
                              ["shell", "am", "force-stop"]):
             raise AssertionError(f"unexpected fake ADB command: {command}")
         return SimpleNamespace(returncode=0, stdout=output, stderr=b"")
+
+
+class FakeStreamProcess:
+    def __init__(self, output=b"", *, hanging=False, ignore_terminate=False):
+        self.terminated = self.killed = 0
+        self.returncode = None if hanging else 0
+        self.stopped = threading.Event()
+        self.ignore_terminate = ignore_terminate
+        if hanging:
+            owner = self
+            class Pipe:
+                closed = False
+                def readline(self, size):
+                    owner.stopped.wait(3)
+                    return b""
+                def close(self):
+                    self.closed = True
+            self.stdout = Pipe()
+        else:
+            self.stdout = io.BytesIO(output)
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.terminated += 1
+        if not self.ignore_terminate:
+            self.returncode = -15
+            self.stopped.set()
+
+    def kill(self):
+        self.killed += 1
+        self.returncode = -9
+        self.stopped.set()
+
+    def wait(self, timeout):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("owned fake process", timeout)
+        return self.returncode
+
+
+class FakeStreamFactory:
+    def __init__(self, mutate=None, *, hanging=False, ignore_terminate=False):
+        self.mutate, self.hanging, self.ignore_terminate = mutate, hanging, ignore_terminate
+        self.calls = []
+        self.process = None
+
+    def __call__(self, command, **kwargs):
+        self.calls.append((command, kwargs))
+        request = command[command.index("request")+1]
+        duration = int(command[command.index("duration_ms")+1])
+        interval = int(command[command.index("interval_ms")+1])
+        ids = (json.loads(base64.b64decode(command[command.index("resource_ids_base64")+1]))
+               if "resource_ids_base64" in command else [])
+        common = {"request": request, "stream_protocol": 1, "helper_version": OBSERVER_VERSION,
+                  "helper_apk_sha256": "a"*64}
+        header = dict(common, kind="header", duration_ms=duration, interval_ms=interval,
+                      device_start_ns=20_050_000_000, max_nodes=5000, max_xml_bytes=196608,
+                      max_samples=2000, max_total_xml_bytes=16777216, sample_timeout_ms=500,
+                      clock="elapsedRealtimeNanos", cache_mode="clearCache_before_each_attempt",
+                      child_prefetching_strategy="not_applicable" if ids else "hybrid", child_prefetching_flags=0 if ids else 4,
+                      observation_scope="resource_ids" if ids else "full_hierarchy",resource_ids=ids,
+                      query_completion_semantics="public_api_returned_list" if ids else "not_applicable",
+                      window_identity_source="UiAutomation.active_window_root", helper_pid=123)
+        xml = XML.replace('bounds="', 'window-id="7" bounds="')
+        queries=[]
+        if ids:
+            matches=[]
+            for resource_id in ids:
+                count=int(resource_id=="example.app:id/mute")
+                queries.append({"resource_id":resource_id,"match_count":count})
+                if count:
+                    node=xml[xml.index("<node"):xml.index("</hierarchy>")]
+                    matches.append(node.replace("<node ",'<node observation-role="resource_match" query-resource-id="'+resource_id+'" ',1))
+            xml=('<hierarchy scope="resource_ids"><node observation-role="active_root" package="example.app" '
+                 'class="android.widget.FrameLayout" visible-to-user="true" window-id="7" bounds="[0,0][200,400]"/>'
+                 +"".join(matches)+"</hierarchy>")
+        else:
+            xml=xml.replace('<hierarchy ','<hierarchy scope="full_hierarchy" ',1)
+        encoded = base64.b64encode(xml.encode()).decode()
+        first = dict(common, kind="sample", seq=1, state="complete", device_start_ns=20_100_000_000,
+                     device_end_ns=20_130_000_000, root_observed_ns=20_110_000_000, root_package="example.app",
+                     window_id=7, node_count=xml.count("<node"), nodes_visited=xml.count("<node"), xml_base64=encoded,
+                     resource_queries=queries)
+        missed = dict(common, kind="sample", seq=2, state="error", error="root_unavailable",
+                      device_start_ns=20_150_000_000, device_end_ns=20_160_000_000, root_package="", window_id=-1,
+                      nodes_visited=0)
+        missed["resource_queries"]=[]
+        last = dict(first, seq=3, device_start_ns=20_200_000_000, device_end_ns=20_230_000_000,
+                    root_observed_ns=20_210_000_000)
+        final = dict(common, kind="final", completed=True, reason="duration_elapsed",
+                     device_start_ns=header["device_start_ns"], device_end_ns=header["device_start_ns"]+duration*1_000_000,
+                     sample_count=3, complete_count=2, error_count=1, total_xml_bytes=2*len(xml.encode()),
+                     max_device_gap_ns=40_000_000, cleanup="Instrumentation.finish")
+        events = [header, first, missed, last, final]
+        if self.mutate:
+            self.mutate(events)
+        lines = []
+        for event in events:
+            prefix = "INSTRUMENTATION_RESULT: " if event["kind"] == "final" else "INSTRUMENTATION_STATUS: "
+            value = base64.b64encode(json.dumps(event).encode()).decode()
+            lines.append(prefix+"stream_event="+value+"\n")
+        lines.append("INSTRUMENTATION_CODE: -1\n")
+        self.process = FakeStreamProcess("".join(lines).encode(), hanging=self.hanging,
+                                         ignore_terminate=self.ignore_terminate)
+        return self.process
+
+
+class ClockBridgeTests(unittest.TestCase):
+    def test_fast_probes_retain_full_host_brackets_and_proc_quantization_without_inputs(self):
+        fake = FakeAdb()
+        fake.uptimes = ["20.00 10.00", "20.01 10.00"]
+        now = [1_000_000_000]
+        def runner(command, **kwargs):
+            result = fake(command, **kwargs)
+            now[0] += 2_000_000
+            return result
+        device = AndroidDevice("test-device", runner=runner, clock_ns=lambda: now[0])
+        probes = device.clock_probes(count=2)
+        self.assertEqual([(p.device_lower_ns,p.device_upper_ns) for p in probes],
+                         [(20_000_000_000,20_010_000_000),(20_010_000_000,20_020_000_000)])
+        self.assertTrue(all(p.host_end_ns-p.host_start_ns == 2_000_000 for p in probes))
+        self.assertEqual(ClockProbe.from_dict(probes[0].to_dict()), probes[0])
+        self.assertFalse(any("input" in command or "put" in command for command, _ in fake.calls))
+
+    def test_probe_rejects_unsupported_precision_and_boot_change(self):
+        for uptime, boots in (("20.000 0.00", [BOOT]),
+                              ("20.00 0.00", [BOOT,"87654321-1234-5678-1234-567812345678"])):
+            fake = FakeAdb()
+            fake.uptimes, fake.boots = [uptime], boots
+            with self.assertRaises(AndroidError):
+                AndroidDevice("test-device", runner=fake).clock_probes(count=1)
+
+    def example(self):
+        return ([ClockProbe(BOOT,15_000_000_000,15_003_000_000,10_000_000_000,10_010_000_000,"10.00 0.00"),
+                 ClockProbe(BOOT,15_020_000_000,15_022_000_000,10_020_000_000,10_030_000_000,"10.02 0.00")],
+                [ClockProbe(BOOT,17_001_000_000,17_003_000_000,12_000_000_000,12_010_000_000,"12.00 0.00")])
+
+    def test_bridge_maps_conservatively_with_no_half_rtt_or_extrapolation(self):
+        before, after = self.example()
+        bridge = ClockBridge.from_probes(before, after)
+        self.assertEqual((bridge.offset_lower_ns,bridge.offset_upper_ns),(4_991_000_000,5_002_000_000))
+        self.assertEqual(bridge.map_interval(11_000_000_000,11_001_000_000),(15_991_000_000,16_003_000_000))
+        saved = bridge.to_dict()
+        rebuilt = ClockBridge.from_probes([ClockProbe.from_dict(x) for x in saved["before"]],
+                                         [ClockProbe.from_dict(x) for x in saved["after"]])
+        self.assertEqual(rebuilt.to_dict(), saved)
+        for bounds in ((10_000_000_000,11_000_000_000),(11_000_000_000,12_020_000_000),
+                       (11_001_000_000,11_000_000_000),(True,12_000_000_000)):
+            with self.assertRaises(AndroidError):
+                bridge.map_interval(*bounds)
+
+    def test_bridge_rejects_clock_discontinuity_boot_change_and_malformed_evidence(self):
+        before, after = self.example()
+        for changed in (ClockProbe("other-boot",17_001_000_000,17_003_000_000,12_000_000_000,12_010_000_000,"12.00 0.00"),
+                        ClockProbe(BOOT,18_001_000_000,18_003_000_000,12_000_000_000,12_010_000_000,"12.00 0.00")):
+            with self.assertRaises(AndroidError):
+                ClockBridge.from_probes(before,[changed])
+        for row in ({}, [], dict(before[0].to_dict(),quantization_ns=1),dict(before[0].to_dict(),device_lower_ns=0)):
+            with self.assertRaises(AndroidError):
+                ClockProbe.from_dict(row)
+
+
+class ObservationStreamTests(unittest.TestCase):
+    def start(self, directory, factory=None, *, resource_ids=None, **kwargs):
+        self.fake, self.factory = FakeAdb(), factory or FakeStreamFactory()
+        self.device = AndroidDevice("test-device", runner=self.fake, observation_backend="observer",
+                                    observer_apk_sha256="a"*64, popen_factory=self.factory, **kwargs)
+        stream = self.device.start_observations(duration_ms=1000, interval_ms=50,
+                                                output_directory=Path(directory)/"stream",resource_ids=resource_ids)
+        return stream
+
+    def test_complete_and_explicit_error_samples_are_fresh_native_sources_and_finish_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stream = self.start(directory)
+            stream._reader.join(timeout=1)
+            rows = stream.poll(timeout_s=0)
+            self.assertEqual([row.seq for row in rows],[1,2,3])
+            self.assertEqual([row.state for row in rows],["complete","error","complete"])
+            self.assertEqual((rows[0].root_package,rows[0].window_id),("example.app",7))
+            self.assertEqual(rows[0].root_observed_ns,20_110_000_000)
+            self.assertEqual(rows[0].nodes_visited,1)
+            self.assertFalse(hasattr(rows[0],"foreground_activity"))
+            self.assertIsNone(rows[1].raw_xml)
+            self.assertEqual(rows[1].nodes,())
+            self.assertEqual(Path(rows[0].xml_path).read_text(),rows[0].raw_xml)
+            receipt = stream.finish()
+            self.assertTrue(receipt["collection_complete"])
+            self.assertEqual(receipt["error_count"],1)
+            self.assertEqual(receipt["max_device_gap_ns"],40_000_000)
+            self.assertTrue(receipt["cleanup"]["normal_instrumentation_finish"])
+            self.assertIs(stream.finish(),receipt)
+            self.assertEqual(stream.poll(timeout_s=0),[])
+            self.assertEqual(len(self.factory.calls),1)
+            self.assertEqual(self.factory.calls[0][0][-1],STREAM_COMPONENT)
+            self.assertNotIn("shell",self.factory.calls[0][1])
+            events=[json.loads(line) for line in Path(receipt["events"]["path"]).read_text().splitlines()]
+            self.assertEqual([x["event"]["kind"] for x in events],["header","sample","sample","sample","final"])
+
+    def test_finish_drains_unpolled_samples_and_pins_post_boot_and_exact_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stream=self.start(directory)
+            stream._reader.join(timeout=1)
+            receipt=stream.finish()
+            self.assertEqual(len(stream.samples),3)
+            self.assertTrue(receipt["identity_verified"])
+        for changed in ("boot","hash"):
+            with self.subTest(changed=changed),tempfile.TemporaryDirectory() as directory:
+                stream=self.start(directory)
+                stream._reader.join(timeout=1)
+                if changed=="boot":
+                    self.fake.boots=["87654321-1234-5678-1234-567812345678"]
+                else:
+                    self.fake.observer_hash="b"*64
+                self.assertFalse(stream.finish()["collection_complete"])
+
+    def test_malformed_missing_reordered_partial_or_wrong_identity_events_never_complete(self):
+        mutations=[lambda e:e[0].update(request="0"*32),lambda e:e[1].update(helper_apk_sha256="b"*64),
+                   lambda e:e[0].update(max_nodes=5001),lambda e:e.pop(0),lambda e:e[1].update(seq=2),
+                   lambda e:e[3].update(device_start_ns=20_000_000_000),lambda e:e[1].update(window_id=8),
+                   lambda e:e[1].update(root_observed_ns=1),lambda e:e[2].update(xml_base64="partial"),
+                   lambda e:e[-1].update(sample_count=4),lambda e:e[-1].update(total_xml_bytes=0),
+                   lambda e:e[-1].update(device_end_ns=20_240_000_000),lambda e:e.pop(),
+                   lambda e:e[0].update(stream_protocol=True),lambda e:e[1].update(node_count=True),
+                   lambda e:e[-1].update(error_count=True),lambda e:e[1].update(xml_base64=123),
+                   lambda e:e[1].update(device_start_ns=19_000_000_000),
+                   lambda e:e[0].update(child_prefetching_flags=40),lambda e:e[0].update(child_prefetching_strategy="depth_first_uninterruptible"),
+                   lambda e:e[1].update(nodes_visited=0),lambda e:e[2].update(nodes_visited=-1)]
+        for mutate in mutations:
+            with self.subTest(mutate=mutations.index(mutate)),tempfile.TemporaryDirectory() as directory:
+                stream=self.start(directory,FakeStreamFactory(mutate))
+                stream._reader.join(timeout=1)
+                try:
+                    stream.poll(timeout_s=0)
+                except AndroidError:
+                    pass
+                self.assertFalse(stream.finish()["collection_complete"])
+
+    def test_stream_blocks_all_input_and_one_shot_instrumentation_and_cleans_owned_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stream=self.start(directory,FakeStreamFactory(hanging=True,ignore_terminate=True))
+            count=len(self.fake.calls)
+            for action in (lambda:self.device.tap(Selector(text="Mute")),
+                           lambda:self.device.semantic_click(Selector(text="Mute")),self.device.wake,
+                           lambda:self.device.launch("example.app"),lambda:self.device.force_stop("example.app"),
+                           lambda:self.device.set_screen_timeout_ms(1000),self.device.snapshot):
+                with self.assertRaises(AndroidError):
+                    action()
+            self.assertEqual(len(self.fake.calls),count)
+            receipt=stream.finish()
+            self.assertFalse(receipt["collection_complete"])
+            self.assertTrue(receipt["cleanup"]["helper_force_stop"])
+            self.assertEqual(self.factory.process.terminated,1)
+            self.assertEqual(self.factory.process.killed,1)
+            stops=[command for command,_ in self.fake.calls if "force-stop" in command]
+            self.assertEqual(stops,[["adb","-s","test-device","shell","am","force-stop",OBSERVER_PACKAGE]])
+
+    def test_host_deadline_and_output_limit_have_bounded_cleanup(self):
+        now=[1_000_000_000]
+        with tempfile.TemporaryDirectory() as directory:
+            stream=self.start(directory,FakeStreamFactory(hanging=True),clock_ns=lambda:now[0])
+            now[0]=20_000_000_000
+            with self.assertRaisesRegex(AndroidError,"host deadline"):
+                stream.poll(timeout_s=0)
+            self.assertFalse(stream.finish()["collection_complete"])
+        with tempfile.TemporaryDirectory() as directory,patch("android.AndroidObservationStream.MAX_OUTPUT_BYTES",20):
+            stream=self.start(directory)
+            stream._reader.join(timeout=1)
+            receipt=stream.finish()
+            self.assertIn("output_limit_exceeded",receipt["errors"])
+            self.assertLessEqual(receipt["raw_output"]["size_bytes"],20)
+
+    def test_old_helper_and_public_output_path_are_rejected_before_stream_process(self):
+        fake,factory=FakeAdb(),FakeStreamFactory()
+        fake.observer_version,fake.observer_code="1.1","2"
+        device=AndroidDevice("test-device",runner=fake,observation_backend="observer",popen_factory=factory)
+        with tempfile.TemporaryDirectory() as directory,self.assertRaises(AndroidError):
+            device.start_observations(duration_ms=1000,output_directory=Path(directory)/"stream")
+        self.assertEqual(factory.calls,[])
+        fake.observer_version,fake.observer_code=OBSERVER_VERSION,OBSERVER_VERSION_CODE
+        with self.assertRaisesRegex(AndroidError,"private destination"):
+            device.start_observations(duration_ms=1000,output_directory=Path(__file__).parent/"forbidden-stream")
+        self.assertEqual(factory.calls,[])
+
+    def test_reader_thread_start_failure_cleans_owned_helper_and_process_before_returning_error(self):
+        for ignore_terminate in (False,True):
+            with self.subTest(ignore_terminate=ignore_terminate),tempfile.TemporaryDirectory() as directory:
+                factory=FakeStreamFactory(hanging=True,ignore_terminate=ignore_terminate)
+                with patch("android.threading.Thread.start",side_effect=RuntimeError("cannot start reader")):
+                    with self.assertRaisesRegex(AndroidError,"reader could not start") as caught:
+                        self.start(directory,factory)
+                self.assertIsNone(self.device._active_stream)
+                self.assertIsNotNone(factory.process.poll())
+                self.assertEqual(factory.process.terminated,1)
+                self.assertEqual(factory.process.killed,1 if ignore_terminate else 0)
+                stops=[command for command,_ in self.fake.calls if "force-stop" in command]
+                self.assertEqual(stops,[["adb","-s","test-device","shell","am","force-stop",OBSERVER_PACKAGE]])
+                path=Path(directory)/"stream/stream-start-error.json"
+                saved=json.loads(path.read_text())
+                self.assertEqual(saved,caught.exception.stream_start_receipt)
+                self.assertFalse(saved["collection_complete"])
+                self.assertTrue(saved["cleanup"]["host_process_exited"])
+                self.assertTrue(saved["cleanup"]["helper_force_stop"])
+                self.assertTrue(saved["cleanup"]["pipes_closed"])
+                self.assertFalse(saved["cleanup"]["reader_started"])
+                self.assertTrue(factory.process.stdout.closed)
+
+    def test_resource_scope_records_all_queries_matches_and_zero_returns_without_ancestry(self):
+        ids=("example.app:id/mute","example.app:id/absent")
+        with tempfile.TemporaryDirectory() as directory:
+            stream=self.start(directory,resource_ids=ids)
+            stream._reader.join(timeout=1)
+            samples=stream.poll(timeout_s=0)
+            self.assertEqual(stream.header["observation_scope"],"resource_ids")
+            self.assertEqual(stream.header["resource_ids"],list(ids))
+            self.assertEqual(stream.header["query_completion_semantics"],"public_api_returned_list")
+            sample=samples[0]
+            self.assertEqual(sample.observation_scope,"resource_ids")
+            self.assertEqual(sample.resource_queries,({"resource_id":ids[0],"match_count":1},
+                                                       {"resource_id":ids[1],"match_count":0}))
+            self.assertEqual([n.attributes["observation-role"] for n in sample.nodes],["active_root","resource_match"])
+            self.assertTrue(all(n.parent_index is None for n in sample.nodes))
+            self.assertEqual(sample.nodes[1].text,"Mute")
+            self.assertFalse(any(n.resource_id==ids[1] for n in sample.nodes))
+            self.assertTrue(stream.finish()["collection_complete"])
+            command=self.factory.calls[0][0]
+            self.assertEqual(json.loads(base64.b64decode(command[command.index("resource_ids_base64")+1])),list(ids))
+
+    def test_zero_resource_returns_retain_only_actual_root_and_do_not_create_widget_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stream=self.start(directory,resource_ids=("example.app:id/absent",))
+            stream._reader.join(timeout=1)
+            sample=stream.poll(timeout_s=0)[0]
+            self.assertEqual(len(sample.nodes),1)
+            self.assertEqual(sample.nodes[0].attributes["observation-role"],"active_root")
+            self.assertEqual(sample.resource_queries[0]["match_count"],0)
+            self.assertTrue(stream.finish()["collection_complete"])
+
+    def test_resource_id_validation_rejects_empty_duplicate_malformed_and_excessive_queries_before_adb(self):
+        fake,factory=FakeAdb(),FakeStreamFactory()
+        device=AndroidDevice("test-device",runner=fake,observation_backend="observer",popen_factory=factory)
+        for values in ((),[],"example.app:id/mute",[None],["example.app:id/mute"]*2,
+                       ["example.app:id/name;command"],["example.app/no_package"],
+                       ["example.app:id/a"+str(i) for i in range(21)]):
+            with self.subTest(values=values),tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(ValueError):
+                    device.start_observations(duration_ms=1000,output_directory=Path(directory)/"stream",resource_ids=values)
+        self.assertEqual(fake.calls,[])
+        self.assertEqual(factory.calls,[])
+
+    def test_incomplete_duplicated_wrong_count_scope_or_foreign_resource_matches_never_complete(self):
+        def xml_change(events,key,value):
+            import xml.etree.ElementTree as ET
+            event=events[1]
+            tree=ET.fromstring(base64.b64decode(event["xml_base64"]))
+            if key=="scope":
+                tree.set(key,value)
+            else:
+                tree[1].set(key,value)
+            event["xml_base64"]=base64.b64encode(ET.tostring(tree)).decode()
+        mutations=[lambda e:e[1]["resource_queries"].pop(),
+                   lambda e:e[1]["resource_queries"][1].update(resource_id="example.app:id/mute"),
+                   lambda e:e[1]["resource_queries"][0].update(match_count=2),
+                   lambda e:e[0].update(resource_ids=["example.app:id/absent","example.app:id/mute"]),
+                   lambda e:e[0].update(query_completion_semantics="acknowledged_absence"),
+                   lambda e:xml_change(e,"package","foreign.app"),lambda e:xml_change(e,"window-id","8"),
+                   lambda e:xml_change(e,"query-resource-id","example.app:id/absent"),
+                   lambda e:xml_change(e,"scope","full_hierarchy")]
+        for index,mutate in enumerate(mutations):
+            with self.subTest(index=index),tempfile.TemporaryDirectory() as directory:
+                stream=self.start(directory,FakeStreamFactory(mutate),
+                                  resource_ids=("example.app:id/mute","example.app:id/absent"))
+                stream._reader.join(timeout=1)
+                with self.assertRaises(AndroidError):
+                    stream.poll(timeout_s=0)
+                self.assertFalse(stream.finish()["collection_complete"])
+
+    def test_resource_query_error_prefix_is_diagnostic_without_partial_xml_or_reused_values(self):
+        def mutate(events):
+            events[2].update(error="resource_query_failed",resource_queries=[{"resource_id":"example.app:id/mute","match_count":1}],
+                             nodes_visited=2)
+        with tempfile.TemporaryDirectory() as directory:
+            stream=self.start(directory,FakeStreamFactory(mutate),
+                              resource_ids=("example.app:id/mute","example.app:id/absent"))
+            stream._reader.join(timeout=1)
+            sample=stream.poll(timeout_s=0)[1]
+            self.assertEqual(sample.state,"error")
+            self.assertEqual(sample.resource_queries,({"resource_id":"example.app:id/mute","match_count":1},))
+            self.assertIsNone(sample.raw_xml)
+            self.assertEqual(sample.nodes,())
+            self.assertIsNone(sample.xml_path)
+            self.assertTrue(stream.finish()["collection_complete"])
 
 
 class AndroidTests(unittest.TestCase):
@@ -535,7 +930,7 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(snapshot.raw_xml, XML)
         self.assertEqual(snapshot.observation_backend, "observer")
         self.assertEqual(snapshot.observer_apk_sha256, "a" * 64)
-        self.assertEqual((snapshot.observer_protocol, snapshot.observer_version), ("1", "1.1"))
+        self.assertEqual((snapshot.observer_protocol, snapshot.observer_version), ("1", OBSERVER_VERSION))
         self.assertEqual((snapshot.device_observation_start_ns, snapshot.device_observation_end_ns),
                          (20100000000, 20200000000))
         self.assertFalse(any(value[:2] == ["shell", "uiautomator"] for value in self.args()))
@@ -555,7 +950,7 @@ class AndroidTests(unittest.TestCase):
                 self.assertFalse(any("uiautomator" in command for command, _kwargs in fake.calls))
 
     def test_observer_version_hash_and_owned_apk_path_are_fail_closed(self):
-        for attribute, value in (("observer_version", "2.0"), ("observer_code", "3"),
+        for attribute, value in (("observer_version", "2.0"), ("observer_code", "6"),
                                  ("observer_path", "/data/app/example.app-fixture/base.apk"),
                                  ("observer_path", "/data/app/../org.v1simple.observer-fixture/base.apk")):
             with self.subTest(attribute=attribute, value=value):

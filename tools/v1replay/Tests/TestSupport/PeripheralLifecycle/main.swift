@@ -89,21 +89,25 @@ final class Fixture {
 }
 
 final class PeripheralLifecycleTests: XCTestCase {
-    @objc func testSerialRequestReachesActualShortNotificationAndCommandEvidence() {
+    @objc func testIdentityAndVoltageRequestsReachShortNotificationsAndCommandEvidence() {
         let f = Fixture(hideAfterSubscribe: true)
         var events: [ReplayDetectorCommandEvent] = []
         f.peripheral.onDetectorCommandEvent = { events.append($0) }
         f.peripheral.queue.sync {
             f.subscribe(f.first)
             f.write(f.first, id: 0x03)
+            f.write(f.first, id: 0x62)
             XCTAssertEqual(f.received(f.first), [[
                 0xAA, 0xD6, 0xEA, 0x04, 0x0B,
                 0x52, 0x45, 0x50, 0x4C, 0x41, 0x59, 0x30, 0x30, 0x30, 0x31,
                 0x07, 0xAB,
-            ]])
-            XCTAssertEqual(events.count, 1)
-            XCTAssertEqual(events.first?.commandID, 0x03)
-            XCTAssertEqual(events.first?.accepted, true)
+            ], [0xAA, 0xD6, 0xEA, 0x63, 0x03, 0x0D, 0x08, 0xE5, 0xAB]])
+            XCTAssertEqual(events.map(\.commandID), [0x03, 0x62])
+            XCTAssertEqual(events.map(\.accepted), [true, true])
+            XCTAssertEqual(events.last?.commandHex, "AADAE66201CDAB")
+            XCTAssertEqual(events.last?.payloadHex, "")
+            XCTAssertEqual(events.last?.completingCharacteristic, "B6D4")
+            XCTAssertEqual(events.first?.modelState, events.last?.modelState)
         }
     }
 

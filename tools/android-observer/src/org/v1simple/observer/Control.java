@@ -233,7 +233,7 @@ public final class Control extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("control_protocol", "2");
-        result.putString("control_version", "1.1");
+        result.putString("control_version", "1.4");
         result.putString("control_action", action);
         result.putString("device_start_ns", Long.toString(startedNs));
         result.putString("before_ns", Long.toString(beforeNs));

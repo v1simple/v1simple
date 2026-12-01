@@ -83,6 +83,37 @@ final class V1ProtocolContractTests: XCTestCase {
         XCTAssertEqual(reply.payload.count, 10)
     }
 
+    func testBatteryVoltageReplyUsesLiteralSyntheticVoltsAndDecimalBytes() throws {
+        // ESP 3.016 p39 uses separate integer/decimal bytes, not millivolts,
+        // ASCII digits, or a 16-bit value. This fixture is synthetic 13.8 V.
+        let raw: [UInt8] = [0xAA, 0xDA, 0xE6, 0x62, 0x01, 0xCD, 0xAB]
+        let decoded = try ContractFrame.decode(raw)
+        XCTAssertEqual(decoded.destination, 0xDA)
+        XCTAssertEqual(decoded.origin, 0xE6)
+        XCTAssertEqual(decoded.packetID, 0x62)
+        XCTAssertEqual(decoded.payload, [])
+        var buffer = raw
+        let request = try XCTUnwrap(V1.drainFrames(from: &buffer).first)
+        let reply = try XCTUnwrap(V1.replyDecision(for: request, version: "4.1038"))
+        XCTAssertEqual(reply.channel, .displayShort)
+        XCTAssertEqual(reply.bytes, [0xAA, 0xD6, 0xEA, 0x63, 0x03, 0x0D, 0x08, 0xE5, 0xAB])
+        let packet = try ContractFrame.decode(reply.bytes)
+        XCTAssertEqual(packet.destination, 0xD6)
+        XCTAssertEqual(packet.origin, 0xEA)
+        XCTAssertEqual(packet.packetID, 0x63)
+        XCTAssertEqual(packet.payload, [0x0D, 0x08])
+        XCTAssertEqual(V1.name(forPacketID: 0x62), "reqBatteryVoltage")
+        XCTAssertEqual(V1.name(forPacketID: 0x63), "respBatteryVoltage")
+    }
+
+    func testBatteryVoltageChecksumFreeReplyKeepsBothVoltageBytes() throws {
+        var buffer: [UInt8] = [0xAA, 0xDA, 0xE6, 0x62, 0x01, 0xCD, 0xAB]
+        let request = try XCTUnwrap(V1.drainFrames(from: &buffer).first)
+        let reply = try XCTUnwrap(V1.replyDecision(for: request, version: "4.1038", checksum: false))
+        XCTAssertEqual(reply.channel, .displayShort)
+        XCTAssertEqual(reply.bytes, [0xAA, 0xD6, 0xE9, 0x63, 0x02, 0x0D, 0x08, 0xAB])
+    }
+
     func testManualCribRepliesUseCanonicalTargetedFraming() throws {
         let replies = V1.cribReplyPackets(version: "4.1038", main: 4, muted: 0)
         XCTAssertEqual(replies.version, [

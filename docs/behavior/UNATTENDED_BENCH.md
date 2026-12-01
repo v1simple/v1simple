@@ -79,33 +79,43 @@ proxy and the controlled detector emulator. Select the tablet explicitly:
   --out-dir <private-new-run-directory>
 ```
 
-ADB must already be authorized on the unlocked tablet. This initial recipe
-admits the supported app version on its disconnected Main screen, with proxy
-mode enabled and local OBD and AutoPush disabled on the DUT. It preserves app
-preferences, uses fresh semantic UI observations, and records exact app/Android
+ADB must already be authorized on the unlocked tablet. Both JBV1 recipes
+admit the supported app version on its disconnected Main screen, with proxy
+mode enabled and local OBD and AutoPush disabled on the DUT. They preserve app
+preferences, use fresh semantic UI observations, and record exact app/Android
 identities. Missing controls, a changed app version or an uncertain observation
 cannot pass. The emulator hides its upstream advertisement after the DUT
-subscribes, so JBV1 cannot select the upstream test peer instead of the physical
-proxy. Independent physical Bluetooth-indicator observations also establish
-the phone's attachment and departure.
+subscribes. Independent physical Bluetooth-rune observations establish the
+phone's connection to the DUT proxy: the core recipe observes attachment and
+departure; the timing recipe requires the complete green rune throughout its
+watch. Both use verified green/red icon settings owned by the restoration journal.
 
-Build and install the [Android observer/control helper](../../tools/android-observer/README.md)
-once on the selected tablet. The JBV1 recipe defaults to its immediate hierarchy
-backend and verifies the installed APK against the local built file. An explicit
+Build and install the current [Android observer/control helper](../../tools/android-observer/README.md)
+on the selected tablet. Both recipes default to its immediate hierarchy
+backend and verify the installed APK against the local built file. An explicit
 `--android-observer-apk-sha256` can pin a retained helper from another build host.
-The recipe explicitly uses the helper's separate accessibility controller for
-clicks and mode long-clicks. It revalidates the exact visible, enabled node and
-its supported action, then sends one action, retaining Android's delivery
+Both recipes explicitly use the helper's separate accessibility controller for
+clicks; the core recipe also uses long-clicks for mode. The controller revalidates
+the exact visible, enabled node and its supported action, then sends one action,
+retaining Android's delivery
 receipt. There is no gesture fallback or input retry. Navigation waits for a
 fresh observed destination within the original action deadline. The generic
 Android adapter also supports the standard `uiautomator` observation backend;
-the JBV1 recipe requires the observer backend for its explicit semantic control.
+both JBV1 recipes require the observer backend for their explicit semantic control.
 A missing or partial tree cannot establish an app-state pass.
 
-The initial recipe checks two distinct Ka frequencies, actual JBV1 app mute and
+The core `jbv1` recipe checks two distinct Ka frequencies, actual JBV1 app mute and
 volume restoration with returned detector feedback, the complete detector mode
 cycle with fresh readback and restoration, clear/reappearance, and app reconnect.
-It uses the existing camera, DUT/radio leases and restoration
+It also checks the fixed synthetic connector-voltage fixture: an observed
+V1Screen with an explicitly empty voltage-widget text before the actual `0x62`
+query, the complete `0x63` reply, and a fresh visible `13.8V` widget after that
+reply in the same live upstream session. A missing node or a hidden cached value
+cannot establish the empty baseline. This qualifies the emulated
+detector's voltage information through the proxy and app; it does not measure a
+physical detector or vehicle supply.
+
+Both recipes use the existing camera, DUT/radio leases and restoration
 journal. Private evidence includes original Android XML, command and notification
 records, physical camera pixels and cleanup receipts. Android restoration
 returns the admitted disconnected Main screen without clearing app data; future
@@ -118,11 +128,59 @@ separately from the app's mute label and detector volume feedback. Its templates
 come from the shipping font and display geometry; expected values enter only
 after pixel reading. Partial glyphs and uncertain mute presentation cannot pass.
 
-This first recipe grades long, controlled states. Its bounded UI observations
-do not qualify short-alert loss, precise Android rendering latency, JBV1 speech,
-GPS/OBD inputs, or physical-detector settings behavior. The separate Mac replay
-proxy is not part of its timing path. A camera-only `analyze` command cannot
-requalify the app, command and cleanup portions of a JBV1 run; its original
+The core recipe grades long, controlled states. Select the separate passive case
+with `--suite jbv1-timing`, using the same Android, DUT identity and private output
+arguments. It reuses the same preserving lifecycle, camera and verified cleanup.
+After two actual seconds of clear Android observations, the runner advances the
+held prefix once. The source then sends a fixed train of three nominal 500 ms Ka
+alerts at 34.700, 34.750 and 34.800 GHz, with one-second clears between alerts and
+at least two seconds of final clear coverage. Observed matches never advance or
+extend a pulse. The result distinguishes fixed-train completion from completion
+of the authored long holds.
+
+The timing case requests a passive Android resource-query observation every
+50 ms during a bounded watch. It explicitly selects the versioned set of 13 IDs
+consumed by the app-field reader. Each complete observation records all query
+return counts, including zero, and the original XML for every returned match
+with its actual visibility and root/window identity. Missing queries cannot
+establish a state. Queries select resource names, never expected text or values;
+the helper's default full-hierarchy path remains separate.
+
+Android timing "clear" requires a positively captured primary idle mode/status
+label, the supported app/version metadata, complete query receipts, and one
+captured priority-frequency widget with empty text. A missing widget or a
+zero-result query cannot supply that empty text. Positive priority frequency,
+band, counter or secondary-status fields prevent the idle classification.
+The independent primary-idle observation retains the overall alert and table
+fields, including any visible table rows; it does not assert that every table
+or hidden widget is absent. The camera independently checks visible alert
+disappearance against its original idle reference.
+
+The watch records actual read bounds, intervals and explicit errors; requested
+cadence is not assumed to be achieved. Pre/post clock probes retain full host
+request/return brackets and
+the Android boottime value's 10 ms quantization. A consistent pre/post bridge
+bounds the mapping under a recorded equal-rate clock assumption, without
+extrapolation or a half-round-trip assumption. Its uncertainty remains part of
+every Android onset interval.
+
+The independent camera reader examines every original exposure across the
+watch, including transitions and the physical green proxy rune. Pixel and
+hierarchy readers do not receive expected content. All reads, errors, source
+frames and unconfirmed optical groups remain retained; values are never filled
+forward and a settling crop cannot hide a short alert. Reports show the observed
+identity/clear order, missing or uncertain observations, actual source request
+and notification-acceptance durations, sampling gaps and conservative onset
+intervals. Three pulses do not establish a latency percentile or a general loss
+rate. Host notification acceptance is not an on-air or DUT receipt timestamp;
+Android hierarchy visibility is not rendered-pixel or scanout timing.
+
+Reports apply no product latency deadline and cannot establish absence of events
+between Android reads. Coverage does not qualify JBV1 speech, GPS/OBD inputs,
+all app policies or bands, or physical-detector settings behavior. Both recipes
+use the DUT's BLE proxy with the Mac supplying controlled detector packets.
+A camera-only `analyze` command cannot requalify the app, command and cleanup
+portions of a JBV1 run; its original
 complete result remains authoritative. The existing `all` selection keeps its
 previous meaning.
 

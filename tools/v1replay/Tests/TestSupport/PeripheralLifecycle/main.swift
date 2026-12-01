@@ -699,7 +699,6 @@ final class PlayerLifecycleTests: XCTestCase {
             XCTAssertTrue(f.admitStart(f.transport.first))
             guard until("first authored sample", condition: { f.player.currentIndex == 1 }) else { continue }
             Thread.sleep(forTimeInterval: 0.10)
-            let lostAt = hostMonotonicNanoseconds()
             f.transport.peripheral.queue.sync {
                 for (index, channel) in channels.enumerated() {
                     f.transport.unsubscribe(f.transport.first, from: channel)
@@ -708,6 +707,9 @@ final class PlayerLifecycleTests: XCTestCase {
                 }
             }
             guard until("recovery wait", condition: { f.player.snapshot.phase == .waiting }) else { continue }
+            // Bound the interval the worker actually freezes: queue admission
+            // and polling can delay observation of the unsubscribe request.
+            let lostAt = hostMonotonicNanoseconds()
             Thread.sleep(forTimeInterval: 0.12)
             XCTAssertFalse(f.admitStart(f.transport.second))
             f.subscribe(f.transport.second, channels: channels)
@@ -716,8 +718,10 @@ final class PlayerLifecycleTests: XCTestCase {
             XCTAssertEqual(f.player.currentIndex, 1)
             XCTAssertEqual(f.events.count, 1, "waiting cannot advance the authored encounter")
             XCTAssertLessThanOrEqual(f.baselineCount(f.transport.second), 4)
-            XCTAssertTrue(f.admitStart(f.transport.second))
+            // End the bound before START can restore readiness, excluding any
+            // queue-return delay after the worker is allowed to continue.
             let restoredAt = hostMonotonicNanoseconds()
+            XCTAssertTrue(f.admitStart(f.transport.second))
             guard until("pending and following samples", condition: { f.events.count == 3 }) else { continue }
             f.stop()
             let events = f.events

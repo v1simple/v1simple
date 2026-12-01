@@ -482,7 +482,7 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual(len({row["check"] for row in result}), 10)
         self.assertTrue(all(row["result"] == "INCOMPLETE" for row in result))
 
-    def run_case(self, *, duplicate_boot=False, silence_visual="PASS", positive="PASS"):
+    def run_case(self, *, duplicate_boot=False, silence_visual="PASS", positive="PASS", positive_visual="PASS"):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             items = []
@@ -497,7 +497,9 @@ class ChecklistTests(unittest.TestCase):
                 items.append(item)
             save(directory / "observations.json", {"capture_completed": True, "audio": items, "identity": identity})
             def visual(_frames, proof):
-                result = silence_visual if proof["case"]["label"] == "detector_zero" else "PASS"
+                case = proof["case"]
+                result = (silence_visual if case["label"] == "detector_zero" else
+                          positive_visual if case["speaker"] and case["detector"] else "PASS")
                 return {"result": result}, {"idle": []}
             def clear(_frames, proof, _delivery, **_options):
                 anchor = proof["tail"]["idle_accepted_ns"]
@@ -534,6 +536,22 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual(checks["audio_detector_zero"]["result"], "INCOMPLETE")
         self.assertEqual(checks["audio_speaker_zero"]["result"], "INCOMPLETE")
         self.assertEqual(silence, 0)
+
+    def test_unverified_speech_cannot_pass_first_word_screen_evidence(self):
+        for identity, optical in (("INCOMPLETE", "PASS"), ("INCOMPLETE", "FAIL"), ("FAIL", "PASS")):
+            with self.subTest(identity=identity, optical=optical):
+                result, _, silence = self.run_case(positive=identity, positive_visual=optical)
+                checks = {row["check"]: row for row in result}
+                for label in ("ka", "x", "recovery"):
+                    self.assertEqual(checks[f"audio_{label}"]["result"], identity)
+                    visual = checks[f"audio_{label}_visual"]
+                    self.assertEqual(visual["onset"]["result"], "PASS")
+                    self.assertEqual(visual["clear"]["result"], "PASS")
+                    self.assertEqual(visual["speech_live"]["result"], "INCOMPLETE")
+                    self.assertEqual(visual["result"], "FAIL" if optical == "FAIL" else "INCOMPLETE")
+                for label in ("detector_zero", "speaker_zero"):
+                    self.assertEqual(checks[f"audio_{label}_visual"]["speech_live"]["result"], "PASS")
+                self.assertEqual(silence, 0)
 
 
 class WriteAndReplayTests(unittest.TestCase):

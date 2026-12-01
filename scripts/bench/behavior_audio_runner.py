@@ -399,6 +399,13 @@ def audible_case(proof, samples, clips, delivery):
     result["phrase_identity"] = {"result": result["result"],
                                  "failures": result.get("failures", []),
                                  "incomplete": result.get("incomplete", [])}
+    if result["phrase_identity"]["result"] != "PASS":
+        # An ambiguous/weak best match still has a numerical offset, but that
+        # offset cannot establish when an identified announcement occurred.
+        reason = "Timing requires a verified spoken phrase"
+        result["timely_onset"] = {"result": "INCOMPLETE", "reason": reason}
+        result["phrase_completion"] = {"result": "INCOMPLETE", "reason": reason}
+        return result
     if "start_s" not in result or "duration_s" not in result:
         result["timely_onset"] = {"result": "INCOMPLETE", "reason": "No identified first word"}
         result["phrase_completion"] = {"result": "INCOMPLETE", "reason": "No identified phrase end"}
@@ -512,7 +519,9 @@ def analyze_audio_cases(directory, *, output_directory=None):
                 clear = encounter_clear(frames, proof, delivery, idle_reference=pixels["idle"],
                     witness_directory=output / f"audio-{label}/witnesses/clear")
                 visual[label].update(clear=clear, result=aggregate((visual[label]["result"], clear["result"])))
-                live = {"result": "PASS", "scope": "silent phase; live screen checked independently by onset and clearance"}
+                live = ({"result": "INCOMPLETE", "reason": "No verified first-word bounds"}
+                        if label in acoustic else
+                        {"result": "PASS", "scope": "silent phase; live screen checked independently by onset and clearance"})
                 if label in acoustic and acoustic[label].get("host_onset_bounds_ns"):
                     live = speech_live(frames, proof, acoustic[label]["host_onset_bounds_ns"], idle_reference=pixels["idle"])
                     word_bounds = acoustic[label]["host_onset_bounds_ns"]

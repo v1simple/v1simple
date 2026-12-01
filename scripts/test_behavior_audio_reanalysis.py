@@ -363,6 +363,17 @@ class LivePhraseTimingTests(unittest.TestCase):
         self.assertEqual(result["phrase_completion"]["result"], "PASS")
         self.assertEqual(result["result"], "INCOMPLETE")
 
+    def test_unidentified_phrase_cannot_grade_arbitrary_match_timing(self):
+        with mock.patch.object(audio, "phrase_observation", return_value={
+                "result": "INCOMPLETE", "start_s": 17.5, "duration_s": 8,
+                "incomplete": ["positive acoustic control is too weak or overlaps the baseline"]}):
+            result = audio.audible_case(self.proof, self.samples, self.clips, self.delivery)
+        self.assertEqual(result["phrase_identity"]["result"], "INCOMPLETE")
+        self.assertEqual(result["timely_onset"]["result"], "INCOMPLETE")
+        self.assertEqual(result["phrase_completion"]["result"], "INCOMPLETE")
+        self.assertEqual(result["result"], "INCOMPLETE")
+        self.assertNotIn("host_onset_bounds_ns", result)
+
 
 class FirstWordOpticalEvidenceTests(unittest.TestCase):
     registration = {"result": "PASS", "transform": {"kind": "dynamic_similarity",

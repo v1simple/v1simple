@@ -248,6 +248,7 @@ final class V1Peripheral {
     private var checks = 0
     var failThirdCheck = false
     let raced = DispatchSemaphore(value: 0)
+    let timelineRepoll = DispatchSemaphore(value: 0)
     init(userBytes: [UInt8] = Array(repeating: 0xFF, count: 6)) {
         var config = V1.Session.Config()
         config.userBytes = userBytes
@@ -257,6 +258,9 @@ final class V1Peripheral {
     var alertDataRequested: Bool {
         lock.lock(); defer { lock.unlock() }
         checks += 1
+        // With startPaused, this follows the startup check and the first
+        // timeline check, so the player has accounted for one pause cycle.
+        if checks == 3 { timelineRepoll.signal() }
         // A step forces waitUntil's second readiness check to fire; the third
         // check is emit's race guard. Hold it unavailable until the test releases it.
         if failThirdCheck && checks == 3 { ready = false; raced.signal() }
@@ -373,8 +377,22 @@ final class V1Peripheral {
         switch mode {
         case "pause", "lead-paused", "readiness":
             waitForTimeline(player)
-            if mode == "readiness" { peripheral.setReady(false) }
+            if mode == "readiness" {
+                peripheral.setReady(false)
+                let limit = nowSeconds() + 1
+                while player.snapshot.phase != .waiting {
+                    precondition(nowSeconds() < limit, "readiness loss was not observed")
+                    Thread.sleep(forTimeInterval: 0.001)
+                }
+            } else {
+                precondition(peripheral.timelineRepoll.wait(timeout: .now() + 1) == .success,
+                             "initial pause was not observed")
+            }
+            // Measure a full blocked interval only after the worker observes
+            // the condition; publishing .playing alone does not synchronize it.
             Thread.sleep(forTimeInterval: 0.15)
+            lock.lock(); let emittedWhileBlocked = !times.isEmpty; lock.unlock()
+            precondition(!emittedWhileBlocked, "authored sample emitted while blocked")
             if mode != "readiness" { player.togglePause() } else { peripheral.setReady(true) }
         case "seek-during":
             waitForTimeline(player); player.seek(to: 1)

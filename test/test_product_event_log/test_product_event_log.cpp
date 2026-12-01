@@ -580,8 +580,8 @@ void test_boot_retention_reclaims_oldest_files_until_records_fit() {
 }
 
 void test_boot_retention_removal_failure_preserves_newer_files() {
-    writeSizedPriorFile(ProductEventLog::kMaxTotalBytes - 23 - 1024, 20);
-    writeSizedPriorFile(1024, 3);
+    writeSizedPriorFile(ProductEventLog::kMaxTotalBytes / 2, 20);
+    writeSizedPriorFile(ProductEventLog::kMaxTotalBytes / 2, 3);
     fs::mock_fail_next_remove("/events/events_3.csv");
     fs::FS filesystem(root);
     StorageManager storage = makeStorage(filesystem);

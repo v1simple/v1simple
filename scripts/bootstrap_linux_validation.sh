@@ -113,7 +113,8 @@ if host_tool requires "$PROFILE" shellcheck; then
 fi
 
 if [[ "$PROFILE" == "ci" ]]; then
-  PIO_VENV="${V1_PIO_VENV:-$HOME/.platformio/penv}"
+  # The framework manages core_dir/penv independently of these validation pins.
+  PIO_VENV="${V1_PIO_VENV:-$ROOT_DIR/.artifacts/$(host_tool get pio_venv_name)}"
   "$PYTHON_CMD" -m venv --copies "$PIO_VENV"
   "$PIO_VENV/bin/python" -m pip install \
     "${PYTHON_PACKAGES[@]}"

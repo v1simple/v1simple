@@ -127,7 +127,8 @@ class HostToolsTests(unittest.TestCase):
 
     def bootstrap(self, profile: str, observed_python: str = "3.12", observed_node: str | None = None,
                   checksum_fails: bool = False, pio_env: str | None = None,
-                  prepare_returncode: int = 0) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+                  prepare_returncode: int = 0, pio_venv: Path | None = None,
+                  mutate_upstream: bool = False) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         # Substitute only the host OS file and executable effects. The complete
         # production bootstrap body and declaration reader execute unchanged.
         release_file = self.root / "os-release"
@@ -135,6 +136,8 @@ class HostToolsTests(unittest.TestCase):
         bootstrap = self.root / "scripts/bootstrap_linux_validation.sh"
         bootstrap.write_text(bootstrap.read_text().replace("/etc/os-release", shlex.quote(str(release_file))))
         (self.root / "interface").mkdir(exist_ok=True)
+        fixture_home = self.root / "home"
+        fixture_home.mkdir(exist_ok=True)
         binary = self.root / "bin"
         binary.mkdir(exist_ok=True)
         log = self.root / "calls.jsonl"
@@ -150,12 +153,25 @@ if name in ('python', 'python3'):
     if args[0] == '-c': print({observed_python!r})
     elif args[:2] == ['-m', 'venv']:
         target = pathlib.Path(args[-1]) / 'bin/python'
+        if not target.resolve().is_relative_to(pathlib.Path({str(self.root)!r}).resolve()):
+            raise SystemExit('refusing a fixture write outside its temporary root')
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(sys.argv[0], target)
         target.chmod(0o755)
-    elif args[:2] == ['-m', 'pip']: pass
-    elif args[0].endswith('bootstrap_platformio_packages.py'): raise SystemExit({prepare_returncode!r})
-    elif args[0].endswith('check_linux_validation_environment.py'): pass
+    elif args[:2] == ['-m', 'pip']:
+        if any(value.startswith('esptool==') for value in args):
+            version = next(value.split('==')[1] for value in args if value.startswith('esptool=='))
+            (pathlib.Path(sys.argv[0]).parent.parent / 'fixture-esptool-version').write_text(version)
+    elif args[0].endswith('bootstrap_platformio_packages.py'):
+        if {mutate_upstream!r}:
+            upstream = pathlib.Path(os.environ['PLATFORMIO_CORE_DIR']) / 'penv'
+            upstream.mkdir(parents=True, exist_ok=True)
+            (upstream / 'fixture-esptool-version').write_text('5.7.0')
+        raise SystemExit({prepare_returncode!r})
+    elif args[0].endswith('check_linux_validation_environment.py'):
+        observed = (pathlib.Path(sys.argv[0]).parent.parent / 'fixture-esptool-version').read_text()
+        if observed != {self.data['python_packages']['esptool'][2:]!r}:
+            raise SystemExit('validation esptool drifted to ' + observed)
     else: raise SystemExit('unexpected Python effect')
 elif name == 'uname': print('Linux')
 elif name == 'node': print('v' + {(observed_node or self.data['node']['version'])!r})
@@ -171,7 +187,11 @@ elif name == 'sha256sum':
             path.write_text(fake)
             path.chmod(0o755)
         env = dict(os.environ, PATH=str(binary) + ":/usr/bin:/bin", PYTHON_CMD=str(binary / "python3"),
-                   V1_PIO_VENV=str(self.root / "pio-env"), V1_SWIFT_ROOT=str(self.root / "swift-env"))
+                   V1_SWIFT_ROOT=str(self.root / "swift-env"), GITHUB_PATH=str(self.root / "github-path"),
+                   HOME=str(fixture_home), PLATFORMIO_CORE_DIR=str(fixture_home / ".platformio"))
+        env.pop("V1_PIO_VENV", None)
+        if pio_venv is not None:
+            env["V1_PIO_VENV"] = str(pio_venv)
         env.pop("PIO_ENV", None)
         if pio_env is not None:
             env["PIO_ENV"] = pio_env
@@ -207,6 +227,29 @@ elif name == 'sha256sum':
         self.assertEqual(result.returncode, 23)
         self.assertTrue(any(len(call) > 1 and call[1].endswith("bootstrap_platformio_packages.py") for call in calls))
         self.assertFalse(any(len(call) > 1 and call[1].endswith("check_linux_validation_environment.py") for call in calls))
+
+    def test_default_validation_venv_survives_upstream_managed_esptool_change(self) -> None:
+        result, calls = self.bootstrap("ci", mutate_upstream=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selected = self.root / ".artifacts/pio-core-6.2.0"
+        self.assertIn(["python3", "-m", "venv", "--copies", str(selected)], calls)
+        self.assertEqual((selected / "fixture-esptool-version").read_text(), "5.4.0")
+        self.assertEqual((self.root / "home/.platformio/penv/fixture-esptool-version").read_text(), "5.7.0")
+        self.assertIn(str(selected / "bin"), (self.root / "github-path").read_text().splitlines())
+
+    def test_explicit_validation_venv_is_preserved(self) -> None:
+        selected = self.root / "selected validation environment"
+        result, calls = self.bootstrap("ci", pio_venv=selected, mutate_upstream=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["python3", "-m", "venv", "--copies", str(selected)], calls)
+        self.assertEqual((selected / "fixture-esptool-version").read_text(), "5.4.0")
+        self.assertIn(str(selected / "bin"), (self.root / "github-path").read_text().splitlines())
+
+    def test_shared_upstream_venv_reproduces_the_drift_failure(self) -> None:
+        shared = self.root / "home/.platformio/penv"
+        result, _ = self.bootstrap("ci", pio_venv=shared, mutate_upstream=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("validation esptool drifted to 5.7.0", result.stderr)
 
     def test_wrong_observed_python_or_node_fails_before_install(self) -> None:
         for python_version, node_version, diagnostic in (("3.11", "22.23.3", "Python 3.12"),

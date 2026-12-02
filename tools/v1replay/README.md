@@ -465,3 +465,13 @@ expect from a V1. Use `--state-file PATH` to select an isolated state file.
 Managed bench runs always use a new run-local state file. The final file is
 retained with the raw run so a profile Apply has direct evidence of what the
 emulated detector stored without contaminating the next bench run.
+
+The default sweep table has two slots. An explicit persisted table determines
+the modeled capacity, from 2 through 64 contiguous indices; unused slots have
+both frequency edges zero. Maximum-index and complete-table replies retain
+that capacity, including unused slots. A final write commits the complete
+candidate atomically, and a rejected batch leaves the active table unchanged.
+Transport reset discards pending writes. A region change restores the two
+default active definitions and keeps any additional slots unused. This lets
+an app's six-row editor be tested with an explicitly selected six-slot fixture;
+the configured capacity is a model choice, not physical-detector qualification.

@@ -151,6 +151,8 @@ extension V1 {
                 Session.normalizedUserBytes(config.userBytes, version: config.version)
             )
             self.sweepDefinitions = config.sweepDefinitions ?? Session.defaultSweepDefinitions
+            precondition((2...64).contains(self.sweepDefinitions.count),
+                         "sweep capacity must fit the supported bands and six-bit index")
         }
 
         /// Apply a modeled physical-V1 current-volume change. Bench playback
@@ -458,6 +460,7 @@ extension V1 {
                         channel: .displayShort,
                         bytes: V1.maxSweepIndexPacket(
                             header: config.header,
+                            maxIndex: UInt8(sweepDefinitions.count - 1),
                             checksum: config.outboundChecksum
                         )
                     ))]
@@ -570,7 +573,7 @@ extension V1 {
                 let regionChanged = (userBytes.bytes[1] ^ stored[1]) & 0x01 != 0
                 _ = userBytes.write(stored)
                 if regionChanged {
-                    sweepDefinitions = Session.defaultSweepDefinitions
+                    sweepDefinitions = Session.defaultSweepDefinitions(capacity: sweepDefinitions.count)
                     pendingSweepDefinitions.removeAll(keepingCapacity: true)
                 }
                 effects = [.userBytesStored(stored)]
@@ -645,7 +648,7 @@ extension V1 {
 
         private mutating func commitPendingSweepDefinitions() -> UInt8 {
             defer { pendingSweepDefinitions.removeAll(keepingCapacity: true) }
-            var candidate = Session.unusedSweepDefinitions
+            var candidate = Session.unusedSweepDefinitions(capacity: sweepDefinitions.count)
             for index in pendingSweepDefinitions.keys.sorted() {
                 guard let definition = pendingSweepDefinitions[index] else { continue }
                 guard Int(index) < candidate.count else { return index &+ 1 }
@@ -675,10 +678,17 @@ extension V1 {
             SweepDefinition(index: 1, lowerMHz: 34_100, upperMHz: 34_200),
         ]
 
-        private static let unusedSweepDefinitions: [SweepDefinition] = [
-            SweepDefinition(index: 0, lowerMHz: 0, upperMHz: 0),
-            SweepDefinition(index: 1, lowerMHz: 0, upperMHz: 0),
-        ]
+        private static func unusedSweepDefinitions(capacity: Int) -> [SweepDefinition] {
+            (0..<capacity).map { SweepDefinition(index: UInt8($0), lowerMHz: 0, upperMHz: 0) }
+        }
+
+        private static func defaultSweepDefinitions(capacity: Int) -> [SweepDefinition] {
+            var result = unusedSweepDefinitions(capacity: capacity)
+            for definition in defaultSweepDefinitions {
+                result[Int(definition.index)] = definition
+            }
+            return result
+        }
 
         private static func sectionIndex(for definition: SweepDefinition) -> Int? {
             return sweepSections.firstIndex {
@@ -689,7 +699,7 @@ extension V1 {
         private static func validPersistentSweepDefinitions(
             _ definitions: [SweepDefinition]
         ) -> Bool {
-            guard definitions.count == unusedSweepDefinitions.count else { return false }
+            guard (2...64).contains(definitions.count) else { return false }
             for (offset, definition) in definitions.enumerated() {
                 guard definition.index == UInt8(offset) else { return false }
                 if definition.isUnused { continue }

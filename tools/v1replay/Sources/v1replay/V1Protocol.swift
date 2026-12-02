@@ -617,10 +617,11 @@ enum V1 {
                      checksum: checksum)
     }
 
-    static func maxSweepIndexPacket(header: Header, checksum: Bool) -> [UInt8] {
+    static func maxSweepIndexPacket(header: Header, maxIndex: UInt8 = 1, checksum: Bool) -> [UInt8] {
+        precondition(maxIndex <= 0x3F, "maximum sweep index must fit six bits")
         return frame(header: header,
                      id: PacketID.respMaxSweepIndex.rawValue,
-                     payload: [0x01],
+                     payload: [maxIndex],
                      checksum: checksum)
     }
 

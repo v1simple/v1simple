@@ -1069,6 +1069,23 @@ class AndroidRestorationTests(unittest.TestCase):
                         subject.restore_android(runner)
                 self.assertFalse(runner.checks)
 
+    def test_unrestored_programming_refuses_app_shutdown_before_any_android_action(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory=Path(temporary)
+            (directory/"jbv1").mkdir()
+            subject.atomic_json(directory/subject.RECOVERY_FILE,self.saved())
+            runner=self.runner(directory)
+            control={"schema":1,"binding":{"identity":deepcopy(runner.expected)},
+                     "restoration":"unverified","intents":[{"field":"x_enabled"}]}
+            subject.atomic_json(directory/"jbv1-programming-recovery.json",control)
+            with patch("android.AndroidDevice.select",side_effect=AssertionError("programming owner was stopped")):
+                with self.assertRaisesRegex(subject.Incomplete,"programming must be restored"):
+                    subject.restore_android(runner)
+            with patch("android.AndroidDevice.select",return_value=self.device()):
+                subject.atomic_json(directory/"jbv1-programming-recovery.json",{**control,"restoration":"verified"})
+                self.assertEqual(subject.restore_android(runner),"verified")
+            self.assertEqual(len(runner.checks),1)
+
     def test_version_drift_or_unowned_preference_change_blocks_cleanup_before_actions(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -2221,32 +2238,36 @@ class SemanticControlReceiptTests(unittest.TestCase):
                 self.assertEqual(device.inputs, 1)
                 self.assertEqual(driver.actions[0]["source_capture_error"], "Incomplete")
 
-    def test_uncertain_physical_long_press_is_recorded_once_without_delivery_claim(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            error=RuntimeError("ADB reply lost after dispatch")
-            error.code="uncertain_adb_long_press"
-            error.control_receipt={"receipt_kind":"adb_command","action_attempted":True,
-                                   "command_completed":False,"transport_outcome":"uncertain","hold_ms":900}
-            error.host_start_ns,error.host_end_ns=2*NS,2*NS+10_000_000
-            error.raw_control_response="actual uncertain ADB outcome"
-            device=self.device(error=error)
-            calls=[]
-            def hold(selector,*,duration_ms):
-                calls.append(duration_ms)
-                return device.control(selector,"adb_long_press")
-            device.long_press=hold
-            driver=self.driver(device,Path(temporary))
-            with self.assertRaises(RuntimeError) as caught:
-                driver.long_press("esp_mute_off",SimpleNamespace(package="example.jbv1"),value=False)
-            self.assertIs(caught.exception,error)
-            self.assertEqual(calls,[900])
-            self.assertEqual(device.inputs,1)
-            record=subject._load(driver.directory/'action-00001.json')
-            self.assertEqual(record['input_method'],'adb_long_press')
-            self.assertEqual(record['control_receipt'],error.control_receipt)
-            self.assertNotIn('accepted',record['control_receipt'])
-            self.assertIs(record['value'],False)
-            self.assertTrue((driver.directory/record['raw_source']['path']).is_file())
+    def test_uncertain_physical_holds_are_recorded_once_without_delivery_claim(self):
+        for method,input_method in (("long_press","adb_long_press"),("area_long_press","adb_area_long_press")):
+            with self.subTest(method=method),tempfile.TemporaryDirectory() as temporary:
+                error=RuntimeError("ADB reply lost after dispatch")
+                error.code="uncertain_"+input_method
+                error.control_receipt={"receipt_kind":"adb_command","action_attempted":True,
+                                       "command_completed":False,"transport_outcome":"uncertain","hold_ms":900}
+                error.host_start_ns,error.host_end_ns=2*NS,2*NS+10_000_000
+                error.raw_control_response="actual uncertain ADB outcome"
+                device=self.device(error=error)
+                calls=[]
+                def hold(selector,*,duration_ms,context=()):
+                    calls.append((duration_ms,context))
+                    return device.control(selector,input_method)
+                setattr(device,method,hold)
+                driver=self.driver(device,Path(temporary))
+                context=("generation","version") if method=="area_long_press" else ()
+                with self.assertRaises(RuntimeError) as caught:
+                    getattr(driver,method)("selected_hold",SimpleNamespace(package="example.jbv1"),value=False,
+                                           **({"context":context} if context else {}))
+                self.assertIs(caught.exception,error)
+                self.assertEqual(calls,[(900,context)])
+                self.assertEqual(device.inputs,1)
+                record=subject._load(driver.directory/'action-00001.json')
+                self.assertEqual(record['input_method'],input_method)
+                self.assertEqual(record['control_receipt'],error.control_receipt)
+                self.assertNotIn('accepted',record['control_receipt'])
+                self.assertIs(record['value'],False)
+                self.assertTrue((driver.directory/record['raw_source']['path']).is_file())
+
 
 
 if __name__ == "__main__":

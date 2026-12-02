@@ -198,6 +198,14 @@ def _restore_app(runner, path):
             or saved.get("baseline", {}).get("foreground_activity") != PACKAGE + "/.MainActivity"
             or saved.get("settings_intents") != []):
         raise Incomplete("JBV1 recovery does not name this supported unmodified disconnected baseline")
+    programming_path=Path(runner.directory)/"jbv1-programming-recovery.json"
+    if programming_path.exists():
+        programming=_load(programming_path)
+        identity=programming.get("identity",programming.get("binding",{}).get("identity",{}))
+        if (type(programming.get("schema")) is not int or programming["schema"]!=1
+                or _identity(identity)!=_identity(runner.expected)
+                or not (programming.get("restoration")=="verified" or programming.get("intents")==[])):
+            raise Incomplete("Owned detector programming must be restored before stopping the app")
     observation = ({"observation_backend": saved["observation_backend"],
                     "observer_apk_sha256": saved.get("observer_apk_sha256")}
                    if "observation_backend" in saved else {})
@@ -451,6 +459,17 @@ class Jbv1Driver:
         except Exception as exc:
             if getattr(exc,"control_receipt",None) is not None:
                 self._record_action(label,exc,value,input_method="adb_long_press",control_error=True)
+            raise
+        return self._record_action(label,action,value)
+
+    def area_long_press(self, label, selector, *, context, value=None):
+        if getattr(selector,"package",None)!=self.package:
+            raise Incomplete("JBV1 actions require an exact package-qualified selector")
+        try:
+            action=self.device.area_long_press(selector,context=context,duration_ms=900)
+        except Exception as exc:
+            if getattr(exc,"control_receipt",None) is not None:
+                self._record_action(label,exc,value,input_method="adb_area_long_press",control_error=True)
             raise
         return self._record_action(label,action,value)
 

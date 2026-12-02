@@ -256,7 +256,9 @@ class CaptureTests(unittest.TestCase):
     def jbv1(self, scenario="jbv1"):
         from test_behavior_audio_runner import capture_replies
         session = subject.ReplaySession(self.executable, self.root / f"jbv1-{len(self.sessions)}",
-            scenario, authored=subject.jbv1_timing_scenario() if scenario == "jbv1-timing" else subject.jbv1_scenario(),
+            scenario, authored=(subject.jbv1_timing_scenario() if scenario == "jbv1-timing" else
+                                subject.jbv1_programming_scenario() if scenario == "jbv1-programming" else
+                                subject.jbv1_scenario()),
             lease_factory=Lease, process_factory=Process,
             clock=self.clock, sleep=self.clock.sleep)
         self.sessions.append(session)
@@ -265,6 +267,30 @@ class CaptureTests(unittest.TestCase):
         session.process.feed({"state": "session_transport", "active": True}, idle_event(),
                              *capture_replies(4, 1_000_000_000))
         return session
+
+    def test_programming_source_is_finite_clear_and_retains_the_hidden_accessory_link(self):
+        session=self.jbv1("jbv1-programming")
+        self.assertIn("--hide-after-subscribe",session.process.command)
+        self.assertNotIn("--quiet-after-complete",session.process.command)
+        samples=json.loads((session.out_dir/"jbv1-programming-input.json").read_text())["samples"]
+        self.assertEqual([r["offsetSeconds"] for r in samples],[0,1/3,2/3,1])
+        self.assertTrue(all(r["active"] is False and r["muteState"]=="off" for r in samples))
+        with mock.patch.object(subject.os,"write",return_value=1) as write:
+            released=session.release_after_idle(3,timeout_s=1)
+        self.assertGreaterEqual(released["release_before_ns"]-released["idle_started_ns"],3_000_000_000)
+        write.assert_called_once_with(session.master_fd,b" ")
+        session.process.feed({"state":"complete"})
+        self.assertEqual(session.wait_complete(1)["state"],"complete")
+        result=session.finish(True)
+        self.assertTrue(result["lifecycle_completed"])
+        self.assertEqual(result["completion_kind"],"authored_timeline")
+        self.assertFalse(result["controlled_phases_completed"])
+        self.assertFalse(result["fixed_train_completed"])
+
+    def test_programming_source_cannot_borrow_completion_from_an_unfinished_timeline(self):
+        result=self.jbv1("jbv1-programming").finish(True)
+        self.assertFalse(result["lifecycle_completed"])
+        self.assertFalse(result["authored_timeline_completed"])
 
     def jbv1_phase(self, session, index, *, final_display=True, sequence=None, muted=False):
         self.clock.now += .1

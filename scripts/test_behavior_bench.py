@@ -327,7 +327,9 @@ class Fixture:
             if self.suite in bench.JBV1_SUITES:
                 collector = "run_round_trip" if self.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute") else "run_timing_train"
                 analyzer = "analyze_round_trip" if self.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute") else "analyze_timing_train"
-                collection_path = "jbv1_preferences.run_preferences" if self.suite == "jbv1-settings" else "jbv1." + collector
+                collection_path = ("jbv1_preferences.run_preferences" if self.suite == "jbv1-settings" else
+                                   "jbv1_programming.run_programming" if self.suite == "jbv1-programming" else
+                                   "jbv1." + collector)
                 stack.enter_context(patch(collection_path, side_effect=collect_jbv1, create=True))
                 stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
                 stack.enter_context(patch("jbv1." + analyzer, side_effect=analyze_jbv1, create=True))
@@ -931,6 +933,29 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1-settings"))
         self.assertNotIn("camera_start", fixture.events)
         self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
+
+    def test_programming_suite_requires_wire_and_live_restoration_without_camera_analysis(self):
+        fixture=Fixture(self.directory,suite="jbv1-programming")
+        result=fixture.execute()
+        self.assertEqual(result["result"],"PASS",result)
+        self.assertEqual(result["restoration"],"verified")
+        self.assertEqual(fixture.config,fixture.initial)
+        self.assertEqual({row["check"] for row in result["checks"]},bench.required_checks("jbv1-programming"))
+        self.assertNotIn("camera_start",fixture.events)
+        self.assertNotIn("jbv1-programming_analysis",fixture.events)
+        self.assertLess(fixture.events.index("jbv1-programming_collect"),fixture.events.index("jbv1_restore"))
+        self.assertLess(fixture.events.index("jbv1_restore"),fixture.events.index("usb_close"))
+
+    def test_programming_failure_keeps_independent_dut_and_android_recovery(self):
+        for failure in ("jbv1_collection","jbv1_restoration"):
+            with self.subTest(failure=failure),tempfile.TemporaryDirectory() as temporary:
+                fixture=Fixture(Path(temporary),(failure,),suite="jbv1-programming")
+                result=fixture.execute()
+                self.assertEqual(result["result"],"INCOMPLETE")
+                self.assertEqual(result["restoration"],"unverified" if failure=="jbv1_restoration" else "verified")
+                self.assertEqual(fixture.config,fixture.initial)
+                self.assertIn("jbv1_restore",fixture.events)
+                self.assertIn("usb_close",fixture.events)
 
     def test_jbv1_controls_extends_core_camera_checks_and_restores_before_analysis(self):
         fixture = Fixture(self.directory, suite="jbv1-controls")

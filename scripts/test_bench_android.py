@@ -835,6 +835,110 @@ class AndroidTests(unittest.TestCase):
                 self.assertFalse(any(args[:2] == ["shell", "input"] for args in self.args()))
                 self.assertEqual(self.control_calls(), [])
 
+    def area_fixture(self):
+        self.fake = FakeAdb()
+        self.fake.xml = ('<hierarchy><node package="example.app" class="android.widget.FrameLayout" '
+            'enabled="true" visible-to-user="true" bounds="[0,0][400,600]">'
+            '<node text="" package="example.app" resource-id="example.app:id/settings" '
+            'class="android.widget.LinearLayout" enabled="true" visible-to-user="true" '
+            'clickable="false" long-clickable="false" actions="4,8,64" bounds="[20,200][380,280]"/>'
+            '<node text="Fixture 1.0" package="example.app" resource-id="example.app:id/version" '
+            'class="android.widget.TextView" enabled="true" visible-to-user="true" bounds="[10,10][150,40]"/>'
+            '<node text="GN2" package="example.app" resource-id="example.app:id/generation" '
+            'class="android.widget.TextView" enabled="true" visible-to-user="true" bounds="[160,10][220,40]"/>'
+            '</node></hierarchy>')
+        target = Selector(package="example.app", resource_id="example.app:id/settings",
+                          class_name="android.widget.LinearLayout", visible=True)
+        context = tuple(Selector(package="example.app",resource_id="example.app:id/"+name,text=text,visible=True)
+                        for name,text in (("version","Fixture 1.0"),("generation","GN2")))
+        return self.observer(observer_apk_sha256="a"*64),target,context
+
+    def test_explicit_area_hold_keeps_default_capability_guard_and_retains_positive_context(self):
+        device,target,context = self.area_fixture()
+        with self.assertRaises(AndroidError):
+            device.long_press(target)
+        self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+        self.fake.uptimes=["20.00 0","20.25 0"]
+        self.fake.xml=self.fake.xml.replace('[20,200][380,280]','[20,300][380,380]')
+        result=device.area_long_press(target,context=context)
+        receipt=result.control_receipt
+        self.assertEqual(result.input_method,"adb_area_long_press")
+        self.assertEqual(receipt["control_action"],"adb_area_long_press")
+        self.assertEqual(receipt["receipt_kind"],"adb_command")
+        self.assertEqual(receipt["target_role"],"noninteractive_area")
+        self.assertEqual(receipt["target_bounds"],'[20,300][380,380]')
+        self.assertEqual(receipt["area_root_bounds"],'[0,0][400,600]')
+        self.assertEqual(receipt["context_count"],2)
+        records=json.loads(base64.b64decode(receipt["context_base64"]))
+        self.assertEqual([row["description"]["text"] for row in records],["Fixture 1.0","GN2"])
+        self.assertEqual(receipt["transport_outcome"],"command_completed")
+        self.assertNotIn("accepted",receipt)
+        self.assertNotIn("response_admitted",receipt)
+        self.assertEqual(self.args()[-1],["shell","input","swipe","200","340","200","340","900"])
+        self.assertEqual(sum(args[:2]==["shell","input"] for args in self.args()),1)
+
+    def test_area_hold_rejects_unsupported_or_missing_positive_context_before_observing(self):
+        device,target,context=self.area_fixture()
+        for invalid in ((),context[:1],list(context),context*5,
+                        (Selector(package="example.app",resource_id="example.app:id/version",visible=True),context[1]),
+                        (Selector(package="other.app",resource_id="example.app:id/version",text="Fixture 1.0",visible=True),context[1])):
+            with self.subTest(context=invalid),self.assertRaises(ValueError):
+                device.area_long_press(target,context=invalid)
+        for duration in (0,899,901,True):
+            with self.assertRaises(ValueError):
+                device.area_long_press(target,context=context,duration_ms=duration)
+        with self.assertRaises(ValueError):
+            self.device.area_long_press(target,context=context)
+        self.assertEqual(self.fake.calls,[])
+
+    def test_area_hold_rejects_changed_hidden_foreign_duplicate_or_outside_context_and_interactive_target(self):
+        mutations=(lambda xml:xml.replace('text="GN2"','text="GN1"'),
+                   lambda xml:xml.replace('bounds="[160,10][220,40]"','bounds="[390,10][440,40]"'),
+                   lambda xml:xml.replace('text="GN2" package="example.app"','text="GN2" package="other.app"'),
+                   lambda xml:xml.replace('resource-id="example.app:id/generation"','resource-id="example.app:id/generation" visible-to-user="false"').replace('visible-to-user="false" class="android.widget.TextView" enabled="true" visible-to-user="true"','visible-to-user="false" class="android.widget.TextView" enabled="true"'),
+                   lambda xml:xml.replace('clickable="false"','clickable="true"',1),
+                   lambda xml:xml.replace('actions="4,8,64"','actions="4,8,64,32"'),
+                   lambda xml:xml.replace('[20,200][380,280]','[20,200][480,280]'))
+        for mutate in mutations:
+            device,target,context=self.area_fixture()
+            self.fake.xml=mutate(self.fake.xml)
+            with self.assertRaises(AndroidError):
+                device.area_long_press(target,context=context)
+            self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+        device,target,context=self.area_fixture()
+        with self.assertRaises(AndroidError):
+            device.area_long_press(target,context=(context[0],context[0]))
+        self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_area_hold_retains_uncertain_command_source_and_never_repeats(self):
+        for failed in ("timeout_args","fail_args"):
+            device,target,context=self.area_fixture()
+            command=["shell","input","swipe","200","240","200","240","900"]
+            setattr(self.fake,failed,command)
+            with self.assertRaises(AndroidControlError) as caught:
+                device.area_long_press(target,context=context)
+            error=caught.exception
+            self.assertEqual(error.code,"uncertain_adb_area_long_press")
+            self.assertEqual(error.input_method,"adb_area_long_press")
+            self.assertEqual(error.snapshot.raw_xml,self.fake.xml)
+            self.assertEqual(error.node.resource_id,target.resource_id)
+            self.assertEqual(error.control_receipt["transport_outcome"],"uncertain")
+            self.assertFalse(error.control_receipt["command_completed"])
+            self.assertTrue(error.control_receipt["action_attempted"])
+            self.assertEqual(error.control_receipt["context_count"],2)
+            self.assertEqual(sum(args==command for args in self.args()),1)
+            self.assertEqual(self.args()[-1],command)
+
+    def test_area_hold_rejects_boot_activity_and_helper_changes_before_input(self):
+        for change in ("boot","foreground","helper"):
+            device,target,context=self.area_fixture()
+            if change=="boot":self.fake.boots=[BOOT,BOOT,"87654321-1234-5678-1234-567812345678"]
+            elif change=="foreground":self.fake.foregrounds=[FOREGROUND,FOREGROUND,FOREGROUND.replace('.MainActivity','.OtherActivity')]
+            else:self.fake.observer_hashes=["a"*64,"b"*64]
+            with self.assertRaises(AndroidError):
+                device.area_long_press(target,context=context)
+            self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
     def test_long_press_rejects_stale_disabled_or_ambiguous_targets(self):
         self.device.snapshot()
         self.fake.xml = XML.replace("[10,20][110,80]", "[100,200][200,300]")

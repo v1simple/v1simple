@@ -34,6 +34,8 @@ from camera_preflight import run_camera_preflight
 from camera_timing import load_frame_sidecar
 from run_window import V1RadioLease
 
+AUTHORED_REPLAY_SCENARIOS = frozenset(("audio", "warning", "jbv1", "jbv1-timing", "jbv1-programming"))
+
 
 class CaptureError(RuntimeError):
     """Acquisition is incomplete; this does not by itself establish a DUT fault."""
@@ -712,6 +714,18 @@ def jbv1_timing_scenario() -> dict[str, Any]:
     return {"band": "Ka", "frequencyMHz": 34700, "samples": samples}
 
 
+def jbv1_programming_scenario() -> dict[str, Any]:
+    """Finish a short clear timeline, then retain ordinary idle display traffic.
+
+    Programming completion belongs to its command/readback owner. This source
+    reports only its actual finite timeline and subsequent graceful shutdown.
+    """
+    return {"band": "X", "frequencyMHz": 10525, "samples": [
+        {"offsetSeconds": tick / 3, "strength": 0, "direction": "FRONT",
+         "muteState": "off", "active": False, "phaseIndex": 0}
+        for tick in range(4)]}
+
+
 def accepted_capture_replies(events: list[dict[str, Any]], detector_volume: int) -> dict[str, Any] | None:
     """The paused audio lead must deliver the emulator's complete settings reply set.
 
@@ -756,9 +770,9 @@ class ReplaySession:
                  process_factory: Callable[..., Any] = subprocess.Popen,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
-        if scenario not in {"clearance", "persistence", "audio", "warning", "jbv1", "jbv1-timing"}:
+        if scenario not in {"clearance", "persistence", *AUTHORED_REPLAY_SCENARIOS}:
             raise ValueError("unknown behavior replay scenario")
-        if ((scenario in {"audio", "warning", "jbv1", "jbv1-timing"}) != (authored is not None)
+        if ((scenario in AUTHORED_REPLAY_SCENARIOS) != (authored is not None)
                 or type(detector_volume) is not int or not 0 <= detector_volume <= 9):
             raise ValueError("authored replay requires input and valid detector volume")
         self.executable, self.out_dir = Path(executable).resolve(), Path(out_dir).resolve()
@@ -790,10 +804,12 @@ class ReplaySession:
         slave_fd = None
         try:
             self.log_handle = self.log_path.open("xb")
-            command = [str(self.executable), "bench", "--machine-events", "--quiet-after-complete",
+            command = [str(self.executable), "bench", "--machine-events",
                        "--blink-profile", "steady", "--owner-pid", str(os.getpid()),
                        "--state-file", str(self.out_dir / "detector-state.json"),
                        "--scenario-evidence", str(self.out_dir / "replay_scenario.json")]
+            if self.scenario != "jbv1-programming":
+                command += ["--quiet-after-complete"]
             if self.scenario == "clearance":
                 path = self.out_dir / "clearance-input.json"
                 _write_json(path, clearance_scenario())
@@ -805,7 +821,7 @@ class ReplaySession:
                 _write_json(path, self.authored)
                 command += ["--scenario", str(path), "--paused", "--idle-lead", "3",
                             "--volume", f"{self.detector_volume},0"]
-                if self.scenario in {"jbv1", "jbv1-timing"}:
+                if self.scenario in {"jbv1", "jbv1-timing", "jbv1-programming"}:
                     command += ["--hide-after-subscribe"]
             _write_json(self.out_dir / "launch-intent.json", {
                 "command": command, "executable_sha256": hashlib.sha256(self.executable.read_bytes()).hexdigest(),
@@ -874,7 +890,7 @@ class ReplaySession:
 
     def paused_ready(self) -> bool:
         """Require the real START handshake and accepted idle pixels' stimulus."""
-        if self.scenario not in {"audio", "warning", "jbv1", "jbv1-timing"} or self._released:
+        if self.scenario not in AUTHORED_REPLAY_SCENARIOS or self._released:
             raise CaptureError("readiness requires the owned unreleased authored replay")
         problem = self.health_problem()
         if problem:

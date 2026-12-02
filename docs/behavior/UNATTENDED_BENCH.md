@@ -129,6 +129,35 @@ checked-list touch, with independent app readback after each input. It uses the
 same DUT recovery owner and needs 1 GB of free space; it starts no camera or
 detector replay.
 
+`--suite jbv1-programming` exercises one detector-programming round trip on the
+fixed Gen2 4.1038 fixture. It captures the complete six-byte settings response
+and original model, opens **V1 Quick Change** through the configured hold on the
+settings strip, and toggles X-band once. The journal records its intent before
+that immediate write. Passing requires the exact `0x13` payload, a subsequent
+actual `0x11` query and canonical `0x12` reply, and fresh X status after a cold
+app reconnect. It restores the original bit through the same path while the
+fixture is still connected, then checks graceful source shutdown and the saved
+fixture state. Other bytes, region, sweeps, modes and volumes must stay unchanged
+in the model; the six user bytes have independent wire readback.
+
+The programming recipe requires the observed **Unknown** generated-profile
+label and the settings-strip long-press policy **V1 Quick Change**. It uses a
+separate explicit area-hold gesture because the strip advertises no accessibility
+click or long-click action. The fresh source, positive app context, boot,
+foreground and helper identity are checked before one ADB hold. Command
+completion alone is not delivery proof: the actual Quick Change dialog must be
+observed before any toggle. An unresolved programming journal blocks app
+shutdown restoration from being reported as verified. Ordinary exceptions use
+live compensation; resuming a killed programming process is not qualified.
+
+Quick Change can update JBV1's generated `Unknown` profile bookkeeping. The
+recipe restores the observed detector settings and profile label; it does not
+back up or prove an unchanged app database or timestamps. It creates no named
+profile and uses no factory-reset or sweep-programming control. This recipe
+needs 1 GB, records original XML and command/readback evidence, and starts no
+camera. It qualifies programming through the real app and physical proxy with
+the controlled detector model, rather than physical RF behavior.
+
 `--suite jbv1-controls` adds the complete current-volume ranges to the core
 round trip. It exercises all ten detector main-volume values and all ten
 detector muted-volume values through the real JBV1 sliders, then all sixteen

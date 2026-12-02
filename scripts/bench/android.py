@@ -889,9 +889,32 @@ class AndroidDevice:
     def long_press(self, selector: Selector, *, duration_ms: int = 900,
                    clickable_ancestor: bool = False) -> ActionResult:
         """Dispatch one explicit ADB hold; completion does not prove delivery."""
+        return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=clickable_ancestor)
+
+    def area_long_press(self, selector: Selector, *, context: tuple[Selector, ...],
+                        duration_ms: int = 900) -> ActionResult:
+        """Explicitly hold a positively identified noninteractive view area once.
+
+        This is for a known touch-listener area, not an accessibility action or
+        an automatic fallback. Positive surrounding text must independently
+        identify the current screen; the caller must observe the expected result.
+        """
+        if (self.observation_backend != "observer" or type(duration_ms) is not int or duration_ms != 900
+                or not isinstance(context, tuple) or not 2 <= len(context) <= 8
+                or not isinstance(selector, Selector) or not selector.package or not selector.resource_id
+                or not selector.class_name or selector.visible is not True):
+            raise ValueError("area hold requires the observer, an explicit visible target, context and 900 ms")
+        if any(not isinstance(item, Selector) or item.package != selector.package
+               or not item.resource_id or not isinstance(item.text, str) or not item.text.strip()
+               or item.visible is not True for item in context):
+            raise ValueError("area hold context requires explicit same-package IDs and positive visible text")
+        return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=False, area_context=context)
+
+    def _adb_hold(self, selector: Selector, *, duration_ms: int, clickable_ancestor: bool,
+                  area_context: tuple[Selector, ...] | None = None) -> ActionResult:
         if type(duration_ms) is not int or not 1 <= duration_ms <= 5000:
             raise ValueError("UI long press must last from 1 to 5000 integer milliseconds")
-        deadline = self._clock_ns()+int(self.timeout_s*1e9)
+        deadline = self._clock_ns() + int(self.timeout_s * 1e9)
         snapshot = self.snapshot(deadline_ns=deadline)
         anchor = node = snapshot.select_unique(selector)
         seen = set()
@@ -903,11 +926,41 @@ class AndroidDevice:
             if parent.package != anchor.package:
                 raise AndroidError("long press ancestor is outside the selected package")
             node = parent
-        if (not node.package or not node.enabled or not node.visible or not (node.clickable or node.long_clickable)
+        if (not node.package or not node.enabled or not node.visible
+                or (area_context is None and not (node.clickable or node.long_clickable))
                 or node.attributes.get("password") == "true" or node.bounds[0] < 0 or node.bounds[1] < 0
                 or node.bounds[2] <= node.bounds[0] or node.bounds[3] <= node.bounds[1]
                 or not snapshot.foreground_activity.startswith(node.package + "/")):
             raise AndroidError("long press target is not a visible enabled foreground area")
+        area_receipt = {}
+        if area_context is not None:
+            classes = {"android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.FrameLayout",
+                       "android.view.ViewGroup", "androidx.constraintlayout.widget.ConstraintLayout"}
+            root = snapshot.nodes[0]
+            def inside(item):
+                return (item.package == node.package and item.enabled and item.visible
+                        and item.attributes.get("visible-to-user") == "true"
+                        and item.attributes.get("password") != "true"
+                        and root.bounds[0] <= item.bounds[0] < item.bounds[2] <= root.bounds[2]
+                        and root.bounds[1] <= item.bounds[1] < item.bounds[3] <= root.bounds[3])
+            if (node.class_name not in classes or node.class_name != selector.class_name
+                    or not node.resource_id.startswith(node.package + ":id/")
+                    or node.clickable or node.long_clickable or 16 in node.action_ids or 32 in node.action_ids
+                    or not inside(node) or not inside(root)):
+                raise AndroidError("area hold target is not the selected noninteractive view group")
+            context_nodes = [snapshot.select_unique(item) for item in area_context]
+            if (len({id(item) for item in context_nodes}) != len(context_nodes)
+                    or any(item is node or not inside(item) for item in context_nodes)):
+                raise AndroidError("area hold context is hidden, foreign, ambiguous or outside this root")
+            records = [{"selector": {key: value for key, value in vars(selected).items() if value is not None},
+                        "description": self._control_description(item)}
+                       for selected, item in zip(area_context, context_nodes)]
+            encoded = json.dumps(records, sort_keys=True, allow_nan=False).encode("utf-8")
+            if len(encoded) > 32768:
+                raise AndroidError("area hold context exceeds its evidence limit")
+            area_receipt = {"target_role": "noninteractive_area", "context_count": len(records),
+                            "context_base64": base64.b64encode(encoded).decode("ascii"),
+                            "area_root_bounds": root.attributes["bounds"]}
         if (self._boot_id(deadline) != snapshot.boot_id or self._foreground(deadline) != snapshot.foreground_activity):
             raise AndroidError("Android session changed before long press")
         digest = None
@@ -919,11 +972,13 @@ class AndroidDevice:
         if deadline - start <= duration_ms * 1_000_000:
             raise AndroidError("Android long press deadline expired before dispatch")
         x, y = node.center
-        receipt = {"receipt_kind": "adb_command", "input_method": "adb_long_press", "control_action": "adb_long_press",
+        input_method = "adb_area_long_press" if area_context is not None else "adb_long_press"
+        receipt = {"receipt_kind": "adb_command", "input_method": input_method, "control_action": input_method,
             "transport_outcome": "uncertain", "action_attempted": True, "command_completed": False,
             "hold_ms": duration_ms, "center_x": x, "center_y": y, "boot_id": snapshot.boot_id,
             "foreground_activity": snapshot.foreground_activity, "observation_backend": self.observation_backend,
             "host_start_ns": start, "target_source": "fresh_ui_snapshot"}
+        receipt.update(area_receipt)
         receipt.update({"target_" + key.replace("-", "_"): value
                         for key,value in self._control_description(node).items()})
         if digest is not None:
@@ -934,12 +989,12 @@ class AndroidDevice:
         except AndroidError as exc:
             end = self._clock_ns()
             receipt["host_end_ns"] = end
-            raise AndroidControlError("uncertain_adb_long_press", receipt, host_start_ns=start, host_end_ns=end,
+            raise AndroidControlError("uncertain_" + input_method, receipt, host_start_ns=start, host_end_ns=end,
                                       snapshot=snapshot, node=node) from exc
         end = self._clock_ns()
         receipt.update(host_end_ns=end, transport_outcome="command_completed", command_completed=True)
         return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
-                            "adb_long_press", MappingProxyType(receipt))
+                            input_method, MappingProxyType(receipt))
 
     def semantic_long_click(self, selector: Selector) -> ActionResult:
         """Revalidate a semantic target and invoke ACTION_LONG_CLICK once."""

@@ -53,6 +53,18 @@ snapshot and an attempted-input `AndroidControlError` receipt and is never retri
 Independent detector commands and fresh UI determine the result. This route never
 runs as an automatic fallback from a semantic long-click.
 
+`device.area_long_press(selector, context=(...), duration_ms=900)` is a separate
+explicit route for a resource-identified view group whose app listener handles
+touch while the node advertises neither click nor long-click. It requires the
+observer backend, an exact package/resource/class selector, positive geometry
+inside the observed root, and 2–8 unique visible, enabled context nodes with
+positive text from that same app screen. The receipt retains the complete source
+and context, reports `input_method="adb_area_long_press"`, and makes the same
+command-completion-only claim as the ordinary ADB hold. Boot, foreground and
+helper identity are checked before one dispatch. The caller must independently
+observe the intended destination before proceeding. Ordinary `long_press`
+continues to require the target's advertised interaction capability.
+
 `device.semantic_click(selector)` and `device.semantic_long_click(selector)`
 explicitly use `.Control`; each requires the observer backend. A fresh observation
 selects exactly one node using all supplied selector attributes. The controller

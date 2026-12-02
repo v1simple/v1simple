@@ -89,6 +89,37 @@ final class Fixture {
 }
 
 final class PeripheralLifecycleTests: XCTestCase {
+    @objc func testCurrentAndSavedVolumeQueriesFollowWritesThroughRealShortNotificationPath() {
+        let f = Fixture()
+        var events: [ReplayDetectorCommandEvent] = []
+        f.peripheral.onDetectorCommandEvent = { events.append($0) }
+        f.peripheral.queue.sync {
+            f.subscribe(f.first)
+            f.write(f.first, id: 0x39, payload: [0, 9, 0xF2])
+            XCTAssertEqual(f.received(f.first), [], "volume write has no invented immediate reply")
+            f.write(f.first, id: 0x37)
+            f.write(f.first, id: 0x3C)
+            XCTAssertEqual(f.received(f.first), [
+                [0xAA, 0xD6, 0xEA, 0x38, 3, 0, 9, 0xAE, 0xAB],
+                [0xAA, 0xD6, 0xEA, 0x3D, 5, 0, 9, 4, 0, 0xB9, 0xAB],
+            ])
+            f.write(f.first, id: 0x39, payload: [3, 7, 0xF6])
+            XCTAssertEqual(f.received(f.first).count, 2)
+            f.write(f.first, id: 0x37)
+            f.write(f.first, id: 0x3C)
+            XCTAssertEqual(Array(f.received(f.first).suffix(2)), [
+                [0xAA, 0xD6, 0xEA, 0x38, 3, 3, 7, 0xAF, 0xAB],
+                [0xAA, 0xD6, 0xEA, 0x3D, 5, 3, 7, 3, 7, 0xC0, 0xAB],
+            ])
+            XCTAssertEqual(events.map(\.commandID), [0x39, 0x37, 0x3C, 0x39, 0x37, 0x3C])
+            XCTAssertTrue(events.allSatisfy(\.accepted))
+            XCTAssertEqual(events[1].commandHex, "AADAE63701A2AB")
+            XCTAssertEqual(events[1].modelState.savedMainVolume, 4)
+            XCTAssertEqual(events.last?.modelState.savedMainVolume, 3)
+            XCTAssertEqual(events.last?.modelState.savedMutedVolume, 7)
+        }
+    }
+
     @objc func testIdentityAndVoltageRequestsReachShortNotificationsAndCommandEvidence() {
         let f = Fixture(hideAfterSubscribe: true)
         var events: [ReplayDetectorCommandEvent] = []

@@ -25,15 +25,29 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.4"
-OBSERVER_VERSION_CODE = "5"
+OBSERVER_VERSION = "1.8"
+OBSERVER_VERSION_CODE = "9"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
 STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
+POPUP_OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.PopupObserver"
+POPUP_CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.PopupControl"
 
 
 class AndroidError(RuntimeError):
     """ADB admission, observation or semantic selection failed."""
+
+
+class AndroidObservationError(AndroidError):
+    """A failed read retains private raw evidence, without admitting its UI data."""
+
+    def __init__(self, code: str, *, raw_xml: str | None, raw_observer_response: str,
+                 receipt: Mapping):
+        self.code = code
+        self.raw_xml = raw_xml
+        self.raw_observer_response = raw_observer_response
+        self.observation_receipt = MappingProxyType(dict(receipt))
+        super().__init__("Android observation failed: " + code)
 
 
 class AndroidControlError(AndroidError):
@@ -42,14 +56,18 @@ class AndroidControlError(AndroidError):
     def __init__(self, code: str, receipt: Mapping | None = None, *,
                  host_start_ns: int | None = None, host_end_ns: int | None = None,
                  snapshot: UiSnapshot | None = None, node: UiNode | None = None,
-                 raw_control_response: str | None = None):
+                 raw_control_response: str | None = None, raw_popup_xml: str | None = None,
+                 raw_popup_observer_response: str | None = None):
         self.code = code
         self.control_receipt = MappingProxyType(dict(receipt or {}))
+        self.input_method = self.control_receipt.get("input_method")
         self.host_start_ns = host_start_ns
         self.host_end_ns = host_end_ns
         self.snapshot = snapshot
         self.node = node
         self.raw_control_response = raw_control_response
+        self.raw_popup_xml = raw_popup_xml
+        self.raw_popup_observer_response = raw_popup_observer_response
         super().__init__("Android semantic control failed: " + code)
 
 
@@ -67,12 +85,15 @@ class AndroidObservationDeadline(AndroidError):
 class AndroidObservationTransient(AndroidError):
     """A validated read missed a changing window; it contains no UI result."""
 
-    def __init__(self, code: str, *, observer_apk_sha256: str | None = None):
-        if code not in {"hierarchy_changed", "root_unavailable", "foreground_changed"}:
+    def __init__(self, code: str, *, observer_apk_sha256: str | None = None,
+                 raw_foreground_response: str | None = None):
+        if code not in {"hierarchy_changed", "root_unavailable", "foreground_changed",
+                        "foreground_unavailable", "foreground_ambiguous"}:
             raise ValueError("unsupported transient Android observation code")
         self.code = code
         self.boot_id: str | None = None
         self.observer_apk_sha256 = observer_apk_sha256
+        self.raw_foreground_response = raw_foreground_response
         super().__init__("Android UI observation temporarily unavailable: " + code)
 
 
@@ -113,6 +134,44 @@ class UiNode:
     @property
     def long_clickable(self) -> bool:
         return self.attributes.get("long-clickable") == "true"
+
+    @property
+    def checkable(self) -> bool:
+        return self.attributes.get("checkable") == "true"
+
+    @property
+    def scrollable(self) -> bool:
+        return self.attributes.get("scrollable") == "true"
+
+    @property
+    def action_ids(self) -> tuple[int, ...]:
+        value = self.attributes.get("actions", "")
+        if not value:
+            return ()
+        try:
+            actions = tuple(int(item) for item in value.split(","))
+            if any(item <= 0 for item in actions) or len(set(actions)) != len(actions):
+                raise ValueError()
+            return actions
+        except ValueError as exc:
+            raise AndroidError("invalid Android action metadata") from exc
+
+    @property
+    def range_info(self) -> Mapping | None:
+        keys = ("range-type", "range-min", "range-max", "range-current")
+        if not any(key in self.attributes for key in keys):
+            return None
+        try:
+            result = {"type": int(self.attributes[keys[0]]),
+                      **{name: float(self.attributes["range-" + name])
+                         for name in ("min", "max", "current")}}
+            if (result["type"] not in {0, 1, 2}
+                    or not all(math.isfinite(result[name]) for name in ("min", "max", "current"))
+                    or not result["min"] <= result["current"] <= result["max"]):
+                raise ValueError()
+            return MappingProxyType(result)
+        except (ValueError, KeyError) as exc:
+            raise AndroidError("invalid Android range metadata") from exc
 
     @property
     def checked(self) -> bool:
@@ -187,6 +246,19 @@ class ActionResult:
     observation_retries: tuple[dict[str, int | str], ...] = ()
     input_method: str = "adb_gesture"
     control_receipt: Mapping | None = None
+    raw_popup_xml: str | None = None
+    raw_popup_observer_response: str | None = None
+
+
+@dataclass(frozen=True)
+class PopupSnapshot:
+    anchor: UiSnapshot
+    popup_nodes: tuple[UiNode, ...]
+    popup_raw_xml: str
+    metadata: Mapping
+    inventory: tuple[dict, ...]
+    request: str
+    raw_observer_response: str
 
 
 @dataclass(frozen=True)
@@ -333,7 +405,7 @@ def parse_ui(xml: str) -> tuple[UiNode, ...]:
         if match is None:
             raise AndroidError("UI node has invalid bounds")
         bounds = tuple(int(value) for value in match.groups())
-        if bounds[2] < bounds[0] or bounds[3] < bounds[1]:
+        if (bounds[2] < bounds[0] or bounds[3] < bounds[1]) and element.get("visible-to-user") != "false":
             raise AndroidError("UI node has reversed bounds")
         own_index = len(nodes)
         nodes.append(UiNode(MappingProxyType(dict(element.attrib)), bounds, parent_index))
@@ -447,10 +519,24 @@ class AndroidDevice:
         return value
 
     def _foreground(self, deadline_ns: int) -> str:
-        output = self._text(["shell", "dumpsys", "activity", "activities"], deadline_ns)
-        matches = re.findall(r"(?:mResumedActivity|topResumedActivity)\s*[:=]\s*ActivityRecord\{[^\n]*?\su\d+\s+([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)", output)
+        try:
+            output = self._run(["shell", "dumpsys", "activity", "activities"],
+                               deadline_ns=deadline_ns).decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise AndroidError("ADB returned invalid foreground UTF-8") from exc
+        pattern = r"(?:mResumedActivity|topResumedActivity)\s*[:=]\s*ActivityRecord\{[^\n]*?\su\d+\s+([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)"
+        matches = re.findall(pattern, output)
         if len(set(matches)) != 1:
-            raise AndroidError("Android foreground activity is unavailable or ambiguous")
+            rows = re.findall(r"(?m)^\s*(?:mResumedActivity|topResumedActivity)\s*[:=]\s*([^\n]*)", output)
+            markers = re.findall(r"(?m)^.*(?:mResumedActivity|topResumedActivity).*$", output)
+            if (len(output.encode("utf-8")) > 262144
+                    or not re.search(r"(?m)^ACTIVITY MANAGER ACTIVITIES\b", output)
+                    or len(markers) != len(rows)
+                    or any(row.strip() != "null" and not re.search(pattern, "mResumedActivity: " + row)
+                           for row in rows)):
+                raise AndroidError("Android foreground activity dump has an unsupported or incomplete format")
+            raise AndroidObservationTransient("foreground_ambiguous" if matches else "foreground_unavailable",
+                                              raw_foreground_response=output)
         return matches[0]
 
     def info(self) -> AndroidInfo:
@@ -492,6 +578,39 @@ class AndroidDevice:
             self._no_stream()
         self._run(["shell", "am", "force-stop", _package(package)])
 
+    def process_state(self, package: str, *, deadline_ns: int | None = None) -> dict:
+        """Read one PID or the exact empty pidof exit, without relaxing `_run`."""
+        self._no_stream()
+        package = _package(package)
+        start = self._clock_ns()
+        deadline = start + int(self.timeout_s * 1e9)
+        if deadline_ns is not None:
+            if type(deadline_ns) is not int:
+                raise ValueError("Android process deadline must be integer monotonic nanoseconds")
+            deadline = min(deadline, deadline_ns)
+        boot = self._boot_id(deadline)
+        remaining = (deadline - self._clock_ns()) / 1e9
+        if remaining <= 0:
+            raise AndroidError("Android process read exceeded its deadline")
+        try:
+            result = self._runner([self.adb, "-s", self.serial, "shell", "pidof", package],
+                                  capture_output=True, check=False, timeout=min(self.timeout_s, remaining))
+            stdout, stderr = result.stdout.decode("utf-8", errors="strict"), result.stderr.decode("utf-8", errors="strict")
+        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
+            raise AndroidError("Android process read failed or exceeded its deadline") from exc
+        text = stdout.strip()
+        if result.returncode == 0 and not stderr and re.fullmatch(r"[1-9][0-9]{0,9}", text) and int(text) <= 2147483647:
+            pid = int(text)
+        elif result.returncode == 1 and not stdout and not stderr:
+            pid = None
+        else:
+            raise AndroidError("Android process result is unavailable or ambiguous")
+        if self._boot_id(deadline) != boot:
+            raise AndroidError("Android boot changed during process read")
+        return {"package": package, "pid": pid, "returncode": result.returncode,
+                "stdout": stdout, "stderr": stderr, "host_start_ns": start,
+                "host_end_ns": self._clock_ns(), "boot_id": boot}
+
     def screen_timeout_ms(self, *, deadline_ns: int | None = None) -> int:
         """Read only the system screen-off timeout; preserve 'never' values."""
         value = self._text(["shell", "settings", "get", "system", "screen_off_timeout"], deadline_ns)
@@ -525,7 +644,7 @@ class AndroidDevice:
         """Fast read-only proc boottime probes, pinned to one Android boot."""
         if type(count) is not int or not 1 <= count <= 20:
             raise ValueError("clock probe count must be an integer from 1 to 20")
-        deadline = self._clock_ns()+int(self.timeout_s*1e9)
+        deadline = self._clock_ns() + int(self.timeout_s * 1e9)
         boot = self._boot_id(deadline)
         probes = []
         for _ in range(count):
@@ -586,6 +705,7 @@ class AndroidDevice:
         remaining_ms = (deadline_ns - self._clock_ns()) // 1_000_000
         if remaining_ms < 1100:
             raise AndroidObservationDeadline("insufficient_observer_budget")
+        host_start_ns = self._clock_ns()
         try:
             output = self._text(["shell", "am", "instrument", "-w", "-r", "-e", "request", request,
                                  "-e", "timeout_ms", str(min(5000, remaining_ms - 1000)),
@@ -593,6 +713,7 @@ class AndroidDevice:
         except AndroidError:
             self.force_stop(OBSERVER_PACKAGE)
             raise
+        host_end_ns = self._clock_ns()
         fields = {}
         for line in output.splitlines():
             if line.startswith("INSTRUMENTATION_RESULT: ") and "=" in line:
@@ -608,13 +729,19 @@ class AndroidDevice:
                 raise AndroidError("Android observer error result is incomplete")
             known_errors = {"invalid_arguments", "deadline_exceeded", "automation_unavailable",
                             "root_unavailable", "hierarchy_too_large", "hierarchy_limit_exceeded",
-                            "hierarchy_text_limit_exceeded", "hierarchy_changed", "observation_failed"}
+                            "hierarchy_text_limit_exceeded", "hierarchy_changed", "observation_failed",
+                            "invalid_range_metadata"}
             reason = fields["observer_error"] if fields["observer_error"] in known_errors else "unknown_error"
             if reason in {"hierarchy_changed", "root_unavailable"}:
                 raise AndroidObservationTransient(reason, observer_apk_sha256=apk_sha256)
             raise AndroidError(f"Android observer could not complete a fresh hierarchy: {reason}")
         if not re.search(r"^INSTRUMENTATION_CODE:\s*-1\s*$", output, re.MULTILINE):
             raise AndroidError("Android observer did not complete successfully")
+        xml = None
+        receipt = {"request": request, "observer_apk_sha256": apk_sha256,
+                   "observer_protocol": fields["observer_protocol"], "observer_version": fields["observer_version"],
+                   "host_start_ns": host_start_ns, "host_end_ns": host_end_ns,
+                   "ui_admitted": False}
         try:
             data = base64.b64decode(fields.get("xml_base64", ""), validate=True)
             if not data or len(data) > 196608:
@@ -625,10 +752,12 @@ class AndroidDevice:
             count = int(fields["node_count"])
             if start_ns <= 0 or end_ns < start_ns or not 1 <= count <= 5000:
                 raise ValueError()
+            receipt.update(device_start_ns=start_ns, device_end_ns=end_ns, node_count=count)
             if len(parse_ui(xml)) != count:
                 raise ValueError()
-        except (ValueError, KeyError, binascii.Error) as exc:
-            raise AndroidError("Android observer returned incomplete or invalid hierarchy data") from exc
+        except (AndroidError, ValueError, KeyError, binascii.Error) as exc:
+            raise AndroidObservationError("invalid_hierarchy", raw_xml=xml,
+                                          raw_observer_response=output, receipt=receipt) from exc
         return xml, start_ns, end_ns, apk_sha256
 
     def snapshot(self, *, deadline_ns: int | None = None) -> UiSnapshot:
@@ -643,18 +772,30 @@ class AndroidDevice:
         if deadline <= start:
             raise AndroidObservationDeadline("expired_first_read")
         retries = []
-        admitted_identity = None
+        admitted_boot = admitted_helper = None
+
+        def admit_identity(boot, helper):
+            nonlocal admitted_boot, admitted_helper
+            if boot is None or (admitted_boot is not None and boot != admitted_boot):
+                raise AndroidError("Android observation identity changed during fresh reads")
+            admitted_boot = boot
+            # An early foreground read has not inspected the helper. Unknown
+            # evidence neither claims its hash nor replaces a known identity.
+            if helper is not None:
+                if admitted_helper is not None and helper != admitted_helper:
+                    raise AndroidError("Android observation identity changed during fresh reads")
+                admitted_helper = helper
         while True:
             read_start = self._clock_ns()
             try:
                 snapshot = self._snapshot_once(deadline_ns=deadline)
             except AndroidObservationTransient as exc:
-                identity = (exc.boot_id, exc.observer_apk_sha256)
-                if admitted_identity is not None and identity != admitted_identity:
-                    raise AndroidError("Android observation identity changed during fresh reads") from exc
-                admitted_identity = identity
+                admit_identity(exc.boot_id, exc.observer_apk_sha256)
                 read_end = self._clock_ns()
-                retries.append({"code": exc.code, "host_start_ns": read_start, "host_end_ns": read_end})
+                receipt = {"code": exc.code, "host_start_ns": read_start, "host_end_ns": read_end}
+                if exc.raw_foreground_response is not None:
+                    receipt["raw_foreground_response"] = exc.raw_foreground_response
+                retries.append(receipt)
                 remaining_s = (deadline - read_end) / 1e9
                 if remaining_s <= 0:
                     exhausted = AndroidObservationDeadline("expired_first_read")
@@ -665,9 +806,7 @@ class AndroidDevice:
             except AndroidObservationDeadline as exc:
                 exc.observation_retries = tuple(retries)
                 raise
-            identity = (snapshot.boot_id, snapshot.observer_apk_sha256)
-            if admitted_identity is not None and identity != admitted_identity:
-                raise AndroidError("Android observation identity changed during fresh reads")
+            admit_identity(snapshot.boot_id, snapshot.observer_apk_sha256)
             return replace(snapshot, observation_retries=tuple(retries))
 
     def _snapshot_once(self, *, deadline_ns: int) -> UiSnapshot:
@@ -677,14 +816,16 @@ class AndroidDevice:
             raise AndroidObservationDeadline("expired_first_read")
         remote = f"/sdcard/v1simple-ui-{uuid.uuid4().hex}.xml"
         boot_id = self._boot_id(deadline)
-        uptime_before = self._uptime(deadline)
-        foreground = self._foreground(deadline)
         observation_start = observation_end = None
         observer_sha256 = None
+        remote_used = False
         try:
+            uptime_before = self._uptime(deadline)
+            foreground = self._foreground(deadline)
             if self.observation_backend == "observer":
                 xml, observation_start, observation_end, observer_sha256 = self._observer_xml(deadline)
             else:
+                remote_used = True
                 self._run(["shell", "rm", "-f", remote], deadline_ns=deadline)
                 output = self._text(["shell", "uiautomator", "dump", remote], deadline)
                 if "UI hierchary dumped to:" not in output and "UI hierarchy dumped to:" not in output:
@@ -705,10 +846,12 @@ class AndroidDevice:
             if self._boot_id(deadline) != boot_id:
                 raise AndroidError("Android restarted during UI observation") from exc
             exc.boot_id = boot_id
+            if exc.observer_apk_sha256 is None:
+                exc.observer_apk_sha256 = observer_sha256
             raise
         finally:
             # Cleanup has its own bounded allowance, even when observation timed out.
-            if self.observation_backend == "uiautomator":
+            if remote_used:
                 self._run(["shell", "rm", "-f", remote])
         return UiSnapshot(nodes, xml, start, self._clock_ns(), uptime_before, uptime_after,
                           foreground, boot_id, observation_start, observation_end, self.observation_backend,
@@ -745,44 +888,240 @@ class AndroidDevice:
 
     def long_press(self, selector: Selector, *, duration_ms: int = 900,
                    clickable_ancestor: bool = False) -> ActionResult:
+        """Dispatch one explicit ADB hold; completion does not prove delivery."""
         if type(duration_ms) is not int or not 1 <= duration_ms <= 5000:
             raise ValueError("UI long press must last from 1 to 5000 integer milliseconds")
-        return self.tap(selector, clickable_ancestor=clickable_ancestor, hold_ms=duration_ms)
+        deadline = self._clock_ns()+int(self.timeout_s*1e9)
+        snapshot = self.snapshot(deadline_ns=deadline)
+        anchor = node = snapshot.select_unique(selector)
+        seen = set()
+        while clickable_ancestor and not (node.clickable or node.long_clickable) and node.parent_index is not None:
+            if len(seen) >= 16 or node.parent_index in seen or not node.enabled or not node.visible:
+                raise AndroidError("long press ancestor is hidden, disabled or unbounded")
+            seen.add(node.parent_index)
+            parent = snapshot.nodes[node.parent_index]
+            if parent.package != anchor.package:
+                raise AndroidError("long press ancestor is outside the selected package")
+            node = parent
+        if (not node.package or not node.enabled or not node.visible or not (node.clickable or node.long_clickable)
+                or node.attributes.get("password") == "true" or node.bounds[0] < 0 or node.bounds[1] < 0
+                or node.bounds[2] <= node.bounds[0] or node.bounds[3] <= node.bounds[1]
+                or not snapshot.foreground_activity.startswith(node.package + "/")):
+            raise AndroidError("long press target is not a visible enabled foreground area")
+        if (self._boot_id(deadline) != snapshot.boot_id or self._foreground(deadline) != snapshot.foreground_activity):
+            raise AndroidError("Android session changed before long press")
+        digest = None
+        if self.observation_backend == "observer":
+            digest = self._observer_identity(deadline)
+            if digest != snapshot.observer_apk_sha256:
+                raise AndroidError("Android helper changed before long press")
+        start = self._clock_ns()
+        if deadline - start <= duration_ms * 1_000_000:
+            raise AndroidError("Android long press deadline expired before dispatch")
+        x, y = node.center
+        receipt = {"receipt_kind": "adb_command", "input_method": "adb_long_press", "control_action": "adb_long_press",
+            "transport_outcome": "uncertain", "action_attempted": True, "command_completed": False,
+            "hold_ms": duration_ms, "center_x": x, "center_y": y, "boot_id": snapshot.boot_id,
+            "foreground_activity": snapshot.foreground_activity, "observation_backend": self.observation_backend,
+            "host_start_ns": start, "target_source": "fresh_ui_snapshot"}
+        receipt.update({"target_" + key.replace("-", "_"): value
+                        for key,value in self._control_description(node).items()})
+        if digest is not None:
+            receipt["observer_apk_sha256"] = digest
+        try:
+            self._run(["shell", "input", "swipe", str(x), str(y), str(x), str(y), str(duration_ms)],
+                      deadline_ns=deadline)
+        except AndroidError as exc:
+            end = self._clock_ns()
+            receipt["host_end_ns"] = end
+            raise AndroidControlError("uncertain_adb_long_press", receipt, host_start_ns=start, host_end_ns=end,
+                                      snapshot=snapshot, node=node) from exc
+        end = self._clock_ns()
+        receipt.update(host_end_ns=end, transport_outcome="command_completed", command_completed=True)
+        return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
+                            "adb_long_press", MappingProxyType(receipt))
 
     def semantic_long_click(self, selector: Selector) -> ActionResult:
         """Revalidate a semantic target and invoke ACTION_LONG_CLICK once."""
         return self._semantic_action(selector, "long_click")
 
-    def semantic_click(self, selector: Selector) -> ActionResult:
-        """Revalidate a semantic target and invoke ACTION_CLICK once."""
-        return self._semantic_action(selector, "click")
+    def semantic_click(self, selector: Selector, *, clickable_ancestor: bool = False,
+                       expected_checked: bool | None = None, checkable_target: bool = False) -> ActionResult:
+        """Click once, optionally resolving an ancestor and a checked row guard.
 
-    def _semantic_action(self, selector: Selector, action: str) -> ActionResult:
-        """One explicitly selected semantic action, without input retries.
-
-        The controller's acceptance is an input receipt, not an application or
-        detector verdict. No controller failure or uncertain input is retried.
+        A checked guard is the sole checkable node in the nearest ancestor
+        subtree containing one. Hidden, disabled or ambiguous guards are rejected.
         """
-        if action not in {"click", "long_click"}:
+        return self._semantic_action(selector, "click", clickable_ancestor=clickable_ancestor,
+                                     expected_checked=expected_checked, checkable_target=checkable_target)
+
+    def validated_touch(self, selector: Selector, *, expected_checked: bool,
+                        context: tuple[Selector, ...]) -> ActionResult:
+        """Touch one checked-list choice using a natively revalidated target.
+
+        Context must contain the positive dialog title and every choice, with
+        one currently checked choice. This is explicit input, never a fallback.
+        """
+        if type(expected_checked) is not bool or not isinstance(context, tuple) or not 3 <= len(context) <= 17:
+            raise ValueError("validated touch requires a boolean and explicit title/choice selector context")
+        if any(not isinstance(item, Selector) for item in context):
+            raise ValueError("validated touch context must contain selectors")
+        return self._semantic_action(selector, "validated_touch", expected_checked=expected_checked, context=context)
+
+    def semantic_set_progress(self, selector: Selector, value: float) -> ActionResult:
+        """Invoke advertised ACTION_SET_PROGRESS once with a checked range value."""
+        if type(value) not in {int, float} or not math.isfinite(value):
+            raise ValueError("Android progress must be a finite number")
+        return self._semantic_action(selector, "set_progress", value=float(value))
+
+    def semantic_scroll(self, selector: Selector, *, direction: str) -> ActionResult:
+        """Invoke one advertised forward or backward accessibility scroll."""
+        if direction not in {"forward", "backward"}:
+            raise ValueError("Android scroll direction must be forward or backward")
+        return self._semantic_action(selector, "scroll_" + direction)
+
+    @staticmethod
+    def _control_description(node: UiNode) -> dict[str, str]:
+        return {key: node.attributes.get(key, "") for key in
+                ("package", "resource-id", "text", "content-desc", "class", "bounds")}
+
+    def _semantic_action(self, selector: Selector, action: str, *, clickable_ancestor: bool = False,
+                         expected_checked: bool | None = None, value: float | None = None,
+                         checkable_target: bool = False, context: tuple[Selector, ...] = ()) -> ActionResult:
+        """One explicit semantic action, with no retries after dispatch."""
+        action_id = {"click": 16, "long_click": 32, "set_progress": 16908349,
+                     "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0}.get(action)
+        if action_id is None or (clickable_ancestor and action != "click"):
             raise ValueError("unsupported Android semantic action")
-        input_method = "semantic_" + action
-        required_flag = "clickable" if action == "click" else "long_clickable"
+        if expected_checked is not None and (type(expected_checked) is not bool or action not in {"click", "validated_touch"}):
+            raise ValueError("a checked guard requires a boolean and a click or validated touch")
+        if type(checkable_target) is not bool or (checkable_target and (action != "click" or expected_checked is None)):
+            raise ValueError("a checkable action target requires an explicit click and expected checked state")
+        input_method = "validated_touch" if action == "validated_touch" else "semantic_" + action
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
         snapshot = self.snapshot(deadline_ns=deadline)
-        node = snapshot.select_unique(selector)
-        target = {key: node.attributes.get(key, "") for key in
-                  ("package", "resource-id", "text", "content-desc", "class", "bounds")}
-        if (not node.enabled or not node.visible or not getattr(node, required_flag)
-                or not node.package or not node.resource_id.startswith(node.package + ":id/")
-                or node.bounds[0] < 0 or node.bounds[1] < 0
-                or node.bounds[2] <= node.bounds[0] or node.bounds[3] <= node.bounds[1]
-                or node.attributes.get("password") == "true"):
+        anchor = snapshot.select_unique(selector)
+        path = [anchor]
+
+        def valid_node(item: UiNode) -> bool:
+            return (item.enabled and item.visible and item.package == anchor.package
+                    and item.bounds[0] >= 0 and item.bounds[1] >= 0
+                    and item.bounds[2] > item.bounds[0] and item.bounds[3] > item.bounds[1]
+                    and item.attributes.get("password") != "true")
+
+        def append_parent() -> None:
+            current = path[-1]
+            if len(path) > 16 or current.parent_index is None:
+                raise AndroidError("semantic target has no bounded actionable ancestor or checked guard")
+            parent = snapshot.nodes[current.parent_index]
+            if parent in path or not valid_node(parent):
+                raise AndroidError("semantic target ancestor is invalid")
+            path.append(parent)
+
+        if not anchor.package or not anchor.resource_id or not valid_node(anchor):
             raise AndroidError("selected UI node is not a visible enabled semantic action target")
-        if len([item for item in snapshot.nodes if item.package == node.package
-                and item.resource_id == node.resource_id]) != 1:
-            raise AndroidError("semantic control target package/id is ambiguous")
+        while clickable_ancestor and not path[-1].clickable:
+            append_parent()
+        node = path[-1]
+        target_steps = len(path) - 1
+        required_flag = "clickable" if action == "click" else "long_clickable"
+        if action in {"click", "long_click"} and not checkable_target and not getattr(node, required_flag):
+            raise AndroidError("selected UI node is not an enabled semantic action target")
+        if action.startswith("scroll_") and not node.scrollable:
+            raise AndroidError("selected UI node is not scrollable")
+        # Rich action metadata is mandatory for the newly supported operations.
+        if action in {"set_progress", "scroll_forward", "scroll_backward"} and action_id not in node.action_ids:
+            raise AndroidError("selected UI node does not advertise the requested action")
+        range_info = dict(node.range_info) if node.range_info is not None else None
+        if action == "set_progress" and (range_info is None or value is None
+                or not range_info["min"] <= value <= range_info["max"]
+                or (range_info["type"] == 0 and value != int(value))):
+            raise AndroidError("Android progress is outside the current supported range")
+        guard = None
+        guard_steps = None
+        if expected_checked is not None:
+            # Search the nearest subtree, not an arbitrary same-ID switch elsewhere.
+            for depth in range(17):
+                while len(path) <= depth:
+                    append_parent()
+                scope = path[depth]
+                if depth > 0 and (scope.scrollable or scope.parent_index is None):
+                    raise AndroidError("semantic checked guard crosses its row or window boundary")
+                guards = []
+                for item in snapshot.nodes:
+                    if not item.checkable:
+                        continue
+                    cursor = item
+                    for _ in range(129):
+                        if cursor is scope:
+                            guards.append(item)
+                            break
+                        if cursor.parent_index is None:
+                            break
+                        cursor = snapshot.nodes[cursor.parent_index]
+                if guards:
+                    if (len(guards) != 1 or not valid_node(guards[0])
+                            or guards[0].attributes.get("checked") not in {"true", "false"}
+                            or guards[0].checked is not expected_checked):
+                        raise AndroidError("semantic checked guard is ambiguous, invalid or changed")
+                    guard, guard_steps = guards[0], depth
+                    break
+                if scope.parent_index is None:
+                    raise AndroidError("semantic checked guard is unavailable")
+            if guard is None:
+                raise AndroidError("semantic checked guard exceeds the ancestor limit")
+        if checkable_target:
+            node = guard
+            if node is None or not node.clickable or 16 not in node.action_ids:
+                raise AndroidError("checked row guard is not an advertised clickable target")
+        choice_parent = None
+        context_records = []
+        if action == "validated_touch":
+            if (not anchor.checkable or anchor.attributes.get("checked") not in {"true", "false"}
+                    or anchor.parent_index is None or guard is not anchor):
+                raise AndroidError("validated touch requires an explicit checkable choice")
+            parent = snapshot.nodes[anchor.parent_index]
+            if parent.class_name != "android.widget.ListView" or not valid_node(parent):
+                raise AndroidError("validated touch requires a visible ListView choice parent")
+            context_nodes = [snapshot.select_unique(item) for item in context]
+            if len({id(item) for item in context_nodes}) != len(context_nodes) or any(not valid_node(item) for item in context_nodes):
+                raise AndroidError("validated touch context is ambiguous, hidden or foreign")
+            choices = []
+            for item in snapshot.nodes:
+                if not item.checkable:
+                    continue
+                cursor = item
+                for _ in range(129):
+                    if cursor is parent:
+                        choices.append(item)
+                        break
+                    if cursor.parent_index is None:
+                        break
+                    cursor = snapshot.nodes[cursor.parent_index]
+            checkable_context = [item for item in context_nodes if item.checkable]
+            if (not 2 <= len(choices) <= 16 or {id(item) for item in choices} != {id(item) for item in checkable_context}
+                    or sum(item.checked for item in choices) != 1
+                    or any(not valid_node(item) or item.attributes.get("checked") not in {"true", "false"}
+                           for item in choices)
+                    or not any(not item.checkable and item.text for item in context_nodes)):
+                raise AndroidError("validated touch context is not the complete positive choice set and title")
+            choice_parent = self._control_description(parent)
+            for item, context_selector in zip(context_nodes, context):
+                context_records.append({"description": self._control_description(item),
+                                        "selector": {key: val for key, val in vars(context_selector).items() if val is not None},
+                                        "checkable": item.checkable, "checked": item.checked})
+        target_role = "choice" if action == "validated_touch" else "checkable" if checkable_target else (
+            "ancestor" if target_steps else "anchor")
+        target = self._control_description(node)
+        payload = {"path": [self._control_description(item) for item in path],
+                   "selector": {key: item for key, item in vars(selector).items() if item is not None},
+                   "target_steps": target_steps, "clickable_ancestor": clickable_ancestor,
+                   "expected_checked": expected_checked, "guard_steps": guard_steps,
+                   "guard": self._control_description(guard) if guard is not None else None,
+                   "value": value, "range": range_info if action == "set_progress" else None,
+                   "checkable_target": checkable_target, "context": context_records, "choice_parent": choice_parent}
         if not snapshot.foreground_activity.startswith(node.package + "/"):
             raise AndroidError("semantic control target is outside the foreground package")
         if (self._boot_id(deadline) != snapshot.boot_id
@@ -796,17 +1135,24 @@ class AndroidDevice:
         remaining_ms = (deadline - self._clock_ns()) // 1_000_000
         if remaining_ms < 1100:
             raise AndroidError("Android control deadline expired before dispatch")
-        encoded = base64.b64encode(json.dumps(target, ensure_ascii=True).encode()).decode()
+        encoded = base64.b64encode(json.dumps(payload, ensure_ascii=True, allow_nan=False).encode()).decode()
         if len(encoded) > 65536:
             raise AndroidError("Android semantic target exceeds the control argument limit")
         start = self._clock_ns()
         end = None
         output = None
         request_receipt = {"request": request, "input_method": input_method, "control_action": action,
-                           "observer_apk_sha256": digest, "response_admitted": False}
+                           "observer_apk_sha256": digest, "response_admitted": False,
+                           "request_target_base64": encoded, "target_steps": target_steps, "target_role": target_role}
+        for key, item in (("guard_steps", guard_steps), ("expected_checked", expected_checked),
+                          ("requested_value", payload["value"])):
+            if item is not None:
+                request_receipt[key] = item
 
         def failure(code: str, admitted: dict | None = None) -> AndroidControlError:
-            receipt = request_receipt if admitted is None else dict(admitted, response_admitted=True)
+            receipt = dict(request_receipt)
+            if admitted is not None:
+                receipt.update(admitted, response_admitted=True)
             return AndroidControlError(code, receipt, host_start_ns=start,
                                        host_end_ns=end if end is not None else self._clock_ns(),
                                        snapshot=snapshot, node=node, raw_control_response=output)
@@ -815,7 +1161,7 @@ class AndroidDevice:
             output = self._text(["shell", "am", "instrument", "-w", "-r", "-e", "request", request,
                                  "-e", "timeout_ms", str(min(5000, remaining_ms - 1000)),
                                  "-e", "action", action,
-                                 "-e", "control_protocol", "2",
+                                 "-e", "control_protocol", "4",
                                  "-e", "target_base64", encoded, CONTROL_COMPONENT], deadline)
         except AndroidError as exc:
             end = self._clock_ns()
@@ -832,8 +1178,8 @@ class AndroidDevice:
                 if key in fields:
                     raise failure("duplicate_result_fields")
                 fields[key] = value
-        receipt = dict(fields, input_method=input_method, observer_apk_sha256=digest)
-        if (fields.get("request") != request or fields.get("control_protocol") != "2"
+        receipt = dict(request_receipt, **fields)
+        if (fields.get("request") != request or fields.get("control_protocol") != "4"
                 or fields.get("control_version") != OBSERVER_VERSION
                 or fields.get("control_action") != action):
             raise failure("stale_or_unsupported_result")
@@ -850,13 +1196,43 @@ class AndroidDevice:
                     <= times["action_end_ns"] <= times["device_end_ns"]):
                 raise ValueError()
             data = base64.b64decode(fields["target_base64"], validate=True)
-            if len(data) > 65536 or json.loads(data) != target:
+            if len(data) > 65536 or json.loads(data) != payload:
                 raise ValueError()
+            required = ["enabled", "visible"]
+            if action in {"click", "long_click"}:
+                required.append(required_flag)
             if (fields.get("action_attempted") != "true" or fields.get("accepted") not in {"true", "false"}
-                    or any(fields.get("target_" + key) != "true" for key in ("enabled", "visible", required_flag))
+                    or fields.get("action_id") != str(action_id)
+                    or any(fields.get("target_" + key) != "true" for key in required)
                     or any(fields.get("target_" + key) not in {"true", "false"}
-                           for key in ("clickable", "long_clickable"))):
+                           for key in ("clickable", "long_clickable", "checkable", "checked", "scrollable"))):
                 raise ValueError()
+            if expected_checked is not None and fields.get("guard_checked") != str(expected_checked).lower():
+                raise ValueError()
+            if fields.get("target_role") != target_role:
+                raise ValueError()
+            if checkable_target and (fields.get("target_checkable") != "true"
+                    or fields.get("target_checked") != str(expected_checked).lower()):
+                raise ValueError()
+            if action == "validated_touch":
+                touch_times = {key: int(fields[key]) for key in ("down_start_ns", "down_end_ns", "up_start_ns", "up_end_ns")}
+                down_uptime, up_uptime = int(fields["down_uptime_ms"]), int(fields["up_uptime_ms"])
+                if (not 0 < down_uptime <= up_uptime
+                        or fields.get("context_validated") != "true"
+                        or int(fields["context_count"]) != len(context_records)
+                        or int(fields["choice_count"]) != len([item for item in context_records if item["checkable"]])
+                        or fields.get("down_attempts") != "1" or fields.get("up_attempts") != "1"
+                        or fields.get("display_id") != "0" or fields.get("target_checkable") != "true"
+                        or fields.get("target_checked") != str(expected_checked).lower()
+                        or fields.get("down_accepted") not in {"true", "false"}
+                        or fields.get("up_accepted") not in {"true", "false"}
+                        or fields.get("accepted") != str(fields["down_accepted"] == "true" and fields["up_accepted"] == "true").lower()
+                        or not times["action_start_ns"] <= touch_times["down_start_ns"] <= touch_times["down_end_ns"]
+                        <= touch_times["up_start_ns"] <= touch_times["up_end_ns"] <= times["action_end_ns"]):
+                    raise ValueError()
+                x, y = int(fields["touch_x"]), int(fields["touch_y"])
+                if not node.bounds[0] <= x < node.bounds[2] or not node.bounds[1] <= y < node.bounds[3]:
+                    raise ValueError()
         except (ValueError, KeyError, binascii.Error) as exc:
             raise failure("invalid_action_receipt") from exc
         try:
@@ -872,8 +1248,265 @@ class AndroidDevice:
         receipt.update(times, accepted=fields["accepted"] == "true", action_attempted=True,
                        boot_id=snapshot.boot_id, response_admitted=True)
         receipt.update({"target_" + key.replace("-", "_"): value for key, value in target.items()})
-        return ActionResult(start, end, snapshot, node, node, snapshot.observation_retries,
+        receipt.update({"anchor_" + key.replace("-", "_"): value
+                        for key, value in self._control_description(anchor).items()})
+        receipt["target_steps"] = target_steps
+        for key, item in (("guard_steps", guard_steps), ("expected_checked", expected_checked),
+                          ("requested_value", payload["value"])):
+            if item is not None:
+                receipt[key] = item
+        return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
                             input_method, MappingProxyType(receipt))
+
+    @staticmethod
+    def _popup_selection(selector: Selector, context: tuple[Selector, ...]) -> dict:
+        if (not isinstance(selector, Selector) or not selector.package
+                or selector.resource_id != selector.package + ":id/rl"
+                or not isinstance(context, tuple) or not 4 <= len(context) <= 12
+                or any(not isinstance(item, Selector) or item.package != selector.package
+                       or item.visible is not True or not item.text or not item.resource_id for item in context)):
+            raise ValueError("popup control requires its exact package/id and positive focused-app context")
+        _package(selector.package)
+        ids = [item.resource_id for item in context]
+        required = {selector.package + ":id/" + name for name in
+                    ("tvJBV1info", "tvV1C", "tvPriorityFrequency", "tvPriorityBand")}
+        if len(set(ids)) != len(ids) or not required <= set(ids):
+            raise ValueError("popup context requires distinct actual info, generation, frequency and band fields")
+        return {"selector": {key: value for key, value in vars(selector).items() if value is not None},
+                "context": [{key: value for key, value in vars(item).items() if value is not None} for item in context]}
+
+    @staticmethod
+    def _popup_fields(output: str) -> dict:
+        fields = {}
+        for line in output.splitlines():
+            if line.startswith("INSTRUMENTATION_RESULT: ") and "=" in line:
+                key, value = line[len("INSTRUMENTATION_RESULT: "):].split("=",1)
+                if key in fields:
+                    raise AndroidError("popup helper returned duplicate fields")
+                fields[key] = value
+        return fields
+
+    @staticmethod
+    def _popup_decode(value: str, *, json_value=False):
+        raw = base64.b64decode(value,validate=True)
+        if not raw or len(raw) > 196608:
+            raise ValueError("popup evidence size")
+        text = raw.decode("utf8",errors="strict")
+        return json.loads(text) if json_value else text
+
+    @staticmethod
+    def _validate_popup(binding, inventory, main_nodes, popup_nodes, selector, selection):
+        if not isinstance(binding,dict) or set(binding) != {"anchor_window","popup_window","anchor_context","popup_nodes"}:
+            raise ValueError("popup binding")
+        main, popup = binding["anchor_window"], binding["popup_window"]
+        for window in (main,popup):
+            if (not isinstance(window,dict) or any(type(window.get(key)) is not int for key in ("id","type","display_id","layer"))
+                    or window["id"] < 0 or window["type"] != 1 or window["display_id"] != 0
+                    or any(type(window.get(key)) is not bool for key in ("active","focused"))
+                    or window.get("root_package") != selector.package):
+                raise ValueError("popup window metadata")
+        if not isinstance(inventory,list) or any(not isinstance(item,dict) for item in inventory):
+            raise ValueError("popup inventory structure")
+        if (not main["active"] or not main["focused"] or popup["active"] or popup["focused"]
+                or main["id"] == popup["id"] or popup["layer"] <= main["layer"]
+                or not isinstance(inventory,list) or not 2 <= len(inventory) <= 64
+                or any(not isinstance(item,dict) for item in inventory)
+                or sum(item == main for item in inventory) != 1 or sum(item == popup for item in inventory) != 1
+                or sum(item.get("focused") is True for item in inventory) != 1
+                or len({item.get("id") for item in inventory}) != len(inventory)):
+            raise ValueError("popup/focused window identity")
+        if (len(popup_nodes) != 3 or [node.parent_index for node in popup_nodes] != [None,0,1]
+                or [node.class_name for node in popup_nodes] != ["android.widget.FrameLayout","android.widget.RelativeLayout","android.widget.ImageView"]
+                or popup_nodes[0].resource_id or popup_nodes[2].resource_id or not selector.matches(popup_nodes[1])
+                or [dict(node.attributes) for node in popup_nodes] != binding["popup_nodes"]):
+            raise ValueError("popup shape")
+        for node in popup_nodes:
+            if (node.package != selector.package or not node.enabled or not node.visible or node.clickable
+                    or node.long_clickable or node.checkable or node.attributes.get("password") != "false"
+                    or node.attributes.get("bounds") != popup["bounds"]
+                    or node.attributes.get("window-id") != str(popup["id"])
+                    or node.bounds[0] < 0 or node.bounds[1] < 0
+                    or node.bounds[2] <= node.bounds[0] or node.bounds[3] <= node.bounds[1]):
+                raise ValueError("popup node eligibility")
+        if any(node.attributes.get("window-id") != str(main["id"]) for node in main_nodes):
+            raise ValueError("focused hierarchy window mismatch")
+        actual_context = binding["anchor_context"]
+        if not isinstance(actual_context,list) or len(actual_context) != len(selection["context"]):
+            raise ValueError("focused popup context")
+        for actual, wanted in zip(actual_context,selection["context"]):
+            matches = [node for node in main_nodes if Selector(**wanted).matches(node)]
+            if (len(matches) != 1 or actual.get("selector") != wanted
+                    or dict(matches[0].attributes) != actual.get("attributes")
+                    or not matches[0].enabled or not matches[0].visible or matches[0].package != selector.package):
+                raise ValueError("focused popup context changed")
+
+    @staticmethod
+    def _popup_bindings_equal(left, right) -> bool:
+        """Compare logical roles across sessions, retaining all local ID guards."""
+        def role_binding(value):
+            copy = json.loads(json.dumps(value,allow_nan=False))
+            if not isinstance(copy,dict) or set(copy) != {"anchor_window","popup_window","anchor_context","popup_nodes"}:
+                raise ValueError()
+            anchor,popup = copy["anchor_window"],copy["popup_window"]
+            aid,pid = anchor["id"],popup["id"]
+            if type(aid) is not int or type(pid) is not int or not 0 <= aid <= 2147483647 or not 0 <= pid <= 2147483647 or aid == pid:
+                raise ValueError()
+            context,nodes = copy["anchor_context"],copy["popup_nodes"]
+            if not 4 <= len(context) <= 12 or len(nodes) != 3:
+                raise ValueError()
+            for record in context:
+                attrs = record["attributes"]
+                if attrs.pop("window-id") != str(aid):
+                    raise ValueError()
+            for attrs in nodes:
+                if attrs.pop("window-id") != str(pid):
+                    raise ValueError()
+            del anchor["id"],popup["id"]
+            return json.dumps(copy,sort_keys=True,separators=(",",":"),allow_nan=False)
+        try:
+            return role_binding(left) == role_binding(right)
+        except (ValueError,TypeError,KeyError):
+            return False
+
+    def popup_snapshot(self, selector: Selector, *, context: tuple[Selector, ...],
+                       deadline_ns: int | None = None) -> PopupSnapshot:
+        """Read a separate nonfocused popup and its actual focused app anchor."""
+        self._no_stream()
+        selection = self._popup_selection(selector,context)
+        if self.observation_backend != "observer":
+            raise AndroidError("popup observation requires the explicit observer backend")
+        start = self._clock_ns()
+        deadline = min(start+int(self.timeout_s*1e9),deadline_ns) if deadline_ns is not None else start+int(self.timeout_s*1e9)
+        boot,digest = self._boot_id(deadline),self._observer_identity(deadline)
+        foreground = self._foreground(deadline)
+        if foreground != selector.package + "/.V1Screen":
+            raise AndroidError("popup observation requires the actual focused V1Screen activity")
+        uptime_before = self._uptime(deadline)
+        request = uuid.uuid4().hex
+        encoded = base64.b64encode(json.dumps(selection,ensure_ascii=True).encode()).decode()
+        remaining = (deadline-self._clock_ns())//1_000_000
+        if remaining < 1100 or len(encoded) > 65536:
+            raise AndroidError("popup observation exceeds its deadline or argument bound")
+        try:
+            output = self._text(["shell","am","instrument","-w","-r","-e","request",request,
+                "-e","timeout_ms",str(min(5000,remaining-1000)),"-e","selection_base64",encoded,POPUP_OBSERVER_COMPONENT],deadline)
+        except AndroidError:
+            self.force_stop(OBSERVER_PACKAGE)
+            raise
+        main_xml = popup_xml = None
+        receipt = {"request":request,"observer_apk_sha256":digest,"host_start_ns":start,"ui_admitted":False}
+        try:
+            fields = self._popup_fields(output)
+            if (fields.get("request") != request or fields.get("popup_observer_protocol") != "1"
+                    or fields.get("popup_version") != OBSERVER_VERSION or fields.get("input_sent") != "false"
+                    or fields.get("popup_error") or not re.search(r"^INSTRUMENTATION_CODE:\s*-1\s*$",output,re.MULTILINE)):
+                raise ValueError("popup observer identity or result")
+            times = {key:int(fields[key]) for key in ("device_start_ns","read_start_ns","read_end_ns","device_end_ns")}
+            if not 0 < times["device_start_ns"] <= times["read_start_ns"] <= times["read_end_ns"] <= times["device_end_ns"]:
+                raise ValueError("popup observer times")
+            receipt.update(times,attempts=int(fields["attempts"]))
+            main_xml,popup_xml = (self._popup_decode(fields[key]) for key in ("anchor_xml_base64","popup_xml_base64"))
+            if len(main_xml.encode())+len(popup_xml.encode()) > 196608:
+                raise ValueError("popup hierarchy total bound")
+            main_nodes,popup_nodes = parse_ui(main_xml),parse_ui(popup_xml)
+            binding = self._popup_decode(fields["popup_binding_base64"],json_value=True)
+            inventory = self._popup_decode(fields["popup_inventory_base64"],json_value=True)
+            self._validate_popup(binding,inventory,main_nodes,popup_nodes,selector,selection)
+            uptime_after = self._uptime(deadline)
+            if (self._boot_id(deadline) != boot or self._foreground(deadline) != foreground
+                    or self._observer_identity(deadline) != digest or uptime_after < uptime_before
+                    or not uptime_before-0.02 <= times["device_start_ns"]/1e9 <= times["device_end_ns"]/1e9 <= uptime_after+0.02):
+                raise ValueError("popup identity or clock changed")
+        except (AndroidError,ValueError,TypeError,KeyError,binascii.Error) as exc:
+            error = AndroidObservationError("invalid_popup_observation",raw_xml=main_xml,
+                raw_observer_response=output,receipt={**receipt,"host_end_ns":self._clock_ns()})
+            error.raw_popup_xml,error.raw_popup_observer_response = popup_xml,output
+            raise error from exc
+        anchor = UiSnapshot(main_nodes,main_xml,start,self._clock_ns(),uptime_before,uptime_after,foreground,boot,
+            times["device_start_ns"],times["device_end_ns"],"observer",digest,"popup-1",OBSERVER_VERSION)
+        return PopupSnapshot(anchor,popup_nodes,popup_xml,MappingProxyType(binding),tuple(inventory),request,output)
+
+    def validated_window_touch(self, selector: Selector, *, context: tuple[Selector, ...]) -> ActionResult:
+        """One explicit native touch of the independently observed nonfocused popup."""
+        deadline = self._clock_ns()+int(self.timeout_s*1e9)
+        observed = self.popup_snapshot(selector,context=context,deadline_ns=deadline)
+        snapshot,node = observed.anchor,observed.popup_nodes[1]
+        selection = self._popup_selection(selector,context)
+        digest = self._observer_identity(deadline)
+        if (digest != snapshot.observer_apk_sha256 or self._boot_id(deadline) != snapshot.boot_id
+                or self._foreground(deadline) != snapshot.foreground_activity):
+            raise AndroidError("popup session changed before input")
+        uptime_before = self._uptime(deadline)
+        encode = lambda value:base64.b64encode(json.dumps(value,ensure_ascii=True).encode()).decode()
+        binding_encoded,selection_encoded = encode(dict(observed.metadata)),encode(selection)
+        request = uuid.uuid4().hex
+        start = self._clock_ns()
+        remaining = (deadline-start)//1_000_000
+        if remaining < 1100 or max(len(binding_encoded),len(selection_encoded)) > 65536:
+            raise AndroidError("popup input exceeds its deadline or argument bound")
+        base = {"request":request,"input_method":"validated_window_touch","control_action":"validated_window_touch",
+            "target_role":"popup","observer_apk_sha256":digest,"response_admitted":False,
+            "request_popup_base64":binding_encoded,"request_selection_base64":selection_encoded,
+            "popup_observation_request":observed.request}
+        output = None
+        end = None
+        def failure(code,receipt=None):
+            return AndroidControlError(code,dict(base,**(receipt or {})),host_start_ns=start,
+                host_end_ns=end if end is not None else self._clock_ns(),snapshot=snapshot,node=node,
+                raw_control_response=output,raw_popup_xml=observed.popup_raw_xml,
+                raw_popup_observer_response=observed.raw_observer_response)
+        try:
+            output = self._text(["shell","am","instrument","-w","-r","-e","request",request,
+                "-e","timeout_ms",str(min(5000,remaining-1000)),"-e","popup_control_protocol","1",
+                "-e","selection_base64",selection_encoded,"-e","expected_popup_base64",binding_encoded,POPUP_CONTROL_COMPONENT],deadline)
+        except AndroidError as exc:
+            end = self._clock_ns()
+            try:self.force_stop(OBSERVER_PACKAGE)
+            except AndroidError:base["cleanup_failed"] = True
+            raise failure("uncertain_popup_dispatch") from exc
+        end = self._clock_ns()
+        try:
+            fields = self._popup_fields(output)
+            if (fields.get("request") != request or fields.get("popup_control_protocol") != "1"
+                    or fields.get("popup_version") != OBSERVER_VERSION
+                    or fields.get("control_action") != "validated_window_touch" or fields.get("target_role") != "popup"):
+                raise ValueError("popup controller identity")
+            if fields.get("control_error"):
+                if not re.search(r"^INSTRUMENTATION_CODE:\s*0\s*$",output,re.MULTILINE):
+                    raise ValueError("popup error completion")
+                raise failure("popup_rejected_or_uncertain",{**fields,"response_admitted":True})
+            if not re.search(r"^INSTRUMENTATION_CODE:\s*-1\s*$",output,re.MULTILINE):
+                raise ValueError("popup input completion")
+            times = {key:int(fields[key]) for key in ("device_start_ns","before_ns","action_start_ns","down_start_ns",
+                "down_end_ns","up_start_ns","up_end_ns","action_end_ns","device_end_ns")}
+            ordered = list(times.values())
+            fresh_binding = self._popup_decode(fields["popup_binding_base64"],json_value=True)
+            if (fields.get("window_identity_scope") != "per_instrumentation_role_consistent"
+                    or fields.get("source_anchor_window_id") != str(observed.metadata["anchor_window"]["id"])
+                    or fields.get("source_popup_window_id") != str(observed.metadata["popup_window"]["id"])
+                    or fields.get("action_anchor_window_id") != str(fresh_binding["anchor_window"]["id"])
+                    or fields.get("action_popup_window_id") != str(fresh_binding["popup_window"]["id"])):
+                raise ValueError("popup role identity receipt")
+            if (ordered[0] <= 0 or ordered != sorted(ordered) or fields.get("action_attempted") != "true"
+                    or fields.get("display_id") != "0" or fields.get("down_attempts") != "1" or fields.get("up_attempts") != "1"
+                    or any(fields.get(key) not in {"true","false"} for key in ("accepted","down_accepted","up_accepted"))
+                    or fields["accepted"] != str(fields["down_accepted"] == "true" and fields["up_accepted"] == "true").lower()
+                    or not 0 < int(fields["down_uptime_ms"]) <= int(fields["up_uptime_ms"])
+                    or (int(fields["touch_x"]),int(fields["touch_y"])) != node.center
+                    or not self._popup_bindings_equal(fresh_binding,dict(observed.metadata))):
+                raise ValueError("popup input receipt")
+            uptime_after = self._uptime(deadline)
+            if (self._boot_id(deadline) != snapshot.boot_id or self._observer_identity(deadline) != digest
+                    or uptime_after < uptime_before or not uptime_before-0.02 <= ordered[0]/1e9 <= ordered[-1]/1e9 <= uptime_after+0.02):
+                raise ValueError("popup action identity or clocks")
+        except AndroidControlError:raise
+        except (AndroidError,ValueError,KeyError,TypeError,binascii.Error) as exc:
+            raise failure("invalid_popup_control_receipt") from exc
+        receipt = dict(base,**fields)
+        receipt.update(times,response_admitted=True,accepted=fields["accepted"] == "true",action_attempted=True,boot_id=snapshot.boot_id)
+        receipt.update({"target_"+key.replace("-","_"):val for key,val in self._control_description(node).items()})
+        return ActionResult(start,end,snapshot,node,node,(),"validated_window_touch",MappingProxyType(receipt),
+                            observed.popup_raw_xml,observed.raw_observer_response)
 
     def screenshot(self, path: str | Path) -> dict[str, int | str]:
         start = self._clock_ns()

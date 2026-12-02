@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.v1simple.observer" android:versionCode="5" android:versionName="1.4">
+    package="org.v1simple.observer" android:versionCode="9" android:versionName="1.8">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <application android:label="V1Simple bench observer" android:allowBackup="false"
         android:debuggable="false" android:hasCode="true" />
@@ -9,4 +9,8 @@
         android:label="V1Simple explicit semantic control" android:functionalTest="true" />
     <instrumentation android:name=".Stream" android:targetPackage="org.v1simple.observer"
         android:label="V1Simple passive UI observations" android:functionalTest="true" />
+    <instrumentation android:name=".PopupObserver" android:targetPackage="org.v1simple.observer"
+        android:label="V1Simple selected popup observation" android:functionalTest="true" />
+    <instrumentation android:name=".PopupControl" android:targetPackage="org.v1simple.observer"
+        android:label="V1Simple explicit popup touch" android:functionalTest="true" />
 </manifest>

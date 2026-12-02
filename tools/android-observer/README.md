@@ -42,17 +42,121 @@ accessibility services. Traversal has deadline, node, depth and output limits;
 missing children or exceeded limits produce an error instead of a partial tree.
 Password text is omitted. Hidden nodes are marked and cannot receive adapter input.
 
+`device.long_press(selector, duration_ms=900)` remains an explicit ADB gesture
+route. It resolves fresh semantic bounds, pins boot/foreground/helper identity,
+and dispatches one `input swipe x y x y duration` command. Its `adb_long_press`
+receipt reports `transport_outcome="command_completed"` or `"uncertain"`, the
+actual snapshot target, native-screen coordinates, hold duration and host bounds.
+ADB exit zero establishes command completion, not touch delivery; it does not
+produce an `accepted` flag. A failed or timed-out dispatch retains the original
+snapshot and an attempted-input `AndroidControlError` receipt and is never retried.
+Independent detector commands and fresh UI determine the result. This route never
+runs as an automatic fallback from a semantic long-click.
+
 `device.semantic_click(selector)` and `device.semantic_long_click(selector)`
-explicitly use `.Control`; each requires
-the observer backend. It first obtains a fresh observation, then the controller
-independently traverses the active window and requires a unique package/resource
-ID. The exact text, description, class and bounds must still match. The target
-must be enabled, visible and clickable or long-clickable, as appropriate, immediately
-before one explicitly selected `ACTION_CLICK` or
-[`ACTION_LONG_CLICK`](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction#ACTION_LONG_CLICK)
-invocation. Clickable and long-clickable flags are separately observed in the
-receipt. There is no gesture fallback or automatic input retry. Target data is
-sent as bounded base64 JSON rather than remote shell text.
+explicitly use `.Control`; each requires the observer backend. A fresh observation
+selects exactly one node using all supplied selector attributes. The controller
+independently requires the same unique selector match and exact package, resource
+ID, text, description, class and bounds. Repeated resource IDs are allowed only
+when the complete selector is unique. Framework IDs such as `android:id/title`
+remain owned by the node's actual foreground package.
+
+`semantic_click(selector, clickable_ancestor=True)` explicitly selects the nearest
+clickable node on the selected node's actual parent chain, including itself. The
+chain is bounded to sixteen parents and its exact attributes and relationship are
+revalidated natively; an anonymous parent is never selected by coordinates.
+With `expected_checked=True` or `False`, the nearest ancestor subtree containing
+checkable nodes must contain exactly one, before reaching a scrolling container
+or the window root. That guard must be visible, enabled,
+non-password and still have the expected checked state. The request and receipt
+retain the anchor, parent path, target, guard and expected state. Ambiguous or
+changed state fails before input; this is not a repeated toggle-until-matched loop.
+
+`semantic_click(selector, expected_checked=False, checkable_target=True)` explicitly
+clicks the guarded checkable node itself, rather than the title or ancestor. The
+native action must be advertised by that actual node; the receipt identifies
+`target_role="checkable"`. This is a separately selected route, not an automatic
+retry after an ineffective title click.
+
+`validated_touch(selector, expected_checked=False, context=(...))` is a separate
+operation for checkable choices that do not expose an accessibility click. The
+caller supplies selectors for the positive dialog title and every choice. The
+native controller revalidates all context attributes and checked states, requires
+the complete visible checkable set under the actual ListView parent and exactly
+one checked choice, and rejects a missing, extra, foreign or changed choice. Only
+an active, focused application window on default display zero is supported.
+The center comes from the freshly validated native target bounds and must be
+inside the target and window. There are no host-provided coordinates.
+
+The controller injects exactly one touchscreen DOWN and one UP in a `finally`
+cleanup, recycling both events. It records separate attempt counts, acceptance,
+coordinates, context counts, elapsed-time bounds and event uptime timestamps.
+Both injections must be accepted for delivery acceptance. The watchdog does not
+finish the helper between the pair; a failed or interrupted dispatch remains
+uncertain and is never repeated. The input method and control action are both
+`validated_touch`. It never runs automatically as a semantic-click fallback.
+[`UiAutomation.injectInputEvent`](https://developer.android.com/reference/android/app/UiAutomation#injectInputEvent(android.view.InputEvent,boolean))
+provides cross-application event injection; acceptance still requires independent
+application readback before a test can pass. Ordinary semantic clicks remain
+accessibility actions. No generic canvas touch or text replacement is supported.
+
+`semantic_set_progress(selector, value)` requires an advertised
+[`ACTION_SET_PROGRESS`](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction#ACTION_SET_PROGRESS)
+and fresh range metadata. The requested finite value must be within the observed
+range, integral for an integer range, and representable by the action's float
+argument. The controller verifies the same range and current value immediately
+before one call. `semantic_scroll(selector, direction="forward" | "backward")`
+requires a scrollable node advertising the selected action and invokes it once.
+The caller independently observes the result and owns bounded navigation.
+
+The one-shot Observer includes action IDs, checked/checkable state and range
+minimum, maximum, current value and type. This reports actual accessibility
+capabilities rather than inferring support from a widget class. Explicitly hidden
+nodes can retain clipped or reversed bounds without coercion; invalid geometry
+cannot authorize input. Reversed visible bounds fail observation. A failed
+observer XML admission raises `AndroidObservationError` with raw XML, raw helper
+response and an identity/time receipt for private evidence preservation; none of
+that failed UI data is admitted as an observation.
+
+Every action target must be enabled, visible and meet the selected capability
+immediately before exactly one `performAction` call. There is no gesture fallback
+or automatic input retry. Target and parameter data use bounded base64 JSON rather
+than remote shell text. Text replacement is not supported.
+
+A separate `popup_snapshot(selector, context=(...))` observes the proven
+three-node nonfocused mute popup. It uses the public interactive-window inventory
+on default display zero, rather than pretending the popup belongs to the focused
+root. `PopupSnapshot.anchor` is the complete actual focused V1Screen hierarchy;
+`popup_nodes` and `popup_raw_xml` retain the separate FrameLayout → RelativeLayout
+(`id/rl`) → ImageView tree. Window IDs, types, layers, bounds and focus/active flags
+are retained with the exact positive info, generation, priority frequency and band
+context. Availability retries discard the entire incomplete attempt within one
+deadline. A complete inventory is one `getWindowsOnAllDisplays()` result, never a
+merge of earlier results. Its scope is interactive window metadata plus the
+selected app trees, not every composited surface or every foreign hierarchy.
+
+`validated_window_touch(selector, context=(...))` is an explicit separate input
+route for that noncheckable popup. The controller freshly reads the same popup
+and focused anchor and compares their metadata, exact shape and context with the
+independent observer source. Accessibility window IDs can be renumbered when a
+new UiAutomation session connects. Cross-session comparison therefore excludes
+only the two window IDs and their role-consistent node `window-id` attributes.
+Each capture still requires distinct actual window IDs and exact window-to-node
+ID agreement; every other field remains strict. Original and fresh IDs remain in
+the receipt with `window_identity_scope="per_instrumentation_role_consistent"`;
+the evidence does not claim physical-window identity continuity across sessions. It requires default-display application windows,
+a nonfocused/inactive popup above the focused/active app window and eligible
+matching package nodes. Its one DOWN/UP pair uses the freshly observed popup
+center. It never substitutes a semantic click or the choice-dialog touch route.
+
+The action receipt contains the original and freshly revalidated popup binding,
+actual inventory, source request, native point and separate injection counts,
+acceptance and clock bounds. `ActionResult` and `AndroidControlError` expose
+`raw_popup_xml` and `raw_popup_observer_response` in addition to the focused main
+snapshot and raw controller reply. Callers preserve all sources before projecting
+app fields. A failed pre-input observation similarly retains its raw sources on
+`AndroidObservationError`; it admits no input. The original Observer, Control and
+Stream routes retain their existing scopes.
 
 The receipt records a fresh request token, exact helper build, revalidated target,
 Android action time bounds and the action's acceptance. Acceptance is input

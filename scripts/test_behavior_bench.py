@@ -292,13 +292,16 @@ class Fixture:
             return [{"check": name, "result": "PASS"}
                     for name in sorted(bench.required_checks(self.suite) - {
                         "jbv1_visual", "jbv1_topology", "jbv1_timing_android",
-                        "jbv1_timing_visual", "jbv1_android_restoration"})]
+                        "jbv1_timing_visual", "jbv1_android_restoration", "jbv1_settings_restoration",
+                        "jbv1_soft_mute_visual"})]
 
         def restore_jbv1(runner):
             self.events.append("jbv1_restore")
             if "jbv1_restoration" in self.failures:
                 raise bench.Incomplete("fixture app readback unavailable")
             runner.checks.append({"check": "jbv1_android_restoration", "result": "PASS"})
+            if self.suite == "jbv1-settings":
+                runner.checks.append({"check": "jbv1_settings_restoration", "result": "PASS"})
 
         def analyze_jbv1(_directory):
             self.events.append(self.suite + "_analysis")
@@ -322,11 +325,15 @@ class Fixture:
                 stack.enter_context(patch.object(bench, "analyze_warning", side_effect=lambda *a, **kw:
                     [{"check": name, "result": "PASS"} for name in bench.WARNING_CHECKS]))
             if self.suite in bench.JBV1_SUITES:
-                collector = "run_round_trip" if self.suite == "jbv1" else "run_timing_train"
-                analyzer = "analyze_round_trip" if self.suite == "jbv1" else "analyze_timing_train"
-                stack.enter_context(patch("jbv1." + collector, side_effect=collect_jbv1, create=True))
+                collector = "run_round_trip" if self.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute") else "run_timing_train"
+                analyzer = "analyze_round_trip" if self.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute") else "analyze_timing_train"
+                collection_path = "jbv1_preferences.run_preferences" if self.suite == "jbv1-settings" else "jbv1." + collector
+                stack.enter_context(patch(collection_path, side_effect=collect_jbv1, create=True))
                 stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
                 stack.enter_context(patch("jbv1." + analyzer, side_effect=analyze_jbv1, create=True))
+                if self.suite in ("jbv1-controls","jbv1-soft-mute"):
+                    stack.enter_context(patch("jbv1_soft_mute.analyze_soft_mute",return_value={
+                        "check":"jbv1_soft_mute_visual","result":"PASS"}))
             self.runner = bench.Runner(args, self.directory)
             self.runner.colors = MethodType(lambda runner: self.colors(runner), self.runner)
             if self.suite in ("audio", "k-volume"):
@@ -914,6 +921,45 @@ class CoordinatorTests(unittest.TestCase):
         self.assertLess(fixture.events.index("camera_start"), fixture.events.index("jbv1-timing_collect"))
         self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
         self.assertLess(fixture.events.index("usb_close"), fixture.events.index("jbv1-timing_analysis"))
+
+    def test_jbv1_settings_restores_without_starting_camera_or_replay(self):
+        fixture = Fixture(self.directory, suite="jbv1-settings")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1-settings"))
+        self.assertNotIn("camera_start", fixture.events)
+        self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
+
+    def test_jbv1_controls_extends_core_camera_checks_and_restores_before_analysis(self):
+        fixture = Fixture(self.directory, suite="jbv1-controls")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1-controls"))
+        self.assertLess(fixture.events.index("camera_start"), fixture.events.index("jbv1-controls_collect"))
+        self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
+        self.assertLess(fixture.events.index("usb_close"), fixture.events.index("jbv1-controls_analysis"))
+
+    def test_focused_soft_mute_suite_reuses_core_and_requires_its_separate_physical_check(self):
+        fixture = Fixture(self.directory, suite="jbv1-soft-mute")
+        result = fixture.execute()
+        self.assertEqual(result["result"],"PASS",result)
+        self.assertEqual(result["restoration"],"verified")
+        self.assertEqual({row["check"] for row in result["checks"]},bench.required_checks("jbv1-soft-mute"))
+        self.assertNotIn("jbv1_detector_volume_range",bench.required_checks("jbv1-soft-mute"))
+        self.assertLess(fixture.events.index("usb_close"),fixture.events.index("jbv1-soft-mute_analysis"))
+
+    def test_jbv1_settings_failure_still_restores_device_and_keeps_original_failure(self):
+        fixture = Fixture(self.directory, ("jbv1_collection",), suite="jbv1-settings")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "INCOMPLETE")
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertIn("jbv1_restore", fixture.events)
+        self.assertIn("usb_close", fixture.events)
 
     def test_jbv1_timing_failure_keeps_independent_android_and_dut_recovery(self):
         for failure in ("jbv1_before_app_snapshot", "jbv1_collection", "jbv1_restoration"):

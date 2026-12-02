@@ -667,7 +667,7 @@ def warning_scenario() -> dict[str, Any]:
         for index in range(28)]}
 
 
-def jbv1_scenario() -> dict[str, Any]:
+def jbv1_scenario(*, live_seconds: int = 120) -> dict[str, Any]:
     """Bounded continuous phases advanced by the app runner's observed results.
 
     Numeric phase indices become generic external_N labels in replay evidence;
@@ -680,13 +680,18 @@ def jbv1_scenario() -> dict[str, Any]:
               (False, "Ka", 34700), (True, "Ka", 34850),
               (False, "K", 24150), (True, "Ka", 34700),
               (False, "Ka", 34700)]
-    return {"band": "Ka", "frequencyMHz": 34700, "samples": [
-        {"offsetSeconds": (phase * 360 + tick) / 3,
+    if type(live_seconds) is not int or not 120 <= live_seconds <= 900:
+        raise ValueError("JBV1 live phase requires 120..900 whole seconds")
+    samples, start_tick = [], 0
+    for phase, (active, band, frequency) in enumerate(phases):
+        ticks = live_seconds * 3 if phase == 1 else 360
+        samples.extend({"offsetSeconds": (start_tick + tick) / 3,
          "strength": 6, "direction": "FRONT", "muteState": "off",
          "active": active, "band": band, "frequencyGHz": frequency / 1000,
          "phaseIndex": phase}
-        for phase, (active, band, frequency) in enumerate(phases)
-        for tick in range(360)]}
+        for tick in range(ticks))
+        start_tick += ticks
+    return {"band": "Ka", "frequencyMHz": 34700, "samples": samples}
 
 
 def jbv1_timing_scenario() -> dict[str, Any]:
@@ -769,6 +774,7 @@ class ReplaySession:
         self.master_fd: int | None = None
         self.events: list[dict[str, Any]] = []
         self.control_requests: list[dict[str, Any]] = []
+        self.fixture_recovery_requests: list[dict[str, Any]] = []
         self._offset, self._pending = 0, b""
         self._completion_target = 1
         self.result: dict[str, Any] | None = None
@@ -958,6 +964,87 @@ class ReplaySession:
         self.control_requests.append(record)
         return dict(record)
 
+    def reset_fixture_soft_mute(self) -> dict[str, Any]:
+        """Write the owned fixture's mute reset once; never an app ESP command.
+
+        The caller must already prove that its accepted app mute owns this
+        fixture state. Only later source feedback and fresh app observations
+        establish restoration. This operation cannot qualify policy unmute.
+        """
+        if (self.scenario != "jbv1" or not self._released or self.master_fd is None
+                or self.result is not None):
+            raise CaptureError("fixture recovery requires the released owned JBV1 replay")
+        if self.fixture_recovery_requests:
+            raise CaptureError("fixture mute recovery was already attempted; it cannot be retried")
+        problem = self.health_problem()
+        if problem:
+            raise CaptureError(problem)
+        transports = [event for event in self.events if event.get("state") == "session_transport"]
+        stimuli = [event for event in self.events if event.get("state") == "stimulus_requested"]
+        samples = self.authored.get("samples", []) if isinstance(self.authored, dict) else []
+        if (not transports or transports[-1].get("active") is not True or not stimuli
+                or not samples or any(sample.get("muteState") != "off" for sample in samples)):
+            raise CaptureError("fixture mute recovery has no active authored-unmuted source")
+        last = stimuli[-1]
+        expected = last.get("expected")
+        if (not isinstance(expected, dict) or expected.get("muted") is not True
+                or expected.get("phase") not in {"external_1", "external_2", "external_3"}):
+            raise CaptureError("fixture mute recovery requires a currently muted supported phase")
+        before = round(self.clock() * 1e9)
+        when, sequence = last.get("requestedHostMonotonicNs"), last.get("stimulusSequence")
+        if (type(when) is not int or not 0 < when <= before
+                or type(sequence) is not int or sequence <= 0):
+            raise CaptureError("fixture mute recovery source has invalid request identity/time")
+        intent_path = self.out_dir / "fixture-soft-mute-recovery-intent.json"
+        receipt_path = self.out_dir / "fixture-soft-mute-recovery-receipt.json"
+        if intent_path.exists() or receipt_path.exists():
+            raise CaptureError("fixture mute recovery has an existing intent; input cannot be repeated")
+        record = {"control": "reset_fixture_soft_mute", "scope": "recovery_only_not_app_command",
+                  "fixture_recovery_sequence": 1, "source_phase": expected["phase"],
+                  "source_stimulus": json.loads(json.dumps(last, allow_nan=False)),
+                  "after_event_index": len(self.events), "before_event_count": len(self.events),
+                  "after_stimulus_sequence": sequence, "request_before_ns": before,
+                  "write_attempts": 0, "bytes_written": None, "transport_outcome": "not_dispatched",
+                  "app_command_emitted": False, "intent_path": str(intent_path), "receipt_path": str(receipt_path)}
+        # An exclusive, durable intent precedes any write. Its existence also
+        # blocks a new owner from accidentally replaying an uncertain toggle.
+        try:
+            with intent_path.open("x", encoding="utf-8") as handle:
+                json.dump(record, handle, indent=2, sort_keys=True, allow_nan=False)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            directory_fd = os.open(self.out_dir, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError as exc:
+            raise CaptureError("fixture recovery intent could not be durably recorded; no input dispatched") from exc
+        self.fixture_recovery_requests.append(record)
+        record["write_attempts"] = 1
+        record["transport_outcome"] = "uncertain"
+        failure = None
+        try:
+            record["bytes_written"] = os.write(self.master_fd, b"m")
+            if record["bytes_written"] != 1:
+                raise CaptureError("fixture mute recovery input was not written completely")
+            record["transport_outcome"] = "command_written"
+        except Exception as exc:
+            failure = exc
+        finally:
+            record["request_after_ns"] = round(self.clock() * 1e9)
+            record["after_event_count"] = len(self.events)
+            try:
+                _write_json(receipt_path, record)
+            except Exception as exc:
+                failure = failure or exc
+        if failure is not None:
+            error = CaptureError("fixture mute recovery is uncertain; input must not be repeated")
+            error.fixture_recovery_receipt = json.loads(json.dumps(record))
+            raise error from failure
+        return json.loads(json.dumps(record))
+
     def _jbv1_controlled_completion(self, phases: list[dict[str, Any]]) -> bool:
         if ([phase["phase"] for phase in phases] != [f"external_{index}" for index in range(7)]
                 or [request["expected_phase"] for request in self.control_requests]
@@ -1109,6 +1196,7 @@ class ReplaySession:
             "controlled_phases_completed": controlled_complete,
             "fixed_train_completed": train_complete,
             "control_requests": self.control_requests,
+            "fixture_recovery_requests": self.fixture_recovery_requests,
             "returncode": code, "graceful_stop_confirmed": graceful, "errors": errors,
             "complete_count": complete_count, "events": self.events,
             "accepted_clear_events": [event for event in self.events if is_clear_notification(event)],

@@ -46,7 +46,7 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
-JBV1_SUITES = ("jbv1", "jbv1-timing")
+JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 AUDIO_CHECKS = audio_check_names("audio")
 
@@ -72,6 +72,14 @@ def required_checks(suite: str) -> set[str]:
     if suite == "jbv1-timing":
         from jbv1 import TIMING_CHECKS
         checks.update(TIMING_CHECKS)
+    if suite == "jbv1-settings":
+        checks.update(("jbv1_preferences", "jbv1_settings_restoration", "jbv1_android_restoration"))
+    if suite == "jbv1-controls":
+        from jbv1 import CONTROL_CHECKS
+        checks.update(CONTROL_CHECKS)
+    if suite == "jbv1-soft-mute":
+        from jbv1 import SOFT_MUTE_CHECKS
+        checks.update(SOFT_MUTE_CHECKS)
     return checks
 
 
@@ -600,7 +608,7 @@ class Runner:
         progress("restoring and checking the original configuration")
         android_error = None
         if any((self.directory / name).exists() for name in
-               ("jbv1-android-recovery.json", "jbv1-android-awake.json")):
+               ("jbv1-android-recovery.json", "jbv1-android-awake.json", "jbv1-settings-recovery.json")):
             try:
                 from jbv1 import restore_android
                 restore_android(self)
@@ -735,7 +743,7 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES):
+                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite != "jbv1-settings":
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
@@ -754,12 +762,15 @@ class Runner:
                     self.checks.extend(run_audio_cases(self))
                 if self.args.suite == "warning":
                     self.warning()
-                if self.args.suite == "jbv1":
+                if self.args.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute"):
                     from jbv1 import run_round_trip
                     self.checks.extend(run_round_trip(self))
                 if self.args.suite == "jbv1-timing":
                     from jbv1 import run_timing_train
                     self.checks.extend(run_timing_train(self))
+                if self.args.suite == "jbv1-settings":
+                    from jbv1_preferences import run_preferences
+                    self.checks.extend(run_preferences(self))
                 completed = True
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -798,9 +809,12 @@ class Runner:
                     self.checks.extend(analyze_audio_cases(self.directory))
                 if self.args.suite == "warning":
                     self.checks.extend(analyze_warning(self.directory, tolerance=self.args.tolerance))
-                if self.args.suite == "jbv1":
+                if self.args.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute"):
                     from jbv1 import analyze_round_trip
                     self.checks.extend(analyze_round_trip(self.directory))
+                    if self.args.suite in ("jbv1-controls","jbv1-soft-mute"):
+                        from jbv1_soft_mute import analyze_soft_mute
+                        self.checks.append(analyze_soft_mute(self.directory))
                 if self.args.suite == "jbv1-timing":
                     from jbv1 import analyze_timing_train
                     self.checks.extend(analyze_timing_train(self.directory))
@@ -1283,9 +1297,9 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
-            if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
+            if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)

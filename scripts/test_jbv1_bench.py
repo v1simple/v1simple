@@ -680,7 +680,7 @@ class TimingStreamSourceTests(unittest.TestCase):
         stream.mkdir(parents=True)
         before = (ClockProbe("boot-one",9*NS+5_000_000,9*NS+7_000_000,8*NS,8*NS+10_000_000,"8.00 100.00"),)
         after = (ClockProbe("boot-one",31*NS+5_000_000,31*NS+7_000_000,30*NS,30*NS+10_000_000,"30.00 100.00"),)
-        identity = {"request":"fixture-request","stream_protocol":1,"helper_version":"1.4","helper_apk_sha256":"a"*64}
+        identity = {"request":"fixture-request","stream_protocol":1,"helper_version":subject.OBSERVER_VERSION,"helper_apk_sha256":"a"*64}
         header = {**identity,"kind":"header","device_start_ns":10*NS,"duration_ms":15000,"interval_ms":50,
                   "clock":"elapsedRealtimeNanos","cache_mode":"clearCache_before_each_attempt",
                   "child_prefetching_strategy":"not_applicable","child_prefetching_flags":0,
@@ -1032,6 +1032,42 @@ class AndroidRestorationTests(unittest.TestCase):
             with patch("android.AndroidDevice.select", return_value=self.device()) as select:
                 self.assertEqual(subject.restore_android(runner), "verified")
             select.assert_called_once_with("fixture-tablet", adb="adb")
+
+    def test_main_screen_alone_cannot_hide_unverified_owned_volume_restoration(self):
+        for filename,schema in (("jbv1-controls-recovery.json",1),("jbv1-app-volume-recovery.json",1),
+                                ("jbv1-soft-mute-recovery.json",2)):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                (directory/"jbv1").mkdir()
+                subject.atomic_json(directory/subject.RECOVERY_FILE,self.saved())
+                runner,device = self.runner(directory),self.device()
+                control = {"schema":schema,"binding":{"identity":deepcopy(runner.expected)},"restoration":"unverified"}
+                subject.atomic_json(directory/filename,control)
+                with patch("android.AndroidDevice.select",return_value=device):
+                    with self.assertRaisesRegex(subject.Incomplete,"audio controls"):
+                        subject.restore_android(runner)
+                    self.assertFalse(runner.checks)
+                    self.assertEqual(device.stops,1)
+                    subject.atomic_json(directory/filename,{**control,"intents":[]})
+                    self.assertEqual(subject.restore_android(runner),"verified")
+                    subject.atomic_json(directory/filename,{**control,"restoration":"verified"})
+                    self.assertEqual(subject.restore_android(runner),"verified")
+                self.assertEqual(len(runner.checks),1)
+
+    def test_owned_audio_journal_schema_must_match_its_specific_owner(self):
+        for filename,schema in (("jbv1-controls-recovery.json",2),("jbv1-app-volume-recovery.json",2),
+                                ("jbv1-soft-mute-recovery.json",1)):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as temporary:
+                directory=Path(temporary)
+                (directory/"jbv1").mkdir()
+                subject.atomic_json(directory/subject.RECOVERY_FILE,self.saved())
+                runner=self.runner(directory)
+                subject.atomic_json(directory/filename,{"schema":schema,"identity":deepcopy(runner.expected),
+                                                        "restoration":"verified","intents":[]})
+                with patch("android.AndroidDevice.select",return_value=self.device()):
+                    with self.assertRaisesRegex(subject.Incomplete,"audio controls"):
+                        subject.restore_android(runner)
+                self.assertFalse(runner.checks)
 
     def test_version_drift_or_unowned_preference_change_blocks_cleanup_before_actions(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2023,6 +2059,78 @@ class SemanticControlReceiptTests(unittest.TestCase):
                 self.assertEqual(action["control_receipt"], receipt)
                 self.assertEqual(subject._load(driver.directory/"action-00001.json")["control_receipt"], receipt)
 
+    def test_settings_slider_and_scroll_arguments_are_delivered_once_and_recorded(self):
+        receipt = {"response_admitted":True,"action_attempted":True,"accepted":True}
+        for method,arguments,expected in (
+            ("semantic_click",{"clickable_ancestor":True,"expected_checked":False},
+             {"clickable_ancestor":True,"expected_checked":False}),
+            ("semantic_click",{"checkable_target":True,"expected_checked":False},
+             {"checkable_target":True,"expected_checked":False}),
+            ("validated_touch",{"expected_checked":False,"context":("title","first","second")},
+             {"expected_checked":False,"context":("title","first","second")}),
+            ("validated_window_touch",{"context":("focused_app","frequency")},
+             {"context":("focused_app","frequency")}),
+            ("semantic_set_progress",{"value":9},{"value":9}),
+            ("semantic_scroll",{"direction":"forward"},{"direction":"forward"}),
+        ):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as temporary:
+                device = self.device(receipt)
+                calls = []
+                receipt_method = "semantic_scroll_forward" if method == "semantic_scroll" else method
+                def invoke(selector,**parameters):
+                    calls.append(parameters)
+                    return device.control(selector,receipt_method)
+                setattr(device,method,invoke)
+                driver = self.driver(device,Path(temporary))
+                result = getattr(driver,method)("setting",SimpleNamespace(package="example.jbv1"),**arguments)
+                self.assertEqual(calls,[expected])
+                self.assertEqual(device.inputs,1)
+                self.assertEqual(result["input_method"],receipt_method)
+                self.assertEqual(subject._load(driver.directory/"action-00001.json")["control_receipt"],receipt)
+
+    def test_invalid_observer_ui_is_retained_without_becoming_a_semantic_observation(self):
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            error = RuntimeError("invalid hierarchy")
+            error.raw_xml = '<hierarchy><node bounds="[1,4][2,3]"/></hierarchy>'
+            error.raw_observer_response = "original instrumentation response"
+            error.observation_receipt = {"request":"fresh","ui_admitted":False}
+            device = self.device()
+            def reject(): raise error
+            device.snapshot = reject
+            driver = self.driver(device,Path(temporary))
+            with self.assertRaises(RuntimeError) as caught:
+                driver.observe("settings")
+            self.assertIs(caught.exception,error)
+            record = json.loads((driver.directory/"observation-error-00001.json").read_text())
+            self.assertFalse(record["ui_admitted"])
+            self.assertEqual((driver.directory/record["raw_xml"]["path"]).read_text(),error.raw_xml)
+            self.assertEqual(driver.observations,[])
+
+    def test_popup_observation_error_before_dispatch_is_retained_without_an_action(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            error=RuntimeError("popup changed before input")
+            error.raw_xml='<hierarchy/>'
+            error.raw_popup_xml='<popup state="incomplete"/>'
+            error.raw_popup_observer_response='actual failed popup observation'
+            error.observation_receipt={"request":"original","input_sent":False}
+            device=self.device()
+            def reject(*args,**kwargs):raise error
+            device.validated_window_touch=reject
+            driver=self.driver(device,Path(temporary))
+            with self.assertRaises(RuntimeError) as caught:
+                driver.validated_window_touch("soft_mute",SimpleNamespace(package="example.jbv1"),context=())
+            self.assertIs(caught.exception,error)
+            self.assertEqual(driver.actions,[])
+            self.assertEqual(driver.observations,[])
+            saved=subject._load(driver.directory/'popup-observation-error-00001.json')
+            self.assertFalse(saved['input_attempted'])
+            self.assertFalse(saved['ui_admitted'])
+            self.assertEqual((driver.directory/saved['raw_popup_xml']['path']).read_text(),error.raw_popup_xml)
+            self.assertEqual((driver.directory/saved['raw_popup_observer_response']['path']).read_text(),
+                             error.raw_popup_observer_response)
+            self.assertEqual(device.inputs,0)
+
     def test_rejected_unattempted_or_unadmitted_result_is_retained_and_never_retried(self):
         for method, field in ((method, field) for method in ("semantic_click", "semantic_long_click")
                               for field in ("accepted", "action_attempted", "response_admitted")):
@@ -2112,6 +2220,33 @@ class SemanticControlReceiptTests(unittest.TestCase):
                 self.assertIs(caught.exception, error)
                 self.assertEqual(device.inputs, 1)
                 self.assertEqual(driver.actions[0]["source_capture_error"], "Incomplete")
+
+    def test_uncertain_physical_long_press_is_recorded_once_without_delivery_claim(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            error=RuntimeError("ADB reply lost after dispatch")
+            error.code="uncertain_adb_long_press"
+            error.control_receipt={"receipt_kind":"adb_command","action_attempted":True,
+                                   "command_completed":False,"transport_outcome":"uncertain","hold_ms":900}
+            error.host_start_ns,error.host_end_ns=2*NS,2*NS+10_000_000
+            error.raw_control_response="actual uncertain ADB outcome"
+            device=self.device(error=error)
+            calls=[]
+            def hold(selector,*,duration_ms):
+                calls.append(duration_ms)
+                return device.control(selector,"adb_long_press")
+            device.long_press=hold
+            driver=self.driver(device,Path(temporary))
+            with self.assertRaises(RuntimeError) as caught:
+                driver.long_press("esp_mute_off",SimpleNamespace(package="example.jbv1"),value=False)
+            self.assertIs(caught.exception,error)
+            self.assertEqual(calls,[900])
+            self.assertEqual(device.inputs,1)
+            record=subject._load(driver.directory/'action-00001.json')
+            self.assertEqual(record['input_method'],'adb_long_press')
+            self.assertEqual(record['control_receipt'],error.control_receipt)
+            self.assertNotIn('accepted',record['control_receipt'])
+            self.assertIs(record['value'],False)
+            self.assertTrue((driver.directory/record['raw_source']['path']).is_file())
 
 
 if __name__ == "__main__":

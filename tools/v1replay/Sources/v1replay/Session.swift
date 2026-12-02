@@ -379,6 +379,25 @@ extension V1 {
                 }
                 effects = [.reply(reply)]
 
+            case PacketID.reqCurrentVolume.rawValue:
+                guard packet.payload.isEmpty else {
+                    return rejectUnexpectedPayload(packet)
+                }
+                // ESP 3.016 p31 explicitly lists V4.1026+ for this query.
+                // Older/unknown models keep the existing unhandled policy.
+                guard let build = Session.gen2Build(version: config.version), build >= 1026 else {
+                    return CommandOutcome(packet: packet, effects: [.unhandled])
+                }
+                effects = [.reply(ReplyDecision(
+                    channel: .displayShort,
+                    bytes: V1.currentVolumePacket(
+                        header: config.header,
+                        main: controlState.mainVolume,
+                        muted: controlState.mutedVolume,
+                        checksum: config.outboundChecksum
+                    )
+                ))]
+
             case PacketID.reqAllVolume.rawValue:
                 guard packet.payload.isEmpty else {
                     return rejectUnexpectedPayload(packet)

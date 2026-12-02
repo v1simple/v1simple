@@ -210,6 +210,19 @@ class DeliveryTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_extended_controls_keep_the_live_alert_for_the_declared_case_budget(self):
+        original = subject.jbv1_scenario()["samples"]
+        extended = subject.jbv1_scenario(live_seconds=600)["samples"]
+        self.assertEqual(len(original),7*360)
+        self.assertEqual([sum(row["phaseIndex"] == index for row in extended) for index in range(7)],
+                         [360,1800,360,360,360,360,360])
+        self.assertTrue(all(abs(right["offsetSeconds"]-left["offsetSeconds"]-1/3)<1e-10
+                            for left,right in zip(extended,extended[1:])))
+        self.assertTrue(all(row["active"] and row["frequencyGHz"] == 34.7
+                            for row in extended if row["phaseIndex"] == 1))
+        with self.assertRaises(ValueError):
+            subject.jbv1_scenario(live_seconds=119)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -253,13 +266,14 @@ class CaptureTests(unittest.TestCase):
                              *capture_replies(4, 1_000_000_000))
         return session
 
-    def jbv1_phase(self, session, index, *, final_display=True, sequence=None):
+    def jbv1_phase(self, session, index, *, final_display=True, sequence=None, muted=False):
         self.clock.now += .1
         when = round(self.clock() * 1e9)
         sequence = index+1 if sequence is None else sequence
         session.process.feed({"state": "stimulus_requested", "stimulusSequence": sequence,
             "requestedHostMonotonicNs": when, "sourceIndex": index * 360,
-            "expected": {"phase": f"external_{index}", "alerts": [] if index % 2 == 0 else ["active"]}})
+            "expected": {"phase": f"external_{index}", "muted": muted,
+                         "alerts": [] if index % 2 == 0 else ["active"]}})
         if index == 6:
             session.process.feed({**clear_event(when + 10_000_000), "stimulusSequence": sequence,
                                   "emissionOrdinal": 0})
@@ -316,6 +330,103 @@ class CaptureTests(unittest.TestCase):
         self.assertFalse(result["lifecycle_completed"])
         self.assertFalse(result["controlled_phases_completed"])
         self.assertTrue(result["graceful_stop_confirmed"])
+
+    def muted_fixture(self, phase=1):
+        session = self.jbv1()
+        with mock.patch.object(subject.os, "write", return_value=1):
+            session.release_after_idle(3, timeout_s=1)
+            self.jbv1_phase(session, 0)
+            for index in range(1, phase + 1):
+                session.next_change()
+                self.jbv1_phase(session, index, muted=True)
+        return session
+
+    def test_fixture_mute_reset_has_durable_preinput_intent_and_separate_once_only_receipt(self):
+        session = self.muted_fixture()
+        source = deepcopy(session.events[-1])
+        controls = deepcopy(session.control_requests)
+        def write(fd, value):
+            self.assertEqual((fd, value), (session.master_fd, b"m"))
+            intent = json.loads((session.out_dir / "fixture-soft-mute-recovery-intent.json").read_text())
+            self.assertEqual(intent["write_attempts"], 0)
+            self.assertEqual(intent["transport_outcome"], "not_dispatched")
+            self.assertEqual(intent["source_stimulus"], source)
+            self.assertEqual(intent["scope"], "recovery_only_not_app_command")
+            self.clock.now += .001
+            return 1
+        with mock.patch.object(subject.os, "write", side_effect=write) as dispatch:
+            receipt = session.reset_fixture_soft_mute()
+            dispatch.assert_called_once()
+            with self.assertRaisesRegex(subject.CaptureError, "cannot be retried"):
+                session.reset_fixture_soft_mute()
+            dispatch.assert_called_once()
+        self.assertEqual(receipt["transport_outcome"], "command_written")
+        self.assertEqual(receipt["write_attempts"], 1)
+        self.assertEqual(receipt["bytes_written"], 1)
+        self.assertIs(receipt["app_command_emitted"], False)
+        self.assertEqual(receipt["before_event_count"], receipt["after_event_count"])
+        self.assertLess(receipt["request_before_ns"], receipt["request_after_ns"])
+        self.assertEqual(json.loads(Path(receipt["receipt_path"]).read_text()), receipt)
+        self.assertEqual(session.control_requests, controls)
+        self.assertEqual(session.events[-1], source)
+        self.assertEqual(session.finish(False)["fixture_recovery_requests"], [receipt])
+
+    def test_fixture_mute_reset_only_accepts_released_muted_live_owned_supported_phases(self):
+        for phase in (1, 2, 3):
+            session = self.muted_fixture(phase)
+            with mock.patch.object(subject.os, "write", return_value=1) as write:
+                self.assertEqual(session.reset_fixture_soft_mute()["source_phase"], f"external_{phase}")
+                write.assert_called_once_with(session.master_fd, b"m")
+        for condition in ("unreleased", "phase", "not_muted", "inactive", "exited", "no_pty",
+                          "authored_muted", "missing_sequence", "future_request", "existing_intent", "timing"):
+            with self.subTest(condition=condition):
+                session = self.muted_fixture()
+                if condition == "unreleased": session._released = False
+                elif condition == "phase": self.jbv1_phase(session, 4, muted=True)
+                elif condition == "not_muted": self.jbv1_phase(session, 1, muted=False)
+                elif condition == "inactive": session.process.feed({"state": "session_transport", "active": False})
+                elif condition == "exited": session.process.code = 2
+                elif condition == "no_pty":
+                    os.close(session.master_fd)
+                    session.master_fd = None
+                elif condition == "authored_muted": session.authored["samples"][0]["muteState"] = "on"
+                elif condition == "missing_sequence": session.events[-1].pop("stimulusSequence")
+                elif condition == "future_request": session.events[-1]["requestedHostMonotonicNs"] = round((self.clock()+10)*1e9)
+                elif condition == "existing_intent": (session.out_dir / "fixture-soft-mute-recovery-intent.json").write_text("{}")
+                elif condition == "timing": session.scenario = "jbv1-timing"
+                with mock.patch.object(subject.os, "write") as write, self.assertRaises(subject.CaptureError):
+                    session.reset_fixture_soft_mute()
+                write.assert_not_called()
+                self.assertEqual(session.fixture_recovery_requests, [])
+
+    def test_fixture_reset_unknown_write_result_is_preserved_and_cannot_be_retried(self):
+        for outcome in (OSError("lost PTY result"), 0):
+            with self.subTest(outcome=outcome):
+                session = self.muted_fixture()
+                effect = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+                with mock.patch.object(subject.os, "write", **effect) as write:
+                    with self.assertRaisesRegex(subject.CaptureError, "uncertain") as caught:
+                        session.reset_fixture_soft_mute()
+                    receipt = caught.exception.fixture_recovery_receipt
+                    self.assertEqual(receipt["transport_outcome"], "uncertain")
+                    self.assertEqual(receipt["write_attempts"], 1)
+                    self.assertEqual(json.loads(Path(receipt["receipt_path"]).read_text()), receipt)
+                    with self.assertRaisesRegex(subject.CaptureError, "cannot be retried"):
+                        session.reset_fixture_soft_mute()
+                    write.assert_called_once_with(session.master_fd, b"m")
+                self.assertEqual(session.finish(False)["fixture_recovery_requests"], [receipt])
+                self.assertEqual(len(session.control_requests), 1)
+
+    def test_fixture_reset_cannot_write_when_preinput_intent_is_not_durable(self):
+        session = self.muted_fixture()
+        with mock.patch.object(subject.os, "fsync", side_effect=OSError("sync failed")), \
+                mock.patch.object(subject.os, "write") as write:
+            with self.assertRaisesRegex(subject.CaptureError, "no input dispatched"):
+                session.reset_fixture_soft_mute()
+            write.assert_not_called()
+        with mock.patch.object(subject.os, "write") as write, self.assertRaisesRegex(subject.CaptureError, "existing intent"):
+            session.reset_fixture_soft_mute()
+        write.assert_not_called()
 
     def test_timing_train_has_exact_edges_distinct_pulses_and_no_setting_checkpoints(self):
         source = subject.jbv1_timing_scenario()["samples"]

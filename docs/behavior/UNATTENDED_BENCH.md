@@ -79,7 +79,7 @@ proxy and the controlled detector emulator. Select the tablet explicitly:
   --out-dir <private-new-run-directory>
 ```
 
-ADB must already be authorized on the unlocked tablet. Both JBV1 recipes
+ADB must already be authorized on the unlocked tablet. The core and timing recipes
 admit the supported app version on its disconnected Main screen, with proxy
 mode enabled and local OBD and AutoPush disabled on the DUT. They preserve app
 preferences, use fresh semantic UI observations, and record exact app/Android
@@ -115,12 +115,56 @@ cannot establish the empty baseline. This qualifies the emulated
 detector's voltage information through the proxy and app; it does not measure a
 physical detector or vehicle supply.
 
-Both recipes use the existing camera, DUT/radio leases and restoration
+`--suite jbv1-settings` captures the actual General → V1 preference page,
+changes **V1 priority enabled** and **V1 mute button action**, and checks the
+changed values after a cold app restart. Its journal saves the original XML,
+selected values, other observed row values, app/device identity and every input
+intent before changing a preference. Cleanup restores only values owned by the
+run, checks the complete captured rows after reopening the page and restarting
+the app, then returns to disconnected Main. A changed identity, unknown current
+value, incomplete dialog or unrelated preference change prevents verification.
+This is selected preference coverage; it does not back up the app database or
+unobserved settings. The recipe uses the helper's guarded switch click and explicit
+checked-list touch, with independent app readback after each input. It uses the
+same DUT recovery owner and needs 1 GB of free space; it starts no camera or
+detector replay.
+
+`--suite jbv1-controls` adds the complete current-volume ranges to the core
+round trip. It exercises all ten detector main-volume values and all ten
+detector muted-volume values through the real JBV1 sliders, then all sixteen
+app/system alert-volume values. Each detector step requires the actual paired
+`0x39` command, returned `0x31` volume feedback, and fresh app readback. App-volume
+steps close and reopen the dialog and require the detector volumes and mute
+state to stay unchanged. Separate journals restore the original detector and
+app values before disconnecting. Saved detector volumes are checked against the
+emulator's model; the recipe does not claim a fresh final saved-volume wire query
+when JBV1 does not send one.
+
+The controls recipe also includes the separate detector soft-mute case, available
+alone with `--suite jbv1-soft-mute`. One guarded touch on JBV1's alert mute popup
+must produce actual `0x34`, returned muted feedback, and a fresh visible user-mute
+memo. The source then clears the held Ka alert and introduces a new eligible Ka
+frequency. JBV1 must send actual `0x35`, followed by returned unmuted feedback and
+fresh new-alert UI with the mute memo cleared. This exercises the clear/new-alert
+policy with the popup configured for **Mute until new**. It does not establish a
+manual undo gesture or every other mute policy. Original camera exposures check
+normal, muted, and recovered displays over three settled 1.2-second windows,
+including the green proxy-connection rune in every readable frame.
+
+Soft-mute recovery may reset the controlled emulator's owned mute state after a
+failed policy case. That once-only reset has a separate durable receipt and is
+excluded from qualification: recovery, including any app command it provokes,
+cannot turn the failed case into a pass. Unknown state, changed model ownership,
+or an uncertain earlier reset prevents another reset. The controls and soft-mute
+recipes require 16 GB and 12 GB of free space respectively, and use the same
+Android identity, camera, DUT admission and restoration as the core recipe.
+
+The core and timing recipes use the existing camera, DUT/radio leases and restoration
 journal. Private evidence includes original Android XML, command and notification
 records, physical camera pixels and cleanup receipts. Android restoration
-returns the admitted disconnected Main screen without clearing app data; future
-recipes that mutate preferences need owned-field recovery before making those
-changes. The DUT's owned display/persistence settings and original profile bytes
+returns the admitted disconnected Main screen without clearing app data. The
+settings recipe supplies its separate owned-field recovery before changing
+preferences. The DUT's owned display/persistence settings and original profile bytes
 are checked after restoration.
 
 The physical reader checks the complete MUTED badge and gray band/arrow shapes

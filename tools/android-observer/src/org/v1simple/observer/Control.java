@@ -9,11 +9,17 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Explicit single-action controller. Observer remains a separate read-only component. */
@@ -24,6 +30,30 @@ public final class Control extends Instrumentation {
     private String request = "";
     private String action = "";
     private JSONObject expected;
+    private JSONArray path;
+    private JSONObject selector;
+    private JSONArray context;
+    private AccessibilityNodeInfo[] contextNodes;
+    private int[] contextMatches;
+    private String targetRole = "";
+    private volatile int downAttempts;
+    private volatile int upAttempts;
+    private volatile String downAccepted = "unknown";
+    private volatile String upAccepted = "unknown";
+    private volatile long downStartNs;
+    private volatile long downEndNs;
+    private volatile long upStartNs;
+    private volatile long upEndNs;
+    private volatile long downUptimeMs;
+    private volatile long upUptimeMs;
+    private int displayId = -1;
+    private int touchX;
+    private int touchY;
+    private boolean contextValidated;
+    private int choiceCount;
+    private int targetSteps;
+    private int guardSteps = -1;
+    private int actionId;
     private volatile String observedBase64 = "";
     private volatile boolean actionAttempted;
     private volatile String accepted = "unknown";
@@ -31,6 +61,11 @@ public final class Control extends Instrumentation {
     private volatile String targetVisible = "unknown";
     private volatile String targetClickable = "unknown";
     private volatile String targetLongClickable = "unknown";
+    private volatile String targetCheckable = "unknown";
+    private volatile String targetChecked = "unknown";
+    private volatile String targetScrollable = "unknown";
+    private volatile String guardChecked = "unknown";
+    private volatile String targetActions = "";
     private volatile long beforeNs;
     private volatile long actionStartNs;
     private volatile long actionEndNs;
@@ -39,7 +74,10 @@ public final class Control extends Instrumentation {
     private int timeoutMs;
     private int nodeCount;
     private int matches;
-    private AccessibilityNodeInfo candidate;
+    private AccessibilityNodeInfo anchor;
+    private AccessibilityNodeInfo target;
+    private AccessibilityNodeInfo guard;
+    private final List<AccessibilityNodeInfo> ancestors = new ArrayList<>();
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -48,24 +86,100 @@ public final class Control extends Instrumentation {
             action = args == null ? "" : args.getString("action", "");
             timeoutMs = Integer.parseInt(args == null ? "0" : args.getString("timeout_ms", "0"));
             String encoded = args == null ? "" : args.getString("target_base64", "");
-            if (!request.matches("[a-f0-9]{32}") || !args.getString("control_protocol", "").equals("2")
-                    || (!action.equals("click") && !action.equals("long_click"))
-                    || timeoutMs < 100 || timeoutMs > 10000
-                    || encoded.length() > 65536) {
+            actionId = action.equals("click") ? 16 : action.equals("long_click") ? 32
+                    : action.equals("set_progress") ? 16908349 : action.equals("scroll_forward") ? 4096
+                    : action.equals("scroll_backward") ? 8192 : 0;
+            if (!request.matches("[a-f0-9]{32}") || !args.getString("control_protocol", "").equals("4")
+                    || (actionId == 0 && !action.equals("validated_touch")) || timeoutMs < 100 || timeoutMs > 10000 || encoded.length() > 65536) {
                 throw new IllegalArgumentException();
             }
             expected = new JSONObject(new String(Base64.decode(encoded, Base64.NO_WRAP), StandardCharsets.UTF_8));
-            if (expected.length() != KEYS.length) {
+            if (expected.length() != 12) {
                 throw new IllegalArgumentException();
             }
-            for (String key : KEYS) {
-                if (!(expected.get(key) instanceof String) || expected.getString(key).length() > 8192) {
+            selector = expected.getJSONObject("selector");
+            if (selector.length() < 1 || selector.length() > 10) { throw new IllegalArgumentException(); }
+            java.util.Iterator<String> selectorKeys = selector.keys();
+            while (selectorKeys.hasNext()) {
+                String key = selectorKeys.next();
+                boolean booleanKey = key.equals("enabled") || key.equals("clickable") || key.equals("checked")
+                        || key.equals("selected") || key.equals("visible");
+                boolean stringKey = key.equals("text") || key.equals("resource_id") || key.equals("content_desc")
+                        || key.equals("package") || key.equals("class_name");
+                if ((!booleanKey && !stringKey) || (booleanKey && !(selector.get(key) instanceof Boolean))
+                        || (stringKey && (!(selector.get(key) instanceof String)
+                        || selector.getString(key).length() > 8192))) { throw new IllegalArgumentException(); }
+            }
+            path = expected.getJSONArray("path");
+            targetSteps = expected.getInt("target_steps");
+            if (path.length() < 1 || path.length() > 17 || targetSteps < 0 || targetSteps >= path.length()
+                    || !(expected.get("clickable_ancestor") instanceof Boolean)
+                    || (expected.getBoolean("clickable_ancestor") && !action.equals("click"))
+                    || (!expected.getBoolean("clickable_ancestor") && targetSteps != 0)) {
+                throw new IllegalArgumentException();
+            }
+            String pkg = path.getJSONObject(0).getString("package");
+            if (!pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+                    || !path.getJSONObject(0).getString("resource-id")
+                            .matches("[A-Za-z][A-Za-z0-9_.]*:id/[A-Za-z0-9_]+")) {
+                throw new IllegalArgumentException();
+            }
+            for (int i = 0; i < path.length(); i++) {
+                validateDescription(path.getJSONObject(i), pkg);
+            }
+            if (!(expected.get("checkable_target") instanceof Boolean)
+                    || (expected.getBoolean("checkable_target")
+                    && (!action.equals("click") || expected.isNull("expected_checked")))) {
+                throw new IllegalArgumentException();
+            }
+            if (!expected.isNull("expected_checked")) {
+                if ((!action.equals("click") && !action.equals("validated_touch")) || !(expected.get("expected_checked") instanceof Boolean)) {
                     throw new IllegalArgumentException();
                 }
+                guardSteps = expected.getInt("guard_steps");
+                if (guardSteps < 0 || guardSteps >= path.length()) {
+                    throw new IllegalArgumentException();
+                }
+                validateDescription(expected.getJSONObject("guard"), pkg);
+            } else if (!expected.isNull("guard_steps") || !expected.isNull("guard")) {
+                throw new IllegalArgumentException();
             }
-            String pkg = expected.getString("package");
-            if (!pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
-                    || !expected.getString("resource-id").startsWith(pkg + ":id/")) {
+            context = expected.getJSONArray("context");
+            contextNodes = new AccessibilityNodeInfo[context.length()];
+            contextMatches = new int[context.length()];
+            if (action.equals("validated_touch")) {
+                if (context.length() < 3 || context.length() > 17 || guardSteps != 0
+                        || expected.getBoolean("checkable_target") || expected.getBoolean("clickable_ancestor")) {
+                    throw new IllegalArgumentException();
+                }
+                validateDescription(expected.getJSONObject("choice_parent"), pkg);
+                for (int i = 0; i < context.length(); i++) {
+                    JSONObject item = context.getJSONObject(i);
+                    if (item.length() != 4 || !(item.get("checkable") instanceof Boolean)
+                            || !(item.get("checked") instanceof Boolean)) { throw new IllegalArgumentException(); }
+                    validateDescription(item.getJSONObject("description"), pkg);
+                    validateSelector(item.getJSONObject("selector"));
+                }
+            } else if (context.length() != 0 || !expected.isNull("choice_parent")) {
+                throw new IllegalArgumentException();
+            }
+            targetRole = action.equals("validated_touch") ? "choice" : expected.getBoolean("checkable_target")
+                    ? "checkable" : targetSteps > 0 ? "ancestor" : "anchor";
+            if (action.equals("set_progress")) {
+                JSONObject range = expected.getJSONObject("range");
+                double value = expected.getDouble("value");
+                if (range.length() != 4 || !Double.isFinite(value)
+                        || !Double.isFinite(range.getDouble("min")) || !Double.isFinite(range.getDouble("max"))
+                        || !Double.isFinite(range.getDouble("current"))
+                        || range.getInt("type") < 0 || range.getInt("type") > 2
+                        || range.getDouble("current") < range.getDouble("min")
+                        || range.getDouble("current") > range.getDouble("max")
+                        || value < range.getDouble("min") || value > range.getDouble("max")
+                        || (range.getInt("type") == 0 && value != Math.rint(value))
+                        || Double.compare(Double.parseDouble(Float.toString((float) value)), value) != 0) {
+                    throw new IllegalArgumentException();
+                }
+            } else if (!expected.isNull("range") || !expected.isNull("value")) {
                 throw new IllegalArgumentException();
             }
         } catch (Exception failure) {
@@ -88,6 +202,9 @@ public final class Control extends Instrumentation {
             AccessibilityServiceInfo info = automation.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                     | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+            if (action.equals("validated_touch")) {
+                info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            }
             automation.setServiceInfo(info);
             if (Build.VERSION.SDK_INT >= 34) {
                 automation.clearCache();
@@ -102,47 +219,74 @@ public final class Control extends Instrumentation {
                 SystemClock.sleep(16);
             }
             int windowId = root.getWindowId();
+            String pkg = path.getJSONObject(0).getString("package");
             try {
-                if (!expected.getString("package").equals(string(root.getPackageName()))) {
+                if (!pkg.equals(string(root.getPackageName()))) {
                     throw new ControlFailure("foreground_package_changed");
                 }
-                find(root, 0);
+                findAnchor(root, 0);
             } finally {
                 recycle(root);
             }
-            if (matches != 1 || candidate == null) {
+            if (matches != 1 || anchor == null) {
                 throw new ControlFailure("target_not_unique");
             }
-            checkDeadline();
-            // Refresh the actual selected node, not a coordinate or a cached old tree.
-            if (!candidate.refresh() || candidate.getWindowId() != windowId) {
-                throw new ControlFailure("target_changed");
-            }
-            JSONObject actual = describe(candidate);
-            for (String key : KEYS) {
-                if (!expected.getString(key).equals(actual.getString(key))) {
-                    throw new ControlFailure("target_changed");
+            ancestors.add(anchor);
+            for (int i = 0; i < path.length(); i++) {
+                checkDeadline();
+                AccessibilityNodeInfo node = ancestors.get(i);
+                validateNode(node, path.getJSONObject(i), windowId);
+                if (i < targetSteps && expected.getBoolean("clickable_ancestor") && node.isClickable()) {
+                    throw new ControlFailure("ancestor_relationship_changed");
+                }
+                if (i + 1 < path.length()) {
+                    AccessibilityNodeInfo parent = node.getParent();
+                    if (parent == null) {
+                        throw new ControlFailure("ancestor_relationship_changed");
+                    }
+                    ancestors.add(parent);
                 }
             }
-            Rect bounds = new Rect();
-            candidate.getBoundsInScreen(bounds);
-            targetEnabled = Boolean.toString(candidate.isEnabled());
-            targetVisible = Boolean.toString(candidate.isVisibleToUser());
-            targetClickable = Boolean.toString(candidate.isClickable());
-            targetLongClickable = Boolean.toString(candidate.isLongClickable());
-            boolean actionable = action.equals("click") ? candidate.isClickable() : candidate.isLongClickable();
-            if (!candidate.isEnabled() || !candidate.isVisibleToUser() || !actionable
-                    || candidate.isPassword() || bounds.left < 0 || bounds.top < 0 || bounds.isEmpty()) {
-                throw new ControlFailure("target_not_actionable");
+            target = ancestors.get(targetSteps);
+            if (guardSteps >= 0) {
+                for (int i = 0; i <= guardSteps; i++) {
+                    if (i > 0) {
+                        AccessibilityNodeInfo parent = ancestors.get(i).getParent();
+                        boolean boundary = parent == null || ancestors.get(i).isScrollable();
+                        if (parent != null) { recycle(parent); }
+                        if (boundary) { throw new ControlFailure("checked_guard_relationship_changed"); }
+                    }
+                    List<AccessibilityNodeInfo> found = new ArrayList<>();
+                    try {
+                        collectCheckable(ancestors.get(i), 0, found);
+                        if (!found.isEmpty()) {
+                            if (i != guardSteps || found.size() != 1) {
+                                throw new ControlFailure("checked_guard_relationship_changed");
+                            }
+                            guard = copy(found.get(0));
+                            validateNode(guard, expected.getJSONObject("guard"), windowId);
+                            break;
+                        }
+                    } finally {
+                        for (AccessibilityNodeInfo node : found) {
+                            recycle(node);
+                        }
+                    }
+                }
+                if (guard == null) {
+                    throw new ControlFailure("checked_guard_unavailable");
+                }
             }
-            // An active-window transition after traversal must not authorize an old node.
+            if (expected.getBoolean("checkable_target") || action.equals("validated_touch")) {
+                if (guard == null) { throw new ControlFailure("checked_guard_unavailable"); }
+                target = guard;
+            }
             if (Build.VERSION.SDK_INT >= 34) {
                 automation.clearCache();
             }
             root = automation.getRootInActiveWindow();
             try {
-                if (root == null || root.getWindowId() != windowId
-                        || !expected.getString("package").equals(string(root.getPackageName()))) {
+                if (root == null || root.getWindowId() != windowId || !pkg.equals(string(root.getPackageName()))) {
                     throw new ControlFailure("foreground_window_changed");
                 }
             } finally {
@@ -150,59 +294,314 @@ public final class Control extends Instrumentation {
                     recycle(root);
                 }
             }
-            observedBase64 = Base64.encodeToString(actual.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-            beforeNs = SystemClock.elapsedRealtimeNanos();
-            synchronized (dispatchLock) {
-                checkDeadline();
-                actionStartNs = SystemClock.elapsedRealtimeNanos();
-                actionAttempted = true;
+            // Refresh state after window checks and immediately before the single input.
+            for (int i = 0; i < ancestors.size(); i++) {
+                validateNode(ancestors.get(i), path.getJSONObject(i), windowId);
             }
-            // Exactly one invocation. No gesture fallback, retry, or application-state verdict.
-            int actionId = action.equals("click") ? AccessibilityNodeInfo.ACTION_CLICK
-                    : AccessibilityNodeInfo.ACTION_LONG_CLICK;
-            boolean handled = candidate.performAction(actionId);
-            actionEndNs = SystemClock.elapsedRealtimeNanos();
-            accepted = Boolean.toString(handled);
+            if (!matchesSelector(anchor)) { throw new ControlFailure("target_changed"); }
+            if (action.equals("validated_touch")) { validateChoiceContext(windowId); }
+            if (guard != null) {
+                validateNode(guard, expected.getJSONObject("guard"), windowId);
+                guardChecked = Boolean.toString(guard.isChecked());
+                if (!guard.isCheckable() || guard.isChecked() != expected.getBoolean("expected_checked")) {
+                    throw new ControlFailure("checked_guard_changed");
+                }
+            }
+            validateAction(target);
+            observedBase64 = Base64.encodeToString(expected.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            beforeNs = SystemClock.elapsedRealtimeNanos();
+            if (action.equals("validated_touch")) {
+                // The watchdog cannot finish the instrumentation between down and finally-up.
+                synchronized (dispatchLock) {
+                    checkDeadline();
+                    actionStartNs = SystemClock.elapsedRealtimeNanos();
+                    actionAttempted = true;
+                    downUptimeMs = SystemClock.uptimeMillis();
+                    MotionEvent down = MotionEvent.obtain(downUptimeMs, downUptimeMs, MotionEvent.ACTION_DOWN,
+                            touchX, touchY, 0);
+                    down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                    try {
+                        downStartNs = SystemClock.elapsedRealtimeNanos();
+                        downAttempts++;
+                        downAccepted = Boolean.toString(automation.injectInputEvent(down, true));
+                    } finally {
+                        downEndNs = SystemClock.elapsedRealtimeNanos();
+                        down.recycle();
+                        // Exactly one UP cleanup, even when DOWN is rejected or throws.
+                        upUptimeMs = SystemClock.uptimeMillis();
+                        MotionEvent up = MotionEvent.obtain(downUptimeMs, upUptimeMs, MotionEvent.ACTION_UP,
+                                touchX, touchY, 0);
+                        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                        try {
+                            upStartNs = SystemClock.elapsedRealtimeNanos();
+                            upAttempts++;
+                            upAccepted = Boolean.toString(automation.injectInputEvent(up, true));
+                        } finally {
+                            upEndNs = SystemClock.elapsedRealtimeNanos();
+                            up.recycle();
+                            actionEndNs = SystemClock.elapsedRealtimeNanos();
+                        }
+                    }
+                    accepted = Boolean.toString(downAccepted.equals("true") && upAccepted.equals("true"));
+                    checkDeadline();
+                }
+            } else {
+                synchronized (dispatchLock) {
+                    checkDeadline();
+                    actionStartNs = SystemClock.elapsedRealtimeNanos();
+                    actionAttempted = true;
+                }
+                Bundle arguments = null;
+                if (action.equals("set_progress")) {
+                    arguments = new Bundle();
+                    arguments.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, (float) expected.getDouble("value"));
+                }
+                // One invocation only. No gesture fallback, retry, or application verdict.
+                accepted = Boolean.toString(target.performAction(actionId, arguments));
+                actionEndNs = SystemClock.elapsedRealtimeNanos();
+            }
             report(null);
         } catch (ControlFailure failure) {
             report(failure.code);
         } catch (Exception failure) {
             report(actionAttempted ? "action_outcome_uncertain" : "control_failed");
         } finally {
-            if (candidate != null) {
-                recycle(candidate);
+            if (contextNodes != null) {
+                for (AccessibilityNodeInfo node : contextNodes) { if (node != null) { recycle(node); } }
+            }
+            if (guard != null) {
+                recycle(guard);
+            }
+            for (AccessibilityNodeInfo node : ancestors) {
+                recycle(node);
+            }
+            if (ancestors.isEmpty() && anchor != null) {
+                recycle(anchor);
             }
             watchdog.shutdownNow();
         }
     }
 
-    private void find(AccessibilityNodeInfo node, int depth) throws Exception {
-        checkDeadline();
-        if (++nodeCount > 5000 || depth > 128) {
-            throw new ControlFailure("hierarchy_limit_exceeded");
+    private void validateAction(AccessibilityNodeInfo node) throws Exception {
+        targetEnabled = Boolean.toString(node.isEnabled());
+        targetVisible = Boolean.toString(node.isVisibleToUser());
+        targetClickable = Boolean.toString(node.isClickable());
+        targetLongClickable = Boolean.toString(node.isLongClickable());
+        targetCheckable = Boolean.toString(node.isCheckable());
+        targetChecked = Boolean.toString(node.isChecked());
+        targetScrollable = Boolean.toString(node.isScrollable());
+        boolean supported = false;
+        StringBuilder actions = new StringBuilder();
+        for (AccessibilityNodeInfo.AccessibilityAction item : node.getActionList()) {
+            if (actions.length() > 0) { actions.append(','); }
+            actions.append(item.getId());
+            if (item.getId() == actionId) { supported = true; }
         }
-        if (expected.getString("package").equals(string(node.getPackageName()))
-                && expected.getString("resource-id").equals(string(node.getViewIdResourceName()))) {
-            if (++matches == 1) {
-                candidate = copy(node);
+        targetActions = actions.toString();
+        if ((action.equals("click") && (!node.isClickable()
+                || (expected.getBoolean("checkable_target") && (!node.isCheckable() || !supported))))
+                || (action.equals("long_click") && !node.isLongClickable())
+                || (action.startsWith("scroll_") && (!node.isScrollable() || !supported))
+                || (action.equals("set_progress") && !supported)
+                || (action.equals("validated_touch") && !node.isCheckable())) {
+            throw new ControlFailure("action_not_supported");
+        }
+        if (action.equals("set_progress")) {
+            AccessibilityNodeInfo.RangeInfo info = node.getRangeInfo();
+            JSONObject range = expected.getJSONObject("range");
+            if (info == null || info.getType() != range.getInt("type")
+                    || !sameFloat(info.getMin(), range.getDouble("min"))
+                    || !sameFloat(info.getMax(), range.getDouble("max"))
+                    || !sameFloat(info.getCurrent(), range.getDouble("current"))) {
+                throw new ControlFailure("range_changed");
             }
+        }
+    }
+
+    private static boolean sameFloat(float actual, double expected) {
+        return Float.isFinite(actual) && Double.compare(Double.parseDouble(Float.toString(actual)), expected) == 0;
+    }
+
+    private void validateNode(AccessibilityNodeInfo node, JSONObject description, int windowId) throws Exception {
+        checkDeadline();
+        if (!node.refresh() || node.getWindowId() != windowId || !matches(node, description)
+                || !node.isEnabled() || !node.isVisibleToUser() || node.isPassword()) {
+            throw new ControlFailure("target_changed");
+        }
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        if (bounds.left < 0 || bounds.top < 0 || bounds.isEmpty()) {
+            throw new ControlFailure("target_not_actionable");
+        }
+    }
+
+    private void findAnchor(AccessibilityNodeInfo node, int depth) throws Exception {
+        visit(depth);
+        if (matches(node, path.getJSONObject(0)) && matchesSelector(node) && ++matches == 1) {
+            anchor = copy(node);
+        }
+        for (int i = 0; i < context.length(); i++) {
+            JSONObject item = context.getJSONObject(i);
+            if (matches(node, item.getJSONObject("description")) && matchesSelector(node, item.getJSONObject("selector"))
+                    && ++contextMatches[i] == 1) { contextNodes[i] = copy(node); }
         }
         int children = node.getChildCount();
         for (int index = 0; index < children; index++) {
-            checkDeadline();
             AccessibilityNodeInfo child = node.getChild(index);
-            if (child == null) {
-                throw new ControlFailure("hierarchy_changed");
+            if (child == null) { throw new ControlFailure("hierarchy_changed"); }
+            try { findAnchor(child, depth + 1); } finally { recycle(child); }
+        }
+        if (children != node.getChildCount()) { throw new ControlFailure("hierarchy_changed"); }
+    }
+
+    private void collectCheckable(AccessibilityNodeInfo node, int depth, List<AccessibilityNodeInfo> result)
+            throws Exception {
+        visit(depth);
+        if (node.isCheckable()) { result.add(copy(node)); }
+        int children = node.getChildCount();
+        for (int index = 0; index < children; index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            if (child == null) { throw new ControlFailure("hierarchy_changed"); }
+            try { collectCheckable(child, depth + 1, result); } finally { recycle(child); }
+        }
+        if (children != node.getChildCount()) { throw new ControlFailure("hierarchy_changed"); }
+    }
+
+    private void visit(int depth) throws ControlFailure {
+        checkDeadline();
+        if (++nodeCount > 5000 || depth > 128) { throw new ControlFailure("hierarchy_limit_exceeded"); }
+    }
+
+    private boolean matchesSelector(AccessibilityNodeInfo node) throws Exception {
+        return matchesSelector(node, selector);
+    }
+
+    private static boolean matchesSelector(AccessibilityNodeInfo node, JSONObject selector) throws Exception {
+        java.util.Iterator<String> keys = selector.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            Object actual;
+            switch (key) {
+                case "text": actual = string(node.getText()); break;
+                case "resource_id": actual = string(node.getViewIdResourceName()); break;
+                case "content_desc": actual = string(node.getContentDescription()); break;
+                case "package": actual = string(node.getPackageName()); break;
+                case "class_name": actual = string(node.getClassName()); break;
+                case "enabled": actual = node.isEnabled(); break;
+                case "clickable": actual = node.isClickable(); break;
+                case "checked": actual = node.isChecked(); break;
+                case "selected": actual = node.isSelected(); break;
+                case "visible": actual = node.isVisibleToUser(); break;
+                default: throw new ControlFailure("invalid_arguments");
             }
-            try {
-                find(child, depth + 1);
-            } finally {
-                recycle(child);
+            if (!selector.get(key).equals(actual)) { return false; }
+        }
+        return true;
+    }
+
+    private static void validateSelector(JSONObject selector) throws Exception {
+        if (selector.length() < 1 || selector.length() > 10) { throw new IllegalArgumentException(); }
+        java.util.Iterator<String> keys = selector.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            boolean booleanKey = key.equals("enabled") || key.equals("clickable") || key.equals("checked")
+                    || key.equals("selected") || key.equals("visible");
+            boolean stringKey = key.equals("text") || key.equals("resource_id") || key.equals("content_desc")
+                    || key.equals("package") || key.equals("class_name");
+            if ((!booleanKey && !stringKey) || (booleanKey && !(selector.get(key) instanceof Boolean))
+                    || (stringKey && (!(selector.get(key) instanceof String)
+                    || selector.getString(key).length() > 8192))) { throw new IllegalArgumentException(); }
+        }
+    }
+
+    private void validateChoiceContext(int windowId) throws Exception {
+        AccessibilityNodeInfo parent = anchor.getParent();
+        List<AccessibilityNodeInfo> choices = new ArrayList<>();
+        try {
+            if (parent == null || !string(parent.getClassName()).equals("android.widget.ListView")) {
+                throw new ControlFailure("choice_parent_changed");
+            }
+            validateNode(parent, expected.getJSONObject("choice_parent"), windowId);
+            collectCheckable(parent, 0, choices);
+            int expectedChoices = 0;
+            int checkedChoices = 0;
+            boolean title = false;
+            for (int i = 0; i < context.length(); i++) {
+                JSONObject item = context.getJSONObject(i);
+                AccessibilityNodeInfo node = contextNodes[i];
+                if (contextMatches[i] != 1 || node == null) { throw new ControlFailure("choice_context_changed"); }
+                validateNode(node, item.getJSONObject("description"), windowId);
+                if (!matchesSelector(node, item.getJSONObject("selector"))
+                        || node.isCheckable() != item.getBoolean("checkable")
+                        || node.isChecked() != item.getBoolean("checked")) {
+                    throw new ControlFailure("choice_context_changed");
+                }
+                if (node.isCheckable()) {
+                    expectedChoices++;
+                    int found = 0;
+                    for (AccessibilityNodeInfo choice : choices) {
+                        if (matches(choice, item.getJSONObject("description"))) { found++; }
+                    }
+                    if (found != 1) { throw new ControlFailure("choice_parent_changed"); }
+                } else if (!string(node.getText()).isEmpty()) { title = true; }
+            }
+            for (AccessibilityNodeInfo choice : choices) {
+                if (!choice.isEnabled() || !choice.isVisibleToUser() || choice.isPassword()) {
+                    throw new ControlFailure("choice_context_changed");
+                }
+                if (choice.isChecked()) { checkedChoices++; }
+            }
+            if (!title || choices.size() < 2 || choices.size() > 16 || choices.size() != expectedChoices || checkedChoices != 1) {
+                throw new ControlFailure("choice_context_changed");
+            }
+        } finally {
+            for (AccessibilityNodeInfo choice : choices) { recycle(choice); }
+            if (parent != null) { recycle(parent); }
+        }
+        AccessibilityWindowInfo window = target.getWindow();
+        try {
+            if (Build.VERSION.SDK_INT < 30 || window == null || window.getId() != windowId
+                    || window.getDisplayId() != 0 || !window.isActive() || !window.isFocused()
+                    || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                throw new ControlFailure("touch_window_not_supported");
+            }
+            Rect targetBounds = new Rect();
+            Rect windowBounds = new Rect();
+            target.getBoundsInScreen(targetBounds);
+            window.getBoundsInScreen(windowBounds);
+            touchX = targetBounds.centerX();
+            touchY = targetBounds.centerY();
+            if (targetBounds.isEmpty() || !windowBounds.contains(targetBounds)
+                    || !targetBounds.contains(touchX, touchY) || !windowBounds.contains(touchX, touchY)) {
+                throw new ControlFailure("touch_geometry_changed");
+            }
+            displayId = window.getDisplayId();
+            contextValidated = true;
+            choiceCount = 0;
+            for (int i = 0; i < context.length(); i++) {
+                if (context.getJSONObject(i).getBoolean("checkable")) { choiceCount++; }
+            }
+        } finally {
+            if (window != null) { window.recycle(); }
+        }
+    }
+
+    private static boolean matches(AccessibilityNodeInfo node, JSONObject expected) throws Exception {
+        JSONObject actual = describe(node);
+        for (String key : KEYS) {
+            if (!expected.getString(key).equals(actual.getString(key))) { return false; }
+        }
+        return true;
+    }
+
+    private static void validateDescription(JSONObject item, String pkg) throws Exception {
+        if (item.length() != KEYS.length) { throw new IllegalArgumentException(); }
+        for (String key : KEYS) {
+            if (!(item.get(key) instanceof String) || item.getString(key).length() > 8192) {
+                throw new IllegalArgumentException();
             }
         }
-        if (children != node.getChildCount()) {
-            throw new ControlFailure("hierarchy_changed");
-        }
+        if (!item.getString("package").equals(pkg)) { throw new IllegalArgumentException(); }
     }
 
     private static JSONObject describe(AccessibilityNodeInfo node) throws Exception {
@@ -219,22 +618,38 @@ public final class Control extends Instrumentation {
     }
 
     private void checkDeadline() throws ControlFailure {
-        if (completed.get() || SystemClock.elapsedRealtimeNanos() >= deadlineNs) {
-            throw new ControlFailure("deadline_exceeded");
-        }
+        if (completed.get() || SystemClock.elapsedRealtimeNanos() >= deadlineNs) { throw new ControlFailure("deadline_exceeded"); }
     }
 
     private void report(String error) {
         synchronized (dispatchLock) {
-            if (!completed.compareAndSet(false, true)) {
-                return;
-            }
+            if (!completed.compareAndSet(false, true)) { return; }
         }
         Bundle result = new Bundle();
         result.putString("request", request);
-        result.putString("control_protocol", "2");
-        result.putString("control_version", "1.4");
+        result.putString("control_protocol", "4");
+        result.putString("control_version", "1.8");
         result.putString("control_action", action);
+        result.putString("action_id", Integer.toString(actionId));
+        result.putString("target_role", targetRole);
+        if (action.equals("validated_touch")) {
+            result.putString("context_validated", Boolean.toString(contextValidated));
+            result.putString("context_count", Integer.toString(context == null ? 0 : context.length()));
+            result.putString("choice_count", Integer.toString(choiceCount));
+            result.putString("down_attempts", Integer.toString(downAttempts));
+            result.putString("up_attempts", Integer.toString(upAttempts));
+            result.putString("down_accepted", downAccepted);
+            result.putString("up_accepted", upAccepted);
+            result.putString("down_start_ns", Long.toString(downStartNs));
+            result.putString("down_end_ns", Long.toString(downEndNs));
+            result.putString("up_start_ns", Long.toString(upStartNs));
+            result.putString("up_end_ns", Long.toString(upEndNs));
+            result.putString("down_uptime_ms", Long.toString(downUptimeMs));
+            result.putString("up_uptime_ms", Long.toString(upUptimeMs));
+            result.putString("touch_x", Integer.toString(touchX));
+            result.putString("touch_y", Integer.toString(touchY));
+            result.putString("display_id", Integer.toString(displayId));
+        }
         result.putString("device_start_ns", Long.toString(startedNs));
         result.putString("before_ns", Long.toString(beforeNs));
         result.putString("action_start_ns", Long.toString(actionStartNs));
@@ -247,9 +662,12 @@ public final class Control extends Instrumentation {
         result.putString("target_visible", targetVisible);
         result.putString("target_clickable", targetClickable);
         result.putString("target_long_clickable", targetLongClickable);
-        if (error != null) {
-            result.putString("control_error", error);
-        }
+        result.putString("target_checkable", targetCheckable);
+        result.putString("target_checked", targetChecked);
+        result.putString("target_scrollable", targetScrollable);
+        result.putString("target_actions", targetActions);
+        result.putString("guard_checked", guardChecked);
+        if (error != null) { result.putString("control_error", error); }
         finish(error == null ? -1 : 0, result);
     }
 

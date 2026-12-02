@@ -2,6 +2,33 @@ import XCTest
 @testable import v1replay
 
 final class V1ProtocolContractTests: XCTestCase {
+    func testCurrentVolumeHasEightLiteralBoundaryAndMidrangeReplyFixtures() throws {
+        let fixtures: [(UInt8, UInt8, [UInt8], [UInt8])] = [
+            (0, 0, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 0, 0, 0xA5, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 0, 0, 0xAB]),
+            (9, 9, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 9, 9, 0xB7, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 9, 9, 0xAB]),
+            (0, 9, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 0, 9, 0xAE, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 0, 9, 0xAB]),
+            (9, 0, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 9, 0, 0xAE, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 9, 0, 0xAB]),
+            (1, 2, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 1, 2, 0xA8, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 1, 2, 0xAB]),
+            (4, 0, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 4, 0, 0xA9, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 4, 0, 0xAB]),
+            (7, 2, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 7, 2, 0xAE, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 7, 2, 0xAB]),
+            (5, 5, [0xAA, 0xD6, 0xEA, 0x38, 0x03, 5, 5, 0xAF, 0xAB], [0xAA, 0xD6, 0xE9, 0x38, 2, 5, 5, 0xAB]),
+        ]
+        let request = try ContractFrame.decode([0xAA, 0xDA, 0xE6, 0x37, 1, 0xA2, 0xAB])
+        XCTAssertEqual(request.packetID, 0x37)
+        XCTAssertEqual(request.payload, [])
+        for (main, muted, checked, unchecked) in fixtures {
+            XCTAssertEqual(V1.currentVolumePacket(header: .v1ToApp, main: main, muted: muted, checksum: true), checked)
+            XCTAssertEqual(V1.currentVolumePacket(header: .v1ToApp, main: main, muted: muted, checksum: false), unchecked)
+            let decoded = try ContractFrame.decode(checked)
+            XCTAssertEqual(decoded.destination, 0xD6)
+            XCTAssertEqual(decoded.origin, 0xEA)
+            XCTAssertEqual(decoded.packetID, 0x38)
+            XCTAssertEqual(decoded.payload, [main, muted])
+        }
+        XCTAssertEqual(V1.name(forPacketID: 0x37), "reqCurrentVolume")
+        XCTAssertEqual(V1.name(forPacketID: 0x38), "respCurrentVolume")
+    }
+
     /// Public behavior ID: `V1-BLE-IDENTITY-001`.
     func testBLEUUIDLiteralsDistinguishCoreAndCompatibilitySurface() {
         // This pins string identity only. CoreBluetooth registration, properties,

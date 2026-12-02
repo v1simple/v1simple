@@ -114,6 +114,8 @@ enum V1 {
         case muteOn = 0x34
         case muteOff = 0x35
         case changeMode = 0x36
+        case reqCurrentVolume = 0x37
+        case respCurrentVolume = 0x38
         case reqWriteVolume = 0x39
         case reqAllVolume = 0x3C
         case respAllVolume = 0x3D
@@ -526,6 +528,15 @@ enum V1 {
                      payload: [0x0D, 0x08], checksum: checksum)
     }
 
+    /// ESP 3.016 p31: current main and muted volume, independently of saved.
+    static func currentVolumePacket(header: Header,
+                                    main: UInt8,
+                                    muted: UInt8,
+                                    checksum: Bool) -> [UInt8] {
+        return frame(header: header, id: PacketID.respCurrentVolume.rawValue,
+                     payload: [main, muted], checksum: checksum)
+    }
+
     /// respAllVolume — exactly four bytes: main, muted, savedMain, savedMuted.
     static func allVolumePacket(header: Header,
                                 main: UInt8,
@@ -759,6 +770,8 @@ enum V1 {
         case 0x34: return "reqMuteOn"
         case 0x35: return "reqMuteOff"
         case 0x36: return "reqChangeMode"
+        case 0x37: return "reqCurrentVolume"
+        case 0x38: return "respCurrentVolume"
         case 0x39: return "reqWriteVolume"
         case 0x3C: return "reqAllVolume"
         case 0x3D: return "respAllVolume"

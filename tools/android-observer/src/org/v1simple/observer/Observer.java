@@ -137,6 +137,28 @@ public final class Observer extends Instrumentation {
         attribute(xml, "password", Boolean.toString(node.isPassword()));
         attribute(xml, "selected", Boolean.toString(node.isSelected()));
         attribute(xml, "visible-to-user", Boolean.toString(node.isVisibleToUser()));
+        java.util.TreeSet<Integer> actions = new java.util.TreeSet<>();
+        for (AccessibilityNodeInfo.AccessibilityAction action : node.getActionList()) {
+            actions.add(action.getId());
+        }
+        StringBuilder actionIds = new StringBuilder();
+        for (int id : actions) {
+            if (actionIds.length() > 0) { actionIds.append(','); }
+            actionIds.append(id);
+        }
+        attribute(xml, "actions", actionIds.toString());
+        AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
+        if (range != null) {
+            if (!Float.isFinite(range.getMin()) || !Float.isFinite(range.getMax())
+                    || !Float.isFinite(range.getCurrent()) || range.getMin() > range.getCurrent()
+                    || range.getCurrent() > range.getMax()) {
+                throw new ObservationFailure("invalid_range_metadata");
+            }
+            attribute(xml, "range-type", Integer.toString(range.getType()));
+            attribute(xml, "range-min", Float.toString(range.getMin()));
+            attribute(xml, "range-max", Float.toString(range.getMax()));
+            attribute(xml, "range-current", Float.toString(range.getCurrent()));
+        }
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         attribute(xml, "bounds", "[" + bounds.left + "," + bounds.top + "]["
@@ -181,7 +203,7 @@ public final class Observer extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("observer_protocol", "1");
-        result.putString("observer_version", "1.4");
+        result.putString("observer_version", "1.8");
         result.putString("device_start_ns", Long.toString(startedNs));
         result.putString("device_end_ns", Long.toString(SystemClock.elapsedRealtimeNanos()));
         result.putString("node_count", Integer.toString(nodeCount));

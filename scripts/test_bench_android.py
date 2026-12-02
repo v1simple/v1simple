@@ -18,8 +18,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
 
 from android import (  # noqa: E402
-    AndroidDevice, AndroidError, AndroidControlError, AndroidObservationDeadline, AndroidObservationTransient,
-    OBSERVER_PACKAGE, OBSERVER_VERSION, OBSERVER_VERSION_CODE, CONTROL_COMPONENT, STREAM_COMPONENT,
+    AndroidDevice, AndroidError, AndroidControlError, AndroidObservationError, AndroidObservationDeadline, AndroidObservationTransient,
+    OBSERVER_PACKAGE, OBSERVER_VERSION, OBSERVER_VERSION_CODE, CONTROL_COMPONENT, STREAM_COMPONENT, POPUP_OBSERVER_COMPONENT, POPUP_CONTROL_COMPONENT,
     ClockProbe, ClockBridge, Selector, parse_ui,
 )
 
@@ -32,6 +32,49 @@ XML = ('<?xml version="1.0"?><hierarchy rotation="0">'
        '</hierarchy>')
 FOREGROUND = "mResumedActivity: ActivityRecord{abc u0 example.app/.MainActivity t10}"
 PNG = b"\x89PNG\r\n\x1a\nfixtureIEND\xaeB`\x82"
+
+
+def popup_context():
+    return tuple(Selector(package="example.app",resource_id="example.app:id/"+name,text=text,visible=True)
+        for name,text in (("tvJBV1info","fixture 711"),("tvV1C","GN2"),
+                          ("tvPriorityFrequency","34.700"),("tvPriorityBand","Ka band")))
+
+
+def popup_fixture(selection):
+    import xml.etree.ElementTree as ET
+    def node(resource,cls,bounds,*,text="",window="80"):
+        return {'package':'example.app','resource-id':resource,'class':cls,'text':text,'content-desc':'',
+                'enabled':'true','visible-to-user':'true','password':'false','clickable':'false',
+                'long-clickable':'false','checkable':'false','checked':'false','selected':'false',
+                'bounds':bounds,'window-id':window,'actions':'4,8,64,16908342'}
+    main=ET.Element('hierarchy',scope='focused_window')
+    root=ET.SubElement(main,'node',node('','android.widget.FrameLayout','[0,0][400,600]'))
+    for item in selection['context']:
+        ET.SubElement(root,'node',node(item['resource_id'],'android.widget.TextView','[10,10][100,30]',text=item['text']))
+    popup=ET.Element('hierarchy',scope='selected_popup_window')
+    root=ET.SubElement(popup,'node',node('','android.widget.FrameLayout','[150,300][250,400]',window='81'))
+    target=ET.SubElement(root,'node',node('example.app:id/rl','android.widget.RelativeLayout','[150,300][250,400]',window='81'))
+    ET.SubElement(target,'node',node('','android.widget.ImageView','[150,300][250,400]',window='81'))
+    a={'id':80,'type':1,'display_id':0,'layer':0,'active':True,'focused':True,'bounds':'[0,0][400,600]','root_package':'example.app'}
+    p={'id':81,'type':1,'display_id':0,'layer':1,'active':False,'focused':False,'bounds':'[150,300][250,400]','root_package':'example.app'}
+    binding={'anchor_window':a,'popup_window':p,'popup_nodes':[dict(n.attrib) for n in popup.iter('node')],
+             'anchor_context':[{'selector':item,'attributes':dict(list(main.iter('node'))[index+1].attrib)}
+                               for index,item in enumerate(selection['context'])]}
+    enc=lambda value:base64.b64encode(value.encode()).decode()
+    return {'anchor_xml_base64':enc(ET.tostring(main,encoding='unicode')),
+            'popup_xml_base64':enc(ET.tostring(popup,encoding='unicode')),
+            'popup_binding_base64':enc(json.dumps(binding)),'popup_inventory_base64':enc(json.dumps([p,a]))}
+
+
+def renumber_popup(binding,offset):
+    result=json.loads(json.dumps(binding))
+    result['anchor_window']['id']+=offset
+    result['popup_window']['id']+=offset
+    for record in result['anchor_context']:
+        record['attributes']['window-id']=str(result['anchor_window']['id'])
+    for node in result['popup_nodes']:
+        node['window-id']=str(result['popup_window']['id'])
+    return result
 
 
 class FakeAdb:
@@ -60,6 +103,11 @@ class FakeAdb:
         self.control_timeout = False
         self.screen_timeout = "2147483647"
         self.screen_timeout_noop = False
+        self.pid_result = (0,b"1234\n",b"")
+        self.popup_observer_overrides = {}
+        self.popup_control_overrides = {}
+        self.popup_control_timeout = False
+        self.popup_control_renumber = False
 
     def __call__(self, command, **kwargs):
         self.calls.append((command, kwargs))
@@ -74,6 +122,9 @@ class FakeAdb:
         output = b""
         if args == ["devices", "-l"]:
             output = self.devices.encode()
+        elif args[:2] == ["shell", "pidof"]:
+            code, stdout, stderr = self.pid_result
+            return SimpleNamespace(returncode=code,stdout=stdout,stderr=stderr)
         elif args == ["shell", "cat", "/proc/sys/kernel/random/boot_id"]:
             output = self.boots[0].encode()
             if len(self.boots) > 1:
@@ -108,17 +159,70 @@ class FakeAdb:
                 self.observer_hash = self.observer_hashes.pop(0)
             output = (self.observer_hash + "  " + self.observer_path).encode()
         elif args[:3] == ["shell", "am", "instrument"]:
+            if args[-1] in (POPUP_OBSERVER_COMPONENT,POPUP_CONTROL_COMPONENT):
+                if args[-1] == POPUP_CONTROL_COMPONENT and self.popup_control_timeout:
+                    raise subprocess.TimeoutExpired(command,kwargs["timeout"])
+                selection=json.loads(base64.b64decode(args[args.index("selection_base64")+1]))
+                fixture=popup_fixture(selection)
+                if args[-1] == POPUP_OBSERVER_COMPONENT:
+                    fields={"request":args[args.index("request")+1],"popup_observer_protocol":"1",
+                        "popup_version":OBSERVER_VERSION,"input_sent":"false","attempts":"1",
+                        "device_start_ns":"20100000000","read_start_ns":"20110000000",
+                        "read_end_ns":"20190000000","device_end_ns":"20200000000",**fixture}
+                    fields.update(self.popup_observer_overrides)
+                else:
+                    original=json.loads(base64.b64decode(args[args.index("expected_popup_base64")+1]))
+                    fresh=renumber_popup(original,100) if self.popup_control_renumber else original
+                    fields={"request":args[args.index("request")+1],"popup_control_protocol":"1",
+                        "window_identity_scope":"per_instrumentation_role_consistent",
+                        "source_anchor_window_id":str(original["anchor_window"]["id"]),
+                        "source_popup_window_id":str(original["popup_window"]["id"]),
+                        "action_anchor_window_id":str(fresh["anchor_window"]["id"]),
+                        "action_popup_window_id":str(fresh["popup_window"]["id"]),
+                        "popup_version":OBSERVER_VERSION,"control_action":"validated_window_touch","target_role":"popup",
+                        "action_attempted":"true","accepted":"true","device_start_ns":"20300000000",
+                        "before_ns":"20320000000","action_start_ns":"20330000000","action_end_ns":"20340000000",
+                        "device_end_ns":"20350000000","down_attempts":"1","up_attempts":"1",
+                        "down_accepted":"true","up_accepted":"true","down_start_ns":"20331000000",
+                        "down_end_ns":"20332000000","up_start_ns":"20333000000","up_end_ns":"20334000000",
+                        "down_uptime_ms":"20331","up_uptime_ms":"20333","display_id":"0","touch_x":"200","touch_y":"350",
+                        "popup_binding_base64":base64.b64encode(json.dumps(fresh).encode()).decode(),
+                        "popup_inventory_base64":fixture["popup_inventory_base64"]}
+                    fields.update(self.popup_control_overrides)
+                finish_code=0 if fields.get("popup_error") or fields.get("control_error") else -1
+                output=("\n".join("INSTRUMENTATION_RESULT: "+key+"="+value for key,value in fields.items())
+                        +f"\nINSTRUMENTATION_CODE: {finish_code}\n").encode()
+                return SimpleNamespace(returncode=0,stdout=output,stderr=b"")
             if args[-1] == CONTROL_COMPONENT:
                 if self.control_timeout:
                     raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-                fields = {"request": args[args.index("request") + 1], "control_protocol": "2",
+                payload = json.loads(base64.b64decode(args[args.index("target_base64") + 1]))
+                target = payload["guard"] if payload["checkable_target"] else payload["path"][payload["target_steps"]]
+                nodes = parse_ui(self.xml)
+                node = next(n for n in nodes if all(n.attributes.get(k, "") == v for k, v in target.items()))
+                action = args[args.index("action") + 1]
+                fields = {"request": args[args.index("request") + 1], "control_protocol": "4",
+                          "action_id": str({"click":16,"long_click":32,"set_progress":16908349,
+                                            "scroll_forward":4096,"scroll_backward":8192,"validated_touch":0}[action]),
+                          "target_role": "choice" if action == "validated_touch" else "checkable" if payload["checkable_target"]
+                          else "ancestor" if payload["target_steps"] else "anchor",
+                          "target_checkable": str(node.checkable).lower(), "target_checked": str(node.checked).lower(),
+                          "target_scrollable": str(node.scrollable).lower(),
+                          "guard_checked": str(payload["expected_checked"]).lower(),
                           "control_version": OBSERVER_VERSION, "control_action": args[args.index("action") + 1],
                           "device_start_ns": "20300000000", "before_ns": "20320000000",
                           "action_start_ns": "20330000000", "action_end_ns": "20340000000",
                           "device_end_ns": "20350000000", "action_attempted": "true", "accepted": "true",
                           "target_base64": args[args.index("target_base64") + 1],
-                          "target_enabled": "true", "target_visible": "true", "target_clickable": "true",
-                          "target_long_clickable": "true" if 'long-clickable="true"' in self.xml else "false"}
+                          "target_enabled": "true", "target_visible": "true", "target_clickable": str(node.clickable).lower(),
+                          "target_long_clickable": str(node.long_clickable).lower()}
+                if action == "validated_touch":
+                    fields.update(context_validated="true",context_count=str(len(payload["context"])),
+                                  choice_count=str(sum(item["checkable"] for item in payload["context"])),
+                                  down_attempts="1",up_attempts="1",down_accepted="true",up_accepted="true",
+                                  down_start_ns="20331000000",down_end_ns="20332000000",up_start_ns="20333000000",
+                                  up_end_ns="20334000000",display_id="0",touch_x=str(node.center[0]),
+                                  touch_y=str(node.center[1]),down_uptime_ms="20331",up_uptime_ms="20333")
                 fields.update(self.control_overrides)
                 finish_code = 0 if fields.get("control_error") else -1
                 output = ("\n".join("INSTRUMENTATION_RESULT: " + key + "=" + value for key, value in fields.items())
@@ -660,6 +764,77 @@ class AndroidTests(unittest.TestCase):
                 self.device.long_press(Selector(text="Mute"), duration_ms=value)
         self.assertEqual(count, len(self.fake.calls))
 
+    def test_long_press_receipt_proves_command_completion_without_delivery_claim(self):
+        action = self.semantic_device().long_press(Selector(text="Mute", package="example.app"))
+        receipt = action.control_receipt
+        self.assertEqual(action.input_method, "adb_long_press")
+        self.assertEqual(receipt["receipt_kind"], "adb_command")
+        self.assertEqual(receipt["control_action"], "adb_long_press")
+        self.assertEqual(receipt["target_source"], "fresh_ui_snapshot")
+        self.assertEqual(receipt["transport_outcome"], "command_completed")
+        self.assertIs(receipt["command_completed"], True)
+        self.assertIs(receipt["action_attempted"], True)
+        self.assertNotIn("accepted", receipt)
+        self.assertNotIn("response_admitted", receipt)
+        self.assertEqual((receipt["hold_ms"], receipt["center_x"], receipt["center_y"]), (900, 60, 50))
+        self.assertEqual(receipt["target_package"], "example.app")
+        self.assertEqual(receipt["target_resource_id"], "example.app:id/mute")
+        self.assertEqual(receipt["target_text"], "Mute")
+        self.assertEqual(receipt["target_bounds"], "[10,20][110,80]")
+        self.assertEqual(receipt["boot_id"], action.snapshot.boot_id)
+        self.assertEqual(receipt["foreground_activity"], action.snapshot.foreground_activity)
+        self.assertEqual(receipt["observer_apk_sha256"], "a" * 64)
+        self.assertEqual((receipt["host_start_ns"], receipt["host_end_ns"]),
+                         (action.host_start_ns, action.host_end_ns))
+        self.assertLessEqual(action.snapshot.host_end_ns, action.host_start_ns)
+        self.assertEqual([args for args in self.args() if args[:2] == ["shell", "input"]],
+                         [["shell", "input", "swipe", "60", "50", "60", "50", "900"]])
+        self.assertEqual(self.control_calls(), [])
+
+    def test_long_press_uncertain_timeout_or_failed_command_retains_source_and_never_repeats(self):
+        command = ["shell", "input", "swipe", "60", "50", "60", "50", "900"]
+        for outcome in ("timeout_args", "fail_args"):
+            with self.subTest(outcome=outcome):
+                self.fake = FakeAdb()
+                device = self.semantic_device()
+                setattr(self.fake, outcome, command)
+                with self.assertRaises(AndroidControlError) as caught:
+                    device.long_press(Selector(text="Mute"))
+                error = caught.exception
+                self.assertEqual(error.code, "uncertain_adb_long_press")
+                self.assertEqual(error.input_method, "adb_long_press")
+                self.assertEqual(error.snapshot.raw_xml, self.fake.xml)
+                self.assertEqual(error.node.text, "Mute")
+                self.assertIs(error.control_receipt["action_attempted"], True)
+                self.assertIs(error.control_receipt["command_completed"], False)
+                self.assertEqual(error.control_receipt["transport_outcome"], "uncertain")
+                self.assertEqual(error.control_receipt["observer_apk_sha256"], "a" * 64)
+                self.assertNotIn("accepted", error.control_receipt)
+                self.assertNotIn("response_admitted", error.control_receipt)
+                self.assertEqual((error.host_start_ns, error.host_end_ns),
+                                 (error.control_receipt["host_start_ns"], error.control_receipt["host_end_ns"]))
+                self.assertEqual([args for args in self.args() if args[:2] == ["shell", "input"]], [command])
+                self.assertEqual(self.args()[-1], command)
+                self.assertEqual(self.control_calls(), [])
+                self.assertNotIn("private device output", str(error))
+
+    def test_long_press_rechecks_boot_foreground_and_helper_before_dispatch(self):
+        for change in ("boot", "foreground", "helper"):
+            with self.subTest(change=change):
+                self.fake = FakeAdb()
+                device = self.semantic_device()
+                if change == "boot":
+                    self.fake.boots = [BOOT, BOOT, "87654321-1234-5678-1234-567812345678"]
+                elif change == "foreground":
+                    self.fake.foregrounds = [FOREGROUND, FOREGROUND,
+                        FOREGROUND.replace(".MainActivity", ".OtherActivity")]
+                else:
+                    self.fake.observer_hashes = ["a" * 64, "b" * 64]
+                with self.assertRaises(AndroidError):
+                    device.long_press(Selector(text="Mute"))
+                self.assertFalse(any(args[:2] == ["shell", "input"] for args in self.args()))
+                self.assertEqual(self.control_calls(), [])
+
     def test_long_press_rejects_stale_disabled_or_ambiguous_targets(self):
         self.device.snapshot()
         self.fake.xml = XML.replace("[10,20][110,80]", "[100,200][200,300]")
@@ -738,6 +913,29 @@ class AndroidTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), PNG)
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
+    def test_process_state_accepts_single_pid_or_exact_empty_exit_one_with_boot_bounds(self):
+        for result,pid in (((0,b"1234\n",b""),1234),((1,b"",b""),None)):
+            self.fake.pid_result=result
+            state=self.device.process_state("example.app")
+            self.assertEqual(state["pid"],pid)
+            self.assertEqual(state["returncode"],result[0])
+            self.assertEqual(state["boot_id"],BOOT)
+            self.assertLessEqual(state["host_start_ns"],state["host_end_ns"])
+            self.assertIn(["shell","pidof","example.app"],self.args())
+
+    def test_process_state_does_not_hide_transport_multiple_pid_or_partial_results(self):
+        for result in ((0,b"",b""),(0,b"0",b""),(0,b"123 456",b""),(1,b"\n",b""),
+                       (1,b"",b"offline"),(2,b"",b""),(0,b"123",b"warning")):
+            self.fake.pid_result=result
+            with self.assertRaises(AndroidError):
+                self.device.process_state("example.app")
+        with self.assertRaises(ValueError):
+            self.device.process_state("example.app;echo unsafe")
+        self.fake.pid_result=(0,b"123",b"")
+        self.fake.boots=[BOOT,"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]
+        with self.assertRaises(AndroidError):
+            self.device.process_state("example.app")
+
     def observer(self, **kwargs):
         return AndroidDevice("test-device", runner=self.fake, observation_backend="observer", **kwargs)
 
@@ -763,7 +961,7 @@ class AndroidTests(unittest.TestCase):
         self.assertLessEqual(result.snapshot.host_end_ns, result.host_start_ns)
         self.assertLessEqual(result.host_start_ns, result.host_end_ns)
         self.assertEqual(receipt["action_start_ns"], 20330000000)
-        self.assertTrue(all(isinstance(value, (str, int, bool)) for value in receipt.values()))
+        self.assertTrue(all(isinstance(value, (str, int, float, bool)) for value in receipt.values()))
 
     def test_semantic_target_text_is_only_sent_as_bounded_base64_not_remote_shell_text(self):
         device = self.semantic_device()
@@ -773,7 +971,7 @@ class AndroidTests(unittest.TestCase):
         command = self.control_calls()[0]
         encoded = command[command.index("target_base64") + 1]
         decoded = json.loads(base64.b64decode(encoded))
-        self.assertEqual(decoded["text"], result.node.text)
+        self.assertEqual(decoded["path"][0]["text"], result.node.text)
         self.assertFalse(any("$(`a`)" in argument for argument in command))
 
     def test_semantic_control_refuses_wrong_backend_or_nonactionable_ambiguous_foreign_node(self):
@@ -793,9 +991,413 @@ class AndroidTests(unittest.TestCase):
         device = self.semantic_device()
         second = self.fake.xml[self.fake.xml.index("<node"):self.fake.xml.index("</hierarchy>")]
         self.fake.xml = self.fake.xml.replace("</hierarchy>", second.replace('text="Mute"', 'text="Other"') + "</hierarchy>")
-        with self.assertRaisesRegex(AndroidError, "ambiguous"):
-            device.semantic_long_click(Selector(text="Mute"))
+        device.semantic_long_click(Selector(text="Mute"))
+        self.assertEqual(len(self.control_calls()), 1)
+        self.fake.calls.clear()
+        self.fake.uptimes = ["20.00 0", "20.25 0", "20.25 0", "20.50 0"]
+        with self.assertRaisesRegex(AndroidError, "matched 2"):
+            device.semantic_long_click(Selector(resource_id="example.app:id/mute"))
         self.assertEqual(self.control_calls(), [])
+
+    def popup_device(self):
+        device=self.semantic_device()
+        self.fake.foregrounds=["mResumedActivity: ActivityRecord{abc u0 example.app/.V1Screen t10}"]
+        return device
+
+    @staticmethod
+    def popup_selector():
+        return Selector(package="example.app",resource_id="example.app:id/rl",class_name="android.widget.RelativeLayout",visible=True)
+
+    def test_popup_snapshot_keeps_separate_nonfocused_tree_and_real_focused_context(self):
+        result=self.popup_device().popup_snapshot(self.popup_selector(),context=popup_context())
+        self.assertEqual(result.anchor.foreground_activity,'example.app/.V1Screen')
+        self.assertEqual(len(result.popup_nodes),3)
+        self.assertEqual(result.popup_nodes[1].resource_id,'example.app:id/rl')
+        self.assertFalse(result.metadata['popup_window']['focused'])
+        self.assertTrue(result.metadata['anchor_window']['focused'])
+        self.assertNotIn('example.app:id/rl',result.anchor.raw_xml)
+        self.assertEqual(result.popup_nodes[1].bounds,(150,300,250,400))
+        self.assertFalse(any(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()))
+
+    def test_popup_control_one_pair_preserves_raw_popup_source_and_focused_anchor(self):
+        result=self.popup_device().validated_window_touch(self.popup_selector(),context=popup_context())
+        self.assertEqual(result.input_method,'validated_window_touch')
+        self.assertTrue(result.control_receipt['accepted'])
+        self.assertEqual(result.control_receipt['target_role'],'popup')
+        self.assertEqual(result.control_receipt['target_resource_id'],'example.app:id/rl')
+        self.assertIn('RelativeLayout',result.raw_popup_xml)
+        self.assertIn('popup_observer_protocol',result.raw_popup_observer_response)
+        self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),1)
+        self.assertFalse(any(x[:2] == ['shell','input'] for x in self.args()))
+
+    def test_popup_observation_rejects_foreign_focus_changed_shape_context_and_display(self):
+        selection=self.device._popup_selection(self.popup_selector(),popup_context())
+        for kind in ('foreign','focused_popup','third_child','wrong_context','display','stale','missing'):
+            device=self.popup_device();fixture=popup_fixture(selection)
+            binding=json.loads(base64.b64decode(fixture['popup_binding_base64']))
+            if kind=='foreign':binding['anchor_window']['root_package']='foreign.app'
+            elif kind=='focused_popup':binding['popup_window']['focused']=True
+            elif kind=='third_child':binding['popup_nodes'].append(binding['popup_nodes'][-1])
+            elif kind=='wrong_context':binding['anchor_context'][0]['attributes']['text']='wrong'
+            elif kind=='display':binding['popup_window']['display_id']=1
+            elif kind=='stale':self.fake.popup_observer_overrides={'request':'0'*32}
+            else:self.fake.popup_observer_overrides={'popup_error':'popup_unavailable_or_ambiguous'}
+            if kind not in ('stale','missing'):
+                self.fake.popup_observer_overrides={'popup_binding_base64':base64.b64encode(json.dumps(binding).encode()).decode()}
+            with self.assertRaises(AndroidObservationError) as caught:
+                device.validated_window_touch(self.popup_selector(),context=popup_context())
+            self.assertIsNotNone(caught.exception.raw_popup_observer_response)
+            self.assertFalse(any(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()))
+            self.fake.calls.clear();self.fake.popup_observer_overrides={}
+
+    def test_popup_controller_changed_source_or_injection_receipt_never_retries_and_keeps_source(self):
+        for overrides in ({'control_error':'popup_or_context_changed','action_attempted':'false','accepted':'unknown'},
+                          {'down_attempts':'2'},{'up_attempts':'0'},{'touch_x':'999'},
+                          {'request':'0'*32},{'display_id':'1'},{'up_accepted':'false'}):
+            device=self.popup_device();self.fake.popup_control_overrides=overrides
+            with self.assertRaises(AndroidControlError) as caught:
+                device.validated_window_touch(self.popup_selector(),context=popup_context())
+            self.assertIn('RelativeLayout',caught.exception.raw_popup_xml)
+            self.assertIn('popup_observer_protocol',caught.exception.raw_popup_observer_response)
+            self.assertIn('request_popup_base64',caught.exception.control_receipt)
+            self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),1)
+            self.fake.calls.clear()
+
+    def test_popup_timeout_keeps_original_source_and_stops_only_helper(self):
+        device=self.popup_device();self.fake.popup_control_timeout=True
+        with self.assertRaises(AndroidControlError) as caught:
+            device.validated_window_touch(self.popup_selector(),context=popup_context())
+        self.assertIn('RelativeLayout',caught.exception.raw_popup_xml)
+        self.assertEqual(self.args()[-1],['shell','am','force-stop',OBSERVER_PACKAGE])
+        self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),1)
+
+    def test_popup_helper_hash_changes_are_fatal_before_or_after_one_touch_dispatch(self):
+        for hashes,kind,calls in ((["a"*64,"b"*64],AndroidObservationError,0),
+                                   (["a"*64,"a"*64,"a"*64,"b"*64],AndroidControlError,1)):
+            device=self.popup_device();self.fake.observer_hashes=hashes
+            with self.assertRaises(kind) as caught:
+                device.validated_window_touch(self.popup_selector(),context=popup_context())
+            self.assertIsNotNone(caught.exception.raw_popup_xml)
+            self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),calls)
+            self.fake.calls.clear();self.fake.observer_hash="a"*64
+
+    def test_popup_fresh_controller_binding_must_equal_independent_observer_source(self):
+        device=self.popup_device()
+        selection=self.device._popup_selection(self.popup_selector(),popup_context())
+        binding=json.loads(base64.b64decode(popup_fixture(selection)['popup_binding_base64']))
+        binding['popup_window']['id']=82
+        self.fake.popup_control_overrides={'popup_binding_base64':base64.b64encode(json.dumps(binding).encode()).decode()}
+        with self.assertRaises(AndroidControlError) as caught:
+            device.validated_window_touch(self.popup_selector(),context=popup_context())
+        self.assertEqual(caught.exception.code,'invalid_popup_control_receipt')
+        self.assertFalse(caught.exception.control_receipt['response_admitted'])
+        self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),1)
+        self.assertIn('RelativeLayout',caught.exception.raw_popup_xml)
+
+    def test_popup_all_window_ids_can_renumber_consistently_between_automation_sessions(self):
+        device=self.popup_device();self.fake.popup_control_renumber=True
+        action=device.validated_window_touch(self.popup_selector(),context=popup_context())
+        receipt=action.control_receipt
+        self.assertTrue(receipt['accepted'])
+        self.assertEqual(receipt['source_anchor_window_id'],'80')
+        self.assertEqual(receipt['action_anchor_window_id'],'180')
+        self.assertEqual(receipt['source_popup_window_id'],'81')
+        self.assertEqual(receipt['action_popup_window_id'],'181')
+        self.assertEqual(receipt['window_identity_scope'],'per_instrumentation_role_consistent')
+        self.assertIn('window-id="81"',action.raw_popup_xml)
+        self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),1)
+
+    def test_popup_role_binding_excludes_only_consistent_ids_and_retains_all_other_guards(self):
+        selection=self.device._popup_selection(self.popup_selector(),popup_context())
+        original=json.loads(base64.b64decode(popup_fixture(selection)['popup_binding_base64']))
+        fresh=renumber_popup(original,100)
+        self.assertTrue(AndroidDevice._popup_bindings_equal(original,fresh))
+        independent=json.loads(json.dumps(fresh));independent['popup_window']['id']=221
+        for node in independent['popup_nodes']:node['window-id']='221'
+        self.assertTrue(AndroidDevice._popup_bindings_equal(original,independent))
+        reordered={key:fresh[key] for key in reversed(list(fresh))}
+        self.assertTrue(AndroidDevice._popup_bindings_equal(original,reordered))
+        for mutate in (lambda b:b['popup_nodes'][2].update({'window-id':'999'}),
+                       lambda b:b['anchor_context'][0]['attributes'].update({'window-id':'181'}),
+                       lambda b:b['popup_window'].update(id=180),
+                       lambda b:b['popup_window'].update(bounds='[151,300][251,400]'),
+                       lambda b:b['popup_window'].update(layer=2),
+                       lambda b:b['popup_window'].update(focused=True),
+                       lambda b:b['anchor_window'].update(root_package='foreign.app'),
+                       lambda b:b['anchor_context'][0]['attributes'].update(text='changed'),
+                       lambda b:b['popup_nodes'][1].update(actions='16'),
+                       lambda b:b['popup_nodes'].append(dict(b['popup_nodes'][-1]))):
+            changed=json.loads(json.dumps(fresh));mutate(changed)
+            self.assertFalse(AndroidDevice._popup_bindings_equal(original,changed))
+
+    def test_popup_requires_full_positive_context_and_actual_foreground_before_read(self):
+        for context in (popup_context()[:-1],popup_context()+popup_context()[:1]):
+            with self.assertRaises(ValueError):
+                self.device.popup_snapshot(self.popup_selector(),context=context)
+        with self.assertRaises(AndroidError):
+            self.observer().popup_snapshot(self.popup_selector(),context=popup_context())
+        self.assertFalse(any(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()))
+
+    @staticmethod
+    def preference_xml(*, checked="false", hidden="false", extra_switch=False):
+        switch = ('<node package="example.app" class="android.widget.Switch" '
+                  'resource-id="example.app:id/switchWidget" text="" enabled="true" '
+                  'clickable="true" checkable="true" checked="' + checked + '" '
+                  'visible-to-user="' + hidden.replace("false", "true") + '" bounds="[330,20][380,50]"/>')
+        if hidden == "true":
+            switch = switch.replace('visible-to-user="true"', 'visible-to-user="false"')
+        if extra_switch:
+            switch += switch.replace('[330,20][380,50]', '[280,20][320,50]')
+        return ('<hierarchy><node package="example.app" class="android.widget.FrameLayout" '
+                'resource-id="android:id/content" enabled="true" bounds="[0,0][400,600]">'
+                '<node package="example.app" class="android.widget.LinearLayout" text="" '
+                'enabled="true" clickable="true" bounds="[0,0][400,80]">'
+                '<node package="example.app" class="android.widget.RelativeLayout" text="" '
+                'enabled="true" bounds="[10,0][300,80]">'
+                '<node package="example.app" class="android.widget.TextView" text="General" '
+                'resource-id="android:id/title" enabled="true" clickable="false" bounds="[10,20][150,50]"/>'
+                '</node>' + switch + '</node>'
+                '<node package="example.app" class="android.widget.TextView" text="Other" '
+                'resource-id="android:id/title" enabled="true" clickable="true" bounds="[10,100][150,130]"/>'
+                '</node></hierarchy>')
+
+    def test_semantic_preference_click_pins_unique_framework_title_actual_ancestor_and_guard(self):
+        device = self.semantic_device()
+        self.fake.xml = self.preference_xml()
+        result = device.semantic_click(Selector(package="example.app", resource_id="android:id/title", text="General"),
+                                       clickable_ancestor=True, expected_checked=False)
+        self.assertEqual(result.matched_node.text, "General")
+        self.assertEqual(result.node.resource_id, "")
+        self.assertEqual(result.control_receipt["target_steps"], 2)
+        self.assertEqual(result.control_receipt["guard_steps"], 2)
+        self.assertIs(result.control_receipt["expected_checked"], False)
+        self.assertEqual(result.control_receipt["guard_checked"], "false")
+        payload = json.loads(base64.b64decode(result.control_receipt["target_base64"]))
+        self.assertEqual(payload["path"][0]["resource-id"], "android:id/title")
+        self.assertEqual(payload["guard"]["resource-id"], "example.app:id/switchWidget")
+        self.assertEqual(len(self.control_calls()), 1)
+        self.assertFalse(any(x[:2] == ["shell", "input"] for x in self.args()))
+
+    def test_semantic_preference_guard_rejects_wrong_partial_hidden_or_multiple_state_before_input(self):
+        for xml in (self.preference_xml(checked="true"), self.preference_xml(checked="unknown"),
+                    self.preference_xml(hidden="true"), self.preference_xml(extra_switch=True),
+                    self.preference_xml().replace('checkable="true"', 'checkable="false"')):
+            with self.subTest(xml=xml):
+                fake = FakeAdb(); fake.xml = xml
+                fake.uptimes = ["20.00 0", "20.25 0", "20.25 0", "20.50 0"]
+                with self.assertRaises(AndroidError):
+                    AndroidDevice("test-device", runner=fake, observation_backend="observer").semantic_click(
+                        Selector(text="General"), clickable_ancestor=True, expected_checked=False)
+                self.assertFalse(any(command[-1] == CONTROL_COMPONENT for command, _ in fake.calls))
+
+    def test_checked_guard_cannot_select_an_unrelated_switch_at_window_or_scroll_boundary(self):
+        for scrollable in ("true","false"):
+            device = self.semantic_device()
+            xml = self.preference_xml().replace('checkable="true"', 'checkable="false"')
+            xml = xml.replace('resource-id="android:id/content"',
+                              'resource-id="android:id/content" scrollable="' + scrollable + '"')
+            other = ('<node package="example.app" resource-id="example.app:id/unrelated" '
+                     'class="android.widget.Switch" enabled="true" checkable="true" '
+                     'checked="false" clickable="true" bounds="[300,300][380,350]"/>')
+            xml = xml.replace('</node></hierarchy>',other+'</node></hierarchy>')
+            self.fake.xml = xml
+            with self.assertRaises(AndroidError):
+                device.semantic_click(Selector(text="General"), clickable_ancestor=True, expected_checked=False)
+            self.assertEqual(self.control_calls(),[])
+
+    def test_rich_capabilities_preserve_actual_actions_and_range_without_widget_inference(self):
+        self.progress_device()
+        node = parse_ui(self.fake.xml)[0]
+        self.assertEqual(node.action_ids,(16908349,))
+        self.assertEqual(dict(node.range_info), {"type":0,"min":0.0,"max":9.0,"current":4.0})
+        self.assertFalse(node.clickable)
+        with self.assertRaises(AndroidError):
+            parse_ui(self.fake.xml.replace('actions="16908349"','actions="16,16"'))[0].action_ids
+        with self.assertRaises(AndroidError):
+            parse_ui(self.fake.xml.replace('range-current="4.0"','range-current="nan"'))[0].range_info
+
+    def test_semantic_preference_guard_stale_native_rejection_is_retained_and_never_retried(self):
+        device = self.semantic_device(); self.fake.xml = self.preference_xml()
+        self.fake.control_overrides = {"control_error":"checked_guard_changed", "action_attempted":"false",
+                                       "accepted":"unknown"}
+        with self.assertRaises(AndroidControlError) as caught:
+            device.semantic_click(Selector(text="General"), clickable_ancestor=True, expected_checked=False)
+        self.assertEqual(caught.exception.control_receipt["control_error"], "checked_guard_changed")
+        self.assertIsNotNone(caught.exception.raw_control_response)
+        self.assertIs(caught.exception.control_receipt["expected_checked"], False)
+        self.assertEqual(json.loads(base64.b64decode(caught.exception.control_receipt["request_target_base64"]))[
+            "selector"], {"text":"General"})
+        self.assertEqual(len(self.control_calls()), 1)
+
+    def test_explicit_checkable_target_clicks_guard_switch_not_clickable_title(self):
+        device = self.semantic_device()
+        self.fake.xml = self.preference_xml().replace('clickable="false" bounds="[10,20][150,50]"',
+            'clickable="true" bounds="[10,20][150,50]"').replace(
+            'checkable="true"', 'checkable="true" actions="16"')
+        result = device.semantic_click(Selector(text="General"), expected_checked=False, checkable_target=True)
+        self.assertEqual(result.matched_node.text,"General")
+        self.assertEqual(result.node.class_name,"android.widget.Switch")
+        self.assertEqual(result.control_receipt["target_role"],"checkable")
+        self.assertEqual(result.control_receipt["target_resource_id"],"example.app:id/switchWidget")
+        self.assertEqual(result.control_receipt["target_checkable"],"true")
+        self.assertEqual(result.control_receipt["guard_checked"],"false")
+        self.assertEqual(len(self.control_calls()),1)
+        with self.assertRaises(ValueError):
+            device.semantic_click(Selector(text="General"), checkable_target=True)
+
+    @staticmethod
+    def choice_xml():
+        return ('<hierarchy><node package="example.app" class="android.widget.FrameLayout" '
+                'resource-id="android:id/content" enabled="true" bounds="[0,0][400,600]">'
+                '<node package="example.app" class="android.widget.TextView" resource-id="example.app:id/title" '
+                'text="Policy" checkable="false" checked="false" enabled="true" bounds="[20,10][380,50]"/>'
+                '<node package="example.app" class="android.widget.ListView" resource-id="example.app:id/list" '
+                'text="" enabled="true" bounds="[20,60][380,180]">'
+                '<node package="example.app" class="android.widget.CheckedTextView" resource-id="android:id/text1" '
+                'text="New" checkable="true" checked="true" enabled="true" clickable="false" bounds="[20,60][380,120]"/>'
+                '<node package="example.app" class="android.widget.CheckedTextView" resource-id="android:id/text1" '
+                'text="Clear" checkable="true" checked="false" enabled="true" clickable="false" bounds="[20,120][380,180]"/>'
+                '</node></node></hierarchy>')
+
+    @staticmethod
+    def choice_context():
+        return (Selector(resource_id="example.app:id/title",text="Policy"),
+                Selector(resource_id="android:id/text1",text="New",checked=True),
+                Selector(resource_id="android:id/text1",text="Clear",checked=False))
+
+    def test_validated_touch_is_explicit_checked_choice_with_complete_context_and_native_point_receipt(self):
+        device = self.semantic_device(); self.fake.xml = self.choice_xml()
+        result = device.validated_touch(Selector(text="Clear",checked=False),expected_checked=False,
+                                        context=self.choice_context())
+        self.assertEqual(result.input_method,"validated_touch")
+        self.assertEqual(result.control_receipt["control_action"],"validated_touch")
+        self.assertEqual(result.control_receipt["target_role"],"choice")
+        self.assertEqual(result.control_receipt["down_attempts"],"1")
+        self.assertEqual(result.control_receipt["up_attempts"],"1")
+        self.assertEqual((result.control_receipt["touch_x"],result.control_receipt["touch_y"]),("200","150"))
+        payload=json.loads(base64.b64decode(result.control_receipt["request_target_base64"]))
+        self.assertEqual(len(payload["context"]),3)
+        self.assertEqual(payload["choice_parent"]["class"],"android.widget.ListView")
+        self.assertEqual(len(self.control_calls()),1)
+        self.assertFalse(any(x[:2]==["shell","input"] for x in self.args()))
+
+    def test_validated_touch_requires_complete_visible_parent_choice_set_title_and_checked_state(self):
+        original=self.choice_xml()
+        extra=('<node package="example.app" class="android.widget.CheckedTextView" resource-id="android:id/text1" '
+               'text="Third" checkable="true" checked="false" enabled="true" bounds="[20,180][380,220]"/>')
+        for xml, context in ((original,self.choice_context()[:-1]),
+                             (original.replace('</node></node></hierarchy>',extra+'</node></node></hierarchy>'),self.choice_context()),
+                             (original.replace('android.widget.ListView','android.widget.LinearLayout'),self.choice_context()),
+                             (original.replace('checked="true"','checked="false"'),self.choice_context()),
+                             (original.replace('text="Clear"','text="Clear" visible-to-user="false"'),self.choice_context()),
+                             (original, (Selector(text="New"),Selector(text="Clear"),Selector(text="New")))):
+            fake=FakeAdb();fake.xml=xml
+            fake.uptimes=["20.00 0","20.25 0","20.25 0","20.50 0"]
+            with self.assertRaises((AndroidError,ValueError)):
+                AndroidDevice("test-device",runner=fake,observation_backend="observer").validated_touch(
+                    Selector(text="Clear"),expected_checked=False,context=context)
+            self.assertFalse(any(command[-1]==CONTROL_COMPONENT for command,_ in fake.calls))
+
+    def test_validated_touch_rejects_bad_delivery_receipts_without_any_input_retry(self):
+        for overrides in ({"down_attempts":"2"},{"up_attempts":"0"},{"display_id":"1"},
+                          {"touch_x":"999"},{"target_role":"anchor"},{"down_accepted":"false"},
+                          {"up_start_ns":"20300000000"},{"target_checked":"true"},{"context_validated":"false"},
+                          {"choice_count":"1"},{"down_uptime_ms":"0"}):
+            fake=FakeAdb();fake.xml=self.choice_xml();fake.control_overrides=overrides
+            fake.uptimes=["20.00 0","20.25 0","20.25 0","20.50 0"]
+            with self.assertRaises(AndroidControlError):
+                AndroidDevice("test-device",runner=fake,observation_backend="observer").validated_touch(
+                    Selector(text="Clear"),expected_checked=False,context=self.choice_context())
+            self.assertEqual(len([x for x,_ in fake.calls if x[-1]==CONTROL_COMPONENT]),1)
+            self.assertFalse(any(x[3:5]==["shell","input"] for x,_ in fake.calls))
+
+    def test_validated_touch_false_acceptance_and_uncertain_dispatch_preserve_request_and_never_repeat(self):
+        device=self.semantic_device();self.fake.xml=self.choice_xml()
+        self.fake.control_overrides={"accepted":"false","down_accepted":"false","up_accepted":"true"}
+        result=device.validated_touch(Selector(text="Clear"),expected_checked=False,context=self.choice_context())
+        self.assertFalse(result.control_receipt["accepted"])
+        self.assertEqual(len(self.control_calls()),1)
+        self.fake.calls.clear();self.fake.control_timeout=True
+        self.fake.uptimes=["20.00 0","20.25 0","20.25 0","20.50 0"]
+        with self.assertRaises(AndroidControlError) as caught:
+            device.validated_touch(Selector(text="Clear"),expected_checked=False,context=self.choice_context())
+        self.assertEqual(caught.exception.control_receipt["input_method"],"validated_touch")
+        self.assertIn("request_target_base64",caught.exception.control_receipt)
+        self.assertEqual(len(self.control_calls()),1)
+
+    def progress_device(self):
+        device = self.semantic_device()
+        self.fake.xml = XML.replace('android.widget.Button','android.widget.SeekBar').replace(
+            'clickable="true"', 'clickable="false" actions="16908349" range-type="0" '
+            'range-min="0.0" range-max="9.0" range-current="4.0"')
+        return device
+
+    def test_semantic_progress_uses_exact_range_action_and_value_without_clickable_assumption(self):
+        device = self.progress_device()
+        result = device.semantic_set_progress(Selector(resource_id="example.app:id/mute"), 6)
+        self.assertEqual(result.input_method, "semantic_set_progress")
+        self.assertEqual(result.control_receipt["action_id"], "16908349")
+        self.assertEqual(result.control_receipt["requested_value"], 6.0)
+        self.assertEqual(result.control_receipt["target_clickable"], "false")
+        payload = json.loads(base64.b64decode(result.control_receipt["target_base64"]))
+        self.assertEqual(payload["range"], {"type":0,"min":0.0,"max":9.0,"current":4.0})
+        self.assertEqual(len(self.control_calls()), 1)
+
+    def test_semantic_progress_rejects_missing_action_bad_range_fraction_and_nonfinite(self):
+        for mutation in (lambda x:x.replace('actions="16908349"','actions="16"'),
+                         lambda x:x.replace('range-current="4.0"','range-current="10"'),
+                         lambda x:x.replace('range-min="0.0"',''),
+                         lambda x:x.replace('range-max="9.0"','range-max="nan"')):
+            device = self.progress_device(); self.fake.xml = mutation(self.fake.xml)
+            with self.assertRaises(AndroidError):
+                device.semantic_set_progress(Selector(text="Mute"), 6)
+            self.assertEqual(self.control_calls(), [])
+        for value in (-1,10,4.5,float("nan"),float("inf"),True):
+            device = self.progress_device()
+            with self.assertRaises((AndroidError,ValueError)):
+                device.semantic_set_progress(Selector(text="Mute"), value)
+            self.assertEqual(self.control_calls(), [])
+
+    def test_semantic_scroll_is_one_advertised_action_and_no_gesture_fallback(self):
+        for direction, action_id in (("forward",4096),("backward",8192)):
+            device = self.semantic_device()
+            self.fake.xml = self.fake.xml.replace('clickable="true"',
+                'clickable="false" scrollable="true" actions="4096,8192"', 1)
+            result = device.semantic_scroll(Selector(text="Mute"), direction=direction)
+            self.assertEqual(result.control_receipt["action_id"], str(action_id))
+            self.assertEqual(len(self.control_calls()),1)
+            self.fake.calls.clear()
+        device = self.semantic_device()
+        with self.assertRaises(AndroidError):
+            device.semantic_scroll(Selector(text="Mute"), direction="forward")
+        with self.assertRaises(ValueError):
+            device.semantic_scroll(Selector(text="Mute"), direction="left")
+        self.assertEqual(self.control_calls(),[])
+
+    def test_hidden_reversed_bounds_are_preserved_but_never_authorize_input(self):
+        hidden = XML.replace('[10,20][110,80]', '[10,90][110,80]').replace(
+            'enabled="true"', 'enabled="true" visible-to-user="false"')
+        node = parse_ui(hidden)[0]
+        self.assertEqual(node.bounds, (10,90,110,80))
+        self.assertEqual(node.attributes["bounds"], '[10,90][110,80]')
+        device = self.semantic_device(); self.fake.xml = hidden
+        with self.assertRaises(AndroidError):
+            device.semantic_click(Selector(text="Mute"))
+        self.assertEqual(self.control_calls(),[])
+        with self.assertRaises(AndroidError):
+            parse_ui(hidden.replace('visible-to-user="false"','visible-to-user="true"'))
+
+    def test_observer_parse_failure_retains_raw_xml_response_identity_and_bounds(self):
+        self.fake.xml = XML.replace('[10,20][110,80]', '[10,90][110,80]')
+        with self.assertRaises(AndroidObservationError) as caught:
+            self.observer().snapshot()
+        error = caught.exception
+        self.assertEqual(error.raw_xml, self.fake.xml)
+        self.assertIn("xml_base64", error.raw_observer_response)
+        self.assertEqual(error.observation_receipt["observer_apk_sha256"], "a"*64)
+        self.assertFalse(error.observation_receipt["ui_admitted"])
+        self.assertLessEqual(error.observation_receipt["host_start_ns"],error.observation_receipt["host_end_ns"])
+        self.assertEqual(len([x for x in self.args() if x[:3]==["shell","am","instrument"]]),1)
 
     def test_semantic_controller_rejection_and_false_acceptance_never_fall_back_or_retry(self):
         device = self.semantic_device()
@@ -878,7 +1480,7 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(len(self.control_calls()), 1)
         call = self.control_calls()[0]
         self.assertEqual(call[call.index("action") + 1], "click")
-        self.assertEqual(call[call.index("control_protocol") + 1], "2")
+        self.assertEqual(call[call.index("control_protocol") + 1], "4")
         self.assertFalse(any(value[:2] == ["shell", "input"] for value in self.args()))
 
     def test_semantic_click_rejects_nonclickable_long_clickable_node_without_dispatch(self):
@@ -950,7 +1552,7 @@ class AndroidTests(unittest.TestCase):
                 self.assertFalse(any("uiautomator" in command for command, _kwargs in fake.calls))
 
     def test_observer_version_hash_and_owned_apk_path_are_fail_closed(self):
-        for attribute, value in (("observer_version", "2.0"), ("observer_code", "6"),
+        for attribute, value in (("observer_version", "2.0"), ("observer_code", "10"),
                                  ("observer_path", "/data/app/example.app-fixture/base.apk"),
                                  ("observer_path", "/data/app/../org.v1simple.observer-fixture/base.apk")):
             with self.subTest(attribute=attribute, value=value):
@@ -999,6 +1601,115 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(snapshot.foreground_activity, "example.app/.OtherActivity")
         self.assertEqual([row["code"] for row in snapshot.observation_retries], ["foreground_changed"])
         self.assertEqual(snapshot.raw_xml, XML)
+
+    def test_absent_or_ambiguous_foreground_retries_without_admitting_failed_ui(self):
+        absent = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n  mFocusedApp=foreign.app/.Settings\n"
+        ambiguous = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n" + FOREGROUND + "\n" + \
+                    FOREGROUND.replace("example.app/.MainActivity", "foreign.app/.Settings") + "\n"
+        for raw, code in ((absent,"foreground_unavailable"), (ambiguous,"foreground_ambiguous")):
+            with self.subTest(code=code):
+                self.fake = FakeAdb()
+                self.fake.foregrounds = [raw,FOREGROUND,FOREGROUND]
+                self.fake.uptimes = ["20.00 0","20.00 0","20.25 0"]
+                device = self.observer(observer_apk_sha256="a"*64)
+                with patch("android.time.sleep"):
+                    ui = device.snapshot()
+                self.assertEqual(ui.raw_xml,XML)
+                self.assertEqual(ui.foreground_activity,"example.app/.MainActivity")
+                self.assertEqual(ui.observer_apk_sha256,"a"*64)
+                self.assertEqual([row["code"] for row in ui.observation_retries],[code])
+                self.assertEqual(ui.observation_retries[0]["raw_foreground_response"],raw)
+                self.assertLessEqual(ui.observation_retries[0]["host_end_ns"],ui.host_start_ns)
+                self.assertEqual(sum("instrument" in command for command in self.args()),1)
+                self.assertFalse(any(command[:2]==["shell","input"] for command in self.args()))
+
+    def test_post_observation_foreground_gap_discards_tree_and_retains_known_helper_identity(self):
+        absent = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n  topResumedActivity=null\n"
+        ambiguous = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n" + FOREGROUND + "\n" + \
+                    FOREGROUND.replace("example.app/.MainActivity", "foreign.app/.Settings") + "\n"
+        for raw,code in ((absent,"foreground_unavailable"),(ambiguous,"foreground_ambiguous")):
+            with self.subTest(code=code):
+                self.fake = FakeAdb()
+                self.fake.foregrounds = [FOREGROUND,raw,FOREGROUND,FOREGROUND]
+                self.fake.uptimes = ["20.00 0","20.25 0","20.00 0","20.25 0"]
+                with patch("android.time.sleep"):
+                    ui = self.observer(observer_apk_sha256="a"*64).snapshot()
+                self.assertEqual([row["code"] for row in ui.observation_retries],[code])
+                self.assertEqual(sum("instrument" in command for command in self.args()),2)
+                self.assertEqual(ui.observer_apk_sha256,"a"*64)
+
+    def test_foreground_retry_unknown_helper_does_not_replace_known_identity(self):
+        absent = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
+        for drift in (False,True):
+            with self.subTest(drift=drift):
+                self.fake = FakeAdb()
+                self.fake.foregrounds = [FOREGROUND,absent,FOREGROUND,FOREGROUND]
+                self.fake.observer_sequence = [{"observer_error":"root_unavailable"},{}]
+                self.fake.observer_hashes = ["a"*64, ("b" if drift else "a")*64]
+                self.fake.uptimes = ["20.00 0"]*3+["20.25 0"]
+                device = self.observer()
+                with patch("android.time.sleep"):
+                    if drift:
+                        with self.assertRaisesRegex(AndroidError,"identity changed"):
+                            device.snapshot()
+                    else:
+                        ui = device.snapshot()
+                        self.assertEqual([row["code"] for row in ui.observation_retries],
+                                         ["root_unavailable","foreground_unavailable"])
+                self.assertFalse(any(command[:2]==["shell","input"] for command in self.args()))
+
+    def test_foreground_transient_cannot_hide_reboot_or_selected_helper_mismatch(self):
+        absent = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
+        for drift in ("during_boot","between_boot","helper"):
+            with self.subTest(drift=drift):
+                self.fake = FakeAdb()
+                self.fake.foregrounds = [absent,FOREGROUND,FOREGROUND]
+                self.fake.uptimes = ["20.00 0","20.00 0","20.25 0"]
+                other = "87654321-1234-5678-1234-567812345678"
+                if drift=="during_boot": self.fake.boots=[BOOT,other]
+                elif drift=="between_boot": self.fake.boots=[BOOT,BOOT,other]
+                else: self.fake.observer_hash="b"*64
+                with patch("android.time.sleep"),self.assertRaises(AndroidError):
+                    self.observer(observer_apk_sha256="a"*64).snapshot()
+                self.assertFalse(any(command[:2]==["shell","input"] for command in self.args()))
+
+    def test_foreground_missing_unknown_or_malformed_output_and_transport_errors_remain_fatal(self):
+        for raw in ("", "permission denied", "mFocusedApp=example.app/.MainActivity",
+                    "ACTIVITY MANAGER ACTIVITIES\n  mResumedActivity: changed format\n",
+                    "ACTIVITY MANAGER ACTIVITIES\n  mResumedActivity ???\n"):
+            self.fake.foregrounds = [raw]
+            with self.subTest(raw=raw),self.assertRaises(AndroidError) as caught:
+                self.observer().snapshot()
+            self.assertNotIsInstance(caught.exception,AndroidObservationTransient)
+        self.fake = FakeAdb()
+        self.fake.fail_args=["shell","dumpsys","activity","activities"]
+        with self.assertRaises(AndroidError) as caught:
+            self.observer().snapshot()
+        self.assertNotIsInstance(caught.exception,AndroidObservationTransient)
+
+    def test_foreground_retry_uses_original_deadline_and_never_retries_dispatched_input(self):
+        absent = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
+        self.fake=FakeAdb()
+        self.fake.foregrounds=[absent]
+        now=[1_000_000_000]
+        def advancing(command,**kwargs):
+            result=self.fake(command,**kwargs)
+            now[0]+=10_000_000
+            return result
+        device=AndroidDevice("test-device",runner=advancing,clock_ns=lambda:now[0],timeout_s=.08)
+        with patch("android.time.sleep",side_effect=lambda seconds:now.__setitem__(0,now[0]+round(seconds*1e9))):
+            with self.assertRaises(AndroidObservationDeadline) as caught:
+                device.snapshot()
+        self.assertEqual(len(caught.exception.observation_retries),1)
+        self.assertLessEqual(now[0],1_080_000_000)
+        self.assertTrue(all(kwargs["timeout"]<=.08 for _command,kwargs in self.fake.calls))
+        self.fake=FakeAdb()
+        self.fake.foregrounds=[absent,FOREGROUND,FOREGROUND]
+        self.fake.uptimes=["20.00 0","20.00 0","20.25 0"]
+        self.fake.timeout_args=["shell","input","tap","60","50"]
+        with patch("android.time.sleep"),self.assertRaises(AndroidError):
+            self.observer().tap(Selector(text="Mute"))
+        self.assertEqual(sum(command==self.fake.timeout_args for command in self.args()),1)
 
     def test_tap_and_hold_retry_only_pre_input_reads_and_dispatch_once(self):
         for hold in (False, True):

@@ -3,6 +3,116 @@ import XCTest
 @testable import v1replay
 
 final class V1SessionContractTests: XCTestCase {
+    func testCurrentVolumeQueriesKeepSavedPairSeparateAcrossEightValueFixtures() {
+        let query: [UInt8] = [0xAA, 0xDA, 0xE6, 0x37, 1, 0xA2, 0xAB]
+        let all: [UInt8] = [0xAA, 0xDA, 0xE6, 0x3C, 1, 0xA7, 0xAB]
+        let pairs: [(UInt8, UInt8)] = [(0, 0), (9, 9), (0, 9), (9, 0), (1, 2), (4, 0), (7, 2), (5, 5)]
+        let checksums: [UInt8] = [0xA5, 0xB7, 0xAE, 0xAE, 0xA8, 0xA9, 0xAE, 0xAF]
+        for (index, pair) in pairs.enumerated() {
+            var config = V1.Session.Config()
+            config.mainVolume = pair.0
+            config.mutedVolume = pair.1
+            config.savedMainVolume = 3
+            config.savedMutedVolume = 1
+            var session = V1.Session(config: config)
+            let before = session.persistentState
+            let outcomes = session.receive(query + all)
+            XCTAssertEqual(outcomes.map(\.packet.id), [0x37, 0x3C])
+            XCTAssertEqual(outcomes[0].effects, [.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+                0xAA, 0xD6, 0xEA, 0x38, 3, pair.0, pair.1, checksums[index], 0xAB,
+            ]))])
+            guard let effect = outcomes[1].effects.first, case .reply(let saved) = effect else {
+                XCTFail("all-volume read must retain its independent saved pair")
+                continue
+            }
+            XCTAssertEqual(Array(saved.bytes[5..<9]), [pair.0, pair.1, 3, 1])
+            XCTAssertEqual(session.persistentState, before)
+        }
+    }
+
+    func testCurrentVolumeSplitQueriesValidateSyntaxHeaderChecksumAndVersion() {
+        let query: [UInt8] = [0xAA, 0xDA, 0xE6, 0x37, 1, 0xA2, 0xAB]
+        let expected = V1.Session.Effect.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x38, 3, 4, 0, 0xA9, 0xAB,
+        ]))
+        for split in 1..<query.count {
+            var session = V1.Session()
+            let before = session.persistentState
+            XCTAssertEqual(session.receive(Array(query.prefix(split))), [])
+            XCTAssertEqual(session.receive(Array(query.dropFirst(split)) + query).map(\.effects), [[expected], [expected]])
+            XCTAssertEqual(session.persistentState, before)
+        }
+        for version in ["4.1026", "4.1027", "4.1038", "4.1039"] {
+            var config = V1.Session.Config()
+            config.version = version
+            var session = V1.Session(config: config)
+            XCTAssertEqual(session.receive(query).map(\.effects), [[expected]])
+        }
+        for version in ["4.1025", "3.8952", "unknown"] {
+            var config = V1.Session.Config()
+            config.version = version
+            var session = V1.Session(config: config)
+            let before = session.persistentState
+            XCTAssertEqual(session.receive(query).map(\.effects), [[.unhandled]])
+            XCTAssertEqual(session.persistentState, before)
+        }
+        var session = V1.Session()
+        let before = session.persistentState
+        let invalid: [([UInt8], V1.Session.Rejection)] = [
+            ([0xAA, 0xDA, 0xE6, 0x37, 1, 0xA3, 0xAB], .invalidChecksum),
+            ([0xAA, 0xD0, 0xE6, 0x37, 1, 0x98, 0xAB], .invalidRequestHeader),
+            ([0xAA, 0xD1, 0xE6, 0x37, 1, 0x99, 0xAB], .invalidRequestHeader),
+            ([0xAA, 0xDA, 0xEA, 0x37, 1, 0xA6, 0xAB], .invalidRequestHeader),
+            ([0xAA, 0xDA, 0xE6, 0x37, 2, 0, 0xA3, 0xAB], .unexpectedPayload(packetID: 0x37, count: 1)),
+        ]
+        for (bytes, rejection) in invalid {
+            XCTAssertEqual(session.receive(bytes).map(\.effects), [[.rejected(rejection)]])
+            XCTAssertEqual(session.persistentState, before)
+        }
+        var config = V1.Session.Config()
+        config.outboundChecksum = false
+        var unchecked = V1.Session(config: config)
+        XCTAssertEqual(unchecked.receive(query).map(\.effects), [[.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xE9, 0x38, 2, 4, 0, 0xAB,
+        ]))]])
+        XCTAssertEqual(unchecked.receive(invalid[0].0).map(\.effects), [[.rejected(.invalidChecksum)]])
+    }
+
+    func test41038PairedWritesSaveOnlyBitTwoAndKeepCurrentReadbackAndID31InAgreement() {
+        var config = V1.Session.Config()
+        config.version = "4.1038"
+        var session = V1.Session(config: config)
+        let current: [UInt8] = [0xAA, 0xDA, 0xE6, 0x37, 1, 0xA2, 0xAB]
+        let all: [UInt8] = [0xAA, 0xDA, 0xE6, 0x3C, 1, 0xA7, 0xAB]
+        // Reserved high bits are accepted; observed JBV1 F2 does not set SAVE.
+        let temporary: [UInt8] = [0xAA, 0xDA, 0xE6, 0x39, 4, 0, 9, 0xF2, 0xA2, 0xAB]
+        let first = session.receive(temporary + current + all)
+        XCTAssertEqual(first[0].effects, [.volumeChanged(V1.Session.ControlState(
+            mode: .advancedLogic, mainVolume: 0, mutedVolume: 9, savedMainVolume: 4, savedMutedVolume: 0))])
+        XCTAssertEqual(first[1].effects, [.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x38, 3, 0, 9, 0xAE, 0xAB,
+        ]))])
+        XCTAssertEqual(first[2].effects, [.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x3D, 5, 0, 9, 4, 0, 0xB9, 0xAB,
+        ]))])
+        let sample = TimedSample(offset: 0, phase: "test", muted: false, alerts: [
+            ReplayAlert(band: .ka, frequencyMHz: 34_700, strength: 3, direction: .front, isPriority: true),
+        ], sourceIndex: 0)
+        let display = V1.PlaybackPacketPlan(sample: sample, controlState: session.controlState,
+            displayOn: true, muted: false, blinkBogey: false, blinkArrow: false).displayPacket
+        XCTAssertEqual(display[3], 0x31)
+        XCTAssertEqual(display[12], 0x09)
+        let save: [UInt8] = [0xAA, 0xDA, 0xE6, 0x39, 4, 3, 7, 0xF6, 0xA7, 0xAB]
+        let second = session.receive(save + current + all)
+        XCTAssertEqual(second[0].effects, [.volumeChanged(V1.Session.ControlState(
+            mode: .advancedLogic, mainVolume: 3, mutedVolume: 7, savedMainVolume: 3, savedMutedVolume: 7))])
+        XCTAssertEqual(second[1].effects, [.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x38, 3, 3, 7, 0xAF, 0xAB,
+        ]))])
+        XCTAssertEqual(second[2].effects, [.reply(V1.ReplyDecision(channel: .displayShort, bytes: [
+            0xAA, 0xD6, 0xEA, 0x3D, 5, 3, 7, 3, 7, 0xC0, 0xAB,
+        ]))])
+    }
 
     func testBatteryVoltageSplitAndCoalescedQueriesCannotChangeDetectorStateOrReadiness() {
         let query: [UInt8] = [0xAA, 0xDA, 0xE6, 0x62, 0x01, 0xCD, 0xAB]

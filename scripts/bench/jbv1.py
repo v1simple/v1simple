@@ -16,6 +16,7 @@ import re
 import time
 
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
+from android import OBSERVER_VERSION
 
 CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv1_clear",
           "jbv1_reconnect", "jbv1_setting_readback", "jbv1_voltage", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
@@ -24,6 +25,9 @@ SUPPORTED_VERSION = "2026.11.04"
 RECOVERY_FILE = "jbv1-android-recovery.json"
 AWAKE_FILE = "jbv1-android-awake.json"
 TIMING_CHECKS = ("jbv1_timing_delivery", "jbv1_timing_android", "jbv1_timing_visual", "jbv1_android_restoration")
+CONTROL_CHECKS = (*CHECKS, "jbv1_detector_volume_range", "jbv1_detector_volume_restoration",
+                  "jbv1_app_volume_range", "jbv1_soft_mute", "jbv1_soft_mute_visual")
+SOFT_MUTE_CHECKS = (*CHECKS,"jbv1_soft_mute","jbv1_soft_mute_visual")
 TIMING_FREQUENCIES = (34700, 34750, 34800)
 TIMING_RESOURCE_SCOPE_VERSION = 1
 TIMING_RESOURCE_IDS = tuple(PACKAGE+":id/"+name for name in (
@@ -62,6 +66,8 @@ def read_v1_fields(snapshot):
     from jbv1_voltage import read_voltage_field
     fields = _read_v1_nodes(snapshot.nodes)
     fields.update(read_voltage_field(snapshot))
+    from jbv1_soft_mute import read_soft_mute_fields
+    fields.update(read_soft_mute_fields(snapshot))
     return fields
 
 
@@ -214,7 +220,16 @@ def _restore_app(runner, path):
         atomic_json(path, {**saved, "restoration": "unverified", "stage": "restoration_readback_failed"})
         raise Incomplete("JBV1 restoration did not recover the original disconnected Main screen")
     app_mute_verified = (not saved.get("app_mute_intents") or saved.get("app_mute_restoration") == "verified")
-    saved.update(restoration="verified" if app_mute_verified else "unverified", stage="restored",
+    owned_controls_verified = True
+    for filename,schema in (("jbv1-controls-recovery.json",1), ("jbv1-app-volume-recovery.json",1),
+                            ("jbv1-soft-mute-recovery.json",2)):
+        control_path = Path(runner.directory)/filename
+        if control_path.exists():
+            control = _load(control_path)
+            identity = control.get("identity",control.get("binding",{}).get("identity",{}))
+            owned_controls_verified &= (control.get("schema") == schema and _identity(identity) == _identity(runner.expected)
+                                        and (control.get("restoration") == "verified" or control.get("intents") == []))
+    saved.update(restoration="verified" if app_mute_verified and owned_controls_verified else "unverified", stage="restored",
                  restored_ui_sha256=hashlib.sha256(raw).hexdigest(),
                  restored_ui_path=str(evidence.relative_to(runner.directory)),
                  restored_host_bounds_ns=[snapshot.host_start_ns, snapshot.host_end_ns],
@@ -222,9 +237,11 @@ def _restore_app(runner, path):
     atomic_json(path, saved)
     if not app_mute_verified:
         raise Incomplete("JBV1 connection was restored but its owned APP MUTED state remains unverified")
+    if not owned_controls_verified:
+        raise Incomplete("JBV1 connection was restored but its owned audio controls remain unverified")
     if not any(check.get("check") == "jbv1_android_restoration" for check in runner.checks):
         runner.checks.append({"check": "jbv1_android_restoration", "result": "PASS",
-                              "scope": "original disconnected Main screen; no app preferences were changed",
+                              "scope": "original disconnected Main screen; owned app state has separate recovery evidence",
                               "evidence": str(evidence.relative_to(runner.directory))})
     return "verified"
 
@@ -289,6 +306,12 @@ def _restore_awake(runner, path):
 def restore_android(runner):
     """Restore app and screen-timeout owners independently, even after setup fails."""
     results, errors = {}, []
+    if (Path(runner.directory)/"jbv1-settings-recovery.json").exists():
+        try:
+            from jbv1_preferences import restore_preferences
+            results["settings"] = restore_preferences(runner)
+        except BaseException as exc:
+            errors.append(f"settings: {type(exc).__name__}: {exc}")
     for name, filename, restore in (("app", RECOVERY_FILE, _restore_app), ("screen timeout", AWAKE_FILE, _restore_awake)):
         path = Path(runner.directory)/filename
         if not path.exists():
@@ -392,8 +415,26 @@ class Jbv1Driver:
         return record
 
     def observe(self, label, *, deadline_ns=None):
-        snapshot = (self.device.snapshot(deadline_ns=deadline_ns) if deadline_ns is not None
-                    else self.device.snapshot())
+        try:
+            snapshot = (self.device.snapshot(deadline_ns=deadline_ns) if deadline_ns is not None
+                        else self.device.snapshot())
+        except Exception as exc:
+            if getattr(exc, "raw_xml", None) is not None:
+                source = f"observation-error-{len(self.observation_errors)+1:05d}"
+                record = {"label":label,"error":type(exc).__name__,"ui_admitted":False,
+                          "observation_receipt":dict(getattr(exc,"observation_receipt",{}) or {})}
+                for attribute,suffix in (("raw_xml",".xml"),("raw_observer_response",".txt")):
+                    value = getattr(exc,attribute,None)
+                    if value is not None:
+                        raw = value.encode() if isinstance(value,str) else value
+                        path = self.directory/(source+suffix)
+                        with path.open("xb") as stream:
+                            stream.write(raw)
+                        path.chmod(0o600)
+                        record[attribute] = {"path":path.name,"sha256":hashlib.sha256(raw).hexdigest()}
+                atomic_json(self.directory/(source+".json"),record)
+                self.observation_errors.append(record)
+            raise
         return self._record(snapshot, label)
 
     def tap(self, label, selector, *, value=None):
@@ -405,31 +446,79 @@ class Jbv1Driver:
     def long_press(self, label, selector, *, value=None):
         if getattr(selector, "package", None) != self.package:
             raise Incomplete("JBV1 actions require an exact package-qualified selector")
-        return self._record_action(label, self.device.long_press(selector, duration_ms=900), value)
+        try:
+            action = self.device.long_press(selector, duration_ms=900)
+        except Exception as exc:
+            if getattr(exc,"control_receipt",None) is not None:
+                self._record_action(label,exc,value,input_method="adb_long_press",control_error=True)
+            raise
+        return self._record_action(label,action,value)
 
-    def semantic_click(self, label, selector, *, value=None):
-        return self._semantic_control(label, selector, value, "semantic_click")
+    def semantic_click(self, label, selector, *, value=None, clickable_ancestor=False, expected_checked=None,
+                       checkable_target=False):
+        parameters = {}
+        if clickable_ancestor:
+            parameters["clickable_ancestor"] = True
+        if expected_checked is not None:
+            parameters["expected_checked"] = expected_checked
+        if checkable_target:
+            parameters["checkable_target"] = True
+        return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
+
+    def validated_touch(self, label, selector, *, expected_checked, context, value=None):
+        return self._semantic_control(label,selector,value,"validated_touch",parameters={
+            "expected_checked":expected_checked,"context":context})
+
+    def validated_window_touch(self, label, selector, *, context, value=None):
+        return self._semantic_control(label,selector,value,"validated_window_touch",parameters={"context":context})
 
     def semantic_long_click(self, label, selector, *, value=None):
         return self._semantic_control(label, selector, value, "semantic_long_click")
 
-    def _semantic_control(self, label, selector, value, input_method):
+    def semantic_set_progress(self, label, selector, value):
+        return self._semantic_control(label,selector,value,"semantic_set_progress",parameters={"value":value})
+
+    def semantic_scroll(self, label, selector, *, direction):
+        return self._semantic_control(label,selector,direction,"semantic_scroll",parameters={"direction":direction})
+
+    def _semantic_control(self, label, selector, value, input_method, *, parameters=None):
         if getattr(selector, "package", None) != self.package:
             raise Incomplete("JBV1 actions require an exact package-qualified selector")
         if getattr(self.device, "observation_backend", None) != "observer":
             raise Incomplete("JBV1 semantic control requires the explicit observer backend")
         try:
-            action = getattr(self.device, input_method)(selector)
+            action = getattr(self.device, input_method)(selector, **(parameters or {}))
         except Exception as exc:
             if getattr(exc, "control_receipt", None) is not None:
                 # A controller may already have attempted input before a reply
                 # is lost or rejected. The same owner saves success and error
                 # attempts before optional semantic interpretation.
                 self._record_action(label, exc, value, input_method=input_method, control_error=True)
+            elif getattr(exc,"raw_popup_observer_response",None) is not None:
+                # Window admission can fail before a controller is invoked.
+                # Preserve that original evidence without inventing an input.
+                source = f"popup-observation-error-{len(self.observation_errors)+1:05d}"
+                record = {"label":label,"error":type(exc).__name__,"ui_admitted":False,
+                          "input_attempted":False,
+                          "observation_receipt":dict(getattr(exc,"observation_receipt",{}) or {})}
+                for attribute,suffix in (("raw_xml","-main.xml"),("raw_popup_xml","-popup.xml"),
+                                         ("raw_popup_observer_response",".txt")):
+                    value = getattr(exc,attribute,None)
+                    if value is not None:
+                        raw = value.encode() if isinstance(value,str) else value
+                        path = self.directory/(source+suffix)
+                        with path.open("xb") as stream:
+                            stream.write(raw)
+                        path.chmod(0o600)
+                        record[attribute] = {"path":path.name,"sha256":hashlib.sha256(raw).hexdigest()}
+                atomic_json(self.directory/(source+".json"),record)
+                self.observation_errors.append(record)
             raise
         record = self._record_action(label, action, value)
         receipt = record["control_receipt"] or {}
-        if (record["input_method"] != input_method or receipt.get("response_admitted") is not True
+        expected_method = ("semantic_scroll_" + parameters["direction"] if input_method == "semantic_scroll"
+                           else input_method)
+        if (record["input_method"] != expected_method or receipt.get("response_admitted") is not True
                 or receipt.get("action_attempted") is not True or receipt.get("accepted") is not True):
             raise Incomplete("JBV1 semantic input lacks an admitted, attempted and accepted controller receipt")
         return record
@@ -466,6 +555,11 @@ class Jbv1Driver:
             record["raw_source"] = {**save_raw(snapshot.raw_xml, "-source.xml"),
                 "host_bounds_ns": [snapshot.host_start_ns, snapshot.host_end_ns],
                 "boot_id": snapshot.boot_id, "foreground_activity": snapshot.foreground_activity}
+        for attribute,suffix in (("raw_popup_xml","-popup.xml"),
+                                 ("raw_popup_observer_response","-popup-observer.txt")):
+            value = getattr(action,attribute,None)
+            if value is not None:
+                record[attribute] = save_raw(value,suffix)
         raw_response = getattr(action, "raw_control_response", None)
         if raw_response is not None:
             record["raw_control_response"] = save_raw(raw_response, "-response.txt")
@@ -1241,7 +1335,9 @@ def run_round_trip(runner):
             raise Incomplete("JBV1 slice did not enter normal with zero persistence and disabled AutoPush")
         proof["normal_before"] = normal
         runner.replay = ReplaySession(Path(__file__).resolve().parents[2]/"tools/v1replay/.build/v1replay",
-                                      directory/"replay", "jbv1", authored=jbv1_scenario())
+                                      directory/"replay", "jbv1", authored=jbv1_scenario(
+                                          live_seconds=600 if getattr(runner.args,"suite","jbv1") in
+                                          ("jbv1-controls","jbv1-soft-mute") else 120))
         runner.replay.start()
         proof["initial_idle"] = runner.replay.release_after_idle(3, pump=runner.pump)
         phase = _wait_phase(runner, 0)
@@ -1303,6 +1399,9 @@ def run_round_trip(runner):
                 or volume["fields"].get("mute_volume") != original_model["mutedVolume"]
                 or original_model["mainVolume"] == 0):
             raise Incomplete("app and independent detector current volumes disagree before mute")
+        if getattr(runner.args,"suite","jbv1") == "jbv1-controls":
+            from jbv1_controls_runner import run_controls
+            run_controls(runner,driver,proof,recovery_path,original_model)
         for muted, stage in ((True, "ka_muted"), (False, "ka_unmuted")):
             _journal_app_mute(recovery_path, intent=muted)
             action = driver.semantic_click("app_mute", _selector("ivSound", clickable=True), value=muted)
@@ -1317,13 +1416,23 @@ def run_round_trip(runner):
             _hold_stage(runner, proof, 1, stage)
         action = driver.semantic_click("close_volume", _selector("ivClose", clickable=True))
         _wait_navigation(runner, driver, action, {"screen": "v1"}, label="volume_closed")
+        if getattr(runner.args,"suite","jbv1") in ("jbv1-controls","jbv1-soft-mute"):
+            from jbv1_soft_mute import start_soft_mute
+            start_soft_mute(runner,driver,proof,original_model)
 
         clears = []
+        soft_clear_phase = None
         for index, name in ((2, "first_clear"), (3, "fresh_alert"), (4, "second_clear")):
             phase = _wait_phase(runner, index, advance=True)
             expected = ({"connected": True, "has_alert": True, "band": "ka", "frequency": "34.850", "counter": "1"}
                         if index == 3 else {"connected": True, "has_alert": False})
             observed = _wait_app(runner, driver, expected, start_ns=phase["accepted_ns"], label=name)
+            if index == 2:
+                soft_clear_phase = phase
+            if index == 3 and getattr(runner.args,"suite","jbv1") in ("jbv1-controls","jbv1-soft-mute"):
+                from jbv1_soft_mute import finish_soft_mute_policy
+                finish_soft_mute_policy(runner,driver,proof,original_model,
+                                       clear_phase=soft_clear_phase,new_phase=phase)
             _hold_stage(runner, proof, index, name)
             if index == 3:
                 proof["checks"].append({"check": "jbv1_alert", "result": "PASS", "first": alert, "fresh": observed})
@@ -1367,6 +1476,16 @@ def run_round_trip(runner):
         _require_pass(voltage)
         proof["collection_completed"] = True
     finally:
+        if original_model is not None and runner.replay is not None and (Path(runner.directory)/"jbv1-soft-mute-recovery.json").exists():
+            try:
+                from jbv1_soft_mute import restore_soft_mute
+                restore_soft_mute(runner,driver,proof,original_model)
+            except BaseException as exc:
+                proof["soft_mute_cleanup_error"] = f"{type(exc).__name__}: {exc}"
+                proof["checks"].append({"check":"jbv1_soft_mute_cleanup",
+                    "result":"FAIL" if isinstance(exc,BehaviorFailure) else "INCOMPLETE",
+                    "reason":proof["soft_mute_cleanup_error"]})
+                proof["collection_completed"] = False
         if original_model is not None and runner.replay is not None:
             try:
                 _restore_live_app_mute(runner, driver, recovery_path, original_model)
@@ -1627,7 +1746,7 @@ def _timing_stream_sources(directory, proof):
     if (header.get("helper_apk_sha256") != proof.get("observer_apk_sha256")
             or receipt.get("observer_apk_sha256") != proof.get("observer_apk_sha256")
             or receipt.get("boot_id") != proof.get("android_boot_id")
-            or header.get("stream_protocol") != 1 or header.get("helper_version") != "1.4"
+            or header.get("stream_protocol") != 1 or header.get("helper_version") != OBSERVER_VERSION
             or header.get("child_prefetching_strategy") != "not_applicable" or header.get("child_prefetching_flags") != 0
             or header.get("observation_scope") != "resource_ids" or header.get("resource_ids") != list(TIMING_RESOURCE_IDS)
             or header.get("query_completion_semantics") != "public_api_returned_list"

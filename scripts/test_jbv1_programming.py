@@ -1,6 +1,7 @@
 """Programming summary evidence and preserving runtime; no hardware access."""
 import base64
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -8,23 +9,29 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
-from android import parse_ui
+from android import AndroidObservationDeadline, UiSnapshot, parse_ui
 from behavior_state import Incomplete, atomic_json
 import jbv1_programming as subject
 from jbv1 import SUPPORTED_VERSION
 import test_jbv1_programming_contract as contract
 from test_jbv1_controls import command
 from test_jbv1_settings import node
+from test_jbv1_programming_visual import BOUNDS, fixture as laser_pixels
 
 
-def summary(text="XO", *, visible="true", duplicate=False, activity="V1Screen", metadata=True):
+def summary(text="XO", *, visible="true", duplicate=False, activity="V1Screen", metadata=True, k_text="KO+V", laser_text="FL"):
     prefix = subject.PACKAGE + ":id/"
     contents = node(prefix + "tvStatus", "L") + node(prefix + "tvProfileSweeps", "Unknown")
     if metadata:
         contents += node(prefix + "tvJBV1info", SUPPORTED_VERSION + " fixture") + node(prefix + "tvV1C", "GN2")
     contents += node(prefix + "tvXEnabled", text, **{"visible-to-user": visible})
+    contents += node(prefix + "tvKEnabled", k_text) + node(prefix + "tvLaserEnabled", laser_text)
     if duplicate:
         contents += node(prefix + "tvXEnabled", text)
     raw = "<hierarchy>" + contents + "</hierarchy>"
@@ -33,6 +40,13 @@ def summary(text="XO", *, visible="true", duplicate=False, activity="V1Screen", 
 
 
 class ProgrammingReaderTests(unittest.TestCase):
+    def test_k_full_literals_are_observed_and_laser_text_alone_never_proves_front_enable(self):
+        for text in ("KF", "KO", "KR", "KF+V", "KO+V", "KR+V", "K", "K+V", "Other"):
+            fields = subject.read_programming_fields(summary(k_text=text))
+            expected = False if text == "K" else None if text in ("K+V", "Other") else True
+            self.assertIs(fields["k_enabled"], expected)
+        for text in ("FL", "L", "FL-R", "L-R"):
+            self.assertIsNone(subject.read_programming_fields(summary(laser_text=text))["laser_enabled"])
     def test_actual_main_summary_reports_enabled_and_disabled_without_expected_input(self):
         for text, expected in (("XF", True), ("XO", True), ("XR", True), ("X", False)):
             with self.subTest(text=text):
@@ -83,6 +97,7 @@ class ProgrammingRig:
         self.events = deepcopy(contract.case()[0][:4])
         self.model, self.sequence, self.tx = deepcopy(contract.MODEL), 1, 1
         self.inputs, self.reopens = [], 0
+        self.input_cases = []
         self.lost_reply, self.no_input, self.fail_read = False, False, False
         self.delayed, self.no_wire, self.pending = False, False, None
         self.pump = self.deliver
@@ -96,6 +111,7 @@ class ProgrammingRig:
                                           open_quick=self.open_quick, reconnect=self.reconnect)
         before = contract.observation("original", 160, True)
         before["fields"]["programming_profile_label"] = "Unknown"
+        self.project(before)
         self.driver.observations.append(before)
         wire = subject.find_user_bytes_baseline(self.events, self.model, before_ns=160)
         self.initial = {"model": deepcopy(self.model), "witness": before, "wire": wire}
@@ -112,6 +128,8 @@ class ProgrammingRig:
     def click(self, label, selector, *, value):
         saved = json.loads((self.directory / subject.RECOVERY_FILE).read_text())
         assert saved["intents"][-1]["status"] == "intent_recorded"
+        assert saved["restoration"] == "required", "an earlier verified restoration survived a new mutation intent"
+        assert "restoration_result" not in saved, "stale restoration result still authorizes current state"
         if self.no_input:
             raise Incomplete("native target unavailable before input")
         source = self.driver.observations[-1]
@@ -119,10 +137,16 @@ class ProgrammingRig:
         start = self.clock()
         action["host_bounds_ns"] = [start, start + 10]
         payload = json.loads(base64.b64decode(action["control_receipt"]["request_target_base64"]))
+        case = next(case for case in subject.PROGRAMMING_CASES if selector.resource_id.endswith("/" + case["resource"]))
+        for prefix in ("target_", "anchor_"):
+            action["control_receipt"][prefix + "resource_id"] = selector.resource_id
+            action["control_receipt"][prefix + "text"] = selector.text
+        action["target"].update(resource_id=selector.resource_id, text=selector.text)
+        payload["path"][0].update({"resource-id": selector.resource_id, "text": selector.text})
         payload["selector"] = subject._selector_dict(selector)
         action["control_receipt"]["request_target_base64"] = base64.b64encode(json.dumps(payload).encode()).decode()
         updated = deepcopy(self.model)
-        updated["userBytes"][0] ^= 1
+        updated["userBytes"][case["owned_bit"][0]] ^= 1 << case["owned_bit"][1]
         if not self.no_wire:
             self.sequence += 1
             event = command(0x13, updated["userBytes"], updated, start + 2, self.sequence)
@@ -132,6 +156,7 @@ class ProgrammingRig:
                 self.model = updated
                 self.events.append(event)
         self.inputs.append(value)
+        self.input_cases.append(case["case_id"])
         self.driver.actions.append(action)
         if self.lost_reply:
             self.lost_reply = False
@@ -161,10 +186,15 @@ class ProgrammingRig:
         self.events.extend([reply, contract.accepted_reply(reply, self.clock())])
         source = contract.observation("reopened-" + str(self.reopens), self.clock(), bool(self.model["userBytes"][0] & 1))
         source["fields"]["programming_profile_label"] = "Unknown"
+        self.project(source)
         self.driver.observations.append(source)
         wire = subject.find_user_bytes_baseline(self.events, self.model, before_ns=source["host_bounds_ns"][0],
                                                after_event_index=index)
         return {"model": deepcopy(self.model), "witness": source, "wire": wire}
+
+    def project(self, observation):
+        for case in subject.PROGRAMMING_CASES:
+            observation["fields"][case["field"]] = bool(self.model["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1]))
 
     def owner(self):
         return subject._Owner(self, self.navigation, self.initial,
@@ -172,6 +202,77 @@ class ProgrammingRig:
 
 
 class ProgrammingOwnerTests(unittest.TestCase):
+    def test_three_cases_each_restore_original_before_next_and_aggregates_require_exact_complete_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = ProgrammingRig(directory)
+            with patch.object(subject.time, "monotonic_ns", rig.clock):
+                owner = rig.owner()
+                baseline = rig.initial
+                for case_id in subject.CASE_IDS:
+                    row = owner.run_case(baseline, case_id)
+                    self.assertEqual(rig.model, contract.MODEL)
+                    self.assertEqual(row["result"], "PASS")
+                    baseline = row["restoration"]["readback"]
+                    if case_id != "laser":
+                        self.assertTrue(all(row["result"] == "INCOMPLETE" for row in owner.aggregate_checks()))
+                self.assertTrue(all(row["result"] == "PASS" for row in owner.aggregate_checks()))
+                original = deepcopy(owner.data)
+                for defect in ("missing", "duplicate", "reordered", "missing_restore", "wrong_bit", "wrong_field", "wrong_selector", "stale_restore"):
+                    owner.data = deepcopy(original)
+                    if defect == "missing":
+                        owner.data["case_results"].pop()
+                    elif defect == "duplicate":
+                        owner.data["case_results"][1] = deepcopy(owner.data["case_results"][0])
+                    elif defect == "reordered":
+                        owner.data["case_results"][0:2] = list(reversed(owner.data["case_results"][0:2]))
+                    elif defect == "missing_restore":
+                        owner.data["intents"].pop()
+                    elif defect == "wrong_bit":
+                        owner.data["intents"][2]["owned_bit"] = [0, 0]
+                    elif defect == "wrong_field":
+                        owner.data["intents"][2]["ui_field"] = "x_enabled"
+                    elif defect == "wrong_selector":
+                        owner.data["intents"][2]["save_target"] = deepcopy(owner.data["intents"][0]["save_target"])
+                    else:
+                        owner.data["restoration"] = "required"
+                    self.assertFalse(all(row["result"] == "PASS" for row in owner.aggregate_checks()), defect)
+                owner.data = original
+            self.assertEqual(rig.input_cases, ["x", "x", "k", "k", "laser", "laser"])
+
+    def test_second_case_cannot_reuse_verified_restoration_or_accept_an_old_intent_callback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = ProgrammingRig(directory)
+            with patch.object(subject.time, "monotonic_ns", rig.clock):
+                owner = rig.owner()
+                first = owner.run_case(rig.initial, "x")
+                baseline = first["restoration"]["readback"]
+                rig.no_wire = True
+                with self.assertRaises(Incomplete):
+                    owner.change(baseline, False, case_id="k")
+                self.assertEqual(owner.data["restoration"], "required")
+                self.assertNotIn("restoration_result", owner.data)
+                owner.restore()
+                rig.sequence += 1
+                rig.events.append(command(0x13, rig.model["userBytes"], rig.model, rig.clock(), rig.sequence))
+                with self.assertRaises(Incomplete):
+                    owner.restore()
+                self.assertEqual(owner.data["restoration"], "unverified")
+            self.assertEqual(rig.input_cases, ["x", "x", "k"])
+
+    def test_unresolved_compensation_is_not_repeated_and_next_case_cannot_start_early(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = ProgrammingRig(directory)
+            with patch.object(subject.time, "monotonic_ns", rig.clock):
+                owner = rig.owner()
+                owner.change(rig.initial, False)
+                with self.assertRaises(Incomplete):
+                    owner.change({**rig.initial, "model": deepcopy(rig.model)}, False, case_id="k")
+                rig.no_wire = True
+                with self.assertRaises(Incomplete):
+                    owner.restore()
+                with self.assertRaises(Incomplete):
+                    owner.restore()
+            self.assertEqual(rig.input_cases, ["x", "x"])
     def test_async_write_is_observed_before_cold_stop_and_missing_write_is_not_retried(self):
         for missing in (False, True):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
@@ -305,6 +406,146 @@ class ProgrammingNavigationTests(unittest.TestCase):
                     with self.assertRaises(Incomplete):
                         navigation.reconnect("readback", deadline_ns=10**30)
                     self.assertEqual(connects, [])
+
+
+def image_snapshot(start, end, *, boot="image-boot", helper="b" * 64, text="FL", x_text="XO"):
+    tree = ET.fromstring(summary(x_text, laser_text=text).raw_xml)
+    for item in tree.iter("node"):
+        if item.get("resource-id", "").endswith("/tvLaserEnabled"):
+            item.set("bounds", f"[{BOUNDS[0]},{BOUNDS[1]}][{BOUNDS[2]},{BOUNDS[3]}]")
+    raw = ET.tostring(tree, encoding="unicode")
+    return UiSnapshot(nodes=parse_ui(raw), raw_xml=raw, host_start_ns=start, host_end_ns=end,
+        device_uptime_before_s=start / 1e9, device_uptime_after_s=end / 1e9,
+        foreground_activity=subject.PACKAGE + "/.V1Screen", boot_id=boot, observation_backend="observer",
+        observer_apk_sha256=helper, observer_protocol="1", observer_version="fixture-helper",
+        device_observation_start_ns=start, device_observation_end_ns=end)
+
+
+class ImageDevice:
+    def __init__(self, before, after, *, color=(204, 0, 0), shot_bounds=(120, 130), image=None):
+        self.samples = iter((before, after))
+        self.timeout_s, self.shots, self.shot_bounds = 1, 0, shot_bounds
+        self.pixels = np.zeros((128, 200, 3), dtype=np.uint8)
+        glyph = laser_pixels(color) if image is None else image
+        self.pixels[:glyph.shape[0], :glyph.shape[1]] = glyph
+
+    def snapshot(self, *, deadline_ns=None):
+        return next(self.samples)
+
+    def screenshot(self, path, *, deadline_ns=None):
+        self.shots += 1
+        self.screenshot_deadline=deadline_ns
+        Image.fromarray(self.pixels).save(path)
+        return {"path": str(path), "host_start_ns": self.shot_bounds[0], "host_end_ns": self.shot_bounds[1]}
+
+
+class ProgrammingImageBracketTests(unittest.TestCase):
+    def driver(self, directory, **options):
+        device = ImageDevice(options.pop("before", image_snapshot(100, 110)),
+            options.pop("after", image_snapshot(140, 150)), **options)
+        driver = subject.ProgrammingDriver(device, Path(directory) / "android", session_id="image-session",
+                                           package=subject.PACKAGE, read_fields=subject.read_programming_fields)
+        return driver, device
+
+    def test_independent_image_values_cover_full_ui_image_ui_bracket_and_raw_sources_rejoin(self):
+        for color, expected in (((204, 0, 0), True), ((48, 48, 48), False)):
+            with self.subTest(color=color), tempfile.TemporaryDirectory() as directory:
+                driver, device = self.driver(directory, color=color)
+                row = driver.observe("laser_read")
+                self.assertEqual(device.shots, 1)
+                self.assertIs(row["fields"]["laser_enabled"], expected)
+                self.assertEqual(row["host_bounds_ns"], [100, 150])
+                evidence = row["programming_visual"]
+                self.assertEqual(evidence["screenshot"]["host_bounds_ns"], [120, 130])
+                self.assertTrue(all((driver.directory / evidence[key]["path"]).exists()
+                                    for key in ("before_xml", "after_xml", "screenshot")))
+                driver.revalidate_visual_observations()
+
+    def test_context_transition_partial_glyph_and_unsupported_laser_caption_remain_unknown(self):
+        broken = laser_pixels()
+        broken[18:21, 15:24] = 0
+        for options in ({"after": image_snapshot(140, 150, x_text="X")}, {"image": broken},
+                        {"before": image_snapshot(100, 110, text="FL-R")}):
+            with self.subTest(options=list(options)), tempfile.TemporaryDirectory() as directory:
+                driver, device = self.driver(directory, **options)
+                row = driver.observe("uncertain_laser")
+                self.assertIsNone(row["fields"]["laser_enabled"])
+                driver.revalidate_visual_observations()
+                if "before" in options:
+                    self.assertEqual(device.shots, 0)
+
+    def test_sibling_reindexing_preserves_semantic_context_and_capture_deadline(self):
+        def indexed(sample,index,attribute="index"):
+            tree=ET.fromstring(sample.raw_xml)
+            for node in tree.iter("node"):
+                if node.get("resource-id","").endswith("/tvJBV1info"):
+                    node.set(attribute,str(index))
+            raw=ET.tostring(tree,encoding="unicode")
+            return replace(sample,raw_xml=raw,nodes=parse_ui(raw))
+        with tempfile.TemporaryDirectory() as directory:
+            before=indexed(image_snapshot(100,110),20)
+            after=indexed(image_snapshot(140,150),19)
+            driver,device=self.driver(directory,before=before,after=after)
+            row=driver.observe("sibling_changed",deadline_ns=10**30)
+            self.assertIs(row["fields"]["laser_enabled"],True)
+            self.assertEqual(device.screenshot_deadline,10**30)
+            evidence=row["programming_visual"]
+            self.assertIn('index="20"',(driver.directory/evidence["before_xml"]["path"]).read_text())
+            self.assertIn('index="19"',(driver.directory/evidence["after_xml"]["path"]).read_text())
+            driver.revalidate_visual_observations()
+        for key,value in (("text","changed"),("bounds","[1,1][40,40]"),("class","android.view.View"),
+                          ("enabled","false"),("visible-to-user","false"),("actions","4")):
+            with self.subTest(attribute=key),tempfile.TemporaryDirectory() as directory:
+                tree=ET.fromstring(image_snapshot(140,150).raw_xml)
+                for node in tree.iter("node"):
+                    if node.get("resource-id","").endswith("/tvJBV1info"):
+                        node.set(key,value)
+                raw=ET.tostring(tree,encoding="unicode")
+                after=replace(image_snapshot(140,150),raw_xml=raw,nodes=parse_ui(raw))
+                driver,_=self.driver(directory,after=after)
+                self.assertIsNone(driver.observe("semantic_change")["fields"]["laser_enabled"])
+
+    def test_crossed_boot_helper_and_outside_capture_bounds_never_produce_admitted_image_state(self):
+        for options in ({"after": image_snapshot(140, 150, boot="new-boot")},
+                        {"after": image_snapshot(140, 150, helper="c" * 64)},
+                        {"shot_bounds": (90, 130)}, {"shot_bounds": (120, 145)}):
+            with self.subTest(options=list(options)), tempfile.TemporaryDirectory() as directory:
+                driver, _ = self.driver(directory, **options)
+                with self.assertRaises(Incomplete):
+                    driver.observe("invalid_bracket")
+                self.assertEqual(driver.observations, [])
+                self.assertTrue(list(driver.directory.glob("laser-*-before.xml")))
+                self.assertTrue(list(driver.directory.glob("laser-*-after.xml")))
+
+    def test_source_or_stored_value_tampering_is_rejected_against_original_xml_and_pixels(self):
+        for defect in ("png", "before_xml", "ordinary_xml", "laser_value", "k_value", "end_time"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                driver, _ = self.driver(directory)
+                row = driver.observe("original_laser")
+                evidence = row["programming_visual"]
+                if defect == "png":
+                    (driver.directory / evidence["screenshot"]["path"]).write_bytes(b"changed")
+                elif defect == "before_xml":
+                    (driver.directory / evidence["before_xml"]["path"]).write_text("<hierarchy/>")
+                elif defect == "ordinary_xml":
+                    (driver.directory / row["ui_xml_path"]).write_text("<hierarchy/>")
+                elif defect == "laser_value":
+                    row["fields"]["laser_enabled"] = False
+                elif defect == "k_value":
+                    row["fields"]["k_enabled"] = False
+                else:
+                    row["host_bounds_ns"][1] = 115
+                with self.assertRaises(Incomplete):
+                    driver.revalidate_visual_observations()
+
+    def test_budget_refuses_new_screenshot_and_retains_completed_semantic_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver, device = self.driver(directory)
+            with self.assertRaises(AndroidObservationDeadline):
+                driver.observe("too_late_for_image", deadline_ns=200)
+            self.assertEqual(device.shots, 0)
+            self.assertEqual(len(driver.observations), 1)
+            self.assertIsNone(driver.observations[0]["fields"]["laser_enabled"])
 
 
 if __name__ == "__main__":

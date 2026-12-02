@@ -203,8 +203,9 @@ class FakeAdb:
                 action = args[args.index("action") + 1]
                 fields = {"request": args[args.index("request") + 1], "control_protocol": "4",
                           "action_id": str({"click":16,"long_click":32,"set_progress":16908349,
-                                            "scroll_forward":4096,"scroll_backward":8192,"validated_touch":0}[action]),
-                          "target_role": "choice" if action == "validated_touch" else "checkable" if payload["checkable_target"]
+                                            "scroll_forward":4096,"scroll_backward":8192,"validated_touch":0,
+                                            "validated_area_double_tap":0}[action]),
+                          "target_role": "noninteractive_area" if action == "validated_area_double_tap" else "choice" if action == "validated_touch" else "checkable" if payload["checkable_target"]
                           else "ancestor" if payload["target_steps"] else "anchor",
                           "target_checkable": str(node.checkable).lower(), "target_checked": str(node.checked).lower(),
                           "target_scrollable": str(node.scrollable).lower(),
@@ -223,6 +224,21 @@ class FakeAdb:
                                   down_start_ns="20331000000",down_end_ns="20332000000",up_start_ns="20333000000",
                                   up_end_ns="20334000000",display_id="0",touch_x=str(node.center[0]),
                                   touch_y=str(node.center[1]),down_uptime_ms="20331",up_uptime_ms="20333")
+                if action == "validated_area_double_tap":
+                    fields.update(context_validated="true",context_count=str(len(payload["context"])),
+                                  tap_count_requested="2",inter_tap_gap_ms="80",double_tap_timeout_ms="300",
+                                  display_id="0",touch_x=str(node.center[0]),touch_y=str(node.center[1]),
+                                  area_root_bounds=payload["area_root"]["bounds"],
+                                  action_end_ns="20420000000",device_end_ns="20430000000")
+                    for name,stamp in zip(("tap1_down","tap1_up","tap2_down","tap2_up"),
+                                          (20331000000,20333000000,20413000000,20415000000)):
+                        fields.update({name+"_attempts":"1",name+"_accepted":"true",
+                                       name+"_start_ns":str(stamp),name+"_end_ns":str(stamp+1000000),
+                                       name+"_uptime_ms":str(stamp//1000000)})
+                if action == "click" and "context_root" in payload:
+                    fields.update(context_validated="true",context_mode="positive_context",
+                                  context_count=str(len(payload["context"])),display_id="0",
+                                  context_root_bounds=payload["context_root"]["bounds"])
                 fields.update(self.control_overrides)
                 finish_code = 0 if fields.get("control_error") else -1
                 output = ("\n".join("INSTRUMENTATION_RESULT: " + key + "=" + value for key, value in fields.items())
@@ -837,6 +853,7 @@ class AndroidTests(unittest.TestCase):
 
     def area_fixture(self):
         self.fake = FakeAdb()
+        self.fake.uptimes = ["20.00 0", "20.25 0", "20.25 0", "20.50 0"]
         self.fake.xml = ('<hierarchy><node package="example.app" class="android.widget.FrameLayout" '
             'enabled="true" visible-to-user="true" bounds="[0,0][400,600]">'
             '<node text="" package="example.app" resource-id="example.app:id/settings" '
@@ -939,6 +956,96 @@ class AndroidTests(unittest.TestCase):
                 device.area_long_press(target,context=context)
             self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
 
+    def test_native_area_double_tap_retains_fresh_area_context_and_four_event_receipt(self):
+        device,target,context=self.area_fixture()
+        result=device.validated_area_double_tap(target,context=context)
+        receipt=result.control_receipt
+        self.assertEqual(result.input_method,"validated_area_double_tap")
+        self.assertEqual(receipt["target_role"],"noninteractive_area")
+        self.assertEqual(receipt["tap_count_requested"],"2")
+        self.assertTrue(receipt["accepted"])
+        self.assertTrue(receipt["response_admitted"])
+        self.assertEqual(receipt["target_bounds"],"[20,200][380,280]")
+        payload=json.loads(base64.b64decode(receipt["request_target_base64"]))
+        self.assertEqual(payload["area_root"]["bounds"],"[0,0][400,600]")
+        self.assertEqual([item["description"]["text"] for item in payload["context"]],["Fixture 1.0","GN2"])
+        for name in ("tap1_down","tap1_up","tap2_down","tap2_up"):
+            self.assertEqual(receipt[name+"_attempts"],"1")
+            self.assertEqual(receipt[name+"_accepted"],"true")
+        self.assertEqual(len(self.control_calls()),1)
+        self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+        with self.assertRaises(AndroidError):
+            device.long_press(target)
+
+    def test_native_area_double_tap_refuses_missing_changed_and_interactive_context_before_dispatch(self):
+        for mutation in (lambda x:x.replace('text="GN2"','text="GN1"'),
+                         lambda x:x.replace('clickable="false"','clickable="true"',1),
+                         lambda x:x.replace('[160,10][220,40]','[390,10][440,40]'),
+                         lambda x:x.replace('actions="4,8,64"','actions="4,8,64,16"')):
+            device,target,context=self.area_fixture()
+            self.fake.xml=mutation(self.fake.xml)
+            with self.assertRaises(AndroidError):
+                device.validated_area_double_tap(target,context=context)
+            self.assertEqual(self.control_calls(),[])
+        device,target,context=self.area_fixture()
+        for invalid in ((),context[:1],list(context),context*5):
+            with self.assertRaises(ValueError):
+                device.validated_area_double_tap(target,context=invalid)
+        with self.assertRaises(AndroidError):
+            device.validated_area_double_tap(target,context=(context[0],context[0]))
+        self.assertEqual(self.control_calls(),[])
+
+    def test_native_area_double_tap_rejects_malformed_late_or_partial_receipts_without_repeating_input(self):
+        mutations=({"tap2_down_uptime_ms":"20700"},{"tap2_down_attempts":"2"},
+                   {"tap1_up_attempts":"0"},{"tap2_up_accepted":"unknown"},
+                   {"context_validated":"false"},{"context_count":"1"},
+                   {"display_id":"1"},{"touch_x":"201"},{"area_root_bounds":"[0,0][400,601]"},
+                   {"tap1_down_accepted":"false"},{"tap2_up_end_ns":"20440000000"})
+        for changes in mutations:
+            device,target,context=self.area_fixture()
+            self.fake.control_overrides=changes
+            with self.assertRaises(AndroidControlError) as caught:
+                device.validated_area_double_tap(target,context=context)
+            self.assertEqual(caught.exception.code,"invalid_action_receipt")
+            self.assertEqual(caught.exception.input_method,"validated_area_double_tap")
+            self.assertEqual(len(self.control_calls()),1)
+            self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_native_area_double_tap_preserves_partial_uncertain_and_rejected_attempts_no_retry(self):
+        for failure in ("timeout","late_second","first_rejected","second_rejected"):
+            device,target,context=self.area_fixture()
+            if failure=="timeout": self.fake.control_timeout=True
+            elif failure=="late_second":
+                self.fake.control_overrides={"control_error":"double_tap_gap_exceeded", "accepted":"unknown",
+                    "tap2_down_attempts":"0","tap2_up_attempts":"0"}
+            elif failure=="first_rejected":
+                self.fake.control_overrides={"control_error":"first_tap_not_accepted", "accepted":"false",
+                    "tap1_down_accepted":"false","tap2_down_attempts":"0","tap2_up_attempts":"0"}
+            else:
+                self.fake.control_overrides={"tap2_down_accepted":"false","accepted":"false"}
+                result=device.validated_area_double_tap(target,context=context)
+                self.assertFalse(result.control_receipt["accepted"])
+                self.assertEqual(len(self.control_calls()),1)
+                continue
+            with self.assertRaises(AndroidControlError) as caught:
+                device.validated_area_double_tap(target,context=context)
+            self.assertEqual(caught.exception.snapshot.raw_xml,self.fake.xml)
+            if failure!="timeout":
+                self.assertEqual(caught.exception.control_receipt["tap2_down_attempts"],"0")
+                self.assertTrue(caught.exception.raw_control_response)
+            self.assertEqual(len(self.control_calls()),1)
+            self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_native_area_double_tap_refuses_changed_session_before_input(self):
+        for change in ("boot","foreground","helper"):
+            device,target,context=self.area_fixture()
+            if change=="boot":self.fake.boots=[BOOT,BOOT,"87654321-1234-5678-1234-567812345678"]
+            elif change=="foreground":self.fake.foregrounds=[FOREGROUND,FOREGROUND,FOREGROUND.replace('.MainActivity','.OtherActivity')]
+            else:self.fake.observer_hashes=["a"*64,"b"*64]
+            with self.assertRaises(AndroidError):
+                device.validated_area_double_tap(target,context=context)
+            self.assertEqual(self.control_calls(),[])
+
     def test_long_press_rejects_stale_disabled_or_ambiguous_targets(self):
         self.device.snapshot()
         self.fake.xml = XML.replace("[10,20][110,80]", "[100,200][200,300]")
@@ -1017,6 +1124,21 @@ class AndroidTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), PNG)
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
+    def test_screenshot_respects_original_deadline_and_does_not_replace_prior_capture(self):
+        now=10_000_000_000
+        device=AndroidDevice("test-device",runner=self.fake,clock_ns=lambda:now,timeout_s=15)
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"screen.png"
+            path.write_bytes(b"original")
+            with self.assertRaises(AndroidError):
+                device.screenshot(path,deadline_ns=now)
+            self.assertEqual(path.read_bytes(),b"original")
+            self.assertFalse(any(args==["exec-out","screencap","-p"] for args in self.args()))
+            result=device.screenshot(path,deadline_ns=now+250_000_000)
+            self.assertEqual(result["host_start_ns"],now)
+            self.assertEqual(self.fake.calls[-1][1]["timeout"],.25)
+            self.assertEqual(path.read_bytes(),PNG)
+
     def test_process_state_accepts_single_pid_or_exact_empty_exit_one_with_boot_bounds(self):
         for result,pid in (((0,b"1234\n",b""),1234),((1,b"",b""),None)):
             self.fake.pid_result=result
@@ -1077,6 +1199,181 @@ class AndroidTests(unittest.TestCase):
         decoded = json.loads(base64.b64decode(encoded))
         self.assertEqual(decoded["path"][0]["text"], result.node.text)
         self.assertFalse(any("$(`a`)" in argument for argument in command))
+
+    def long_click_row(self):
+        self.fake=FakeAdb()
+        device=self.semantic_device()
+        self.fake.xml=('<hierarchy><node package="example.app" class="android.widget.FrameLayout" '
+            'enabled="true" visible-to-user="true" bounds="[0,0][400,600]">'
+            '<node package="example.app" class="android.widget.TableRow" clickable="true" long-clickable="true" '
+            'enabled="true" visible-to-user="true" actions="16,32" bounds="[10,100][390,160]">'
+            '<node package="example.app" resource-id="example.app:id/name" class="android.widget.TextView" '
+            'text="Generated Set" clickable="true" long-clickable="false" enabled="true" '
+            'visible-to-user="true" bounds="[20,110][200,150]"/></node></node></hierarchy>')
+        return device,Selector(package="example.app",resource_id="example.app:id/name",text="Generated Set",visible=True)
+
+    def contextual_dialog(self):
+        self.fake=FakeAdb()
+        device=self.semantic_device()
+        self.fake.xml=('<hierarchy><node package="example.app" class="android.widget.FrameLayout" '
+            'enabled="true" visible-to-user="true" bounds="[0,0][400,600]">'
+            '<node package="example.app" resource-id="example.app:id/prompt" class="android.widget.TextView" '
+            'text="Delete Generated Set?" enabled="true" visible-to-user="true" bounds="[20,100][380,180]"/>'
+            '<node package="example.app" resource-id="example.app:id/ok" class="android.widget.Button" '
+            'text="OK" clickable="true" actions="16" enabled="true" visible-to-user="true" bounds="[20,200][180,260]"/>'
+            '<node package="example.app" resource-id="example.app:id/cancel" class="android.widget.Button" '
+            'text="Cancel" clickable="true" actions="16" enabled="true" visible-to-user="true" bounds="[220,200][380,260]"/>'
+            '</node></hierarchy>')
+        context=tuple(Selector(package="example.app",resource_id="example.app:id/"+name,text=text,visible=True)
+                      for name,text in (("prompt","Delete Generated Set?"),("ok","OK"),("cancel","Cancel")))
+        return device,context[1],context
+
+    def test_contextual_semantic_click_binds_exact_prompt_buttons_root_and_native_receipt(self):
+        device,target,context=self.contextual_dialog()
+        result=device.semantic_click(target,context=context)
+        receipt=result.control_receipt
+        self.assertEqual(result.input_method,"semantic_click")
+        self.assertEqual(receipt["context_mode"],"positive_context")
+        self.assertEqual(receipt["context_validated"],"true")
+        self.assertEqual(receipt["context_count"],"3")
+        self.assertTrue(receipt["accepted"])
+        self.assertEqual(receipt["target_role"],"anchor")
+        payload=json.loads(base64.b64decode(receipt["request_target_base64"]))
+        self.assertEqual(payload["context_root"]["bounds"],"[0,0][400,600]")
+        self.assertEqual([row["description"]["text"] for row in payload["context"]],
+                         ["Delete Generated Set?","OK","Cancel"])
+        self.assertEqual(len(self.control_calls()),1)
+        self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_contextual_click_needs_two_independent_positive_context_nodes_and_no_other_route_options(self):
+        for invalid in (None,[],[Selector(text="x")]):
+            device,target,_context=self.contextual_dialog()
+            with self.assertRaises(ValueError):
+                device.semantic_click(target,context=invalid)
+            self.assertEqual(self.control_calls(),[])
+        for changes in ({"clickable_ancestor":True},{"expected_checked":False},{"checkable_target":True}):
+            device,target,context=self.contextual_dialog()
+            with self.assertRaises(ValueError):
+                device.semantic_click(target,context=context,**changes)
+            self.assertEqual(self.control_calls(),[])
+        for pick in ((0,),(0,1),(1,1,2)):
+            device,target,context=self.contextual_dialog()
+            with self.assertRaises((AndroidError,ValueError)):
+                device.semantic_click(target,context=tuple(context[index] for index in pick))
+            self.assertEqual(self.control_calls(),[])
+
+    def test_contextual_click_rejects_changed_missing_hidden_foreign_and_outside_prompt_before_input(self):
+        mutations=(lambda s:s.replace('Delete Generated Set?','Delete Other Set?'),
+                   lambda s:s.replace('text="Cancel"','text="Close"'),
+                   lambda s:s.replace('[20,100][380,180]','[20,100][480,180]'),
+                   lambda s:s.replace('text="Delete Generated Set?" enabled="true" visible-to-user="true"',
+                                       'text="Delete Generated Set?" enabled="true" visible-to-user="false"'),
+                   lambda s:s.replace('package="example.app" resource-id="example.app:id/prompt"',
+                                       'package="other.app" resource-id="example.app:id/prompt"'),
+                   lambda s:s.replace('actions="16"','actions="4"',1))
+        for mutate in mutations:
+            device,target,context=self.contextual_dialog()
+            self.fake.xml=mutate(self.fake.xml)
+            with self.assertRaises(AndroidError):
+                device.semantic_click(target,context=context)
+            self.assertEqual(self.control_calls(),[])
+
+    def test_contextual_click_rejects_changed_native_context_and_invalid_receipt_without_retry(self):
+        for fields in ({"context_validated":"false"},{"context_count":"2"},
+                       {"context_root_bounds":"[0,0][401,600]"},{"display_id":"1"},
+                       {"context_mode":"ordinary"},
+                       {"control_error":"positive_context_changed","action_attempted":"false","accepted":"unknown"}):
+            device,target,context=self.contextual_dialog()
+            self.fake.control_overrides=fields
+            with self.assertRaises(AndroidControlError) as caught:
+                device.semantic_click(target,context=context)
+            self.assertTrue(caught.exception.raw_control_response)
+            self.assertEqual(caught.exception.snapshot.raw_xml,self.fake.xml)
+            self.assertEqual(len(self.control_calls()),1)
+            self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_contextual_click_preserves_false_or_uncertain_delivery_and_never_repeats_confirmation(self):
+        device,target,context=self.contextual_dialog()
+        self.fake.control_overrides={"accepted":"false"}
+        result=device.semantic_click(target,context=context)
+        self.assertFalse(result.control_receipt["accepted"])
+        self.assertEqual(result.control_receipt["context_validated"],"true")
+        self.assertEqual(len(self.control_calls()),1)
+        device,target,context=self.contextual_dialog()
+        self.fake.control_timeout=True
+        with self.assertRaises(AndroidControlError) as caught:
+            device.semantic_click(target,context=context)
+        payload=json.loads(base64.b64decode(caught.exception.control_receipt["request_target_base64"]))
+        self.assertEqual(payload["context"][0]["description"]["text"],"Delete Generated Set?")
+        self.assertFalse(caught.exception.control_receipt["response_admitted"])
+        self.assertEqual(len(self.control_calls()),1)
+
+    def test_semantic_long_click_explicitly_resolves_nearest_long_capable_anonymous_ancestor(self):
+        device,selector=self.long_click_row()
+        with self.assertRaises(AndroidError):
+            device.semantic_long_click(selector)
+        device,selector=self.long_click_row()
+        result=device.semantic_long_click(selector,clickable_ancestor=True)
+        self.assertEqual(result.node.class_name,"android.widget.TableRow")
+        self.assertEqual(result.node.resource_id,"")
+        self.assertEqual(result.matched_node.text,"Generated Set")
+        self.assertEqual(result.control_receipt["target_role"],"ancestor")
+        self.assertEqual(result.control_receipt["target_steps"],1)
+        self.assertEqual(result.control_receipt["anchor_resource_id"],"example.app:id/name")
+        self.assertEqual(result.control_receipt["action_id"],"32")
+        self.assertEqual(result.control_receipt["target_resource_id"],"")
+        payload=json.loads(base64.b64decode(result.control_receipt["request_target_base64"]))
+        self.assertEqual([row["class"] for row in payload["path"]],
+                         ["android.widget.TextView","android.widget.TableRow"])
+        self.assertIsNone(payload["expected_checked"])
+        self.assertFalse(payload["checkable_target"])
+        self.assertEqual(len(self.control_calls()),1)
+        self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_semantic_long_click_ancestor_requires_current_advertised_capability_and_bounded_visible_path(self):
+        for mutation in (lambda s:s.replace('actions="16,32"','actions="16"'),
+                         lambda s:s.replace('long-clickable="true"','long-clickable="false"'),
+                         lambda s:s.replace('enabled="true" visible-to-user="true" actions=',
+                                             'enabled="false" visible-to-user="true" actions='),
+                         lambda s:s.replace('enabled="true" visible-to-user="true" actions=',
+                                             'enabled="true" visible-to-user="false" actions='),
+                         lambda s:s.replace('package="example.app" class="android.widget.TableRow"',
+                                             'package="other.app" class="android.widget.TableRow"')):
+            device,selector=self.long_click_row()
+            self.fake.xml=mutation(self.fake.xml)
+            with self.assertRaises(AndroidError):
+                device.semantic_long_click(selector,clickable_ancestor=True)
+            self.assertEqual(self.control_calls(),[])
+
+    def test_semantic_long_click_ancestor_rejection_or_uncertainty_preserves_attempt_without_repeat(self):
+        for uncertain in (False,True):
+            device,selector=self.long_click_row()
+            if uncertain:
+                self.fake.control_timeout=True
+                with self.assertRaises(AndroidControlError) as caught:
+                    device.semantic_long_click(selector,clickable_ancestor=True)
+                self.assertEqual(caught.exception.node.class_name,"android.widget.TableRow")
+                self.assertEqual(caught.exception.control_receipt["target_steps"],1)
+            else:
+                self.fake.control_overrides={"accepted":"false"}
+                result=device.semantic_long_click(selector,clickable_ancestor=True)
+                self.assertIs(result.control_receipt["accepted"],False)
+                self.assertTrue(result.control_receipt["action_attempted"])
+                self.assertTrue(result.control_receipt["response_admitted"])
+            self.assertEqual(len(self.control_calls()),1)
+            self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_semantic_long_click_ancestor_never_adds_checked_guard_or_uses_changed_native_path(self):
+        device,selector=self.long_click_row()
+        with self.assertRaises(ValueError):
+            device._semantic_action(selector,"long_click",clickable_ancestor=True,expected_checked=False)
+        self.assertEqual(self.control_calls(),[])
+        self.fake.control_overrides={"control_error":"ancestor_relationship_changed","action_attempted":"false",
+                                     "accepted":"unknown"}
+        with self.assertRaises(AndroidControlError) as caught:
+            device.semantic_long_click(selector,clickable_ancestor=True)
+        self.assertEqual(caught.exception.control_receipt["control_error"],"ancestor_relationship_changed")
+        self.assertEqual(len(self.control_calls()),1)
 
     def test_semantic_control_refuses_wrong_backend_or_nonactionable_ambiguous_foreign_node(self):
         with self.assertRaisesRegex(AndroidError, "explicit observer"):
@@ -1656,7 +1953,7 @@ class AndroidTests(unittest.TestCase):
                 self.assertFalse(any("uiautomator" in command for command, _kwargs in fake.calls))
 
     def test_observer_version_hash_and_owned_apk_path_are_fail_closed(self):
-        for attribute, value in (("observer_version", "2.0"), ("observer_code", "10"),
+        for attribute, value in (("observer_version", "2.0"), ("observer_code", "999"),
                                  ("observer_path", "/data/app/example.app-fixture/base.apk"),
                                  ("observer_path", "/data/app/../org.v1simple.observer-fixture/base.apk")):
             with self.subTest(attribute=attribute, value=value):

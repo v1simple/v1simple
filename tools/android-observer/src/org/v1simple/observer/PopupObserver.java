@@ -55,7 +55,7 @@ public final class PopupObserver extends Instrumentation {
     private void report(String error,PopupWindowCapture capture) {
         if(!completed.compareAndSet(false,true)){return;}
         Bundle out=new Bundle();out.putString("request",request);out.putString("popup_observer_protocol","1");
-        out.putString("popup_version","1.8");out.putString("input_sent","false");out.putString("attempts",Integer.toString(attempts));
+        out.putString("popup_version","1.11");out.putString("input_sent","false");out.putString("attempts",Integer.toString(attempts));
         out.putString("device_start_ns",Long.toString(started));out.putString("device_end_ns",Long.toString(SystemClock.elapsedRealtimeNanos()));
         if(error!=null){out.putString("popup_error",error);}
         else{

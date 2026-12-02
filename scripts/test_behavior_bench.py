@@ -329,6 +329,7 @@ class Fixture:
                 analyzer = "analyze_round_trip" if self.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute") else "analyze_timing_train"
                 collection_path = ("jbv1_preferences.run_preferences" if self.suite == "jbv1-settings" else
                                    "jbv1_programming.run_programming" if self.suite == "jbv1-programming" else
+                                   "jbv1_sweeps.run_sweeps" if self.suite == "jbv1-sweeps" else
                                    "jbv1." + collector)
                 stack.enter_context(patch(collection_path, side_effect=collect_jbv1, create=True))
                 stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
@@ -956,6 +957,34 @@ class CoordinatorTests(unittest.TestCase):
                 self.assertEqual(fixture.config,fixture.initial)
                 self.assertIn("jbv1_restore",fixture.events)
                 self.assertIn("usb_close",fixture.events)
+
+    def test_sweep_suite_requires_cache_cleanup_and_live_restoration_without_camera(self):
+        fixture=Fixture(self.directory,suite="jbv1-sweeps")
+        result=fixture.execute()
+        self.assertEqual(result["result"],"PASS",result)
+        self.assertEqual(result["restoration"],"verified")
+        self.assertEqual(fixture.config,fixture.initial)
+        self.assertEqual({row["check"] for row in result["checks"]},bench.required_checks("jbv1-sweeps"))
+        self.assertIn("jbv1_sweep_cache_cleanup",bench.required_checks("jbv1-sweeps"))
+        self.assertNotIn("camera_start",fixture.events)
+        self.assertNotIn("jbv1-sweeps_analysis",fixture.events)
+        self.assertLess(fixture.events.index("jbv1-sweeps_collect"),fixture.events.index("jbv1_restore"))
+        self.assertLess(fixture.events.index("jbv1_restore"),fixture.events.index("usb_close"))
+
+    def test_sweep_cli_admits_default_space_before_runner(self):
+        root=self.directory/"repo"
+        replay=root/"tools/v1replay/.build/v1replay"
+        replay.parent.mkdir(parents=True)
+        replay.write_bytes(b"fixture executable")
+        with patch.object(bench,"ROOT",root),patch.object(bench,"require_space") as space, \
+                patch.object(bench,"Runner") as runner,patch.object(bench,"DutLease",return_value=nullcontext()), \
+                patch.object(bench.signal,"signal"),redirect_stdout(io.StringIO()):
+            runner.return_value.execute.return_value={"result":"PASS","restoration":"verified"}
+            result=bench.main(["run","--suite","jbv1-sweeps","--git",IDENTITY["git"],"--image",IDENTITY["image"],
+                "--android-serial","fixture","--android-observer-apk-sha256","a"*64,
+                "--out-dir",str(self.directory/"sweeps")])
+        self.assertEqual(result,0)
+        self.assertEqual(space.call_args.args[1],1_000_000_000)
 
     def test_jbv1_controls_extends_core_camera_checks_and_restores_before_analysis(self):
         fixture = Fixture(self.directory, suite="jbv1-controls")

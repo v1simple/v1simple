@@ -129,16 +129,23 @@ checked-list touch, with independent app readback after each input. It uses the
 same DUT recovery owner and needs 1 GB of free space; it starts no camera or
 detector replay.
 
-`--suite jbv1-programming` exercises one detector-programming round trip on the
+`--suite jbv1-programming` exercises detector-programming round trips on the
 fixed Gen2 4.1038 fixture. It captures the complete six-byte settings response
 and original model, opens **V1 Quick Change** through the configured hold on the
-settings strip, and toggles X-band once. The journal records its intent before
-that immediate write. Passing requires the exact `0x13` payload, a subsequent
-actual `0x11` query and canonical `0x12` reply, and fresh X status after a cold
-app reconnect. It restores the original bit through the same path while the
-fixture is still connected, then checks graceful source shutdown and the saved
-fixture state. Other bytes, region, sweeps, modes and volumes must stay unchanged
-in the model; the six user bytes have independent wire readback.
+settings strip, and tests X-band, K-band and front Laser in order. Each case
+records its intent before one immediate write and restores the complete original
+model before the next case. Passing requires the exact `0x13` payload, a
+subsequent actual `0x11` query and canonical `0x12` reply, and fresh independent
+app status after a cold reconnect. X and K use their complete observed status
+text. Front Laser uses complete native PNG glyphs and color, bracketed by
+matching semantic observations; the label text alone does not identify its bit.
+Missing, dimmed, mixed-color or ambiguous glyphs remain unknown. A native input
+receipt alone cannot establish that JBV1 sent a programming command.
+
+Original settings are restored through the same app control while the fixture
+is still connected, followed by graceful source shutdown and an original saved
+fixture-state check. Other bytes, region, sweeps, modes and volumes must stay
+unchanged in the model; the six user bytes have independent wire readback.
 
 The programming recipe requires the observed **Unknown** generated-profile
 label and the settings-strip long-press policy **V1 Quick Change**. It uses a
@@ -157,6 +164,27 @@ profile and uses no factory-reset or sweep-programming control. This recipe
 needs 1 GB, records original XML and command/readback evidence, and starts no
 camera. It qualifies programming through the real app and physical proxy with
 the controlled detector model, rather than physical RF behavior.
+
+`--suite jbv1-sweeps` enables Custom Frequencies through one owned Quick Change
+input, requires its exact `0x13` settings write and fresh `0x19`/`0x20` section
+and `0x16`/`0x17` sweep exchanges, then reads the actual **Current Sweeps** table.
+The configured double-tap on the settings strip opens this table using one
+natively validated double-tap. All fixture sweep indices and integer MHz edges
+must agree with the returned data. A cached table opened without those fresh
+exchanges cannot pass. The recipe restores the original six settings bytes
+through the app and verifies a fresh complete readback before stopping the
+detector source. It does not write sweep definitions or qualify the CF indicator.
+
+Reading sweeps can persist JBV1's generated `Unknown.G2` sweep set. This recipe
+requires that row to be absent initially, records the complete visible original
+catalog, and owns only a newly generated row whose body matches the original
+wire definitions. Offline cleanup rechecks that body, its timestamps and every
+other observed row before opening Delete. A native confirmation guard binds the
+exact generated name and buttons before one OK input. Fresh catalog reads,
+including after a cold restart, must match the original before restoration can
+pass. Changed, missing or uncertain ownership prevents deletion and verified
+restoration. This is observed-catalog preservation, not a complete app-database
+backup. The recipe needs 1 GB and starts no camera.
 
 `--suite jbv1-controls` adds the complete current-volume ranges to the core
 round trip. It exercises all ten detector main-volume values and all ten

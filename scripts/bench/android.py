@@ -25,8 +25,8 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.8"
-OBSERVER_VERSION_CODE = "9"
+OBSERVER_VERSION = "1.11"
+OBSERVER_VERSION_CODE = "12"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
 STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
@@ -910,6 +910,53 @@ class AndroidDevice:
             raise ValueError("area hold context requires explicit same-package IDs and positive visible text")
         return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=False, area_context=context)
 
+    def validated_area_double_tap(self, selector: Selector, *, context: tuple[Selector, ...]) -> ActionResult:
+        """Natively revalidate a noninteractive area, then attempt one double tap.
+
+        This explicit route never falls back to separate shell taps. The native
+        controller refuses a late second tap and retains all event attempts.
+        Acceptance records input injection, not the application's result.
+        """
+        self._area_arguments(selector, context)
+        return self._semantic_action(selector, "validated_area_double_tap", context=context)
+
+    @staticmethod
+    def _area_arguments(selector: Selector, context: tuple[Selector, ...]) -> None:
+        if (not isinstance(context, tuple) or not 2 <= len(context) <= 8
+                or not isinstance(selector, Selector) or not selector.package or not selector.resource_id
+                or not selector.class_name or selector.visible is not True
+                or any(not isinstance(item, Selector) or item.package != selector.package
+                       or not item.resource_id or not isinstance(item.text, str) or not item.text.strip()
+                       or item.visible is not True for item in context)):
+            raise ValueError("area input requires an explicit visible target and positive same-package context")
+
+    def _area_context(self, snapshot: UiSnapshot, node: UiNode, selector: Selector,
+                      context: tuple[Selector, ...]) -> tuple[UiNode, list[dict]]:
+        self._area_arguments(selector, context)
+        classes = {"android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.FrameLayout",
+                   "android.view.ViewGroup", "androidx.constraintlayout.widget.ConstraintLayout"}
+        root = snapshot.nodes[0]
+
+        def inside(item):
+            return (item.package == node.package and item.enabled and item.visible
+                    and item.attributes.get("visible-to-user") == "true"
+                    and item.attributes.get("password") != "true"
+                    and root.bounds[0] <= item.bounds[0] < item.bounds[2] <= root.bounds[2]
+                    and root.bounds[1] <= item.bounds[1] < item.bounds[3] <= root.bounds[3])
+
+        if (node.class_name not in classes or node.class_name != selector.class_name
+                or not node.resource_id.startswith(node.package + ":id/")
+                or node.clickable or node.long_clickable or 16 in node.action_ids or 32 in node.action_ids
+                or not inside(node) or not inside(root)):
+            raise AndroidError("area target is not the selected noninteractive view group")
+        context_nodes = [snapshot.select_unique(item) for item in context]
+        if (len({id(item) for item in context_nodes}) != len(context_nodes)
+                or any(item is node or not inside(item) for item in context_nodes)):
+            raise AndroidError("area context is hidden, foreign, ambiguous or outside this root")
+        return root, [{"selector": {key: value for key, value in vars(selected).items() if value is not None},
+                       "description": self._control_description(item)}
+                      for selected, item in zip(context, context_nodes)]
+
     def _adb_hold(self, selector: Selector, *, duration_ms: int, clickable_ancestor: bool,
                   area_context: tuple[Selector, ...] | None = None) -> ActionResult:
         if type(duration_ms) is not int or not 1 <= duration_ms <= 5000:
@@ -934,27 +981,7 @@ class AndroidDevice:
             raise AndroidError("long press target is not a visible enabled foreground area")
         area_receipt = {}
         if area_context is not None:
-            classes = {"android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.FrameLayout",
-                       "android.view.ViewGroup", "androidx.constraintlayout.widget.ConstraintLayout"}
-            root = snapshot.nodes[0]
-            def inside(item):
-                return (item.package == node.package and item.enabled and item.visible
-                        and item.attributes.get("visible-to-user") == "true"
-                        and item.attributes.get("password") != "true"
-                        and root.bounds[0] <= item.bounds[0] < item.bounds[2] <= root.bounds[2]
-                        and root.bounds[1] <= item.bounds[1] < item.bounds[3] <= root.bounds[3])
-            if (node.class_name not in classes or node.class_name != selector.class_name
-                    or not node.resource_id.startswith(node.package + ":id/")
-                    or node.clickable or node.long_clickable or 16 in node.action_ids or 32 in node.action_ids
-                    or not inside(node) or not inside(root)):
-                raise AndroidError("area hold target is not the selected noninteractive view group")
-            context_nodes = [snapshot.select_unique(item) for item in area_context]
-            if (len({id(item) for item in context_nodes}) != len(context_nodes)
-                    or any(item is node or not inside(item) for item in context_nodes)):
-                raise AndroidError("area hold context is hidden, foreign, ambiguous or outside this root")
-            records = [{"selector": {key: value for key, value in vars(selected).items() if value is not None},
-                        "description": self._control_description(item)}
-                       for selected, item in zip(area_context, context_nodes)]
+            root, records = self._area_context(snapshot, node, selector, area_context)
             encoded = json.dumps(records, sort_keys=True, allow_nan=False).encode("utf-8")
             if len(encoded) > 32768:
                 raise AndroidError("area hold context exceeds its evidence limit")
@@ -996,19 +1023,21 @@ class AndroidDevice:
         return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
                             input_method, MappingProxyType(receipt))
 
-    def semantic_long_click(self, selector: Selector) -> ActionResult:
-        """Revalidate a semantic target and invoke ACTION_LONG_CLICK once."""
-        return self._semantic_action(selector, "long_click")
+    def semantic_long_click(self, selector: Selector, *, clickable_ancestor: bool = False) -> ActionResult:
+        """Invoke ACTION_LONG_CLICK once, optionally on its nearest capable ancestor."""
+        return self._semantic_action(selector, "long_click", clickable_ancestor=clickable_ancestor)
 
     def semantic_click(self, selector: Selector, *, clickable_ancestor: bool = False,
-                       expected_checked: bool | None = None, checkable_target: bool = False) -> ActionResult:
+                       expected_checked: bool | None = None, checkable_target: bool = False,
+                       context: tuple[Selector, ...] = ()) -> ActionResult:
         """Click once, optionally resolving an ancestor and a checked row guard.
 
         A checked guard is the sole checkable node in the nearest ancestor
         subtree containing one. Hidden, disabled or ambiguous guards are rejected.
         """
         return self._semantic_action(selector, "click", clickable_ancestor=clickable_ancestor,
-                                     expected_checked=expected_checked, checkable_target=checkable_target)
+                                     expected_checked=expected_checked, checkable_target=checkable_target,
+                                     context=context)
 
     def validated_touch(self, selector: Selector, *, expected_checked: bool,
                         context: tuple[Selector, ...]) -> ActionResult:
@@ -1045,14 +1074,26 @@ class AndroidDevice:
                          checkable_target: bool = False, context: tuple[Selector, ...] = ()) -> ActionResult:
         """One explicit semantic action, with no retries after dispatch."""
         action_id = {"click": 16, "long_click": 32, "set_progress": 16908349,
-                     "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0}.get(action)
-        if action_id is None or (clickable_ancestor and action != "click"):
+                     "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0,
+                     "validated_area_double_tap": 0}.get(action)
+        if action_id is None or (clickable_ancestor and action not in {"click", "long_click"}):
             raise ValueError("unsupported Android semantic action")
         if expected_checked is not None and (type(expected_checked) is not bool or action not in {"click", "validated_touch"}):
             raise ValueError("a checked guard requires a boolean and a click or validated touch")
         if type(checkable_target) is not bool or (checkable_target and (action != "click" or expected_checked is None)):
             raise ValueError("a checkable action target requires an explicit click and expected checked state")
-        input_method = "validated_touch" if action == "validated_touch" else "semantic_" + action
+        if not isinstance(context, tuple):
+            raise ValueError("semantic input context must be an explicit selector tuple")
+        contextual_click = action == "click" and bool(context)
+        if contextual_click and (not isinstance(context, tuple) or not 2 <= len(context) <= 8
+                or clickable_ancestor or expected_checked is not None or checkable_target
+                or not isinstance(selector, Selector) or not selector.package or not selector.resource_id
+                or not isinstance(selector.text, str) or not selector.text.strip() or selector.visible is not True
+                or any(not isinstance(item, Selector) or item.package != selector.package or not item.resource_id
+                       or not isinstance(item.text, str) or not item.text.strip() or item.visible is not True
+                       for item in context)):
+            raise ValueError("contextual click requires a direct positive target and explicit same-package visible text context")
+        input_method = action if action.startswith("validated_") else "semantic_" + action
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
@@ -1077,13 +1118,17 @@ class AndroidDevice:
 
         if not anchor.package or not anchor.resource_id or not valid_node(anchor):
             raise AndroidError("selected UI node is not a visible enabled semantic action target")
-        while clickable_ancestor and not path[-1].clickable:
+        required_flag = "clickable" if action == "click" else "long_clickable"
+        while clickable_ancestor and not getattr(path[-1], required_flag):
             append_parent()
         node = path[-1]
         target_steps = len(path) - 1
-        required_flag = "clickable" if action == "click" else "long_clickable"
         if action in {"click", "long_click"} and not checkable_target and not getattr(node, required_flag):
             raise AndroidError("selected UI node is not an enabled semantic action target")
+        if action == "long_click" and clickable_ancestor and 32 not in node.action_ids:
+            raise AndroidError("long-click ancestor does not advertise ACTION_LONG_CLICK")
+        if contextual_click and 16 not in node.action_ids:
+            raise AndroidError("contextual click target does not advertise ACTION_CLICK")
         if action.startswith("scroll_") and not node.scrollable:
             raise AndroidError("selected UI node is not scrollable")
         # Rich action metadata is mandatory for the newly supported operations.
@@ -1133,6 +1178,29 @@ class AndroidDevice:
                 raise AndroidError("checked row guard is not an advertised clickable target")
         choice_parent = None
         context_records = []
+        area_root = None
+        context_root = None
+        if contextual_click:
+            root = snapshot.nodes[0]
+            context_nodes = [snapshot.select_unique(item) for item in context]
+            if (not valid_node(root) or len({id(item) for item in context_nodes}) != len(context_nodes)
+                    or sum(item is not anchor for item in context_nodes) < 2
+                    or any(not valid_node(item) or item.attributes.get("visible-to-user") != "true"
+                           or not root.bounds[0] <= item.bounds[0] < item.bounds[2] <= root.bounds[2]
+                           or not root.bounds[1] <= item.bounds[1] < item.bounds[3] <= root.bounds[3]
+                           for item in [anchor, *context_nodes])):
+                raise AndroidError("contextual click lacks unique visible context inside the foreground root")
+            context_root = self._control_description(root)
+            context_records = [{"description": self._control_description(item),
+                                "selector": {key: val for key, val in vars(selected).items() if val is not None},
+                                "checkable": item.checkable, "checked": item.checked}
+                               for item, selected in zip(context_nodes, context)]
+        if action == "validated_area_double_tap":
+            root, records = self._area_context(snapshot, node, selector, context)
+            area_root = self._control_description(root)
+            context_records = [dict(item, checkable=snapshot.select_unique(selected).checkable,
+                                    checked=snapshot.select_unique(selected).checked)
+                               for item, selected in zip(records, context)]
         if action == "validated_touch":
             if (not anchor.checkable or anchor.attributes.get("checked") not in {"true", "false"}
                     or anchor.parent_index is None or guard is not anchor):
@@ -1167,7 +1235,7 @@ class AndroidDevice:
                 context_records.append({"description": self._control_description(item),
                                         "selector": {key: val for key, val in vars(context_selector).items() if val is not None},
                                         "checkable": item.checkable, "checked": item.checked})
-        target_role = "choice" if action == "validated_touch" else "checkable" if checkable_target else (
+        target_role = "noninteractive_area" if area_root else "choice" if action == "validated_touch" else "checkable" if checkable_target else (
             "ancestor" if target_steps else "anchor")
         target = self._control_description(node)
         payload = {"path": [self._control_description(item) for item in path],
@@ -1177,6 +1245,10 @@ class AndroidDevice:
                    "guard": self._control_description(guard) if guard is not None else None,
                    "value": value, "range": range_info if action == "set_progress" else None,
                    "checkable_target": checkable_target, "context": context_records, "choice_parent": choice_parent}
+        if area_root is not None:
+            payload["area_root"] = area_root
+        if context_root is not None:
+            payload["context_root"] = context_root
         if not snapshot.foreground_activity.startswith(node.package + "/"):
             raise AndroidError("semantic control target is outside the foreground package")
         if (self._boot_id(deadline) != snapshot.boot_id
@@ -1266,6 +1338,12 @@ class AndroidDevice:
                 raise ValueError()
             if fields.get("target_role") != target_role:
                 raise ValueError()
+            if contextual_click and (fields.get("context_validated") != "true"
+                    or fields.get("context_mode") != "positive_context"
+                    or int(fields["context_count"]) != len(context_records)
+                    or fields.get("context_root_bounds") != context_root["bounds"]
+                    or fields.get("display_id") != "0"):
+                raise ValueError()
             if checkable_target and (fields.get("target_checkable") != "true"
                     or fields.get("target_checked") != str(expected_checked).lower()):
                 raise ValueError()
@@ -1287,6 +1365,31 @@ class AndroidDevice:
                     raise ValueError()
                 x, y = int(fields["touch_x"]), int(fields["touch_y"])
                 if not node.bounds[0] <= x < node.bounds[2] or not node.bounds[1] <= y < node.bounds[3]:
+                    raise ValueError()
+            if action == "validated_area_double_tap":
+                names = ("tap1_down", "tap1_up", "tap2_down", "tap2_up")
+                event_times = [(int(fields[name + "_start_ns"]), int(fields[name + "_end_ns"]),
+                                int(fields[name + "_uptime_ms"])) for name in names]
+                previous_end = times["action_start_ns"]
+                previous_uptime = 0
+                for name, (event_start, event_end, event_uptime) in zip(names, event_times):
+                    if (fields.get(name + "_attempts") != "1"
+                            or fields.get(name + "_accepted") not in {"true", "false"}
+                            or not previous_end <= event_start <= event_end <= times["action_end_ns"]
+                            or not 0 < event_uptime or event_uptime < previous_uptime):
+                        raise ValueError()
+                    previous_end, previous_uptime = event_end, event_uptime
+                gap = event_times[2][2] - event_times[1][2]
+                if (fields.get("context_validated") != "true" or int(fields["context_count"]) != len(context_records)
+                        or fields.get("tap_count_requested") != "2" or fields.get("display_id") != "0"
+                        or fields.get("area_root_bounds") != area_root["bounds"]
+                        or fields.get("target_clickable") != "false" or fields.get("target_long_clickable") != "false"
+                        or fields.get("tap1_down_accepted") != "true" or fields.get("tap1_up_accepted") != "true"
+                        or not 60 <= gap <= 120 or not 60 <= int(fields["inter_tap_gap_ms"]) <= gap
+                        or event_times[2][2] - event_times[0][2] > 160
+                        or int(fields["double_tap_timeout_ms"]) < 200
+                        or fields.get("accepted") != str(all(fields[name + "_accepted"] == "true" for name in names)).lower()
+                        or (int(fields["touch_x"]), int(fields["touch_y"])) != node.center):
                     raise ValueError()
         except (ValueError, KeyError, binascii.Error) as exc:
             raise failure("invalid_action_receipt") from exc
@@ -1563,9 +1666,9 @@ class AndroidDevice:
         return ActionResult(start,end,snapshot,node,node,(),"validated_window_touch",MappingProxyType(receipt),
                             observed.popup_raw_xml,observed.raw_observer_response)
 
-    def screenshot(self, path: str | Path) -> dict[str, int | str]:
+    def screenshot(self, path: str | Path, *, deadline_ns: int | None = None) -> dict[str, int | str]:
         start = self._clock_ns()
-        data = self._run(["exec-out", "screencap", "-p"])
+        data = self._run(["exec-out", "screencap", "-p"], deadline_ns=deadline_ns)
         if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
             raise AndroidError("Android screenshot is not a complete PNG")
         destination = Path(path)

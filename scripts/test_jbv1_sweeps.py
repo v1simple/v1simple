@@ -1,0 +1,475 @@
+"""Sweep protocol and generated-cache preservation using synthetic sources."""
+import base64
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
+from android import parse_ui
+from behavior_state import Incomplete, atomic_json
+import jbv1_sweeps as subject
+from jbv1 import SUPPORTED_VERSION
+from test_jbv1_controls import command
+from test_jbv1_programming_contract import MODEL, accepted_reply, queued_reply
+from test_jbv1_settings import node
+from test_jbv1_sweep_contract import fixture, native
+
+
+ORIGINAL_ROWS = [{"name": "Fixture A.G2", "updated": "2026-01-01 01:02:03", "pushed": ""},
+                 {"name": "Fixture B.G2", "updated": "2026-01-02 01:02:03", "pushed": ""}]
+CREATED_ROW = {"name": subject.OWNED_NAME, "updated": "2026-01-03 01:02:03", "pushed": ""}
+RANGES = deepcopy(MODEL["sweepDefinitions"]) + [{"index": i, "lowerMHz": 0, "upperMHz": 0} for i in range(2, 6)]
+
+
+def snapshot(raw, activity, when=10):
+    return SimpleNamespace(raw_xml=raw, nodes=parse_ui(raw), foreground_activity=subject.PACKAGE + "/." + activity,
+        host_start_ns=when, host_end_ns=when + 5, boot_id="fixture-boot", observation_backend="observer",
+        observer_apk_sha256="b" * 64)
+
+
+def catalog(rows=ORIGINAL_ROWS, *, when=10, hidden=False):
+    def row(values, header=False):
+        cells = "".join(node(subject.PACKAGE + ":id/" + resource, values[key]) for resource, key in
+                        (("tvName", "name"), ("tvUpdated", "updated"), ("tvPushed", "pushed")))
+        return node(children=cells, **{"class": "android.widget.TableRow", "clickable": str(not header).lower(),
+            "long-clickable": str(not header).lower(), "visible-to-user": str(not hidden).lower()})
+    body = row({"name": "Name", "updated": "Updated", "pushed": "Pushed"}, True) + "".join(row(item) for item in rows)
+    return snapshot("<hierarchy>" + node(subject.PACKAGE + ":id/v1SweepsListTable", children=body) + "</hierarchy>",
+                    "CustomSweepsListActivity", when)
+
+
+def editor(ranges=RANGES, name="Unknown", when=20):
+    body = node(subject.PACKAGE + ":id/etName", name)
+    for i, item in enumerate(ranges, 1):
+        def ghz(value):
+            return "0" if value == 0 else f"{value // 1000}.{value % 1000:03d}"
+        body += node(subject.PACKAGE + ":id/etLower" + str(i), ghz(item["lowerMHz"]))
+        body += node(subject.PACKAGE + ":id/etUpper" + str(i), ghz(item["upperMHz"]))
+    return snapshot("<hierarchy>" + body + "</hierarchy>", "CustomSweepsActivity", when)
+
+
+def main(when=160):
+    body = "".join(node(subject.PACKAGE + ":id/" + key, text) for key, text in (
+        ("tvJBV1info", SUPPORTED_VERSION + " fixture"), ("tvV1C", "GN2"), ("tvProfileSweeps", "Unknown"), ("tvStatus", "L")))
+    return snapshot("<hierarchy>" + body + "</hierarchy>", "V1Screen", when)
+
+
+def confirmation(name=subject.OWNED_NAME, cancel="CANCEL", when=30):
+    body = node(subject.PACKAGE + ":id/tvPrompt", "Delete " + name + "?")
+    body += node(subject.PACKAGE + ":id/btOK", "OK", clickable="true")
+    body += node(subject.PACKAGE + ":id/btCancel", cancel, clickable="true")
+    return snapshot("<hierarchy>" + body + "</hierarchy>", "CustomSweepsListActivity", when)
+
+
+def record(sample, source):
+    raw = sample.raw_xml.encode()
+    return {"session_id": "fixture-session", "boot_id": sample.boot_id, "package": subject.PACKAGE,
+        "foreground_activity": sample.foreground_activity, "source_id": source,
+        "host_bounds_ns": [sample.host_start_ns, sample.host_end_ns], "observation_backend": "observer",
+        "observer_apk_sha256": "b" * 64, "ui_xml_sha256": hashlib.sha256(raw).hexdigest(),
+        "fields": subject.read_fields(sample), "field_errors": {}}
+
+
+class SweepParserTests(unittest.TestCase):
+    def test_complete_catalog_editor_and_integer_mhz_dialog_are_independently_read(self):
+        self.assertEqual(subject.read_catalog(catalog()), ORIGINAL_ROWS)
+        self.assertEqual(subject.read_editor(editor()), {"name": "Unknown", "ranges": RANGES})
+        body = node("android:id/alertTitle", "Current Sweeps") + node("android:id/message", "1:  24050 - 24150\n2:  34100 - 34200")
+        value = subject.read_current_sweeps(snapshot("<hierarchy>" + body + "</hierarchy>", "V1Screen"))
+        self.assertEqual(value, MODEL["sweepDefinitions"])
+        self.assertEqual(subject.read_delete_confirmation(confirmation())["name"], subject.OWNED_NAME)
+
+    def test_partial_hidden_duplicate_and_malformed_catalogs_never_authorize_a_baseline(self):
+        cases = [catalog(hidden=True), catalog(ORIGINAL_ROWS + [ORIGINAL_ROWS[0]]),
+                 catalog([{**ORIGINAL_ROWS[0], "updated": "unknown"}, ORIGINAL_ROWS[1]])]
+        source = catalog()
+        source.raw_xml = source.raw_xml.replace("tvUpdated", "missing", 1)
+        cases.append(source)
+        for case in cases:
+            with self.assertRaises(Incomplete):
+                subject.read_catalog(case)
+        with self.assertRaises(Incomplete):
+            subject._catalog_baseline(ORIGINAL_ROWS + [CREATED_ROW])
+
+    def test_complete_six_editor_slots_and_exact_positive_delete_controls_are_required(self):
+        for sample in (editor(RANGES[:-1]), editor(name=""), editor([{**RANGES[0], "lowerMHz": 99999}] + RANGES[1:])):
+            with self.assertRaises(Incomplete):
+                subject.read_editor(sample)
+        with self.assertRaises(Incomplete):
+            subject.read_delete_confirmation(confirmation(cancel="Cancel"))
+        partial = confirmation()
+        partial.raw_xml = partial.raw_xml.replace("btOK", "other")
+        with self.assertRaises(Incomplete):
+            subject.read_delete_confirmation(partial)
+
+    def test_editor_converts_exact_ghz_decimals_without_float_or_integer_mhz_aliases(self):
+        original = editor()
+        self.assertEqual(subject.read_editor(original)["ranges"], RANGES)
+        for text in ("24050", "24.05", "24.0500", "024.050", "66.000", "0.000", "24,050", "NaN"):
+            changed = editor()
+            changed.raw_xml = changed.raw_xml.replace('text="24.050"', 'text="' + text + '"', 1)
+            with self.subTest(text=text), self.assertRaises(Incomplete):
+                subject.read_editor(changed)
+
+    def test_old_reordered_decimal_or_partial_sweep_text_is_not_filled_from_the_fixture(self):
+        for message in ("1:  24.050 - 24.150", "2:  24050 - 24150", "1:  disabled", "", "1:  24150 - 24050"):
+            raw = "<hierarchy>" + node("android:id/alertTitle", "Current Sweeps") + node("android:id/message", message) + "</hierarchy>"
+            with self.assertRaises(Incomplete):
+                subject.read_current_sweeps(snapshot(raw, "V1Screen"))
+
+    def test_cache_claim_binds_full_body_name_timestamp_and_every_unrelated_row(self):
+        rows = deepcopy(ORIGINAL_ROWS) + [deepcopy(CREATED_ROW)]
+        body = subject.read_editor(editor())
+        claim = subject._owned_cache(ORIGINAL_ROWS, rows, body, MODEL["sweepDefinitions"])
+        self.assertEqual(claim["row"], CREATED_ROW)
+        for defect in ("duplicate", "unrelated", "timestamp", "body", "typed_zero", "name"):
+            changed_rows, changed_body = deepcopy(rows), deepcopy(body)
+            if defect == "duplicate":
+                changed_rows.append(deepcopy(CREATED_ROW))
+            elif defect == "unrelated":
+                changed_rows[0]["updated"] = "2026-01-04 01:02:03"
+            elif defect == "timestamp":
+                changed_rows[-1]["updated"] = "2026-01-04 01:02:03"
+            elif defect == "body":
+                changed_body["ranges"][1]["upperMHz"] += 1
+            elif defect == "name":
+                changed_body["name"] = "Unrelated"
+            else:
+                changed_body["ranges"][2]["lowerMHz"] = False
+            with self.subTest(defect=defect), self.assertRaises(Incomplete):
+                subject._owned_cache(ORIGINAL_ROWS, changed_rows, changed_body, MODEL["sweepDefinitions"], previous=claim)
+        with self.assertRaises(Incomplete):
+            subject._owned_cache(ORIGINAL_ROWS, rows, {**body, "name": "Unrelated"}, MODEL["sweepDefinitions"])
+
+
+class Clock:
+    def __init__(self):
+        self.value = 200
+
+    def __call__(self):
+        self.value += 20
+        return self.value
+
+
+class SweepRig:
+    def __init__(self, directory):
+        self.directory, self.clock = Path(directory), Clock()
+        self.events = deepcopy(fixture()[0][:4])
+        self.model, self.sequence, self.tx = deepcopy(MODEL), 1, 1
+        self.catalog_rows = deepcopy(ORIGINAL_ROWS)
+        self.editor_body = subject.read_editor(editor())
+        self.inputs, self.deletes, self.long_clicks = [], 0, 0
+        self.lost_on, self.lost_off, self.no_input = False, False, False
+        self.delete_lost, self.delete_applies, self.long_accepted = False, True, True
+        self.changed_prompt = None
+        self.pump = lambda: None
+        self.wait = lambda seconds: setattr(self.clock, "value", self.clock.value + 15_000_000_000)
+        self.replay = SimpleNamespace(events=self.events, health_problem=lambda: "")
+        self.driver = SimpleNamespace(session_id="fixture-session", boot_id="fixture-boot", observations=[], actions=[], observation_errors=[])
+        self.driver.semantic_click, self.driver.semantic_long_click = self.click, self.long_click
+        self.proof = {"identity": {"git": "fixture", "image": "fixture"}, "upstream_anchor_index": 1}
+        self.path = self.directory / "proof.json"
+        self.navigation = SimpleNamespace(driver=self.driver, proof=self.proof, save=self.save, open_quick=self.open_quick,
+            show_current=self.show_current, reconnect=self.reconnect, catalog=self.catalog, editor=self.editor,
+            cold_main=lambda label: None, wait=self.nav_wait)
+        first = self.observe(catalog(when=10), "original-catalog")
+        before = self.observe(main(), "original-main")
+        wire = subject.find_user_bytes_baseline(self.events, self.model, before_ns=160)
+        self.initial, self.original_catalog = {"model": deepcopy(self.model), "witness": before, "wire": wire}, first
+
+    def observe(self, sample, source):
+        row = record(sample, source)
+        self.driver.observations.append(row)
+        return row
+
+    def save(self):
+        atomic_json(self.path, self.proof)
+
+    def open_quick(self, before, *, deadline_ns):
+        sample = main(self.clock())
+        sample.raw_xml = "<hierarchy>" + "".join(node(subject.PACKAGE + ":id/" + resource, text,
+            clickable="true", **{"class": "android.widget.TextView"})
+            for resource, text in (("tvCF", "CF"), ("tvClose", "CLOSE"), ("tvX", "X"))) + "</hierarchy>"
+        return self.observe(sample, "popup-" + str(len(self.driver.observations)))
+
+    def click(self, label, selector, *, value=None, context=()):
+        if selector.resource_id.endswith("/btOK"):
+            saved = json.loads((self.directory / subject.RECOVERY_FILE).read_text())
+            assert saved["delete_confirmation"]["status"] == "intent_recorded"
+            assert len(context) == 3 and context[0].text == "Delete " + subject.OWNED_NAME + "?"
+            if self.changed_prompt is not None:
+                raise Incomplete("native context changed before input")
+            self.deletes += 1
+            if self.delete_applies:
+                self.catalog_rows = deepcopy(ORIGINAL_ROWS)
+            action = {"host_bounds_ns": [self.clock(), self.clock()], "input_method": "semantic_click"}
+            self.driver.actions.append(action)
+            if self.delete_lost:
+                raise Incomplete("confirmation receipt lost")
+            return action
+        saved = json.loads((self.directory / subject.RECOVERY_FILE).read_text())
+        assert saved["intents"][-1]["status"] == "intent_recorded"
+        if self.no_input:
+            raise Incomplete("CF control unavailable before input")
+        source = self.driver.observations[-1]
+        action = native(source, value, self.clock())
+        payload = json.loads(base64.b64decode(action["control_receipt"]["request_target_base64"]))
+        payload["selector"] = {key: val for key, val in vars(selector).items() if val is not None}
+        action["control_receipt"]["request_target_base64"] = base64.b64encode(json.dumps(payload).encode()).decode()
+        self.model["userBytes"] = subject.cf_user_bytes_target(MODEL, enabled=value)
+        self.sequence += 1
+        when = action["host_bounds_ns"][0] + 2
+        self.events.append(command(0x13, self.model["userBytes"], self.model, when, self.sequence))
+        self.inputs.append(value)
+        self.driver.actions.append(action)
+        if value:
+            for event in deepcopy(fixture()[0][5:]):
+                if "hostMonotonicNs" in event:
+                    event["hostMonotonicNs"] += when - 205
+                if "attemptedHostMonotonicNs" in event:
+                    event["attemptedHostMonotonicNs"] += when - 205
+                self.events.append(event)
+            self.sequence, self.tx = 5, 6
+            self.catalog_rows = deepcopy(ORIGINAL_ROWS) + [deepcopy(CREATED_ROW)]
+            self.clock.value = self.events[-1]["hostMonotonicNs"] + 20
+        if (value and self.lost_on) or (not value and self.lost_off):
+            receipt = action["control_receipt"]
+            action["control_receipt"] = {key: receipt[key] for key in (
+                "control_action", "observer_apk_sha256", "request_target_base64")}
+            action["control_receipt"].update(response_admitted=False, input_method="semantic_click", target_steps=0,
+                                           target_role="anchor", request="fixture-request")
+            action.update(outcome="error", error_code="uncertain_dispatch")
+            raise Incomplete("CF input receipt lost after actual effect")
+        return action
+
+    def show_current(self, *, deadline_ns):
+        source = main(self.clock())
+        source.raw_xml = "<hierarchy>" + node("android:id/alertTitle", "Current Sweeps") + node("android:id/message", "1:  24050 - 24150\n2:  34100 - 34200") + "</hierarchy>"
+        return self.observe(source, "current-" + str(len(self.driver.observations)))
+
+    def reconnect(self, label, *, deadline_ns, expected_model=None):
+        if expected_model is not None and not subject._same(self.model, expected_model):
+            raise Incomplete("actual model differs from expected source scope")
+        self.sequence += 1
+        index = len(self.events)
+        self.events.append(command(0x11, (), self.model, self.clock(), self.sequence))
+        self.tx += 1
+        reply = queued_reply(self.model["userBytes"], self.clock(), self.tx)
+        self.events.extend([reply, accepted_reply(reply, self.clock())])
+        row = self.observe(main(self.clock()), "reopened-" + str(len(self.driver.observations)))
+        wire = subject.find_user_bytes_baseline(self.events, self.model, before_ns=row["host_bounds_ns"][0], after_event_index=index)
+        return {"model": deepcopy(self.model), "witness": row, "wire": wire}
+
+    def catalog(self, label, **kwargs):
+        return self.observe(catalog(self.catalog_rows, when=self.clock()), "catalog-" + str(len(self.driver.observations)))
+
+    def editor(self, before, label):
+        row = self.observe(editor(self.editor_body["ranges"], self.editor_body["name"], self.clock()), "editor-" + str(len(self.driver.observations)))
+        return row, self.catalog(label)
+
+    def long_click(self, label, selector, **kwargs):
+        self.long_clicks += 1
+        source = self.catalog("native-source")
+        action = {"input_method": "semantic_long_click", "source_id": source["source_id"],
+            "host_bounds_ns": [self.clock(), self.clock()], "raw_source": {"sha256": source["ui_xml_sha256"]},
+            "control_receipt": {"control_action": "long_click", "action_id": "32", "response_admitted": True,
+                "action_attempted": True, "accepted": self.long_accepted, "anchor_resource_id": subject.PACKAGE + ":id/tvName",
+                "anchor_text": subject.OWNED_NAME, "target_class": "android.widget.TableRow"}}
+        self.driver.actions.append(action)
+        if not self.long_accepted:
+            raise Incomplete("native long click returned false")
+        return action
+
+    def nav_wait(self, expected, label, **kwargs):
+        if expected["screen"] == "delete_sweep_confirmation":
+            return self.observe(confirmation(when=self.clock()), "delete-dialog")
+        return self.catalog(label)
+
+    def owner(self):
+        return subject._Owner(self, self.navigation, self.initial, self.original_catalog,
+                              {"identity": self.proof["identity"], "boot_id": "fixture-boot"})
+
+
+def evaluate(runner, driver, expected, **kwargs):
+    return kwargs["judge"](deadline_ns=kwargs["deadline_ns"], observed_until_ns=runner.clock())
+
+
+class SweepRuntimeTests(unittest.TestCase):
+    def test_actual_cf_read_and_original_restore_use_frozen_packet_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = SweepRig(directory)
+            with patch.object(subject.time, "monotonic_ns", rig.clock), patch.object(subject, "_wait_app", evaluate):
+                owner = rig.owner()
+                self.assertEqual(owner.read()["result"], "PASS")
+                self.assertEqual(owner.capture_cache()["row"], CREATED_ROW)
+                self.assertEqual(owner.restore_live()["result"], "PASS")
+                self.assertEqual(rig.model, MODEL)
+                self.assertEqual(rig.inputs, [True, False])
+                with self.assertRaises(Incomplete):
+                    owner.cleanup_cache()
+                self.assertEqual(rig.deletes, 0)
+
+    def test_lost_cf_receipts_are_not_retried_but_proven_original_state_allows_cache_recovery(self):
+        for route in ("on", "off"):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as directory:
+                rig = SweepRig(directory)
+                rig.lost_on = route == "on"
+                with patch.object(subject.time, "monotonic_ns", rig.clock), patch.object(subject, "_wait_app", evaluate):
+                    owner = rig.owner()
+                    if route == "on":
+                        with self.assertRaises(Incomplete):
+                            owner.read()
+                    else:
+                        owner.read()
+                        rig.lost_off = True
+                    result = owner.restore_live()
+                    self.assertEqual(result["result"], "INCOMPLETE")
+                    self.assertEqual(owner.data["protocol_restoration"], "verified")
+                self.assertEqual(rig.inputs, [True, False])
+                self.assertEqual(rig.model, MODEL)
+
+    def test_preinput_failure_preserves_original_and_requires_no_cf_off(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = SweepRig(directory)
+            rig.no_input = True
+            with patch.object(subject.time, "monotonic_ns", rig.clock), patch.object(subject, "_wait_app", evaluate):
+                owner = rig.owner()
+                with self.assertRaises(Incomplete):
+                    owner.read()
+                self.assertEqual(owner.restore_live()["result"], "PASS")
+            self.assertEqual(rig.inputs, [])
+
+    def test_request_only_uncertainty_does_not_own_a_wrong_stale_or_unbound_write(self):
+        for defect in ("selector", "target", "source", "session", "boot", "clock", "error", "path", "steps"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                rig = SweepRig(directory)
+                rig.lost_on = True
+                with patch.object(subject.time, "monotonic_ns", rig.clock):
+                    owner = rig.owner()
+                    with self.assertRaises(Incomplete):
+                        owner.read()
+                    action = owner.data["intents"][0]["action"]
+                    if defect in ("selector", "path", "steps"):
+                        payload = json.loads(base64.b64decode(action["control_receipt"]["request_target_base64"]))
+                        if defect == "selector":
+                            payload["selector"]["text"] = "X"
+                        elif defect == "path":
+                            payload["path"] = "not a native path"
+                        else:
+                            payload["target_steps"] = False
+                        action["control_receipt"]["request_target_base64"] = base64.b64encode(json.dumps(payload).encode()).decode()
+                    elif defect == "target":
+                        action["target"]["resource_id"] = subject.PACKAGE + ":id/tvX"
+                    elif defect == "source":
+                        action["raw_source"]["sha256"] = "0" * 64
+                    elif defect == "clock":
+                        action["host_bounds_ns"] = [1, 2]
+                    elif defect == "error":
+                        action["error_code"] = "unsupported_protocol"
+                    else:
+                        action[defect + "_id"] = "other"
+                    with self.assertRaises(Incomplete):
+                        owner.current()
+                    self.assertEqual(rig.inputs, [True])
+                    self.assertNotEqual(owner.data["protocol_restoration"], "verified")
+
+    def test_constructor_and_history_refuse_existing_cache_invalid_fixture_or_unowned_changes(self):
+        for defect in ("existing_cache", "sweeps", "region", "retired", "wrong_byte", "write15"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                rig = SweepRig(directory)
+                if defect == "existing_cache":
+                    rig.original_catalog["fields"]["catalog"] = ORIGINAL_ROWS + [CREATED_ROW]
+                elif defect == "sweeps":
+                    rig.initial["model"]["sweepDefinitions"] = []
+                elif defect == "region":
+                    rig.initial["model"]["userBytes"][1] &= ~1
+                with patch.object(subject.time, "monotonic_ns", rig.clock):
+                    if defect in ("existing_cache", "sweeps", "region"):
+                        with self.assertRaises(Incomplete):
+                            rig.owner()
+                    else:
+                        owner = rig.owner()
+                        if defect == "retired":
+                            rig.events.append({"state": "session_transport", "active": False, "observerHostMonotonicNs": 10**12})
+                        else:
+                            altered = deepcopy(rig.model)
+                            altered["userBytes"][0] ^= 1
+                            rig.events.append(command(0x13 if defect == "wrong_byte" else 0x15, altered["userBytes"],
+                                                      altered, rig.clock(), rig.sequence + 1))
+                        with self.assertRaises(Incomplete):
+                            owner.current()
+                self.assertEqual(rig.inputs, [])
+
+
+class CacheRecoveryTests(unittest.TestCase):
+    def ready(self, directory):
+        rig = SweepRig(directory)
+        with patch.object(subject.time, "monotonic_ns", rig.clock), patch.object(subject, "_wait_app", evaluate):
+            owner = rig.owner()
+            owner.read()
+            owner.capture_cache()
+            owner.restore_live()
+        owner.data["source_finished"] = {"graceful": True}
+        rig.replay = None
+        return rig, owner
+
+    def test_only_owned_row_is_deleted_once_and_original_catalog_is_verified_after_cold_reopen(self):
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                rig.long_accepted = accepted
+                self.assertEqual(owner.cleanup_cache()["result"], "PASS")
+                self.assertEqual(rig.catalog_rows, ORIGINAL_ROWS)
+                self.assertEqual((rig.long_clicks, rig.deletes), (1, 1))
+                self.assertEqual(owner.data["restoration"], "verified")
+
+    def test_changed_catalog_timestamp_or_body_refuses_delete_before_any_navigation(self):
+        for defect in ("timestamp", "other_row", "body", "duplicate"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                if defect == "timestamp":
+                    rig.catalog_rows[-1]["updated"] = "2026-01-04 01:02:03"
+                elif defect == "other_row":
+                    rig.catalog_rows[0]["pushed"] = "Changed"
+                elif defect == "body":
+                    rig.editor_body["ranges"][0]["upperMHz"] += 1
+                else:
+                    rig.catalog_rows.append(deepcopy(CREATED_ROW))
+                with self.assertRaises(Incomplete):
+                    owner.cleanup_cache()
+                self.assertEqual((rig.long_clicks, rig.deletes), (0, 0))
+
+    def test_native_prompt_context_change_blocks_confirmation_and_does_not_repeat_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig, owner = self.ready(directory)
+            rig.changed_prompt = "Delete Unrelated.G2?"
+            with self.assertRaises(Incomplete):
+                owner.cleanup_cache()
+            self.assertEqual(rig.deletes, 0)
+            with self.assertRaises(Incomplete):
+                owner.cleanup_cache()
+            self.assertEqual((rig.long_clicks, rig.deletes), (1, 0))
+
+    def test_uncertain_confirmation_is_resolved_only_by_catalog_state_and_never_repeated(self):
+        for applies in (True, False):
+            with self.subTest(applies=applies), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                rig.delete_lost, rig.delete_applies = True, applies
+                if applies:
+                    self.assertEqual(owner.cleanup_cache()["result"], "PASS")
+                else:
+                    with self.assertRaises(Incomplete):
+                        owner.cleanup_cache()
+                    with self.assertRaises(Incomplete):
+                        owner.cleanup_cache()
+                self.assertEqual((rig.long_clicks, rig.deletes), (1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

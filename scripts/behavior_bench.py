@@ -46,7 +46,7 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
-JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming")
+JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 AUDIO_CHECKS = audio_check_names("audio")
 
@@ -76,6 +76,9 @@ def required_checks(suite: str) -> set[str]:
         checks.update(("jbv1_preferences", "jbv1_settings_restoration", "jbv1_android_restoration"))
     if suite == "jbv1-programming":
         from jbv1_programming import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-sweeps":
+        from jbv1_sweeps import CHECKS
         checks.update(CHECKS)
     if suite == "jbv1-controls":
         from jbv1 import CONTROL_CHECKS
@@ -612,7 +615,7 @@ class Runner:
         android_error = None
         if any((self.directory / name).exists() for name in
                ("jbv1-android-recovery.json", "jbv1-android-awake.json", "jbv1-settings-recovery.json",
-                "jbv1-programming-recovery.json")):
+                "jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json")):
             try:
                 from jbv1 import restore_android
                 restore_android(self)
@@ -747,7 +750,7 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming"):
+                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps"):
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
@@ -778,6 +781,9 @@ class Runner:
                 if self.args.suite == "jbv1-programming":
                     from jbv1_programming import run_programming
                     self.checks.extend(run_programming(self))
+                if self.args.suite == "jbv1-sweeps":
+                    from jbv1_sweeps import run_sweeps
+                    self.checks.extend(run_sweeps(self))
                 completed = True
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -1304,7 +1310,7 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")

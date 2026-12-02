@@ -1070,21 +1070,22 @@ class AndroidRestorationTests(unittest.TestCase):
                 self.assertFalse(runner.checks)
 
     def test_unrestored_programming_refuses_app_shutdown_before_any_android_action(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory=Path(temporary)
-            (directory/"jbv1").mkdir()
-            subject.atomic_json(directory/subject.RECOVERY_FILE,self.saved())
-            runner=self.runner(directory)
-            control={"schema":1,"binding":{"identity":deepcopy(runner.expected)},
-                     "restoration":"unverified","intents":[{"field":"x_enabled"}]}
-            subject.atomic_json(directory/"jbv1-programming-recovery.json",control)
-            with patch("android.AndroidDevice.select",side_effect=AssertionError("programming owner was stopped")):
-                with self.assertRaisesRegex(subject.Incomplete,"programming must be restored"):
-                    subject.restore_android(runner)
-            with patch("android.AndroidDevice.select",return_value=self.device()):
-                subject.atomic_json(directory/"jbv1-programming-recovery.json",{**control,"restoration":"verified"})
-                self.assertEqual(subject.restore_android(runner),"verified")
-            self.assertEqual(len(runner.checks),1)
+        for filename in ("jbv1-programming-recovery.json","jbv1-sweeps-recovery.json"):
+            with self.subTest(filename=filename),tempfile.TemporaryDirectory() as temporary:
+                directory=Path(temporary)
+                (directory/"jbv1").mkdir()
+                subject.atomic_json(directory/subject.RECOVERY_FILE,self.saved())
+                runner=self.runner(directory)
+                control={"schema":1,"binding":{"identity":deepcopy(runner.expected)},
+                         "restoration":"unverified","intents":[{"field":"x_enabled"}]}
+                subject.atomic_json(directory/filename,control)
+                with patch("android.AndroidDevice.select",side_effect=AssertionError("programming owner was stopped")):
+                    with self.assertRaisesRegex(subject.Incomplete,"programming must be restored"):
+                        subject.restore_android(runner)
+                with patch("android.AndroidDevice.select",return_value=self.device()):
+                    subject.atomic_json(directory/filename,{**control,"restoration":"verified"})
+                    self.assertEqual(subject.restore_android(runner),"verified")
+                self.assertEqual(len(runner.checks),1)
 
     def test_version_drift_or_unowned_preference_change_blocks_cleanup_before_actions(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2083,10 +2084,15 @@ class SemanticControlReceiptTests(unittest.TestCase):
              {"clickable_ancestor":True,"expected_checked":False}),
             ("semantic_click",{"checkable_target":True,"expected_checked":False},
              {"checkable_target":True,"expected_checked":False}),
+            ("semantic_long_click",{"clickable_ancestor":True},{"clickable_ancestor":True}),
+            ("semantic_click",{"context":("prompt","ok","cancel")},
+             {"context":("prompt","ok","cancel")}),
             ("validated_touch",{"expected_checked":False,"context":("title","first","second")},
              {"expected_checked":False,"context":("title","first","second")}),
             ("validated_window_touch",{"context":("focused_app","frequency")},
              {"context":("focused_app","frequency")}),
+            ("validated_area_double_tap",{"context":("version","generation")},
+             {"context":("version","generation")}),
             ("semantic_set_progress",{"value":9},{"value":9}),
             ("semantic_scroll",{"direction":"forward"},{"direction":"forward"}),
         ):

@@ -65,6 +65,24 @@ helper identity are checked before one dispatch. The caller must independently
 observe the intended destination before proceeding. Ordinary `long_press`
 continues to require the target's advertised interaction capability.
 
+`device.validated_area_double_tap(selector, context=(...))` is an explicit native
+route for the same noninteractive view area. `.Control` revalidates the unique
+target, complete positive context, active root and focused application window on
+the default display before injecting two DOWN/UP pairs from one instrumentation
+process. It queues each event once, pairs every attempted DOWN with an UP in
+`finally`, and recycles events. The requested gap from the first UP to the second
+DOWN is 80 ms; a rejected first pair or a gap outside 60–120 ms prevents the
+second pair. The controller also limits first-DOWN to second-DOWN time to 160 ms
+and checks the platform double-tap timeout. The watchdog cannot finish during
+the gesture. There is no separate-shell-tap fallback or automatic retry.
+
+Its `validated_area_double_tap` receipt retains actual per-event attempt counts,
+injection acceptance, uptime timestamps, elapsed-time call bounds, context/root
+identity and coordinates. Overall acceptance requires all four events to be
+accepted. Injection acceptance does not prove an application gesture or its
+destination; the caller must independently observe the expected result. Partial
+or uncertain dispatch preserves the complete request and raw controller result.
+
 `device.semantic_click(selector)` and `device.semantic_long_click(selector)`
 explicitly use `.Control`; each requires the observer backend. A fresh observation
 selects exactly one node using all supplied selector attributes. The controller
@@ -73,10 +91,29 @@ ID, text, description, class and bounds. Repeated resource IDs are allowed only
 when the complete selector is unique. Framework IDs such as `android:id/title`
 remain owned by the node's actual foreground package.
 
+`semantic_click(selector, context=(prompt, ok, cancel))` explicitly binds a
+direct click to positive surrounding text, such as a named confirmation dialog.
+Each selector must name a unique visible node in the same app. There must be at
+least two context nodes besides the target; including the target once is allowed.
+The controller freshly checks every selector, original node attributes and checked
+state, the original active root, and the focused default-display application
+window before one advertised ACTION_CLICK. A changed or missing prompt, button,
+window or root rejects the request before input. This route cannot combine with
+ancestor selection or checked guards. The full context/root remains in the
+request and receipt, with `context_mode="positive_context"` and native validation
+metadata. Rejection or uncertain delivery never triggers another click.
+
 `semantic_click(selector, clickable_ancestor=True)` explicitly selects the nearest
 clickable node on the selected node's actual parent chain, including itself. The
 chain is bounded to sixteen parents and its exact attributes and relationship are
 revalidated natively; an anonymous parent is never selected by coordinates.
+`semantic_long_click(selector, clickable_ancestor=True)` instead resolves the
+nearest long-clickable parent, including the selected node, and requires its
+advertised ACTION_LONG_CLICK. The native controller rechecks that no nearer node
+has that capability and invokes ACTION_LONG_CLICK exactly once. This route has
+no checked guard or checkable-target option. A false action return remains a
+rejected attempt receipt, even if an app listener opened a dialog before returning
+false; the caller must freshly identify that dialog before any further input.
 With `expected_checked=True` or `False`, the nearest ancestor subtree containing
 checkable nodes must contain exactly one, before reaching a scrolling container
 or the window root. That guard must be visible, enabled,

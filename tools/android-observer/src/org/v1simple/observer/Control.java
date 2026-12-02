@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -50,6 +51,7 @@ public final class Control extends Instrumentation {
     private int touchX;
     private int touchY;
     private boolean contextValidated;
+    private boolean positiveContextClick;
     private int choiceCount;
     private int targetSteps;
     private int guardSteps = -1;
@@ -78,6 +80,14 @@ public final class Control extends Instrumentation {
     private AccessibilityNodeInfo target;
     private AccessibilityNodeInfo guard;
     private final List<AccessibilityNodeInfo> ancestors = new ArrayList<>();
+    private final int[] eventAttempts = new int[4];
+    private final String[] eventAccepted = {"unknown", "unknown", "unknown", "unknown"};
+    private final long[] eventStartNs = new long[4];
+    private final long[] eventEndNs = new long[4];
+    private final long[] eventUptimeMs = new long[4];
+    private int doubleTapTimeoutMs;
+    private long interTapGapMs;
+    private String areaRootBounds = "";
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -90,11 +100,13 @@ public final class Control extends Instrumentation {
                     : action.equals("set_progress") ? 16908349 : action.equals("scroll_forward") ? 4096
                     : action.equals("scroll_backward") ? 8192 : 0;
             if (!request.matches("[a-f0-9]{32}") || !args.getString("control_protocol", "").equals("4")
-                    || (actionId == 0 && !action.equals("validated_touch")) || timeoutMs < 100 || timeoutMs > 10000 || encoded.length() > 65536) {
+                    || (actionId == 0 && !action.equals("validated_touch") && !action.equals("validated_area_double_tap"))
+                    || timeoutMs < 100 || timeoutMs > 10000 || encoded.length() > 65536) {
                 throw new IllegalArgumentException();
             }
             expected = new JSONObject(new String(Base64.decode(encoded, Base64.NO_WRAP), StandardCharsets.UTF_8));
-            if (expected.length() != 12) {
+            positiveContextClick = action.equals("click") && expected.has("context_root");
+            if (expected.length() != (action.equals("validated_area_double_tap") || positiveContextClick ? 13 : 12)) {
                 throw new IllegalArgumentException();
             }
             selector = expected.getJSONObject("selector");
@@ -114,7 +126,7 @@ public final class Control extends Instrumentation {
             targetSteps = expected.getInt("target_steps");
             if (path.length() < 1 || path.length() > 17 || targetSteps < 0 || targetSteps >= path.length()
                     || !(expected.get("clickable_ancestor") instanceof Boolean)
-                    || (expected.getBoolean("clickable_ancestor") && !action.equals("click"))
+                    || (expected.getBoolean("clickable_ancestor") && !action.equals("click") && !action.equals("long_click"))
                     || (!expected.getBoolean("clickable_ancestor") && targetSteps != 0)) {
                 throw new IllegalArgumentException();
             }
@@ -147,23 +159,42 @@ public final class Control extends Instrumentation {
             context = expected.getJSONArray("context");
             contextNodes = new AccessibilityNodeInfo[context.length()];
             contextMatches = new int[context.length()];
-            if (action.equals("validated_touch")) {
-                if (context.length() < 3 || context.length() > 17 || guardSteps != 0
+            if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick) {
+                boolean area = action.equals("validated_area_double_tap");
+                boolean positive = area || positiveContextClick;
+                if (context.length() < (positive ? 2 : 3) || context.length() > (positive ? 8 : 17)
+                        || guardSteps != (positive ? -1 : 0)
                         || expected.getBoolean("checkable_target") || expected.getBoolean("clickable_ancestor")) {
                     throw new IllegalArgumentException();
                 }
-                validateDescription(expected.getJSONObject("choice_parent"), pkg);
+                if (positive) {
+                    if (!expected.isNull("choice_parent") || targetSteps != 0
+                            || !selector.optBoolean("visible") || (area && !selector.has("class_name"))
+                            || (positiveContextClick && selector.optString("text").trim().isEmpty())
+                            || !selector.optString("package").equals(pkg)
+                            || !selector.optString("resource_id").equals(path.getJSONObject(0).getString("resource-id"))) {
+                        throw new IllegalArgumentException();
+                    }
+                    validateDescription(expected.getJSONObject(area ? "area_root" : "context_root"), pkg);
+                } else { validateDescription(expected.getJSONObject("choice_parent"), pkg); }
                 for (int i = 0; i < context.length(); i++) {
                     JSONObject item = context.getJSONObject(i);
                     if (item.length() != 4 || !(item.get("checkable") instanceof Boolean)
                             || !(item.get("checked") instanceof Boolean)) { throw new IllegalArgumentException(); }
                     validateDescription(item.getJSONObject("description"), pkg);
                     validateSelector(item.getJSONObject("selector"));
+                    if (positive && (!item.getJSONObject("selector").optString("package").equals(pkg)
+                            || item.getJSONObject("selector").optString("resource_id").isEmpty()
+                            || item.getJSONObject("selector").optString("text").trim().isEmpty()
+                            || !item.getJSONObject("selector").optBoolean("visible"))) {
+                        throw new IllegalArgumentException();
+                    }
                 }
             } else if (context.length() != 0 || !expected.isNull("choice_parent")) {
                 throw new IllegalArgumentException();
             }
-            targetRole = action.equals("validated_touch") ? "choice" : expected.getBoolean("checkable_target")
+            targetRole = action.equals("validated_area_double_tap") ? "noninteractive_area"
+                    : action.equals("validated_touch") ? "choice" : expected.getBoolean("checkable_target")
                     ? "checkable" : targetSteps > 0 ? "ancestor" : "anchor";
             if (action.equals("set_progress")) {
                 JSONObject range = expected.getJSONObject("range");
@@ -202,7 +233,7 @@ public final class Control extends Instrumentation {
             AccessibilityServiceInfo info = automation.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                     | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-            if (action.equals("validated_touch")) {
+            if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick) {
                 info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             }
             automation.setServiceInfo(info);
@@ -236,7 +267,8 @@ public final class Control extends Instrumentation {
                 checkDeadline();
                 AccessibilityNodeInfo node = ancestors.get(i);
                 validateNode(node, path.getJSONObject(i), windowId);
-                if (i < targetSteps && expected.getBoolean("clickable_ancestor") && node.isClickable()) {
+                if (i < targetSteps && expected.getBoolean("clickable_ancestor")
+                        && (action.equals("long_click") ? node.isLongClickable() : node.isClickable())) {
                     throw new ControlFailure("ancestor_relationship_changed");
                 }
                 if (i + 1 < path.length()) {
@@ -300,6 +332,8 @@ public final class Control extends Instrumentation {
             }
             if (!matchesSelector(anchor)) { throw new ControlFailure("target_changed"); }
             if (action.equals("validated_touch")) { validateChoiceContext(windowId); }
+            if (action.equals("validated_area_double_tap")) { validateAreaContext(automation, windowId); }
+            if (positiveContextClick) { validatePositiveContext(automation, windowId, "context_root"); }
             if (guard != null) {
                 validateNode(guard, expected.getJSONObject("guard"), windowId);
                 guardChecked = Boolean.toString(guard.isChecked());
@@ -310,7 +344,9 @@ public final class Control extends Instrumentation {
             validateAction(target);
             observedBase64 = Base64.encodeToString(expected.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
             beforeNs = SystemClock.elapsedRealtimeNanos();
-            if (action.equals("validated_touch")) {
+            if (action.equals("validated_area_double_tap")) {
+                dispatchDoubleTap(automation);
+            } else if (action.equals("validated_touch")) {
                 // The watchdog cannot finish the instrumentation between down and finally-up.
                 synchronized (dispatchLock) {
                     checkDeadline();
@@ -398,12 +434,16 @@ public final class Control extends Instrumentation {
             if (item.getId() == actionId) { supported = true; }
         }
         targetActions = actions.toString();
-        if ((action.equals("click") && (!node.isClickable()
+        if ((action.equals("click") && (!node.isClickable() || (positiveContextClick && !supported)
                 || (expected.getBoolean("checkable_target") && (!node.isCheckable() || !supported))))
-                || (action.equals("long_click") && !node.isLongClickable())
+                || (action.equals("long_click") && (!node.isLongClickable()
+                    || (expected.getBoolean("clickable_ancestor") && !supported)))
                 || (action.startsWith("scroll_") && (!node.isScrollable() || !supported))
                 || (action.equals("set_progress") && !supported)
-                || (action.equals("validated_touch") && !node.isCheckable())) {
+                || (action.equals("validated_touch") && !node.isCheckable())
+                || (action.equals("validated_area_double_tap") && (node.isClickable() || node.isLongClickable()
+                    || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                    || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)))) {
             throw new ControlFailure("action_not_supported");
         }
         if (action.equals("set_progress")) {
@@ -420,6 +460,127 @@ public final class Control extends Instrumentation {
 
     private static boolean sameFloat(float actual, double expected) {
         return Float.isFinite(actual) && Double.compare(Double.parseDouble(Float.toString(actual)), expected) == 0;
+    }
+
+    private void validateAreaContext(UiAutomation automation, int windowId) throws Exception {
+        String cls = string(target.getClassName());
+        if (!(cls.equals("android.widget.LinearLayout") || cls.equals("android.widget.RelativeLayout")
+                || cls.equals("android.widget.FrameLayout") || cls.equals("android.view.ViewGroup")
+                || cls.equals("androidx.constraintlayout.widget.ConstraintLayout"))) {
+            throw new ControlFailure("area_target_not_supported");
+        }
+        validatePositiveContext(automation, windowId, "area_root");
+    }
+
+    private void validatePositiveContext(UiAutomation automation, int windowId, String rootKey) throws Exception {
+        String errorCode = positiveContextClick ? "positive_context_changed" : "area_context_changed";
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        Rect rootBounds = new Rect();
+        try {
+            if (root == null) { throw new ControlFailure("foreground_window_changed"); }
+            validateNode(root, expected.getJSONObject(rootKey), windowId);
+            root.getBoundsInScreen(rootBounds);
+            areaRootBounds = expected.getJSONObject(rootKey).getString("bounds");
+            int nonTargetCount = 0;
+            for (int i = 0; i < context.length(); i++) {
+                JSONObject item = context.getJSONObject(i);
+                AccessibilityNodeInfo node = contextNodes[i];
+                if (contextMatches[i] != 1 || node == null || (!positiveContextClick && node.equals(target))) {
+                    throw new ControlFailure(errorCode);
+                }
+                if (!node.equals(target)) { nonTargetCount++; }
+                validateNode(node, item.getJSONObject("description"), windowId);
+                Rect bounds = new Rect();
+                node.getBoundsInScreen(bounds);
+                if (!matchesSelector(node, item.getJSONObject("selector")) || !rootBounds.contains(bounds)
+                        || node.isCheckable() != item.getBoolean("checkable")
+                        || node.isChecked() != item.getBoolean("checked")) {
+                    throw new ControlFailure(errorCode);
+                }
+                for (int j = 0; j < i; j++) {
+                    if (node.equals(contextNodes[j])) { throw new ControlFailure(errorCode); }
+                }
+            }
+            if (positiveContextClick && nonTargetCount < 2) { throw new ControlFailure(errorCode); }
+        } finally { if (root != null) { recycle(root); } }
+        AccessibilityWindowInfo window = target.getWindow();
+        try {
+            Rect bounds = new Rect();
+            Rect windowBounds = new Rect();
+            target.getBoundsInScreen(bounds);
+            if (Build.VERSION.SDK_INT < 30 || window == null || window.getId() != windowId
+                    || window.getDisplayId() != 0 || !window.isActive() || !window.isFocused()
+                    || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                throw new ControlFailure("touch_window_not_supported");
+            }
+            window.getBoundsInScreen(windowBounds);
+            touchX = bounds.centerX(); touchY = bounds.centerY();
+            if (bounds.isEmpty() || !rootBounds.contains(bounds) || !windowBounds.contains(bounds)
+                    || !bounds.contains(touchX, touchY)) { throw new ControlFailure("touch_geometry_changed"); }
+            displayId = window.getDisplayId();
+            contextValidated = true;
+        } finally { if (window != null) { window.recycle(); } }
+    }
+
+    private void injectTap(UiAutomation automation, int offset) throws Exception {
+        long downTime = SystemClock.uptimeMillis();
+        try { injectEvent(automation, offset, MotionEvent.ACTION_DOWN, downTime); }
+        finally {
+            if (eventAttempts[offset] > 0) {
+                injectEvent(automation, offset + 1, MotionEvent.ACTION_UP, downTime);
+            }
+        }
+    }
+
+    private void injectEvent(UiAutomation automation, int index, int eventAction, long downTime) throws Exception {
+        eventUptimeMs[index] = SystemClock.uptimeMillis();
+        if (index == 2) {
+            interTapGapMs = eventUptimeMs[index] - eventUptimeMs[1];
+            if (interTapGapMs < 60 || interTapGapMs > 120
+                    || eventUptimeMs[index] - eventUptimeMs[0] > 160) {
+                throw new ControlFailure("double_tap_gap_exceeded");
+            }
+        }
+        MotionEvent event = MotionEvent.obtain(downTime, eventUptimeMs[index], eventAction, touchX, touchY, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try {
+            eventStartNs[index] = SystemClock.elapsedRealtimeNanos();
+            eventAttempts[index]++;
+            // Queue each event once; do not wait for application idle or handler completion.
+            eventAccepted[index] = Boolean.toString(automation.injectInputEvent(event, false));
+        } finally { eventEndNs[index] = SystemClock.elapsedRealtimeNanos(); event.recycle(); }
+    }
+
+    private void dispatchDoubleTap(UiAutomation automation) throws Exception {
+        // The watchdog cannot finish between any DOWN and its finally-UP, or
+        // schedule a delayed second tap after the instrumentation has ended.
+        synchronized (dispatchLock) {
+            checkDeadline();
+            if (deadlineNs - SystemClock.elapsedRealtimeNanos() < TimeUnit.MILLISECONDS.toNanos(500)) {
+                throw new ControlFailure("double_tap_budget_insufficient");
+            }
+            doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout();
+            if (doubleTapTimeoutMs < 200) { throw new ControlFailure("double_tap_timing_not_supported"); }
+            actionStartNs = SystemClock.elapsedRealtimeNanos();
+            actionAttempted = true;
+            try {
+                injectTap(automation, 0);
+                if (!eventAccepted[0].equals("true") || !eventAccepted[1].equals("true")) {
+                    accepted = "false";
+                    throw new ControlFailure("first_tap_not_accepted");
+                }
+                SystemClock.sleep(Math.max(0, eventUptimeMs[1] + 80 - SystemClock.uptimeMillis()));
+                checkDeadline();
+                interTapGapMs = SystemClock.uptimeMillis() - eventUptimeMs[1];
+                if (interTapGapMs < 60 || interTapGapMs > 120
+                        || SystemClock.uptimeMillis() - eventUptimeMs[0] > 160) {
+                    throw new ControlFailure("double_tap_gap_exceeded");
+                }
+                injectTap(automation, 2);
+                accepted = Boolean.toString(eventAccepted[2].equals("true") && eventAccepted[3].equals("true"));
+            } finally { actionEndNs = SystemClock.elapsedRealtimeNanos(); }
+            checkDeadline();
+        }
     }
 
     private void validateNode(AccessibilityNodeInfo node, JSONObject description, int windowId) throws Exception {
@@ -628,10 +789,36 @@ public final class Control extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("control_protocol", "4");
-        result.putString("control_version", "1.8");
+        result.putString("control_version", "1.11");
         result.putString("control_action", action);
         result.putString("action_id", Integer.toString(actionId));
         result.putString("target_role", targetRole);
+        if (positiveContextClick) {
+            result.putString("context_mode", "positive_context");
+            result.putString("context_validated", Boolean.toString(contextValidated));
+            result.putString("context_count", Integer.toString(context == null ? 0 : context.length()));
+            result.putString("context_root_bounds", areaRootBounds);
+            result.putString("display_id", Integer.toString(displayId));
+        }
+        if (action.equals("validated_area_double_tap")) {
+            result.putString("context_validated", Boolean.toString(contextValidated));
+            result.putString("context_count", Integer.toString(context == null ? 0 : context.length()));
+            result.putString("area_root_bounds", areaRootBounds);
+            result.putString("tap_count_requested", "2");
+            result.putString("inter_tap_gap_ms", Long.toString(interTapGapMs));
+            result.putString("double_tap_timeout_ms", Integer.toString(doubleTapTimeoutMs));
+            result.putString("display_id", Integer.toString(displayId));
+            result.putString("touch_x", Integer.toString(touchX));
+            result.putString("touch_y", Integer.toString(touchY));
+            String[] names = {"tap1_down", "tap1_up", "tap2_down", "tap2_up"};
+            for (int i = 0; i < names.length; i++) {
+                result.putString(names[i] + "_attempts", Integer.toString(eventAttempts[i]));
+                result.putString(names[i] + "_accepted", eventAccepted[i]);
+                result.putString(names[i] + "_start_ns", Long.toString(eventStartNs[i]));
+                result.putString(names[i] + "_end_ns", Long.toString(eventEndNs[i]));
+                result.putString(names[i] + "_uptime_ms", Long.toString(eventUptimeMs[i]));
+            }
+        }
         if (action.equals("validated_touch")) {
             result.putString("context_validated", Boolean.toString(contextValidated));
             result.putString("context_count", Integer.toString(context == null ? 0 : context.length()));

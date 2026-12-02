@@ -198,13 +198,15 @@ def _restore_app(runner, path):
             or saved.get("baseline", {}).get("foreground_activity") != PACKAGE + "/.MainActivity"
             or saved.get("settings_intents") != []):
         raise Incomplete("JBV1 recovery does not name this supported unmodified disconnected baseline")
-    programming_path=Path(runner.directory)/"jbv1-programming-recovery.json"
-    if programming_path.exists():
-        programming=_load(programming_path)
-        identity=programming.get("identity",programming.get("binding",{}).get("identity",{}))
-        if (type(programming.get("schema")) is not int or programming["schema"]!=1
+    for owner_file in ("jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json"):
+        owner_path=Path(runner.directory)/owner_file
+        if not owner_path.exists():
+            continue
+        owner=_load(owner_path)
+        identity=owner.get("identity",owner.get("binding",{}).get("identity",{}))
+        if (type(owner.get("schema")) is not int or owner["schema"]!=1
                 or _identity(identity)!=_identity(runner.expected)
-                or not (programming.get("restoration")=="verified" or programming.get("intents")==[])):
+                or not (owner.get("restoration")=="verified" or owner.get("intents")==[])):
             raise Incomplete("Owned detector programming must be restored before stopping the app")
     observation = ({"observation_backend": saved["observation_backend"],
                     "observer_apk_sha256": saved.get("observer_apk_sha256")}
@@ -474,7 +476,7 @@ class Jbv1Driver:
         return self._record_action(label,action,value)
 
     def semantic_click(self, label, selector, *, value=None, clickable_ancestor=False, expected_checked=None,
-                       checkable_target=False):
+                       checkable_target=False, context=()):
         parameters = {}
         if clickable_ancestor:
             parameters["clickable_ancestor"] = True
@@ -482,6 +484,8 @@ class Jbv1Driver:
             parameters["expected_checked"] = expected_checked
         if checkable_target:
             parameters["checkable_target"] = True
+        if context:
+            parameters["context"] = context
         return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
 
     def validated_touch(self, label, selector, *, expected_checked, context, value=None):
@@ -491,8 +495,12 @@ class Jbv1Driver:
     def validated_window_touch(self, label, selector, *, context, value=None):
         return self._semantic_control(label,selector,value,"validated_window_touch",parameters={"context":context})
 
-    def semantic_long_click(self, label, selector, *, value=None):
-        return self._semantic_control(label, selector, value, "semantic_long_click")
+    def validated_area_double_tap(self, label, selector, *, context, value=None):
+        return self._semantic_control(label,selector,value,"validated_area_double_tap",parameters={"context":context})
+
+    def semantic_long_click(self, label, selector, *, value=None, clickable_ancestor=False):
+        return self._semantic_control(label, selector, value, "semantic_long_click",
+            parameters={"clickable_ancestor":True} if clickable_ancestor else None)
 
     def semantic_set_progress(self, label, selector, value):
         return self._semantic_control(label,selector,value,"semantic_set_progress",parameters={"value":value})

@@ -9,6 +9,7 @@ final class V1PlayerTimingTests: XCTestCase {
             let phase: String
             let sequence: Int
             let ordinal: Int
+            let time: Double
         }
         let offsets: [Double]
         let alertCounts: [Int]
@@ -156,6 +157,7 @@ final class V1PlayerTimingTests: XCTestCase {
 
             let clears = result.packets.indices.filter {
                 result.packets[$0].bytes[3] == 0x43 && result.packets[$0].bytes[5] == 0
+                    && result.packets[$0].phase != "finished"
             }
             XCTAssertEqual(clears.count, 1, mode)
             let clear = try XCTUnwrap(clears.first)
@@ -175,6 +177,48 @@ final class V1PlayerTimingTests: XCTestCase {
             XCTAssertFalse(result.packets.isEmpty, mode)
             XCTAssertTrue(result.packets.allSatisfy { $0.bytes[3] == 0x31 }, mode)
         }
+    }
+
+    func testCompletedNonquietHoldKeepsRequestedEmptyTablesBeforeIdleDisplays() throws {
+        let result = try record("hold")
+        let held = result.packets.filter { $0.phase == "finished" }
+        XCTAssertGreaterThanOrEqual(held.count, 6, "Completed hold must refresh more than one idle pair")
+        XCTAssertEqual(held.count % 2, 0)
+        guard held.count >= 6, held.count % 2 == 0 else { return }
+        for index in stride(from: 0, to: held.count, by: 2) {
+            let table = held[index], display = held[index + 1]
+            XCTAssertEqual(table.bytes[3], 0x43)
+            XCTAssertEqual(Array(table.bytes[5..<12]), Array(repeating: UInt8(0), count: 7))
+            XCTAssertEqual(display.bytes[3], 0x31)
+            XCTAssertEqual(Array(display.bytes[5..<10]), [0x38, 0x38, 0, 0, 0])
+            XCTAssertEqual(table.sequence, -1)
+            XCTAssertEqual(table.ordinal, -1)
+            XCTAssertEqual(display.sequence, -1)
+            XCTAssertEqual(display.ordinal, -1)
+            XCTAssertLessThanOrEqual(table.time, display.time)
+            if index > 0 {
+                XCTAssertGreaterThanOrEqual(table.time - held[index - 2].time, 0.025)
+            }
+        }
+        XCTAssertEqual(result.offsets, [0.0, 0.05], "Hold traffic must not create authored samples")
+        XCTAssertEqual(result.starts.count, 1)
+        let timeline = result.packets.filter { $0.sequence > 0 }
+        XCTAssertEqual(timeline.map { $0.sequence }, [1, 1, 2, 2])
+        XCTAssertEqual(timeline.map { $0.ordinal }, [0, 1, 0, 1])
+    }
+
+    func testCompletedHoldRetainsStartDisplayOnlyAndQuietPolicies() throws {
+        for mode in ["hold-no-start", "hold-display-only"] {
+            let result = try record(mode)
+            let held = result.packets.filter { $0.phase == "finished" }
+            XCTAssertGreaterThanOrEqual(held.count, 3, mode)
+            XCTAssertTrue(held.allSatisfy { $0.bytes[3] == 0x31 && $0.sequence == -1 }, mode)
+            XCTAssertEqual(result.offsets, [0.0, 0.05], mode)
+        }
+        let quiet = try record("hold-quiet")
+        XCTAssertFalse(quiet.packets.contains { $0.phase == "finished" })
+        XCTAssertEqual(quiet.packets.map { $0.bytes[3] }, [0x43, 0x31, 0x43, 0x31, 0x43, 0x31])
+        XCTAssertEqual(quiet.offsets, [0.0, 0.05])
     }
 
     func testQuietAfterCompleteKeepsTheFinalClearButStopsNotifications() throws {
@@ -302,7 +346,8 @@ final class V1Peripheral {
     static func main() throws {
         let mode = CommandLine.arguments[1]
         let tailMode = ["tail", "zero-tail", "tail-display-only", "tail-no-start", "quiet-tail", "quiet-zero-tail"].contains(mode)
-        let offsets = tailMode ? [0.0, 0.05] :
+        let holdMode = ["hold", "hold-no-start", "hold-display-only", "hold-quiet"].contains(mode)
+        let offsets = tailMode || holdMode ? [0.0, 0.05] :
             (mode == "empty" ? [] : (mode == "zero" ? [0.0, 0.2] : [0.4, 0.6]))
         let encounter = Encounter(origin: .externalInput, samples: offsets.enumerated().map {
             TimedSample(offset: $0.element, phase: "test", muted: false,
@@ -313,17 +358,17 @@ final class V1Peripheral {
         options.idleLead = ["lead", "restart", "loop", "lead-paused"].contains(mode) ? 0.1 : 0
         options.idleTail = mode == "loop" || (tailMode && !["zero-tail", "quiet-zero-tail"].contains(mode)) ? 0.1 : 0
         options.idleHz = 20
-        options.waitForAlertData = mode != "tail-no-start"
-        options.sendAlerts = mode != "tail-display-only"
+        options.waitForAlertData = !["tail-no-start", "hold-no-start"].contains(mode)
+        options.sendAlerts = !["tail-display-only", "hold-display-only"].contains(mode)
         options.speed = mode == "double" ? 2 : 1
         options.loop = mode == "loop"
         options.startPaused = ["pause", "step", "lead-paused"].contains(mode)
-        options.quietAfterComplete = ["quiet-tail", "quiet-zero-tail"].contains(mode)
+        options.quietAfterComplete = ["quiet-tail", "quiet-zero-tail", "hold-quiet"].contains(mode)
         let userBytes: [UInt8] = mode == "filter"
             ? [0x7F, 0xF7, 0xFF, 0xFF, 0xFF, 0xFF]
             : Array(repeating: 0xFF, count: 6)
         let peripheral = V1Peripheral(userBytes: userBytes)
-        if mode == "tail-no-start" || mode == "startup-gate" { peripheral.setReady(false) }
+        if ["tail-no-start", "hold-no-start", "startup-gate"].contains(mode) { peripheral.setReady(false) }
         peripheral.failThirdCheck = mode == "retry"
         let player = Player(encounter: encounter, peripheral: peripheral, options: options)
         if mode == "seek-zero" { player.seek(to: 0) }
@@ -340,12 +385,13 @@ final class V1Peripheral {
         var starts: [Double] = []
         var packets: [[String: Any]] = []
         let started = nowSeconds()
-        if tailMode || mode == "startup-gate" || mode == "filter" || mode == "lead-paused" {
+        if tailMode || holdMode || mode == "startup-gate" || mode == "filter" || mode == "lead-paused" {
             peripheral.capture = { bytes, sequence, ordinal in
                 let phase = player.snapshot.phase.rawValue
                 lock.lock()
                 packets.append(["bytes": bytes, "phase": phase,
-                                "sequence": sequence ?? -1, "ordinal": ordinal ?? -1])
+                                "sequence": sequence ?? -1, "ordinal": ordinal ?? -1,
+                                "time": nowSeconds() - started])
                 lock.unlock()
                 if mode == "startup-gate" && phase == Player.Phase.waiting.rawValue {
                     peripheral.setReady(true)
@@ -421,7 +467,7 @@ final class V1Peripheral {
         for _ in 0..<expected {
             precondition(arrived.wait(timeout: .now() + 2) == .success, "missing emission")
         }
-        if ["quiet-tail", "quiet-zero-tail"].contains(mode) {
+        if holdMode || ["quiet-tail", "quiet-zero-tail"].contains(mode) {
             let deadline = nowSeconds() + 2
             while player.snapshot.phase != .finished {
                 precondition(nowSeconds() < deadline, "quiet tail did not reach finished phase")

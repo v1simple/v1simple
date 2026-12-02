@@ -40,6 +40,7 @@ PROGRAMMING_CASES = (
      "summary_text": "laser_programming_text", "resource": "tvLaser", "text": "LASER"},
 )
 CASE_IDS = tuple(case["case_id"] for case in PROGRAMMING_CASES)
+MAIN_CONTEXT_FIELDS = ("screen", "connected", "device_generation", "app_info", "programming_profile_label", "mode")
 SCOPE = "X, K and front Laser programming bits, each restored before the next; six-byte readback and reopened app UI; no physical detector or full app-database backup"
 
 
@@ -48,6 +49,15 @@ def _case(case_id):
     if len(matches) != 1:
         raise Incomplete("programming case is outside the selected direct-control scope")
     return matches[0]
+
+
+def _main_context(fields):
+    if (fields.get("screen") != "v1" or fields.get("connected") is not True
+            or fields.get("device_generation") != "GN2" or fields.get("programming_profile_label") != "Unknown"
+            or not isinstance(fields.get("app_info"), str) or not fields["app_info"]
+            or fields.get("mode") not in {"A", "l", "L"}):
+        return None
+    return {key: fields[key] for key in MAIN_CONTEXT_FIELDS}
 
 
 def _quick_selector(resource="tvX", text="X"):
@@ -145,6 +155,7 @@ class ProgrammingDriver(Jbv1Driver):
         super().__init__(*args, **kwargs)
         self._snapshot_only = False
         self._visual_attempts = 0
+        self.programming_case = None
 
     def _record(self, snapshot, label):
         if self._snapshot_only:
@@ -166,6 +177,8 @@ class ProgrammingDriver(Jbv1Driver):
     def observe(self, label, *, deadline_ns=None):
         from jbv1_programming_visual import observe_laser_enabled
 
+        if self.programming_case != "laser":
+            return super().observe(label, deadline_ns=deadline_ns)
         before = self._snapshot(label + "_before_image", deadline_ns)
         before_context = _laser_context(before)
         if before_context is None:
@@ -331,7 +344,9 @@ class _Navigation:
                   start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
         return index
 
-    def baseline(self, label, *, after_event_index, deadline_ns, expected_model=None):
+    def baseline(self, label, *, after_event_index, deadline_ns, expected_model=None, case_id=None):
+        selected = _case(case_id) if case_id is not None else None
+        self.driver.programming_case = case_id
         def judge(*, deadline_ns, observed_until_ns=None):
             observed = self.driver.observations[-1]
             fields = observed.get("fields", {})
@@ -341,13 +356,11 @@ class _Navigation:
                     raise Incomplete("programming readback model does not yet match its owned target")
                 wire = find_user_bytes_baseline(self.runner.replay.events, model,
                     before_ns=observed["host_bounds_ns"][0], after_event_index=after_event_index)
-                if (fields.get("screen") != "v1" or fields.get("connected") is not True
-                        or fields.get("device_generation") != "GN2" or fields.get("programming_profile_label") != "Unknown"
-                        or not model["userBytes"][1] & 1
-                        or any(type(fields.get(case["field"])) is not bool
-                               or fields[case["field"]] is not bool(model["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1]))
-                               for case in PROGRAMMING_CASES)):
-                    raise Incomplete("programming lacks fresh original/owned main-screen and generated-profile evidence")
+                if (_main_context(fields) is None or not model["userBytes"][1] & 1
+                        or selected is not None and (type(fields.get(selected["field"])) is not bool
+                            or fields[selected["field"]] is not bool(model["userBytes"][selected["owned_bit"][0]]
+                                                                    & (1 << selected["owned_bit"][1])))):
+                    raise Incomplete("programming lacks fresh general context or its selected case UI evidence")
             except Incomplete as exc:
                 return {"result": "INCOMPLETE", "reason": str(exc)}
             return {"result": "PASS", "witness": observed, "model": model, "wire": wire}
@@ -357,7 +370,10 @@ class _Navigation:
         _require_pass(result)
         return result
 
-    def reconnect(self, label, *, deadline_ns, expected_model=None):
+    def reconnect(self, label, *, deadline_ns, expected_model=None, case_id=None):
+        if case_id is not None:
+            _case(case_id)
+        self.driver.programming_case = case_id
         if time.monotonic_ns() >= deadline_ns:
             raise Incomplete("programming cold-read deadline expired before navigation")
         before = self.device.process_state(PACKAGE)
@@ -383,8 +399,9 @@ class _Navigation:
         self.wait({"screen": "main", "connected": False}, label + "_main",
                   start_ns=lifecycle["host_start_ns"], deadline_ns=deadline_ns)
         index = self.connect(label, deadline_ns=deadline_ns)
+        case_arguments = {"case_id": case_id} if case_id is not None else {}
         result = self.baseline(label + "_fresh_bytes", after_event_index=index,
-                               deadline_ns=deadline_ns, expected_model=expected_model)
+                               deadline_ns=deadline_ns, expected_model=expected_model, **case_arguments)
         lifecycle.update(readback_source_id=result["witness"]["source_id"],
                          query_index=result["wire"]["baseline_event_index"], complete=True)
         self.save()
@@ -545,7 +562,7 @@ class _Owner:
             self.wait_write(intent)
             expected = {**deepcopy(model), "userBytes": target}
             reopened = self.navigation.reconnect("programming_" + case_id + ("_restore" if restoring else "_changed"),
-                deadline_ns=intent["response_deadline_ns"], expected_model=expected)
+                deadline_ns=intent["response_deadline_ns"], expected_model=expected, case_id=case_id)
             intent["reopened"] = deepcopy(reopened)
             _pump(self.runner)
             intent.update(closed_ns=time.monotonic_ns(), event_end_index=len(self.runner.replay.events))
@@ -577,6 +594,9 @@ class _Owner:
             model = self.current()
             fresh = self.navigation.reconnect("programming_cleanup_read", deadline_ns=time.monotonic_ns() + 60_000_000_000,
                                               expected_model=model)
+            original_context = _main_context(self.data["baseline"]["witness"]["fields"])
+            if original_context is None or not _same(_main_context(fresh["witness"]["fields"]), original_context):
+                raise Incomplete("programming recovery lacks the original complete general app context")
             if not _same(model, self.original):
                 pending = [intent for intent in self.data["intents"] if not intent["restoring"]]
                 if not pending:
@@ -585,16 +605,30 @@ class _Owner:
                 case = _case(original_intent["case_id"])
                 if any(intent["restoring"] and intent["id"] > original_intent["id"] for intent in self.data["intents"]):
                     raise Incomplete("programming cleanup refuses to repeat an unresolved compensation input")
-                self.change(fresh, bool(self.original["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1])),
-                            case_id=case["case_id"], restoring=True)
-                fresh = self.data["intents"][-1]["reopened"]
+                if type(fresh["witness"]["fields"].get(case["field"])) is not bool:
+                    fresh = self.navigation.reconnect("programming_cleanup_case_read",
+                        deadline_ns=time.monotonic_ns() + 60_000_000_000, expected_model=model, case_id=case["case_id"])
+                try:
+                    self.change(fresh, bool(self.original["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1])),
+                                case_id=case["case_id"], restoring=True)
+                    fresh = self.data["intents"][-1]["reopened"]
+                except BaseException:
+                    # Qualification can fail after the owned original write. Do
+                    # not retry input or replace its failed result: independently
+                    # reread the full original equipment state and general UI.
+                    if not _same(self.current(), self.original):
+                        raise
+                    fresh = self.navigation.reconnect("programming_cleanup_original_read",
+                        deadline_ns=time.monotonic_ns() + 60_000_000_000, expected_model=self.original)
             if (not _same(self.current(), self.original) or not _same(fresh["model"], self.original)
-                    or fresh["witness"]["fields"].get("programming_profile_label") != "Unknown"):
-                raise Incomplete("original programming bytes and generated profile remain unverified")
+                    or original_context is None
+                    or not _same(_main_context(fresh["witness"]["fields"]), original_context)):
+                raise Incomplete("original full detector model and original general app context remain unverified")
+            self.driver.programming_case = None
             self.data.update(restoration="verified", restored=fresh, restoration_event_end_index=len(self.runner.replay.events))
             result = {"check": RESTORATION_CHECK, "result": "PASS", "evidence": RECOVERY_FILE,
                       "readback": deepcopy(fresh),
-                      "scope": "all six original bytes, full unchanged detector model, fresh query and reopened app summary"}
+                      "scope": "equipment restoration: all six original bytes, full unchanged detector model, fresh query and original general app context; case UI qualification is separate"}
             self.data["restoration_result"] = result
             self.save()
             return result
@@ -619,6 +653,11 @@ class _Owner:
         self.save()
         failure = None
         try:
+            self.driver.programming_case = case_id
+            if case_id == "laser":
+                baseline = self.navigation.reconnect("programming_laser_baseline",
+                    deadline_ns=time.monotonic_ns() + 60_000_000_000, expected_model=self.original, case_id=case_id)
+                row["baseline"] = deepcopy(baseline)
             enabled = not bool(self.original["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1]))
             row["write"] = self.change(baseline, enabled, case_id=case_id)
             row["write_intent_id"] = self.data["intents"][-1]["id"]
@@ -631,15 +670,18 @@ class _Owner:
                 restores = [intent for intent in self.data["intents"] if intent["case_id"] == case_id and intent["restoring"]]
                 if restores:
                     row["restoration_intent_id"] = restores[-1]["id"]
+                    row["restoration_qualification"] = deepcopy(restores[-1].get("result", {
+                        "result": "INCOMPLETE", "reason": "restoration case UI transaction remains unqualified"}))
             except BaseException as exc:
                 row["restoration"] = {"result": "FAIL" if isinstance(exc, BehaviorFailure) else "INCOMPLETE", "reason": str(exc)}
                 failure = failure or exc
             row["event_end_index"] = len(self.runner.replay.events)
-            row["result"] = ("FAIL" if any(row.get(key, {}).get("result") == "FAIL" for key in ("write", "restoration"))
-                             else "PASS" if all(row.get(key, {}).get("result") == "PASS" for key in ("write", "restoration")) else "INCOMPLETE")
+            row["result"] = ("FAIL" if any(row.get(key, {}).get("result") == "FAIL" for key in ("write", "restoration", "restoration_qualification"))
+                             else "PASS" if all(row.get(key, {}).get("result") == "PASS" for key in ("write", "restoration", "restoration_qualification")) else "INCOMPLETE")
             self.save()
         if failure is not None:
             raise failure
+        _require_pass(row)
         return row
 
     def aggregate_checks(self):
@@ -663,6 +705,8 @@ class _Owner:
                             for intent in (write, restore))
                     and _same(write.get("before_model"), self.original)
                     and _same(row.get("write"), write.get("result"))
+                    and _same(row.get("restoration_qualification"), restore.get("result"))
+                    and row.get("restoration_qualification", {}).get("result") == "PASS"
                     and row.get("restoration", {}).get("result") == "PASS"
                     and _same(row["restoration"].get("readback", {}).get("model"), self.original)
                     and _same(restore.get("target_user_bytes"), self.original["userBytes"]))

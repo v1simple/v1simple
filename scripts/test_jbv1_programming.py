@@ -98,6 +98,8 @@ class ProgrammingRig:
         self.model, self.sequence, self.tx = deepcopy(contract.MODEL), 1, 1
         self.inputs, self.reopens = [], 0
         self.input_cases = []
+        self.unknown_fields = set()
+        self.reconnect_cases = []
         self.lost_reply, self.no_input, self.fail_read = False, False, False
         self.delayed, self.no_wire, self.pending = False, False, None
         self.pump = self.deliver
@@ -170,7 +172,9 @@ class ProgrammingRig:
             self.model = deepcopy(self.pending["modelState"])
             self.pending = None
 
-    def reconnect(self, label, *, deadline_ns, expected_model=None):
+    def reconnect(self, label, *, deadline_ns, expected_model=None, case_id=None):
+        self.reconnect_cases.append(case_id)
+        self.driver.programming_case = case_id
         assert self.pending is None, "cold app stop occurred before its actual asynchronous write"
         self.reopens += 1
         if self.fail_read:
@@ -188,13 +192,17 @@ class ProgrammingRig:
         source["fields"]["programming_profile_label"] = "Unknown"
         self.project(source)
         self.driver.observations.append(source)
+        if case_id is not None and type(source["fields"].get(subject._case(case_id)["field"])) is not bool:
+            raise Incomplete("selected case independent UI is unknown")
         wire = subject.find_user_bytes_baseline(self.events, self.model, before_ns=source["host_bounds_ns"][0],
                                                after_event_index=index)
         return {"model": deepcopy(self.model), "witness": source, "wire": wire}
 
     def project(self, observation):
+        observation["fields"]["mode"] = "L"
         for case in subject.PROGRAMMING_CASES:
-            observation["fields"][case["field"]] = bool(self.model["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1]))
+            observation["fields"][case["field"]] = (None if case["field"] in self.unknown_fields else
+                bool(self.model["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1])))
 
     def owner(self):
         return subject._Owner(self, self.navigation, self.initial,
@@ -383,7 +391,159 @@ class ProgrammingOwnerTests(unittest.TestCase):
                     subject.restore_programming(rig)
 
 
+class ProgrammingCaseScopeTests(unittest.TestCase):
+    def test_x_and_k_qualify_with_unrelated_laser_unknown_but_laser_and_aggregate_do_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = ProgrammingRig(directory)
+            rig.unknown_fields.add("laser_enabled")
+            rig.project(rig.initial["witness"])
+            with patch.object(subject.time, "monotonic_ns", rig.clock):
+                owner = rig.owner()
+                first = owner.run_case(rig.initial, "x")
+                second = owner.run_case(first["restoration"]["readback"], "k")
+                self.assertEqual((first["result"], second["result"]), ("PASS", "PASS"))
+                with self.assertRaises(Incomplete):
+                    owner.run_case(second["restoration"]["readback"], "laser")
+                self.assertEqual(owner.data["case_results"][-1]["result"], "INCOMPLETE")
+                self.assertTrue(all(row["result"] == "INCOMPLETE" for row in owner.aggregate_checks()))
+                self.assertEqual(owner.data["restoration"], "verified")
+            self.assertEqual(rig.input_cases, ["x", "x", "k", "k"])
+            self.assertEqual(rig.model, contract.MODEL)
+            self.assertTrue(all(row["fields"].get("laser_enabled") is None for row in rig.driver.observations))
+
+    def test_original_equipment_can_be_restored_without_promoting_failed_case_ui_qualification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = ProgrammingRig(directory)
+            rig.unknown_fields.add("laser_enabled")
+            rig.project(rig.initial["witness"])
+            reconnect = rig.reconnect
+            def lose_own_ui_after_original_write(label, **options):
+                result = reconnect(label, **options)
+                if label == "programming_x_restore":
+                    result["witness"]["fields"]["x_enabled"] = None
+                    raise Incomplete("own restored UI was unreadable after delivered original 13 and 12")
+                return result
+            rig.navigation.reconnect = lose_own_ui_after_original_write
+            with patch.object(subject.time, "monotonic_ns", rig.clock):
+                owner = rig.owner()
+                with self.assertRaises(Incomplete):
+                    owner.run_case(rig.initial, "x")
+                self.assertEqual(owner.data["restoration"], "verified")
+                self.assertEqual(owner.data["restored"]["model"], contract.MODEL)
+                self.assertEqual(owner.data["intents"][-1]["status"], "not_verified")
+                self.assertEqual(owner.data["intents"][-1]["error"], "Incomplete")
+                case = owner.data["case_results"][0]
+                self.assertEqual(case["restoration"]["result"], "PASS")
+                self.assertEqual(case["restoration_qualification"]["result"], "INCOMPLETE")
+                self.assertEqual(case["result"], "INCOMPLETE")
+                self.assertTrue(all(row["result"] == "INCOMPLETE" for row in owner.aggregate_checks()))
+            self.assertEqual(rig.input_cases, ["x", "x"])
+            self.assertEqual(rig.model, contract.MODEL)
+
+    def test_general_equipment_context_must_equal_every_original_field_without_unknown_substitution(self):
+        for key, value in (("screen", "other"), ("connected", False), ("device_generation", "GN1"),
+                ("app_info", "different app metadata"), ("programming_profile_label", "Different"), ("mode", "A"),
+                ("app_info", None), ("mode", None)):
+            with self.subTest(key=key, value=value), tempfile.TemporaryDirectory() as directory:
+                rig = ProgrammingRig(directory)
+                owner = rig.owner()
+                project = rig.project
+                def changed_ui(row):
+                    project(row)
+                    row["fields"][key] = value
+                rig.project = changed_ui
+                with patch.object(subject.time, "monotonic_ns", rig.clock), self.assertRaises(Incomplete):
+                    owner.restore()
+                self.assertEqual(owner.data["restoration"], "unverified")
+                self.assertEqual(rig.inputs, [])
+                self.assertEqual(rig.model, contract.MODEL)
+
+    def test_unrelated_saved_pair_or_sweep_changes_block_general_restoration(self):
+        for key in ("mainVolume", "mutedVolume", "savedMainVolume", "savedMutedVolume", "sweepDefinitions"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                rig = ProgrammingRig(directory)
+                with patch.object(subject.time, "monotonic_ns", rig.clock):
+                    owner = rig.owner()
+                    owner.change(rig.initial, False)
+                    changed = deepcopy(rig.model)
+                    if key == "sweepDefinitions":
+                        changed[key][0]["upperMHz"] += 1
+                    else:
+                        changed[key] = (changed[key] + 1) % 10
+                    rig.events.append(command(0x01, (), changed, rig.clock(), rig.sequence + 1))
+                    with self.assertRaises(Incomplete):
+                        owner.restore()
+                self.assertEqual(rig.input_cases, ["x"])
+                self.assertEqual(owner.data["restoration"], "unverified")
+
+    def test_real_baseline_requires_only_selected_ui_bit_and_keeps_all_wire_guards(self):
+        for case_id, wanted in ((None, True), ("x", True), ("k", True), ("laser", False)):
+            with self.subTest(case_id=case_id), tempfile.TemporaryDirectory() as directory:
+                fields = subject.read_programming_fields(summary())
+                self.assertIsNone(fields["laser_enabled"])
+                row = contract.observation("fresh-general", 160)
+                row["fields"] = fields
+                driver = SimpleNamespace(device=object(), observations=[row], actions=[], observation_errors=[])
+                runner = SimpleNamespace(replay=SimpleNamespace(events=deepcopy(contract.case()[0][:4])))
+                navigation = subject._Navigation(runner, driver, {}, Path(directory) / "proof.json")
+                def once(*args, **options):
+                    return options["judge"](deadline_ns=options["deadline_ns"], observed_until_ns=400)
+                with patch.object(subject, "_wait_app", once):
+                    if wanted:
+                        result = navigation.baseline("case-baseline", after_event_index=0, deadline_ns=400,
+                                                     expected_model=contract.MODEL, case_id=case_id)
+                        self.assertEqual(result["model"], contract.MODEL)
+                        self.assertIsNone(result["witness"]["fields"]["laser_enabled"])
+                    else:
+                        with self.assertRaises(Incomplete):
+                            navigation.baseline("case-baseline", after_event_index=0, deadline_ns=400,
+                                                expected_model=contract.MODEL, case_id=case_id)
+        for defect in ("own_ui", "missing_reply", "nonowned_model"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                row = contract.observation("fresh-negative", 160)
+                row["fields"] = subject.read_programming_fields(summary())
+                events = deepcopy(contract.case()[0][:4])
+                if defect == "own_ui":
+                    row["fields"]["x_enabled"] = None
+                elif defect == "missing_reply":
+                    events.pop()
+                else:
+                    events[1]["modelState"]["savedMainVolume"] = 0
+                driver = SimpleNamespace(device=object(), observations=[row], actions=[], observation_errors=[])
+                navigation = subject._Navigation(SimpleNamespace(replay=SimpleNamespace(events=events)), driver, {},
+                                                  Path(directory) / "proof.json")
+                with patch.object(subject, "_wait_app", once), self.assertRaises(Incomplete):
+                    navigation.baseline("negative", after_event_index=0, deadline_ns=400,
+                                        expected_model=contract.MODEL, case_id="x")
+
+
 class ProgrammingNavigationTests(unittest.TestCase):
+    def test_sweep_inherited_reconnect_keeps_its_existing_general_baseline_signature(self):
+        import jbv1_sweeps as sweeps
+
+        with tempfile.TemporaryDirectory() as directory:
+            states = iter((10, None, 11))
+            device = SimpleNamespace(process_state=lambda package: {"pid": (value := next(states)),
+                "returncode": 1 if value is None else 0, "boot_id": "fixture-boot"},
+                force_stop=lambda package: None, launch=lambda package: None)
+            row = contract.observation("sweep-general-read", 160)
+            row["fields"] = sweeps.read_fields(summary())
+            self.assertIsNone(row["fields"].get("laser_enabled"))
+            driver = SimpleNamespace(device=device, observations=[row], actions=[], observation_errors=[], boot_id="fixture-boot")
+            runner = SimpleNamespace(replay=SimpleNamespace(events=deepcopy(contract.case()[0][:4])))
+            proof = {"app_lifecycle": []}
+            navigation = sweeps._Navigation(runner, driver, proof, Path(directory) / "proof.json")
+            navigation.wait = lambda *args, **options: None
+            navigation.connect = lambda *args, **options: 0
+            def once(*args, **options):
+                return options["judge"](deadline_ns=options["deadline_ns"], observed_until_ns=400)
+            with patch.object(sweeps, "_wait_app", once):
+                result = navigation.reconnect("sweep-general", deadline_ns=10**30, expected_model=contract.MODEL)
+            self.assertEqual(result["model"], contract.MODEL)
+            self.assertEqual(result["wire"]["baseline_event_index"], 1)
+            self.assertTrue(proof["app_lifecycle"][-1]["complete"])
+            self.assertIsNone(driver.programming_case)
+
     def test_cold_reopen_requires_actual_stop_new_process_and_same_boot_before_any_connect(self):
         for states in ((10, 10, 11), (10, None, 10), (10, None, 11)):
             with self.subTest(states=states), tempfile.TemporaryDirectory() as directory:
@@ -445,7 +605,22 @@ class ProgrammingImageBracketTests(unittest.TestCase):
             options.pop("after", image_snapshot(140, 150)), **options)
         driver = subject.ProgrammingDriver(device, Path(directory) / "android", session_id="image-session",
                                            package=subject.PACKAGE, read_fields=subject.read_programming_fields)
+        driver.programming_case = "laser"
         return driver, device
+
+    def test_explicit_x_k_and_equipment_phases_skip_foreign_map_laser_images(self):
+        map_image = laser_pixels()
+        map_image[np.max(map_image, axis=2) == 0] = (20, 100, 40)
+        for phase in (None, "x", "k", "laser"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                driver, device = self.driver(directory, image=map_image)
+                driver.programming_case = phase
+                row = driver.observe("map_behind_laser")
+                self.assertEqual(device.shots, int(phase == "laser"))
+                self.assertIs(row["fields"]["x_enabled"], True)
+                self.assertIs(row["fields"]["k_enabled"], True)
+                self.assertIsNone(row["fields"]["laser_enabled"])
+                driver.revalidate_visual_observations()
 
     def test_independent_image_values_cover_full_ui_image_ui_bracket_and_raw_sources_rejoin(self):
         for color, expected in (((204, 0, 0), True), ((48, 48, 48), False)):

@@ -90,6 +90,12 @@ phone's connection to the DUT proxy: the core recipe observes attachment and
 departure; the timing recipe requires the complete green rune throughout its
 watch. Both use verified green/red icon settings owned by the restoration journal.
 
+The core adapter admits exact app name/code pairs `2026.11.04/2026110400` and
+`2026.11.30/2026113000`, and binds fresh screen metadata to the installed version.
+Version admission lets the selected test run; it does not establish a compatibility
+pass. The newer pair is limited to the core suite. Timing, settings, programming,
+sweeps and popup extensions retain their own version and Android API admission.
+
 Build and install the current [Android observer/control helper](../../tools/android-observer/README.md)
 on the selected tablet. Both recipes default to its immediate hierarchy
 backend and verify the installed APK against the local built file. An explicit
@@ -136,8 +142,10 @@ settings strip, and tests X-band, K-band and front Laser in order. Each case
 records its intent before one immediate write and restores the complete original
 model before the next case. Passing requires the exact `0x13` payload, a
 subsequent actual `0x11` query and canonical `0x12` reply, and fresh independent
-app status after a cold reconnect. X and K use their complete observed status
-text. Front Laser uses complete native PNG glyphs and color, bracketed by
+app status after a cold reconnect. Each case requires its own observed bit;
+an unrelated unreadable image cannot establish or block that case. X and K use
+their complete observed status text without image capture. Front Laser uses
+complete native PNG glyphs and color, bracketed by
 matching semantic observations; the label text alone does not identify its bit.
 Missing, dimmed, mixed-color or ambiguous glyphs remain unknown. A native input
 receipt alone cannot establish that JBV1 sent a programming command.
@@ -146,6 +154,11 @@ Original settings are restored through the same app control while the fixture
 is still connected, followed by graceful source shutdown and an original saved
 fixture-state check. Other bytes, region, sweeps, modes and volumes must stay
 unchanged in the model; the six user bytes have independent wire readback.
+Equipment recovery requires a fresh original six-byte reply and the original
+main-screen version, generation, mode and profile context. If an original write
+was delivered but its UI qualification failed, independent recovery can verify
+the equipment without repeating input; the failed transaction stays incomplete.
+The three-case aggregate still needs every case's write and UI proof.
 
 The programming recipe requires the observed **Unknown** generated-profile
 label and the settings-strip long-press policy **V1 Quick Change**. It uses a
@@ -164,6 +177,11 @@ profile and uses no factory-reset or sweep-programming control. This recipe
 needs 1 GB, records original XML and command/readback evidence, and starts no
 camera. It qualifies programming through the real app and physical proxy with
 the controlled detector model, rather than physical RF behavior.
+
+The programming and sweep fixtures finish their short authored clear timeline,
+then continue requested empty alert-table and idle display traffic. These hold
+packets have no authored stimulus tag and keep the normal no-alert stream alive.
+Recipes that explicitly select silence after completion retain that silence.
 
 `--suite jbv1-sweeps` enables Custom Frequencies through one owned Quick Change
 input, requires its exact `0x13` settings write and fresh `0x19`/`0x20` section

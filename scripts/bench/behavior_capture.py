@@ -715,7 +715,7 @@ def jbv1_timing_scenario() -> dict[str, Any]:
 
 
 def jbv1_programming_scenario() -> dict[str, Any]:
-    """Finish a short clear timeline, then retain ordinary idle display traffic.
+    """Finish a short clear timeline, then retain requested empty-table/idle traffic.
 
     Programming completion belongs to its command/readback owner. This source
     reports only its actual finite timeline and subsequent graceful shutdown.

@@ -22,6 +22,7 @@ CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv
           "jbv1_reconnect", "jbv1_setting_readback", "jbv1_voltage", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
 PACKAGE = "com.johnboysoftware.jbv1"
 SUPPORTED_VERSION = "2026.11.04"
+SUPPORTED_CORE_PACKAGES = frozenset(((SUPPORTED_VERSION, "2026110400"), ("2026.11.30", "2026113000")))
 RECOVERY_FILE = "jbv1-android-recovery.json"
 AWAKE_FILE = "jbv1-android-awake.json"
 TIMING_CHECKS = ("jbv1_timing_delivery", "jbv1_timing_android", "jbv1_timing_visual", "jbv1_android_restoration")
@@ -52,7 +53,7 @@ def _identity(value):
     return {key: value.get(key) for key in ("git", "image")}
 
 
-def read_v1_fields(snapshot):
+def read_v1_fields(snapshot, *, app_version=SUPPORTED_VERSION):
     """Read the supported app's actual semantic alert fields.
 
     Direction and audio icons are canvases in this app version. Their absence
@@ -64,14 +65,14 @@ def read_v1_fields(snapshot):
     if snapshot.foreground_activity != PACKAGE + "/.V1Screen":
         return {"screen": "other"}
     from jbv1_voltage import read_voltage_field
-    fields = _read_v1_nodes(snapshot.nodes)
+    fields = _read_v1_nodes(snapshot.nodes, app_version=app_version)
     fields.update(read_voltage_field(snapshot))
     from jbv1_soft_mute import read_soft_mute_fields
     fields.update(read_soft_mute_fields(snapshot))
     return fields
 
 
-def _read_v1_nodes(nodes):
+def _read_v1_nodes(nodes, *, app_version=SUPPORTED_VERSION):
     def text(resource_id):
         matches = [node for node in nodes if _selector(resource_id).matches(node)]
         if len(matches) > 1:
@@ -90,7 +91,8 @@ def _read_v1_nodes(nodes):
                               app_muted=label == "APP MUTED")
         return fields
     version, device = text("tvJBV1info"), text("tvV1C")
-    if version and version.startswith(SUPPORTED_VERSION + " ") and device == "GN2":
+    if (app_version in {name for name, _ in SUPPORTED_CORE_PACKAGES}
+            and version and version.startswith(app_version + " ") and device == "GN2"):
         fields.update(connected=True, device_generation=device, app_info=version)
     status, secondary = text("tvStatus"), text("tvStatus2")
     # This installed app exposes its drawn lowercase logic glyph as '&' in
@@ -1319,8 +1321,10 @@ def run_round_trip(runner):
     device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb or "adb",
                                   observation_backend=backend, observer_apk_sha256=observer_sha256)
     info, package = device.info(), device.package_info(PACKAGE)
-    if package.version_name != SUPPORTED_VERSION:
-        raise Incomplete("JBV1 UI adapter has not been verified for this installed app version")
+    if (package.version_name, package.version_code) not in SUPPORTED_CORE_PACKAGES:
+        raise Incomplete("JBV1 UI adapter has not been verified for this installed app name/code pair")
+    if package.version_name != SUPPORTED_VERSION and getattr(runner.args, "suite", "jbv1") != "jbv1":
+        raise Incomplete("this JBV1 app version is admitted only for the core round-trip suite")
     _prepare_awake(runner, device, info, backend=backend, observer_sha256=observer_sha256)
     device.launch(PACKAGE)
     initial = device.snapshot()
@@ -1337,7 +1341,7 @@ def run_round_trip(runner):
         "settings_intents": [], "app_mute_baseline": False, "app_mute_intents": [],
         "app_mute_restoration": "not_needed", "restoration": "required", "stage": "backed_up"})
     driver = Jbv1Driver(device, directory/"android", session_id=directory.name+"-"+str(time.monotonic_ns()),
-                        package=PACKAGE, read_fields=read_v1_fields)
+                        package=PACKAGE, read_fields=lambda ui: read_v1_fields(ui, app_version=package.version_name))
     driver._record(initial, "original_disconnected_main")
     proof = {"schema": 1, "identity": _identity(runner.expected), "stages": [], "checks": [],
              "collection_completed": False, "app_version": package.version_name,

@@ -1302,6 +1302,8 @@ class CollectorFailureTests(unittest.TestCase):
     def test_actual_mode_contradiction_survives_real_collection_finally_as_failed_check(self):
         """Exercise orchestration admission, actual grader, persistence and stop."""
         initial_device = AndroidRestorationTests().device()
+        initial_device.package_info = lambda package: SimpleNamespace(
+            version_name=subject.SUPPORTED_VERSION, version_code="2026110400")
         original_snapshot = initial_device.snapshot()
         initial_device.info = lambda: SimpleNamespace(serial="fixture-tablet", boot_id="boot-one",
                                                        android_release="15", sdk=35)

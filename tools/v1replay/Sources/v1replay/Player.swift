@@ -395,7 +395,15 @@ final class Player {
             if isStopped { return .aborted }
             if consumeRestart() { return .restart }
             if hasSeekRequest() { return .restart }
-            if !options.quietAfterComplete { sendIdleFrame() }
+            if !options.quietAfterComplete {
+                // Display traffic does not refresh the independent alert-table
+                // stream. Keep a requested empty table alive after completion,
+                // without inventing another authored stimulus.
+                if sendEmptyAlertTable() {
+                    lock.lock(); _packetsSent += 1; lock.unlock()
+                }
+                sendIdleFrame()
+            }
             Thread.sleep(forTimeInterval: interval)
         }
     }

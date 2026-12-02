@@ -46,7 +46,7 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
-JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps")
+JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 AUDIO_CHECKS = audio_check_names("audio")
 
@@ -76,6 +76,9 @@ def required_checks(suite: str) -> set[str]:
         checks.update(("jbv1_preferences", "jbv1_settings_restoration", "jbv1_android_restoration"))
     if suite == "jbv1-programming":
         from jbv1_programming import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-profiles":
+        from jbv1_profiles import CHECKS
         checks.update(CHECKS)
     if suite == "jbv1-sweeps":
         from jbv1_sweeps import CHECKS
@@ -615,7 +618,7 @@ class Runner:
         android_error = None
         if any((self.directory / name).exists() for name in
                ("jbv1-android-recovery.json", "jbv1-android-awake.json", "jbv1-settings-recovery.json",
-                "jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json")):
+                "jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json", "jbv1-profiles-recovery.json")):
             try:
                 from jbv1 import restore_android
                 restore_android(self)
@@ -750,7 +753,7 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps"):
+                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles"):
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
@@ -781,6 +784,9 @@ class Runner:
                 if self.args.suite == "jbv1-programming":
                     from jbv1_programming import run_programming
                     self.checks.extend(run_programming(self))
+                if self.args.suite == "jbv1-profiles":
+                    from jbv1_profiles import run_profiles
+                    self.checks.extend(run_profiles(self))
                 if self.args.suite == "jbv1-sweeps":
                     from jbv1_sweeps import run_sweeps
                     self.checks.extend(run_sweeps(self))
@@ -1217,6 +1223,7 @@ def main(argv=None):
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
     parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", *JBV1_SUITES), default="all")
+    parser.add_argument("--detector-model", help="explicit canonical detector model or owned original_model JSON envelope for jbv1-profiles")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
     parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
@@ -1260,6 +1267,17 @@ def main(argv=None):
             args.android_observer_apk_sha256 = hashlib.sha256(helper.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", args.android_observer_apk_sha256):
             parser.error("android-observer-apk-sha256 requires a lowercase SHA-256 digest")
+    if args.command == "run" and args.suite == "jbv1-profiles":
+        if not args.detector_model:
+            parser.error("jbv1-profiles requires an explicit --detector-model")
+        from jbv1_profiles import load_detector_model
+        try:
+            admitted = load_detector_model(args.detector_model)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        args.detector_model_sha256 = admitted["source"]["sha256"]
+    elif args.detector_model:
+        parser.error("detector-model is a jbv1-profiles run-only input")
     if args.command == "run" and (not re.fullmatch(r"[0-9a-f]{7,40}", args.git)
                                    or not re.fullmatch(r"[0-9a-f]{9}", args.image)):
         parser.error("run requires a pinned --git and --image identity")
@@ -1310,7 +1328,7 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")

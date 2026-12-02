@@ -178,7 +178,30 @@ needs 1 GB, records original XML and command/readback evidence, and starts no
 camera. It qualifies programming through the real app and physical proxy with
 the controlled detector model, rather than physical RF behavior.
 
-The programming and sweep fixtures finish their short authored clear timeline,
+`--suite jbv1-profiles` tests front Laser through the full profile editor's
+**Save** route. It is separate from the three-case Quick Change aggregate;
+an accepted Quick Change input that sends no write cannot pass either recipe.
+Supply `--detector-model <JSON>` explicitly, using a complete canonical detector
+model or an owned recovery document's `original_model`. The selected model is
+Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, with the original two
+sweep slots. The runner admits its hash before hardware access, copies the
+selected model into the run, and still requires actual pre-Connect state and
+fresh independent settings replies to agree. There is no implicit saved model.
+
+This route requires the preexisting generated `Unknown.G2` profile. It inventories
+every Gen2 profile before Connect, excludes possible matching ties for both the
+original and Laser-off bodies, and reads the hidden **Current** sweep association
+through an unsaved reveal/revert. Each Save needs a native receipt, the actual
+complete settings write, a subsequent independent six-byte reply and the reopened
+editor. It restores the complete original model and logical profile body, then
+repeats the full inventory. Named rows and their timestamps must remain unchanged.
+Generated-profile usage timestamps and selection history can change; this is
+logical preservation with matching effects excluded for the unchanged catalog,
+not a complete app-database backup. Unresolved ownership blocks verified app
+shutdown. The suite uses the shared DUT lease and recovery journal, needs 1 GB,
+and starts no camera. It does not qualify the main-screen Laser glyph or RF.
+
+The programming, profile and sweep fixtures finish their short authored clear timeline,
 then continue requested empty alert-table and idle display traffic. These hold
 packets have no authored stimulus tag and keep the normal no-alert stream alive.
 Recipes that explicitly select silence after completion retain that silence.

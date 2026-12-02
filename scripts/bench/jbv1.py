@@ -200,7 +200,7 @@ def _restore_app(runner, path):
             or saved.get("baseline", {}).get("foreground_activity") != PACKAGE + "/.MainActivity"
             or saved.get("settings_intents") != []):
         raise Incomplete("JBV1 recovery does not name this supported unmodified disconnected baseline")
-    for owner_file in ("jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json"):
+    for owner_file in ("jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json", "jbv1-profiles-recovery.json"):
         owner_path=Path(runner.directory)/owner_file
         if not owner_path.exists():
             continue

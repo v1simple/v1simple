@@ -329,6 +329,7 @@ class Fixture:
                 analyzer = "analyze_round_trip" if self.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute") else "analyze_timing_train"
                 collection_path = ("jbv1_preferences.run_preferences" if self.suite == "jbv1-settings" else
                                    "jbv1_programming.run_programming" if self.suite == "jbv1-programming" else
+                                   "jbv1_profiles.run_profiles" if self.suite == "jbv1-profiles" else
                                    "jbv1_sweeps.run_sweeps" if self.suite == "jbv1-sweeps" else
                                    "jbv1." + collector)
                 stack.enter_context(patch(collection_path, side_effect=collect_jbv1, create=True))
@@ -947,6 +948,26 @@ class CoordinatorTests(unittest.TestCase):
         self.assertLess(fixture.events.index("jbv1-programming_collect"),fixture.events.index("jbv1_restore"))
         self.assertLess(fixture.events.index("jbv1_restore"),fixture.events.index("usb_close"))
 
+    def test_profile_editor_suite_reuses_recovery_without_camera(self):
+        fixture=Fixture(self.directory,suite="jbv1-profiles")
+        result=fixture.execute()
+        self.assertEqual(result["result"],"PASS",result)
+        self.assertEqual(result["restoration"],"verified")
+        self.assertEqual(fixture.config,fixture.initial)
+        self.assertEqual({row["check"] for row in result["checks"]},bench.required_checks("jbv1-profiles"))
+        self.assertNotIn("camera_start",fixture.events)
+        self.assertNotIn("jbv1-profiles_analysis",fixture.events)
+        self.assertLess(fixture.events.index("jbv1-profiles_collect"),fixture.events.index("jbv1_restore"))
+
+    def test_profile_editor_failure_retains_dut_and_app_recovery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture=Fixture(Path(temporary),("jbv1_collection",),suite="jbv1-profiles")
+            result=fixture.execute()
+            self.assertEqual(result["result"],"INCOMPLETE")
+            self.assertEqual(result["restoration"],"verified")
+            self.assertEqual(fixture.config,fixture.initial)
+            self.assertIn("jbv1_restore",fixture.events)
+
     def test_programming_failure_keeps_independent_dut_and_android_recovery(self):
         for failure in ("jbv1_collection","jbv1_restoration"):
             with self.subTest(failure=failure),tempfile.TemporaryDirectory() as temporary:
@@ -970,6 +991,14 @@ class CoordinatorTests(unittest.TestCase):
         self.assertNotIn("jbv1-sweeps_analysis",fixture.events)
         self.assertLess(fixture.events.index("jbv1-sweeps_collect"),fixture.events.index("jbv1_restore"))
         self.assertLess(fixture.events.index("jbv1_restore"),fixture.events.index("usb_close"))
+
+    def test_profile_cli_model_is_required_before_creating_output_or_lease(self):
+        target=self.directory/"profiles"
+        with patch.object(bench,"Runner") as runner,patch.object(bench,"DutLease") as lease,redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                bench.main(["run","--suite","jbv1-profiles","--git",IDENTITY["git"],"--image",IDENTITY["image"],
+                    "--android-serial","fixture","--android-observer-apk-sha256","a"*64,"--out-dir",str(target)])
+        runner.assert_not_called();lease.assert_not_called();self.assertFalse(target.exists())
 
     def test_sweep_cli_admits_default_space_before_runner(self):
         root=self.directory/"repo"

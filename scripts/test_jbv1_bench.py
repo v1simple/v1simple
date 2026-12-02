@@ -1070,7 +1070,7 @@ class AndroidRestorationTests(unittest.TestCase):
                 self.assertFalse(runner.checks)
 
     def test_unrestored_programming_refuses_app_shutdown_before_any_android_action(self):
-        for filename in ("jbv1-programming-recovery.json","jbv1-sweeps-recovery.json"):
+        for filename in ("jbv1-programming-recovery.json","jbv1-sweeps-recovery.json","jbv1-profiles-recovery.json"):
             with self.subTest(filename=filename),tempfile.TemporaryDirectory() as temporary:
                 directory=Path(temporary)
                 (directory/"jbv1").mkdir()

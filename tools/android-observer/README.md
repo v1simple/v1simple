@@ -147,7 +147,7 @@ uncertain and is never repeated. The input method and control action are both
 [`UiAutomation.injectInputEvent`](https://developer.android.com/reference/android/app/UiAutomation#injectInputEvent(android.view.InputEvent,boolean))
 provides cross-application event injection; acceptance still requires independent
 application readback before a test can pass. Ordinary semantic clicks remain
-accessibility actions. No generic canvas touch or text replacement is supported.
+accessibility actions. No generic canvas touch is supported.
 
 `semantic_set_progress(selector, value)` requires an advertised
 [`ACTION_SET_PROGRESS`](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction#ACTION_SET_PROGRESS)
@@ -157,6 +157,19 @@ argument. The controller verifies the same range and current value immediately
 before one call. `semantic_scroll(selector, direction="forward" | "backward")`
 requires a scrollable node advertising the selected action and invokes it once.
 The caller independently observes the result and owns bounded navigation.
+
+`semantic_set_text(selector, text, context=(...))` replaces one directly observed
+`android.widget.EditText` value once. It requires the exact original text,
+package/resource/class selector, a visible enabled nonpassword editable node
+advertising ACTION_SET_TEXT, and 2–8 distinct positive context selectors from
+the same active application window. The bounded replacement is printable ASCII,
+1–128 characters, and must differ from the original. Android API34 or newer is
+required; both native cache-clear calls must acknowledge success. The controller
+rechecks the fresh root, focus, target and complete context before one action.
+The receipt retains the exact replacement and admission evidence. It does not
+prove field persistence or a detector write: the caller independently reads the
+complete editor afterward and owns any Save and restoration. There is no typing
+fallback or automatic retry after rejection or uncertain dispatch.
 
 The one-shot Observer includes action IDs, checked/checkable state and range
 minimum, maximum, current value and type. This reports actual accessibility
@@ -170,7 +183,7 @@ that failed UI data is admitted as an observation.
 Every action target must be enabled, visible and meet the selected capability
 immediately before exactly one `performAction` call. There is no gesture fallback
 or automatic input retry. Target and parameter data use bounded base64 JSON rather
-than remote shell text. Text replacement is not supported.
+than remote shell text.
 
 A separate `popup_snapshot(selector, context=(...))` observes the proven
 three-node nonfocused mute popup. It uses the public interactive-window inventory

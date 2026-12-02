@@ -66,6 +66,9 @@ public final class Control extends Instrumentation {
     private volatile String targetCheckable = "unknown";
     private volatile String targetChecked = "unknown";
     private volatile String targetScrollable = "unknown";
+    private volatile String targetEditable = "unknown";
+    private volatile String targetPassword = "unknown";
+    private volatile int setTextCacheClearCount;
     private volatile String guardChecked = "unknown";
     private volatile String targetActions = "";
     private volatile long beforeNs;
@@ -97,7 +100,7 @@ public final class Control extends Instrumentation {
             timeoutMs = Integer.parseInt(args == null ? "0" : args.getString("timeout_ms", "0"));
             String encoded = args == null ? "" : args.getString("target_base64", "");
             actionId = action.equals("click") ? 16 : action.equals("long_click") ? 32
-                    : action.equals("set_progress") ? 16908349 : action.equals("scroll_forward") ? 4096
+                    : action.equals("set_progress") ? 16908349 : action.equals("set_text") ? 2097152 : action.equals("scroll_forward") ? 4096
                     : action.equals("scroll_backward") ? 8192 : 0;
             if (!request.matches("[a-f0-9]{32}") || !args.getString("control_protocol", "").equals("4")
                     || (actionId == 0 && !action.equals("validated_touch") && !action.equals("validated_area_double_tap"))
@@ -105,8 +108,9 @@ public final class Control extends Instrumentation {
                 throw new IllegalArgumentException();
             }
             expected = new JSONObject(new String(Base64.decode(encoded, Base64.NO_WRAP), StandardCharsets.UTF_8));
-            positiveContextClick = action.equals("click") && expected.has("context_root");
-            if (expected.length() != (action.equals("validated_area_double_tap") || positiveContextClick ? 13 : 12)) {
+            positiveContextClick = (action.equals("click") || action.equals("set_text")) && expected.has("context_root");
+            if (expected.length() != (action.equals("validated_area_double_tap") || positiveContextClick ? 13 : 12)
+                    + (action.equals("set_text") ? 1 : 0)) {
                 throw new IllegalArgumentException();
             }
             selector = expected.getJSONObject("selector");
@@ -159,6 +163,23 @@ public final class Control extends Instrumentation {
             context = expected.getJSONArray("context");
             contextNodes = new AccessibilityNodeInfo[context.length()];
             contextMatches = new int[context.length()];
+            if (action.equals("set_text")) {
+                if (Build.VERSION.SDK_INT < 34 || !positiveContextClick
+                        || !(expected.get("replacement_text") instanceof String)
+                        || !selector.optString("class_name").equals("android.widget.EditText")
+                        || !path.getJSONObject(0).getString("class").equals("android.widget.EditText")
+                        || !selector.optString("text").equals(path.getJSONObject(0).getString("text"))) {
+                    throw new IllegalArgumentException();
+                }
+                String replacement = expected.getString("replacement_text");
+                if (replacement.length() < 1 || replacement.length() > 128
+                        || replacement.equals(path.getJSONObject(0).getString("text"))) {
+                    throw new IllegalArgumentException();
+                }
+                for (int i=0;i<replacement.length();i++) {
+                    if (replacement.charAt(i)<0x20 || replacement.charAt(i)>0x7e) { throw new IllegalArgumentException(); }
+                }
+            }
             if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick) {
                 boolean area = action.equals("validated_area_double_tap");
                 boolean positive = area || positiveContextClick;
@@ -238,7 +259,11 @@ public final class Control extends Instrumentation {
             }
             automation.setServiceInfo(info);
             if (Build.VERSION.SDK_INT >= 34) {
-                automation.clearCache();
+                boolean cleared = automation.clearCache();
+                if (action.equals("set_text")) {
+                    if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
+                    setTextCacheClearCount++;
+                }
             }
             AccessibilityNodeInfo root;
             while (true) {
@@ -314,7 +339,11 @@ public final class Control extends Instrumentation {
                 target = guard;
             }
             if (Build.VERSION.SDK_INT >= 34) {
-                automation.clearCache();
+                boolean cleared = automation.clearCache();
+                if (action.equals("set_text")) {
+                    if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
+                    setTextCacheClearCount++;
+                }
             }
             root = automation.getRootInActiveWindow();
             try {
@@ -392,6 +421,11 @@ public final class Control extends Instrumentation {
                     arguments = new Bundle();
                     arguments.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, (float) expected.getDouble("value"));
                 }
+                if (action.equals("set_text")) {
+                    arguments = new Bundle();
+                    arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            expected.getString("replacement_text"));
+                }
                 // One invocation only. No gesture fallback, retry, or application verdict.
                 accepted = Boolean.toString(target.performAction(actionId, arguments));
                 actionEndNs = SystemClock.elapsedRealtimeNanos();
@@ -426,6 +460,8 @@ public final class Control extends Instrumentation {
         targetCheckable = Boolean.toString(node.isCheckable());
         targetChecked = Boolean.toString(node.isChecked());
         targetScrollable = Boolean.toString(node.isScrollable());
+        targetEditable = Boolean.toString(node.isEditable());
+        targetPassword = Boolean.toString(node.isPassword());
         boolean supported = false;
         StringBuilder actions = new StringBuilder();
         for (AccessibilityNodeInfo.AccessibilityAction item : node.getActionList()) {
@@ -440,6 +476,8 @@ public final class Control extends Instrumentation {
                     || (expected.getBoolean("clickable_ancestor") && !supported)))
                 || (action.startsWith("scroll_") && (!node.isScrollable() || !supported))
                 || (action.equals("set_progress") && !supported)
+                || (action.equals("set_text") && (!supported || !node.isEditable() || node.isPassword()
+                    || node.isCheckable() || !string(node.getClassName()).equals("android.widget.EditText")))
                 || (action.equals("validated_touch") && !node.isCheckable())
                 || (action.equals("validated_area_double_tap") && (node.isClickable() || node.isLongClickable()
                     || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
@@ -789,7 +827,7 @@ public final class Control extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("control_protocol", "4");
-        result.putString("control_version", "1.11");
+        result.putString("control_version", "1.12");
         result.putString("control_action", action);
         result.putString("action_id", Integer.toString(actionId));
         result.putString("target_role", targetRole);
@@ -853,6 +891,14 @@ public final class Control extends Instrumentation {
         result.putString("target_checked", targetChecked);
         result.putString("target_scrollable", targetScrollable);
         result.putString("target_actions", targetActions);
+        if (action.equals("set_text")) {
+            result.putString("target_editable", targetEditable);
+            result.putString("target_password", targetPassword);
+            result.putString("set_text_cache_clear_count", Integer.toString(setTextCacheClearCount));
+            if (expected != null && expected.opt("replacement_text") instanceof String) {
+                result.putString("requested_text_base64", Base64.encodeToString(expected.optString("replacement_text").getBytes(StandardCharsets.US_ASCII), Base64.NO_WRAP));
+            }
+        }
         result.putString("guard_checked", guardChecked);
         if (error != null) { result.putString("control_error", error); }
         finish(error == null ? -1 : 0, result);

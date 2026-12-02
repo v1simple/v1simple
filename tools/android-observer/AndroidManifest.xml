@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.v1simple.observer" android:versionCode="12" android:versionName="1.11">
+    package="org.v1simple.observer" android:versionCode="13" android:versionName="1.12">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <application android:label="V1Simple bench observer" android:allowBackup="false"
         android:debuggable="false" android:hasCode="true" />

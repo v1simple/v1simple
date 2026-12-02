@@ -11,6 +11,7 @@ import threading
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -202,7 +203,7 @@ class FakeAdb:
                 node = next(n for n in nodes if all(n.attributes.get(k, "") == v for k, v in target.items()))
                 action = args[args.index("action") + 1]
                 fields = {"request": args[args.index("request") + 1], "control_protocol": "4",
-                          "action_id": str({"click":16,"long_click":32,"set_progress":16908349,
+                          "action_id": str({"click":16,"long_click":32,"set_progress":16908349,"set_text":2097152,
                                             "scroll_forward":4096,"scroll_backward":8192,"validated_touch":0,
                                             "validated_area_double_tap":0}[action]),
                           "target_role": "noninteractive_area" if action == "validated_area_double_tap" else "choice" if action == "validated_touch" else "checkable" if payload["checkable_target"]
@@ -235,7 +236,11 @@ class FakeAdb:
                         fields.update({name+"_attempts":"1",name+"_accepted":"true",
                                        name+"_start_ns":str(stamp),name+"_end_ns":str(stamp+1000000),
                                        name+"_uptime_ms":str(stamp//1000000)})
-                if action == "click" and "context_root" in payload:
+                if action == "set_text":
+                    fields.update(target_editable="true", target_password="false", set_text_cache_clear_count="2",
+                                  requested_text_base64=base64.b64encode(payload["replacement_text"].encode("ascii")).decode(),
+                                  target_actions=",".join(str(value) for value in node.action_ids))
+                if action in {"click", "set_text"} and "context_root" in payload:
                     fields.update(context_validated="true",context_mode="positive_context",
                                   context_count=str(len(payload["context"])),display_id="0",
                                   context_root_bounds=payload["context_root"]["bounds"])
@@ -554,8 +559,10 @@ class ObservationStreamTests(unittest.TestCase):
             device.start_observations(duration_ms=1000,output_directory=Path(directory)/"stream")
         self.assertEqual(factory.calls,[])
         fake.observer_version,fake.observer_code=OBSERVER_VERSION,OBSERVER_VERSION_CODE
-        with self.assertRaisesRegex(AndroidError,"private destination"):
-            device.start_observations(duration_ms=1000,output_directory=Path(__file__).parent/"forbidden-stream")
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root)/".git").mkdir()
+            with self.assertRaisesRegex(AndroidError,"private destination"):
+                device.start_observations(duration_ms=1000,output_directory=Path(root)/"forbidden-stream")
         self.assertEqual(factory.calls,[])
 
     def test_reader_thread_start_failure_cleans_owned_helper_and_process_before_returning_error(self):
@@ -2260,6 +2267,122 @@ class AndroidTests(unittest.TestCase):
         with self.assertRaisesRegex(AndroidError, "independent readback"):
             self.device.set_screen_timeout_ms(1800000)
         self.assertEqual(self.args(), [write, ["shell", "settings", "get", "system", "screen_off_timeout"]])
+
+    def text_editor(self):
+        device,target,context=self.contextual_dialog()
+        self.fake.xml=self.fake.xml.replace('text="Delete Generated Set?"','text="Sweep upper GHz"').replace(
+            'resource-id="example.app:id/ok" class="android.widget.Button" text="OK" clickable="true" actions="16"',
+            'resource-id="example.app:id/ok" class="android.widget.EditText" text="34.200" clickable="false" actions="2097152"')
+        tree=ET.fromstring(self.fake.xml)
+        field=next(node for node in tree.iter('node') if node.get('resource-id')=='example.app:id/ok')
+        field.set('password',str(False).lower())
+        self.fake.xml=ET.tostring(tree,encoding='unicode')
+        target=Selector(package="example.app",resource_id="example.app:id/ok",class_name="android.widget.EditText",
+                        text="34.200",visible=True)
+        context=(Selector(package="example.app",resource_id="example.app:id/prompt",text="Sweep upper GHz",visible=True),
+                 context[-1])
+        return device,target,context
+
+    def test_set_text_numeric_ghz_binds_original_native_editability_and_exact_replacement(self):
+        device,target,context=self.text_editor()
+        result=device.semantic_set_text(target,"34.300",context=context)
+        receipt=result.control_receipt
+        payload=json.loads(base64.b64decode(receipt["request_target_base64"]))
+        self.assertEqual(result.input_method,"semantic_set_text")
+        self.assertEqual(receipt["action_id"],"2097152")
+        self.assertEqual(receipt["requested_text"],"34.300")
+        self.assertEqual(payload["path"][0]["text"],"34.200")
+        self.assertEqual(payload["selector"]["text"],"34.200")
+        self.assertEqual(payload["replacement_text"],"34.300")
+        self.assertEqual(receipt["target_editable"],"true")
+        self.assertEqual(receipt["set_text_cache_clear_count"],"2")
+        self.assertTrue(receipt["response_admitted"])
+        self.assertTrue(receipt["action_attempted"])
+        self.assertTrue(receipt["accepted"])
+        self.assertEqual(len(self.control_calls()),1)
+        # Input admission retains the actual original target. It never invents
+        # a successful post-action field readback.
+        self.assertEqual(result.node.text,"34.200")
+        self.assertFalse(any(args[:3]==["shell","input","text"] for args in self.args()))
+
+    def test_set_text_refuses_stale_original_unsupported_noneditable_or_password_field_before_input(self):
+        for cause in ("stale_text","action","class","password","foreign","hidden","duplicate_context"):
+            device,target,context=self.text_editor()
+            if cause=="stale_text":self.fake.xml=self.fake.xml.replace('text="34.200"','text="34.250"')
+            elif cause=="action":self.fake.xml=self.fake.xml.replace('actions="2097152"','actions="16"')
+            elif cause=="class":self.fake.xml=self.fake.xml.replace('android.widget.EditText','android.widget.TextView')
+            elif cause in {"password","hidden"}:
+                tree=ET.fromstring(self.fake.xml)
+                field=next(node for node in tree.iter('node') if node.get('resource-id')=='example.app:id/ok')
+                field.set('password' if cause=='password' else 'visible-to-user',str(cause=='password').lower())
+                self.fake.xml=ET.tostring(tree,encoding='unicode')
+            elif cause=="foreign":self.fake.xml=self.fake.xml.replace('resource-id="example.app:id/ok"','resource-id="foreign.app:id/ok"')
+            else:context=(context[0],context[0])
+            with self.subTest(cause=cause),self.assertRaises(AndroidError):
+                device.semantic_set_text(target,"34.300",context=context)
+            self.assertEqual(self.control_calls(),[])
+
+    def test_set_text_validates_replacement_and_explicit_target_context_before_dispatch(self):
+        for value in (None,True,34.3,"", "34.200","x"*129,"34.300\n","é", "a\x00b"):
+            device,target,context=self.text_editor()
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                device.semantic_set_text(target,value,context=context)
+            self.assertEqual(self.control_calls(),[])
+        device,target,context=self.text_editor()
+        with self.assertRaises(ValueError):device.semantic_set_text(target,"34.300",context=())
+        self.assertEqual(self.control_calls(),[])
+
+    def test_set_text_api31_or_unknown_sdk_refuses_before_observation_or_input(self):
+        for sdk in ("31", "32", "33", "unknown"):
+            device,target,context=self.text_editor()
+            with self.subTest(sdk=sdk),patch.object(device,"_text",return_value=sdk),patch.object(device,"snapshot") as snapshot:
+                with self.assertRaises(AndroidError):device.semantic_set_text(target,"34.300",context=context)
+                snapshot.assert_not_called()
+            self.assertEqual(self.control_calls(),[])
+
+    def test_set_text_changed_helper_after_action_is_uncertain_and_keeps_original_source(self):
+        device,target,context=self.text_editor()
+        self.fake.observer_hashes=["a"*64,"a"*64,"c"*64]
+        with self.assertRaises(AndroidControlError) as caught:
+            device.semantic_set_text(target,"34.300",context=context)
+        self.assertEqual(caught.exception.code,"post_action_identity_or_clock_check_failed")
+        self.assertEqual(caught.exception.control_receipt["requested_text"],"34.300")
+        self.assertEqual(caught.exception.node.text,"34.200")
+        self.assertEqual(len(self.control_calls()),1)
+
+    def test_set_text_native_false_accepted_is_terminal_and_not_a_field_readback(self):
+        device,target,context=self.text_editor()
+        self.fake.control_overrides={"accepted":"false"}
+        result=device.semantic_set_text(target,"34.300",context=context)
+        self.assertFalse(result.control_receipt["accepted"])
+        self.assertTrue(result.control_receipt["response_admitted"])
+        self.assertEqual(result.node.text,"34.200")
+        self.assertEqual(len(self.control_calls()),1)
+
+    def test_set_text_uncertain_reply_retains_once_request_and_has_no_typing_fallback(self):
+        device,target,context=self.text_editor()
+        self.fake.control_timeout=True
+        with self.assertRaises(AndroidControlError) as caught:
+            device.semantic_set_text(target,"34.300",context=context)
+        error=caught.exception
+        self.assertEqual(error.code,"uncertain_dispatch")
+        self.assertEqual(error.control_receipt["requested_text"],"34.300")
+        self.assertFalse(error.control_receipt["response_admitted"])
+        self.assertNotIn("accepted",error.control_receipt)
+        self.assertEqual(error.snapshot.select_unique(target).text,"34.200")
+        self.assertEqual(len(self.control_calls()),1)
+        self.assertFalse(any(args[:2]==["shell","input"] for args in self.args()))
+
+    def test_set_text_wrong_argument_editability_cache_context_or_identity_receipt_is_terminal(self):
+        for changes in ({"target_editable":"false"},{"target_password":"true"},{"set_text_cache_clear_count":"1"},
+                        {"requested_text_base64":base64.b64encode(b"34.400").decode()},
+                        {"context_validated":"false"},{"target_actions":"16"}, {"control_action":"click"}):
+            device,target,context=self.text_editor()
+            self.fake.control_overrides=changes
+            with self.subTest(changes=changes),self.assertRaises(AndroidControlError):
+                device.semantic_set_text(target,"34.300",context=context)
+            self.assertEqual(len(self.control_calls()),1)
+
 
 
 if __name__ == "__main__":

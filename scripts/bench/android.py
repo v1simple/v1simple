@@ -25,8 +25,8 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.11"
-OBSERVER_VERSION_CODE = "12"
+OBSERVER_VERSION = "1.12"
+OBSERVER_VERSION_CODE = "13"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
 STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
@@ -1058,6 +1058,21 @@ class AndroidDevice:
             raise ValueError("Android progress must be a finite number")
         return self._semantic_action(selector, "set_progress", value=float(value))
 
+    def semantic_set_text(self, selector: Selector, text: str, *, context: tuple[Selector, ...]) -> ActionResult:
+        """Set one directly observed editable field once; admission is not readback.
+
+        This initial numeric-editor route accepts bounded printable ASCII only.
+        The exact original text and positive surrounding context are revalidated
+        natively before ACTION_SET_TEXT. No typing or gesture fallback exists.
+        """
+        if (not isinstance(text, str) or not 1 <= len(text) <= 128
+                or any(not 0x20 <= ord(char) <= 0x7e for char in text)
+                or not isinstance(selector, Selector) or selector.class_name != "android.widget.EditText"
+                or not isinstance(selector.text, str) or not selector.text
+                or text == selector.text or not context):
+            raise ValueError("set text requires its exact original EditText, printable replacement and positive context")
+        return self._semantic_action(selector, "set_text", replacement_text=text, context=context)
+
     def semantic_scroll(self, selector: Selector, *, direction: str) -> ActionResult:
         """Invoke one advertised forward or backward accessibility scroll."""
         if direction not in {"forward", "backward"}:
@@ -1071,9 +1086,10 @@ class AndroidDevice:
 
     def _semantic_action(self, selector: Selector, action: str, *, clickable_ancestor: bool = False,
                          expected_checked: bool | None = None, value: float | None = None,
-                         checkable_target: bool = False, context: tuple[Selector, ...] = ()) -> ActionResult:
+                         checkable_target: bool = False, context: tuple[Selector, ...] = (),
+                         replacement_text: str | None = None) -> ActionResult:
         """One explicit semantic action, with no retries after dispatch."""
-        action_id = {"click": 16, "long_click": 32, "set_progress": 16908349,
+        action_id = {"click": 16, "long_click": 32, "set_progress": 16908349, "set_text": 2097152,
                      "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0,
                      "validated_area_double_tap": 0}.get(action)
         if action_id is None or (clickable_ancestor and action not in {"click", "long_click"}):
@@ -1084,7 +1100,14 @@ class AndroidDevice:
             raise ValueError("a checkable action target requires an explicit click and expected checked state")
         if not isinstance(context, tuple):
             raise ValueError("semantic input context must be an explicit selector tuple")
-        contextual_click = action == "click" and bool(context)
+        if action == "set_text" and (not isinstance(replacement_text, str)
+                or not 1 <= len(replacement_text) <= 128
+                or any(not 0x20 <= ord(char) <= 0x7e for char in replacement_text)
+                or not context):
+            raise ValueError("set text requires its exact bounded replacement and positive context")
+        if action != "set_text" and replacement_text is not None:
+            raise ValueError("replacement text belongs only to ACTION_SET_TEXT")
+        contextual_click = action in {"click", "set_text"} and bool(context)
         if contextual_click and (not isinstance(context, tuple) or not 2 <= len(context) <= 8
                 or clickable_ancestor or expected_checked is not None or checkable_target
                 or not isinstance(selector, Selector) or not selector.package or not selector.resource_id
@@ -1097,6 +1120,13 @@ class AndroidDevice:
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
+        if action == "set_text":
+            try:
+                sdk = int(self._text(["shell", "getprop", "ro.build.version.sdk"], deadline))
+            except ValueError as exc:
+                raise AndroidError("set text needs an observed supported Android SDK") from exc
+            if sdk < 34:
+                raise AndroidError("set text freshness requires Android API34 or later")
         snapshot = self.snapshot(deadline_ns=deadline)
         anchor = snapshot.select_unique(selector)
         path = [anchor]
@@ -1127,13 +1157,18 @@ class AndroidDevice:
             raise AndroidError("selected UI node is not an enabled semantic action target")
         if action == "long_click" and clickable_ancestor and 32 not in node.action_ids:
             raise AndroidError("long-click ancestor does not advertise ACTION_LONG_CLICK")
-        if contextual_click and 16 not in node.action_ids:
+        if action == "click" and contextual_click and 16 not in node.action_ids:
             raise AndroidError("contextual click target does not advertise ACTION_CLICK")
         if action.startswith("scroll_") and not node.scrollable:
             raise AndroidError("selected UI node is not scrollable")
         # Rich action metadata is mandatory for the newly supported operations.
-        if action in {"set_progress", "scroll_forward", "scroll_backward"} and action_id not in node.action_ids:
+        if action in {"set_progress", "set_text", "scroll_forward", "scroll_backward"} and action_id not in node.action_ids:
             raise AndroidError("selected UI node does not advertise the requested action")
+        if action == "set_text" and (node.class_name != "android.widget.EditText"
+                or selector.class_name != "android.widget.EditText" or selector.text != node.text
+                or replacement_text == node.text or node.attributes.get("password") != "false"
+                or node.checkable):
+            raise AndroidError("set text needs a direct nonpassword original editable field")
         range_info = dict(node.range_info) if node.range_info is not None else None
         if action == "set_progress" and (range_info is None or value is None
                 or not range_info["min"] <= value <= range_info["max"]
@@ -1249,6 +1284,8 @@ class AndroidDevice:
             payload["area_root"] = area_root
         if context_root is not None:
             payload["context_root"] = context_root
+        if action == "set_text":
+            payload["replacement_text"] = replacement_text
         if not snapshot.foreground_activity.startswith(node.package + "/"):
             raise AndroidError("semantic control target is outside the foreground package")
         if (self._boot_id(deadline) != snapshot.boot_id
@@ -1275,6 +1312,9 @@ class AndroidDevice:
                           ("requested_value", payload["value"])):
             if item is not None:
                 request_receipt[key] = item
+
+        if action == "set_text":
+            request_receipt["requested_text"] = replacement_text
 
         def failure(code: str, admitted: dict | None = None) -> AndroidControlError:
             receipt = dict(request_receipt)
@@ -1337,6 +1377,12 @@ class AndroidDevice:
             if expected_checked is not None and fields.get("guard_checked") != str(expected_checked).lower():
                 raise ValueError()
             if fields.get("target_role") != target_role:
+                raise ValueError()
+            if action == "set_text" and (fields.get("target_editable") != "true"
+                    or fields.get("target_password") != "false"
+                    or fields.get("set_text_cache_clear_count") != "2"
+                    or fields.get("requested_text_base64") != base64.b64encode(replacement_text.encode("ascii")).decode()
+                    or 2097152 not in tuple(int(item) for item in fields.get("target_actions", "").split(",") if item)):
                 raise ValueError()
             if contextual_click and (fields.get("context_validated") != "true"
                     or fields.get("context_mode") != "positive_context"

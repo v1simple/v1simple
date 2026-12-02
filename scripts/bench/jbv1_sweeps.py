@@ -15,7 +15,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from android import AndroidDevice, Selector, parse_ui
+from android import AndroidControlError, AndroidDevice, OBSERVER_VERSION, Selector, parse_ui
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
 from jbv1 import (Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SUPPORTED_VERSION,
                   _bounds, _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
@@ -209,6 +209,73 @@ def _cf_selector():
     return _selector("tvCF", text="CF", class_name="android.widget.TextView", visible=True, enabled=True, clickable=True)
 
 
+def _zero_touch_target_change(error, action, driver, context):
+    """Only an admitted completed precondition failure can refresh the target."""
+    if not isinstance(error, AndroidControlError) or error.code != "controller_rejected_or_uncertain":
+        return False
+    receipt = dict(error.control_receipt)
+    expected = {"response_admitted": True, "control_error": "target_changed", "action_attempted": "false",
+        "accepted": "unknown", "control_action": "validated_area_double_tap", "input_method": "validated_area_double_tap",
+        "control_protocol": "4", "control_version": OBSERVER_VERSION, "action_id": "0",
+        "target_role": "noninteractive_area", "context_validated": "false", "context_count": "3", "tap_count_requested": "2",
+        "before_ns": "0", "action_start_ns": "0", "action_end_ns": "0"}
+    for event in ("tap1_down", "tap1_up", "tap2_down", "tap2_up"):
+        expected.update({event + "_attempts": "0", event + "_accepted": "unknown",
+                         **{event + suffix: "0" for suffix in ("_start_ns", "_end_ns", "_uptime_ms")}})
+    if any(not _same(receipt.get(key), value) for key, value in expected.items()):
+        return False
+    snapshot = error.snapshot
+    sources = [row for row in driver.observations if row.get("source_id") == action.get("source_id")]
+    if snapshot is None or len(sources) != 1 or not isinstance(error.raw_control_response, str):
+        return False
+    source, raw = sources[0], action.get("raw_source") or {}
+    xml = snapshot.raw_xml.encode() if isinstance(snapshot.raw_xml, str) else snapshot.raw_xml
+    if (action.get("outcome") != "error" or action.get("error_code") != error.code
+            or action.get("input_method") != "validated_area_double_tap"
+            or not _same(action.get("control_receipt"), receipt)
+            or not _same(action.get("host_bounds_ns"), [error.host_start_ns, error.host_end_ns])
+            or not _bounds(action.get("host_bounds_ns"))
+            or action.get("session_id") != driver.session_id or action.get("boot_id") != driver.boot_id
+            or source.get("boot_id") != driver.boot_id or snapshot.boot_id != driver.boot_id
+            or snapshot.foreground_activity != PACKAGE + "/.V1Screen"
+            or source.get("foreground_activity") != snapshot.foreground_activity
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt.get("observer_apk_sha256", ""))
+            or receipt.get("observer_apk_sha256") != driver.device.observer_apk_sha256
+            or receipt.get("observer_apk_sha256") != snapshot.observer_apk_sha256
+            or source.get("observer_apk_sha256") != snapshot.observer_apk_sha256
+            or not re.fullmatch(r"[0-9a-f]{32}", receipt.get("request", ""))
+            or raw.get("sha256") != hashlib.sha256(xml).hexdigest()
+            or raw.get("sha256") != source.get("ui_xml_sha256")
+            or raw.get("host_bounds_ns") != source.get("host_bounds_ns")
+            or not _bounds(source.get("host_bounds_ns")) or source["host_bounds_ns"][1] > action["host_bounds_ns"][0]
+            or raw.get("boot_id") != driver.boot_id or raw.get("foreground_activity") != snapshot.foreground_activity
+            or action.get("raw_control_response", {}).get("sha256") != hashlib.sha256(error.raw_control_response.encode()).hexdigest()):
+        return False
+    try:
+        payload = json.loads(base64.b64decode(receipt["request_target_base64"], validate=True))
+        if not isinstance(payload, dict):
+            return False
+        selector = _selector("llSettings", class_name="android.widget.LinearLayout")
+        nodes = parse_ui(snapshot.raw_xml)
+        targets = [node for node in nodes if selector.matches(node)]
+        if len(targets) != 1 or type(payload.get("target_steps")) is not int or payload["target_steps"] != 0:
+            return False
+        def description(node):
+            return {key: node.attributes.get(key, "") for key in ("package", "resource-id", "text", "content-desc", "class", "bounds")}
+        target = targets[0]
+        actual = action.get("target") or {}
+        return (_same(payload.get("selector"), {key: value for key, value in vars(selector).items() if value is not None})
+            and isinstance(payload.get("path"), list) and _same(payload["path"][0], description(target))
+            and actual.get("resource_id") == target.resource_id and actual.get("bounds") == list(target.bounds)
+            and _same(payload.get("context"), [{"selector": {key: value for key, value in vars(item).items() if value is not None},
+                    "description": description(next(node for node in nodes if item.matches(node))),
+                    "checkable": next(node for node in nodes if item.matches(node)).checkable,
+                    "checked": next(node for node in nodes if item.matches(node)).checked} for item in context])
+            and all(len([node for node in nodes if item.matches(node)]) == 1 for item in context))
+    except (KeyError, ValueError, TypeError, IndexError, StopIteration, binascii.Error):
+        return False
+
+
 def _latest(events):
     rows = [row for row in events if row.get("state") == "detector_command"]
     if not rows:
@@ -306,21 +373,59 @@ class _Navigation(_SharedNavigation):
                          start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
 
     def show_current(self, *, deadline_ns):
-        row = self.driver.observe("before_current_sweeps")
+        row = self.driver.observe("before_current_sweeps", deadline_ns=deadline_ns)
         if row["fields"].get("screen") == "current_sweeps":
             return row
         if row["fields"].get("quick_cf_visible") is True:
             action = self.driver.semantic_click("close_cf_popup", _selector("tvClose", text="CLOSE", clickable=True))
             row = self.wait({"screen": "v1", "connected": True}, "main_before_current_sweeps",
                             start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
-        fields = row["fields"]
-        if any(not isinstance(fields.get(key), str) or not fields[key] for key in MAIN_KEYS[3:]):
-            raise Incomplete("Current Sweeps navigation has no positive original app context")
-        context = tuple(_selector(resource, text=text) for resource, text in (
-            ("tvJBV1info", fields["app_info"]), ("tvV1C", "GN2"),
-            ("tvProfileSweeps", fields["programming_profile_label"])))
-        action = self.driver.validated_area_double_tap("show_current_sweeps", _selector("llSettings",
-            class_name="android.widget.LinearLayout"), context=context)
+        if "current_sweeps_navigation" in self.proof:
+            raise Incomplete("Current Sweeps navigation already consumed its once-only gesture admission")
+        expected = {key: row["fields"].get(key) for key in MAIN_KEYS}
+        navigation = {"original_deadline_ns": deadline_ns, "controller_attempts": [], "refresh_used": False}
+        self.proof["current_sweeps_navigation"] = navigation
+        self.save()
+        for attempt in range(2):
+            fields = row["fields"]
+            if (fields.get("screen") != "v1" or fields.get("connected") is not True or fields.get("device_generation") != "GN2"
+                    or any(not isinstance(fields.get(key), str) or not fields[key] for key in MAIN_KEYS[3:])
+                    or any(not _same(fields.get(key), expected[key]) for key in MAIN_KEYS)):
+                raise Incomplete("Current Sweeps refresh lacks the same positive Main/version/GN2/profile context")
+            # The SDK owns one timeout for all preflight and control work. Do
+            # not start it if that complete budget cannot fit the original window.
+            if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
+                raise Incomplete("Current Sweeps controller cannot fit the original response deadline")
+            context = tuple(_selector(resource, text=text) for resource, text in (
+                ("tvJBV1info", fields["app_info"]), ("tvV1C", "GN2"),
+                ("tvProfileSweeps", fields["programming_profile_label"])))
+            count = len(self.driver.actions)
+            navigation["controller_attempts"].append({"source_id": row["source_id"], "action_index": count})
+            self.save()
+            if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
+                raise Incomplete("Current Sweeps durable intent exhausted the original controller budget")
+            try:
+                action = self.driver.validated_area_double_tap("show_current_sweeps" + ("_rediscovered" if attempt else ""),
+                    _selector("llSettings", class_name="android.widget.LinearLayout"), context=context)
+            except AndroidControlError as exc:
+                self.save()
+                actions = self.driver.actions[count:]
+                if attempt or len(actions) != 1 or not _zero_touch_target_change(exc, actions[0], self.driver, context):
+                    raise
+                navigation.update(refresh_used=True, first_error=exc.code, zero_touch_request=exc.control_receipt["request"])
+                self.save()
+                row = self.driver.observe("current_sweeps_precondition_refresh", deadline_ns=deadline_ns)
+                if (not _bounds(row.get("host_bounds_ns")) or row["host_bounds_ns"][0] < actions[0]["host_bounds_ns"][1]
+                        or row["host_bounds_ns"][1] > deadline_ns or row.get("source_id") == actions[0].get("source_id")
+                        or row.get("boot_id") != self.driver.boot_id
+                        or row.get("observer_apk_sha256") != actions[0]["control_receipt"]["observer_apk_sha256"]):
+                    raise Incomplete("Current Sweeps precondition refresh is stale, late or from another Android identity")
+                navigation["refreshed_source_id"] = row["source_id"]
+                self.save()
+                continue
+            if not _bounds(action.get("host_bounds_ns")) or action["host_bounds_ns"][1] > deadline_ns:
+                raise Incomplete("Current Sweeps input completed outside the original response deadline")
+            break
         self.save()
         return self.wait({"screen": "current_sweeps"}, "current_sweeps_dialog",
                          start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)

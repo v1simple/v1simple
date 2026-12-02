@@ -187,7 +187,11 @@ Recipes that explicitly select silence after completion retain that silence.
 input, requires its exact `0x13` settings write and fresh `0x19`/`0x20` section
 and `0x16`/`0x17` sweep exchanges, then reads the actual **Current Sweeps** table.
 The configured double-tap on the settings strip opens this table using one
-natively validated double-tap. All fixture sweep indices and integer MHz edges
+natively validated double-tap. If its controller proves a layout rejection sent
+zero touch events, the recipe may capture the complete context again and make
+one new admission attempt within the original deadline. Any attempted or
+uncertain touch is terminal; the recipe permits at most one actual double-tap.
+All fixture sweep indices and integer MHz edges
 must agree with the returned data. A cached table opened without those fresh
 exchanges cannot pass. The recipe restores the original six settings bytes
 through the app and verifies a fresh complete readback before stopping the

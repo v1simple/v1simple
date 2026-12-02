@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
-from android import parse_ui
+from android import AndroidControlError, ActionResult, UiSnapshot, parse_ui
 from behavior_state import Incomplete, atomic_json
 import jbv1_sweeps as subject
 from jbv1 import SUPPORTED_VERSION
@@ -469,6 +469,142 @@ class CacheRecoveryTests(unittest.TestCase):
                     with self.assertRaises(Incomplete):
                         owner.cleanup_cache()
                 self.assertEqual((rig.long_clicks, rig.deletes), (1, 1))
+
+
+class NavigationDevice:
+    def __init__(self, fault=None):
+        self.observation_backend="observer"
+        self.observer_apk_sha256='b'*64
+        self.timeout_s=.0001
+        self.fault=fault
+        self.counter=self.calls=self.gestures=0
+        self.now=1000
+        self.dialog=False
+    def snapshot(self, *, deadline_ns=None):
+        self.counter+=1
+        raw=main().raw_xml.replace('</hierarchy>',node(subject.PACKAGE+':id/llSettings',
+            **{'class':'android.widget.LinearLayout'})+'</hierarchy>')
+        if self.dialog:
+            raw='<hierarchy>'+node('android:id/alertTitle','Current Sweeps')+node('android:id/message',
+                '1:  24050 - 24150\n2:  34100 - 34200')+'</hierarchy>'
+        if self.counter==3 and self.fault=='context':raw=raw.replace('Unknown','Different')
+        if self.counter==3 and self.fault=='version':raw=raw.replace(subject.SUPPORTED_VERSION,'2099.01.01')
+        if self.counter==3 and self.fault=='generation':raw=raw.replace('GN2','GN1')
+        start=1000+self.counter*100
+        if self.counter==3 and self.fault=='expired':start=10_000_001
+        return UiSnapshot(parse_ui(raw),raw,start,start+10,1.,1.1,subject.PACKAGE+'/.V1Screen',
+            'other' if self.counter==3 and self.fault=='boot' else 'fixture-boot',observation_backend='observer',
+            observer_apk_sha256='b'*64,observer_protocol='1',observer_version=subject.OBSERVER_VERSION)
+    def validated_area_double_tap(self, selector, *, context):
+        self.calls+=1
+        source=self.snapshot()
+        target=source.select_unique(selector)
+        start,end=source.host_end_ns+10,source.host_end_ns+20
+        def describe(item):
+            return {key:item.attributes.get(key,'') for key in ('package','resource-id','text','content-desc','class','bounds')}
+        payload={'path':[describe(target)],'selector':{key:value for key,value in vars(selector).items() if value is not None},
+            'target_steps':0,'context':[{'selector':{key:value for key,value in vars(item).items() if value is not None},
+                'description':describe(source.select_unique(item)),'checkable':source.select_unique(item).checkable,
+                'checked':source.select_unique(item).checked} for item in context]}
+        receipt={'request':str(self.calls)*32,'response_admitted':True,'control_error':'target_changed',
+            'action_attempted':'false','accepted':'unknown','control_action':'validated_area_double_tap',
+            'input_method':'validated_area_double_tap','control_protocol':'4','control_version':subject.OBSERVER_VERSION,
+            'action_id':'0','target_role':'noninteractive_area','context_validated':'false','context_count':'3',
+            'tap_count_requested':'2','before_ns':'0','action_start_ns':'0','action_end_ns':'0',
+            'observer_apk_sha256':'b'*64,'request_target_base64':base64.b64encode(json.dumps(payload).encode()).decode()}
+        for event in ('tap1_down','tap1_up','tap2_down','tap2_up'):
+            receipt.update({event+'_attempts':'0',event+'_accepted':'unknown',
+                **{event+suffix:'0' for suffix in ('_start_ns','_end_ns','_uptime_ms')}})
+        if self.calls==1:
+            mutations={'attempted':('action_attempted','true'),'unknown':('action_attempted','unknown'),
+                'touch':('tap1_down_attempts','1'),'unadmitted':('response_admitted',False),
+                'other_error':('control_error','foreground_window_changed'),'protocol':('control_protocol','3'),
+                'helper':('observer_apk_sha256','a'*64),'nonce':('request','bad')}
+            if self.fault in mutations:
+                key,value=mutations[self.fault];receipt[key]=value
+            if self.fault=='missing':del receipt['tap2_up_attempts']
+            if self.fault=='payload':
+                payload['context'][0]['selector']['text']='wrong';receipt['request_target_base64']=base64.b64encode(json.dumps(payload).encode()).decode()
+            if self.fault=='budget_after_error':self.now=9_950_000
+            raise AndroidControlError('controller_rejected_or_uncertain',receipt,host_start_ns=start,host_end_ns=end,
+                snapshot=source,node=target,raw_control_response='fixture admitted zero-touch response')
+        if self.fault=='repeated':
+            raise AndroidControlError('controller_rejected_or_uncertain',receipt,host_start_ns=start,host_end_ns=end,
+                snapshot=source,node=target,raw_control_response='fixture second zero-touch response')
+        self.gestures+=1
+        if self.fault=='uncertain_second':
+            raise AndroidControlError('uncertain_dispatch',{'response_admitted':False},host_start_ns=start,
+                host_end_ns=end,snapshot=source,node=target,raw_control_response=None)
+        self.dialog=True
+        return ActionResult(start,end,source,target,input_method='validated_area_double_tap',
+            control_receipt={'response_admitted':True,'action_attempted':True,'accepted':True})
+
+
+class SweepNavigationRefreshTests(unittest.TestCase):
+    def setup_navigation(self,directory,fault=None):
+        device=NavigationDevice(fault)
+        driver=subject.Jbv1Driver(device,Path(directory)/'android',session_id='fixture-navigation',
+            package=subject.PACKAGE,read_fields=subject.read_fields)
+        proof={'app_lifecycle':[]}
+        runner=SimpleNamespace(pump=lambda:None,replay=None,wait=lambda duration:None)
+        navigation=subject._Navigation(runner,driver,proof,Path(directory)/'proof.json')
+        if fault=='save_expired':
+            original_save=navigation.save
+            def save():
+                original_save()
+                if len(proof.get('current_sweeps_navigation',{}).get('controller_attempts',[]))==2:
+                    device.now=9_950_000
+            navigation.save=save
+        return navigation,device,driver,proof
+
+    def test_authenticated_zero_touch_refresh_retains_error_and_source_before_one_actual_gesture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            nav,device,driver,proof=self.setup_navigation(directory)
+            with patch.object(subject.time,'monotonic_ns',lambda:device.now):
+                result=nav.show_current(deadline_ns=10_000_000)
+            self.assertEqual(result['fields']['screen'],'current_sweeps')
+            self.assertEqual((device.calls,device.gestures),(2,1))
+            self.assertTrue(proof['current_sweeps_navigation']['refresh_used'])
+            self.assertEqual(proof['current_sweeps_navigation']['original_deadline_ns'],10_000_000)
+            first=driver.actions[0]
+            for field in ('raw_source','raw_control_response'):
+                self.assertTrue((driver.directory/first[field]['path']).is_file())
+            self.assertEqual(first['control_receipt']['action_attempted'],'false')
+            self.assertEqual(len(driver.actions),2)
+            with self.assertRaises(Incomplete):
+                # A later call with Main must not create another gesture budget.
+                device.dialog=False
+                nav.show_current(deadline_ns=10_000_000)
+            self.assertEqual(device.gestures,1)
+
+    def test_unknown_attempted_unadmitted_wrong_context_or_expired_cases_do_not_redispatch(self):
+        for fault in ('attempted','unknown','touch','missing','unadmitted','other_error','protocol','helper','nonce',
+                      'payload','context','version','generation','boot','expired','budget_after_error','save_expired'):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as directory:
+                nav,device,driver,proof=self.setup_navigation(directory,fault)
+                with patch.object(subject.time,'monotonic_ns',lambda:device.now),self.assertRaises((Incomplete,AndroidControlError)):
+                    nav.show_current(deadline_ns=10_000_000)
+                self.assertEqual(device.calls,1)
+                self.assertEqual(device.gestures,0)
+                self.assertEqual(len(driver.actions),1)
+
+    def test_second_rejection_or_uncertain_input_is_never_followed_by_a_third_controller(self):
+        for fault in ('repeated','uncertain_second'):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as directory:
+                nav,device,driver,proof=self.setup_navigation(directory,fault)
+                with patch.object(subject.time,'monotonic_ns',lambda:device.now),self.assertRaises(AndroidControlError):
+                    nav.show_current(deadline_ns=10_000_000)
+                self.assertEqual(device.calls,2)
+                self.assertLessEqual(device.gestures,1)
+                self.assertEqual(len(driver.actions),2)
+
+    def test_original_budget_must_fit_the_sdk_deadline_before_any_controller_starts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            nav,device,driver,proof=self.setup_navigation(directory)
+            device.now=9_950_000
+            with patch.object(subject.time,'monotonic_ns',lambda:device.now),self.assertRaises(Incomplete):
+                nav.show_current(deadline_ns=10_000_000)
+            self.assertEqual((device.calls,device.gestures),(0,0))
 
 
 if __name__ == "__main__":

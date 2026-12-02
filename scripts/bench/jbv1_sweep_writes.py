@@ -6,15 +6,17 @@ restoration. No public adapter or historical two-slot capture grader is changed.
 
 from copy import deepcopy
 import base64
+import binascii
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import time
 from types import SimpleNamespace
 
-from android import Selector, parse_ui
+from android import AndroidControlError, OBSERVER_VERSION, Selector, parse_ui
 from behavior_capture import ReplaySession, CaptureError, is_idle_notification
 from behavior_state import Incomplete, atomic_json
 from jbv1 import (
@@ -77,6 +79,107 @@ RELEVANT = {
     "notification_skipped",
     "session_transport",
 }
+
+
+def _zero_input_set_text_refusal(error, action, driver, body, target):
+    """Authenticate this selected controller's completed, zero-input refusal."""
+    if not isinstance(error, AndroidControlError) or error.code != "controller_rejected_or_uncertain":
+        return False
+    receipt = dict(error.control_receipt)
+    requested = f"{_table(target)[1]['upperMHz'] / 1000:.3f}"
+    expected = {
+        "response_admitted": True, "control_error": "target_not_unique",
+        "action_attempted": "false", "accepted": "unknown", "control_action": "set_text",
+        "input_method": "semantic_set_text", "control_protocol": "4", "control_version": OBSERVER_VERSION,
+        "action_id": "2097152", "target_role": "anchor", "target_steps": 0,
+        "context_validated": "false", "context_count": "3", "context_mode": "positive_context",
+        "before_ns": "0", "action_start_ns": "0", "action_end_ns": "0",
+        "set_text_cache_clear_count": "1", "target_base64": "", "requested_text": requested,
+        "requested_text_base64": base64.b64encode(requested.encode("ascii")).decode(),
+    }
+    if any(not _exact(receipt.get(key), value) for key, value in expected.items()):
+        return False
+    snapshot = error.snapshot
+    sources = [r for r in driver.observations if r.get("source_id") == action.get("source_id")]
+    if snapshot is None or len(sources) != 1 or not isinstance(error.raw_control_response, str):
+        return False
+    source, raw = sources[0], action.get("raw_source") or {}
+    xml = snapshot.raw_xml.encode() if isinstance(snapshot.raw_xml, str) else snapshot.raw_xml
+    digest = hashlib.sha256(xml).hexdigest()
+    if (action.get("outcome") != "error" or action.get("error_code") != error.code
+            or action.get("kind") != "set_owned_ka_upper" or action.get("value") != requested
+            or action.get("input_method") != "semantic_set_text"
+            or not _exact(action.get("control_receipt"), receipt)
+            or not _exact(action.get("host_bounds_ns"), [error.host_start_ns, error.host_end_ns])
+            or not _bounds(action.get("host_bounds_ns"))
+            or action.get("session_id") != driver.session_id or source.get("session_id") != driver.session_id
+            or action.get("boot_id") != driver.boot_id or source.get("boot_id") != driver.boot_id
+            or snapshot.boot_id != driver.boot_id or snapshot.foreground_activity != EDITOR_ACTIVITY
+            or source.get("foreground_activity") != EDITOR_ACTIVITY
+            or raw.get("foreground_activity") != EDITOR_ACTIVITY or raw.get("boot_id") != driver.boot_id
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt.get("observer_apk_sha256", ""))
+            or receipt.get("observer_apk_sha256") != driver.device.observer_apk_sha256
+            or snapshot.observer_apk_sha256 != receipt.get("observer_apk_sha256")
+            or source.get("observer_apk_sha256") != receipt.get("observer_apk_sha256")
+            or not re.fullmatch(r"[0-9a-f]{32}", receipt.get("request", ""))
+            or raw.get("sha256") != digest or source.get("ui_xml_sha256") != digest
+            or not _exact(raw.get("host_bounds_ns"), source.get("host_bounds_ns"))
+            or not _bounds(source.get("host_bounds_ns"))
+            or source["host_bounds_ns"][1] > action["host_bounds_ns"][0]
+            or action.get("raw_control_response", {}).get("sha256") != hashlib.sha256(error.raw_control_response.encode()).hexdigest()):
+        return False
+    try:
+        # Rejoin the admitted native result, rather than trusting copied flags.
+        native = {}
+        for line in error.raw_control_response.splitlines():
+            if line.startswith("INSTRUMENTATION_RESULT: ") and "=" in line:
+                key, value = line[len("INSTRUMENTATION_RESULT: "):].split("=", 1)
+                if key in native:
+                    return False
+                native[key] = value
+        if (len(re.findall(r"^INSTRUMENTATION_CODE:\s*0\s*$", error.raw_control_response, re.MULTILINE)) != 1
+                or re.findall(r"^INSTRUMENTATION_CODE:.*$", error.raw_control_response, re.MULTILINE) != ["INSTRUMENTATION_CODE: 0"]
+                or any(not _exact(receipt.get(k), v) for k, v in native.items())
+                or any(k not in native for k in expected if k not in {
+                    "response_admitted", "input_method", "target_role", "target_steps", "requested_text"})
+                or not (0 < int(native["device_start_ns"]) <= int(native["device_end_ns"]))):
+            return False
+        fields = read_fields(snapshot)
+        if not _exact(fields, source.get("fields")):
+            return False
+        actual_body = admit_editor(fields, body["ranges"])
+        if any(not _exact(actual_body.get(k), body.get(k)) for k in ("name", "ranges", "texts")):
+            return False
+        payload = json.loads(base64.b64decode(receipt["request_target_base64"], validate=True))
+        nodes = parse_ui(snapshot.raw_xml)
+        selector = Selector(package=PACKAGE, resource_id=PACKAGE + ":id/etUpper2",
+                            class_name="android.widget.EditText", text=body["texts"]["etUpper2"], visible=True)
+        matches = [n for n in nodes if selector.matches(n)]
+        if len(matches) != 1:
+            return False
+        def description(node):
+            return {k: node.attributes.get(k, "") for k in ("package", "resource-id", "text", "content-desc", "class", "bounds")}
+        context = []
+        for suffix in ("etLower1", "etUpper1", "etLower2"):
+            guard = Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + suffix,
+                             text=body["texts"][suffix], visible=True)
+            found = [n for n in nodes if guard.matches(n)]
+            if len(found) != 1:
+                return False
+            context.append({"selector": {k: v for k, v in vars(guard).items() if v is not None},
+                            "description": description(found[0]), "checkable": found[0].checkable, "checked": found[0].checked})
+        anchor = matches[0]
+        return (isinstance(payload, dict)
+            and _exact(payload.get("selector"), {k: v for k, v in vars(selector).items() if v is not None})
+            and _exact(payload.get("path"), [description(anchor)])
+            and type(payload.get("target_steps")) is int and payload["target_steps"] == 0
+            and payload.get("clickable_ancestor") is False and payload.get("checkable_target") is False
+            and payload.get("replacement_text") == requested and _exact(payload.get("context"), context)
+            and all(payload.get(k) is None for k in ("expected_checked", "guard_steps", "guard", "value", "range", "choice_parent"))
+            and action.get("target") == {"resource_id": anchor.resource_id, "text": anchor.text,
+                "content_desc": anchor.content_desc, "bounds": list(anchor.bounds)})
+    except (KeyError, ValueError, TypeError, IndexError, binascii.Error):
+        return False
 
 
 class SixSlotReplaySession(ReplaySession):
@@ -994,6 +1097,73 @@ class Owner(CacheOwner):
         _require_pass(result)
         return read
 
+    def _set_upper(self, intent, editor, body, target):
+        if "text_input_admission" in intent:
+            raise Incomplete("SET_TEXT intent has already consumed its input admission")
+        admission = {"original_deadline_ns": intent["deadline_ns"], "attempts": [], "refresh_used": False}
+        intent["text_input_admission"] = admission
+        original = deepcopy(body)
+        row = editor
+        for attempt in range(2):
+            body = admit_editor(row["fields"], original["ranges"])
+            if any(not _exact(body.get(k), original.get(k)) for k in ("name", "ranges", "texts")):
+                raise Incomplete("SET_TEXT readmission changed the owned complete editor body")
+            if not _exact(self.current(), intent["before_model"]) or any(
+                    e.get("state") == "detector_command" and e.get("commandID") == 0x15
+                    for e in self.runner.replay.events[intent["event_start_index"]:]):
+                raise Incomplete("SET_TEXT readmission observed a source mutation or sweep write")
+            # Each SDK invocation includes its own fresh preflight and timeout;
+            # neither invocation can extend the original write window.
+            if time.monotonic_ns() + int(self.driver.device.timeout_s * 1e9) >= intent["deadline_ns"]:
+                raise Incomplete("SET_TEXT controller cannot fit the original write deadline")
+            count = len(self.driver.actions)
+            admission["attempts"].append({"source_id": row["source_id"], "action_index": count})
+            intent["text_input_intent"] = {"source_id": row["source_id"], "original_body": deepcopy(body),
+                                           "target_sweeps": deepcopy(target)}
+            self.save()
+            if time.monotonic_ns() + int(self.driver.device.timeout_s * 1e9) >= intent["deadline_ns"]:
+                raise Incomplete("SET_TEXT durable intent exhausted the original controller budget")
+            try:
+                action = EditorNavigation(self.driver).set_upper(body, target)
+            except BaseException as exc:
+                actions = self.driver.actions[count:]
+                if actions:
+                    admission["attempts"][-1]["action"] = deepcopy(actions[0])
+                    intent["text_action"] = deepcopy(actions[0])
+                self.save()
+                if (attempt or len(actions) != 1
+                        or not _zero_input_set_text_refusal(exc, actions[0], self.driver, body, target)
+                        or actions[0]["host_bounds_ns"][1] > intent["deadline_ns"]):
+                    raise
+                admission.update(refresh_used=True, first_refusal=deepcopy(actions[0]))
+                self.save()
+                row = self.driver.observe("sweep_set_text_zero_input_refresh", deadline_ns=intent["deadline_ns"])
+                if (not _bounds(row.get("host_bounds_ns"))
+                        or row["host_bounds_ns"][0] < actions[0]["host_bounds_ns"][1]
+                        or row["host_bounds_ns"][1] > intent["deadline_ns"]
+                        or row.get("source_id") == actions[0].get("source_id")
+                        or row.get("session_id") != self.driver.session_id or row.get("boot_id") != self.driver.boot_id
+                        or row.get("foreground_activity") != EDITOR_ACTIVITY
+                        or row.get("observer_apk_sha256") != actions[0]["control_receipt"]["observer_apk_sha256"]
+                        or not _exact(self.current(), intent["before_model"])):
+                    raise Incomplete("SET_TEXT refresh is stale, late, changed or from another Android identity")
+                raw_path = self.driver.directory / row.get("ui_xml_path", "")
+                raw_xml = raw_path.read_bytes()
+                if (hashlib.sha256(raw_xml).hexdigest() != row.get("ui_xml_sha256")
+                        or not _exact(read_fields(SimpleNamespace(raw_xml=raw_xml,
+                            foreground_activity=EDITOR_ACTIVITY)), row.get("fields"))):
+                    raise Incomplete("SET_TEXT refresh no longer rejoins its original raw editor source")
+                admission["refresh"] = deepcopy(row)
+                self.save()
+                continue
+            intent["text_action"] = deepcopy(action)
+            admission["attempts"][-1]["action"] = deepcopy(action)
+            self.save()
+            if not _bounds(action.get("host_bounds_ns")) or action["host_bounds_ns"][1] > intent["deadline_ns"]:
+                raise Incomplete("SET_TEXT completed outside the original write deadline")
+            return action
+        raise Incomplete("SET_TEXT has exhausted its one zero-input readmission")
+
     def write(self, target_sweeps, *, restoring=False, cleanup_only=False):
         model = self.current()
         target = _table(target_sweeps)
@@ -1049,25 +1219,10 @@ class Owner(CacheOwner):
             restoring=restoring,
             cleanup_only=cleanup_only,
             editor_before=editor,
+            deadline_ns=deadline,
         )
         if not _exact(body["ranges"], target):
-            count = len(self.driver.actions)
-            intent["text_input_intent"] = {
-                "source_id": editor["source_id"],
-                "original_body": deepcopy(body),
-                "target_sweeps": target,
-            }
-            self.save()
-            try:
-                intent["text_action"] = deepcopy(
-                    EditorNavigation(self.driver).set_upper(body, target)
-                )
-            except BaseException:
-                if len(self.driver.actions) > count:
-                    intent["text_action"] = deepcopy(self.driver.actions[count])
-                self.save()
-                raise
-            self.save()
+            self._set_upper(intent, editor, body, target)
             staged = self.navigation.wait(
                 {
                     "screen": "sweeps_editor",

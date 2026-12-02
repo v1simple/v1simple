@@ -1273,6 +1273,7 @@ def restore_campaign(args, directory: Path, runner_factory=Runner) -> dict:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.set_defaults(replay_executable=str(ROOT / "tools/v1replay/.build/v1replay"))
     parser.add_argument("command", choices=("run", "restore", "analyze"))
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--port")

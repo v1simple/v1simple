@@ -1171,14 +1171,15 @@ class CoordinatorTests(unittest.TestCase):
         self.assertIn("jbv1-multiple-alerts", help_result.stdout)
         self.assertIn("jbv1-dut-reset", help_result.stdout)
 
-    def test_reset_and_multiple_cli_bind_explicit_two_slot_model_and_camera_budget(self):
+    def test_model_cli_binds_replay_and_explicit_model_before_collection(self):
         from test_jbv1_alerts import MODEL
         root=self.directory/"repo"
         replay=root/"tools/v1replay/.build/v1replay"
         replay.parent.mkdir(parents=True)
         replay.write_bytes(b"fixture executable")
         source=self.directory/"two-slots.json";source.write_text(json.dumps(MODEL))
-        for suite in ("jbv1-dut-reset", "jbv1-multiple-alerts"):
+        for suite in ("jbv1-quiet-handoff", "jbv1-background", "jbv1-live-interruption",
+                      "jbv1-dut-reset", "jbv1-multiple-alerts"):
             with self.subTest(suite=suite), patch.object(bench,"ROOT",root), patch.object(bench,"require_space") as space, \
                     patch.object(bench,"Runner") as runner, patch.object(bench,"DutLease",return_value=nullcontext()), \
                     patch.object(bench.signal,"signal"), redirect_stdout(io.StringIO()):
@@ -1187,10 +1188,13 @@ class CoordinatorTests(unittest.TestCase):
                     "--android-serial","fixture","--android-observer-apk-sha256","a"*64,
                     "--detector-model",str(source),"--out-dir",str(self.directory/suite)])
                 self.assertEqual(result,0)
-                self.assertEqual(space.call_args.args[1],12_000_000_000)
+                self.assertEqual(space.call_args.args[1],(1 if suite == "jbv1-quiet-handoff" else 12)*1_000_000_000)
                 self.assertEqual(runner.call_args.args[0].suite,suite)
+                self.assertEqual(Path(runner.call_args.args[0].replay_executable),replay)
+                self.assertEqual(Path(runner.call_args.args[0].replay_executable).read_bytes(),b"fixture executable")
                 self.assertEqual(runner.call_args.args[0].detector_model_sha256,hashlib.sha256(source.read_bytes()).hexdigest())
-                self.assertEqual(len(bench.required_checks(suite)),6)
+                if suite in ("jbv1-dut-reset", "jbv1-multiple-alerts"):
+                    self.assertEqual(len(bench.required_checks(suite)),6)
 
     def test_sweep_cli_admits_default_space_before_runner(self):
         root=self.directory/"repo"

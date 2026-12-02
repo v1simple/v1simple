@@ -147,6 +147,10 @@ an unrelated unreadable image cannot establish or block that case. X and K use
 their complete observed status text without image capture. Front Laser uses
 complete native PNG glyphs and color, bracketed by
 matching semantic observations; the label text alone does not identify its bit.
+The current optical qualification covers the native 30×32 label with complete
+12×19 F/L strokes at their shared observed pose. The inactive gray plateau and
+its one-pixel antialias fringe are checked independently; other geometry remains
+unknown. A clipped column cannot become a narrower accepted letter.
 Missing, dimmed, mixed-color or ambiguous glyphs remain unknown. A native input
 receipt alone cannot establish that JBV1 sent a programming command.
 

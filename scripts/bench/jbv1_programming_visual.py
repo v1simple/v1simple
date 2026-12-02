@@ -15,6 +15,12 @@ SUPPORTED_LASER_TEXTS = ("FL",)
 ACTIVE_RGB = (204, 0, 0)
 # The qualified black background composites ARGB 0x60808080 to RGB 48.
 INACTIVE_RGB = (48, 48, 48)
+# This reader is qualified for the current native 30x32 label only. The two
+# complete 12x19 glyphs share one fixed pose; fitting each component's tight
+# box independently could normalize an amputated rightmost column into a
+# narrower, apparently complete letter.
+LABEL_SIZE = (30, 32)
+GLYPH_POSES = ((2, 10, 14, 29), (17, 10, 29, 29))
 
 
 def _components(mask):
@@ -38,7 +44,7 @@ def _components(mask):
 def _letter_fit(mask, letter):
     """Require every stroke and the empty spaces of a full rectilinear F/L."""
     height, width = mask.shape
-    if not 12 <= height <= 64 or not .55 <= width/height <= .75:
+    if (height, width) != (19, 12):
         return None
     vertical = max(2, round(width/4))
     horizontal = max(2, round(height/6))
@@ -68,7 +74,7 @@ def observe_laser_enabled(rgb, bounds, *, text):
     background is inferred to be equivalent.
     """
     result = {"laser_enabled": None, "qualified": False, "text": text,
-              "scope": "complete FL glyph and fixed native palette on black",
+              "scope": "native 30x32 FL label with shared 12x19 glyph pose and fixed palette on black",
               "bounds": list(bounds) if isinstance(bounds, (tuple, list)) else None}
 
     def unknown(reason):
@@ -81,7 +87,7 @@ def observe_laser_enabled(rgb, bounds, *, text):
         return unknown("unsupported label, native RGB data or XML bounds")
     left, top, right, bottom = bounds
     if not (0 <= left < right <= image.shape[1] and 0 <= top < bottom <= image.shape[0]
-            and 12 <= right-left <= 192 and 16 <= bottom-top <= 128):
+            and (right-left, bottom-top) == LABEL_SIZE):
         return unknown("label bounds are outside the native screenshot or qualified size range")
     crop = image[top:bottom, left:right].astype(np.int16)
     black = np.max(crop, axis=2) <= 2
@@ -102,15 +108,16 @@ def observe_laser_enabled(rgb, bounds, *, text):
         # Judge the whole glyph in each observed palette. Unrelated colors
         # elsewhere in the XML box do not belong to this candidate's mask.
         # A foreign-colored stroke becomes a hole, never a filled observation.
-        mask = line & (coverage >= .5)
+        # In the translucent native gray text, edge coverage is not a linear
+        # rescaling of the opaque red text. Its complete strokes are observed
+        # at the native plateau; gray33 is a fringe, not another hard stroke.
+        mask = line & ((coverage >= .5) if state else plateau)
         components = _components(mask)
         if len(components) != 2:
             continue
         first, second = components
-        height = first[3]-first[1]
-        if (first[1] != second[1] or first[3] != second[3]
-                or not .08 <= (second[0]-first[2])/height <= .35
-                or not (0 < first[0] and second[2] < mask.shape[1] and 0 < first[1] and first[3] < mask.shape[0])):
+        if tuple(tuple(int(value) for value in component[:4])
+                 for component in components) != GLYPH_POSES:
             continue
         # The empty spaces between and inside the letters must also belong to
         # this palette's black-to-glyph field. Foreign ink here could turn F
@@ -122,8 +129,22 @@ def observe_laser_enabled(rgb, bounds, *, text):
                 for (x1, y1, x2, y2, _pixels), letter in zip(components, "FL")]
         if any(fit is None or not fit["complete"] for fit in fits):
             continue
+        # Low-coverage ink may border the observed full strokes by one pixel.
+        # It may not add an E arm or occupy the open counter/gap. Judge every
+        # nonblack color here, including dim ink below the hard-mask cutoff.
+        padded = np.pad(mask, 1)
+        fringe = np.zeros_like(mask)
+        for y in range(3):
+            for x in range(3):
+                fringe |= padded[y:y+mask.shape[0], x:x+mask.shape[1]]
+        envelope = np.zeros_like(mask)
+        envelope[first[1]:first[3], first[0]:second[2]] = True
+        if bool((envelope & ~black & ~fringe).any()):
+            continue
         candidates.append({"laser_enabled": state, "palette": name, "plateau_pixels": int(plateau.sum()),
-                           "foreground_pixels": int(mask.sum()), "glyphs": fits})
+                           "foreground_pixels": int(mask.sum()), "glyphs": fits,
+                           "fringe_pixels": int((envelope & ~black & ~mask).sum()),
+                           "maximum_fringe_distance_pixels": 1})
     if len(candidates) != 1:
         return unknown("no unique complete FL glyph in a qualified native palette")
     return {**result, **candidates[0], "qualified": True,

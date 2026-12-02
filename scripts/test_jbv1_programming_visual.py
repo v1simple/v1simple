@@ -53,6 +53,30 @@ class LaserVisualTests(unittest.TestCase):
             image[23,12]=0
             self.unknown(image)
 
+    def test_observed_gray_plateau_with_one_pixel_33_fringe_is_complete(self):
+        image=fixture((48,48,48))
+        core=np.any(image,axis=2)
+        padded=np.pad(core,1)
+        fringe=np.zeros_like(core)
+        for y in range(3):
+            for x in range(3):fringe|=padded[y:y+core.shape[0],x:x+core.shape[1]]
+        image[fringe&~core]=(33,33,33)
+        result=self.observe(image)
+        self.assertIs(result["laser_enabled"],False)
+        self.assertEqual(result["foreground_pixels"],192)
+        self.assertTrue(all(g["missing_pixels"]==g["extra_pixels"]==0 for g in result["glyphs"]))
+
+    def test_dim_wrong_arms_and_partial_or_solid_gray_still_reject(self):
+        for core,dim in (((48,48,48),(33,33,33)),((204,0,0),(85,0,0))):
+            for region in ((slice(34,37),slice(15,24)),(slice(26,29),slice(30,39)),
+                           (slice(30,32),slice(19,21))):
+                with self.subTest(core=core,region=region):
+                    image=fixture(core);image[region]=dim;self.unknown(image)
+        for removed in ((slice(18,21),slice(15,24)),(slice(34,37),slice(30,39))):
+            image=fixture((48,48,48));image[removed]=0;self.unknown(image)
+        image=fixture((48,48,48));image[18:37,12:24]=(48,48,48);self.unknown(image)
+        self.unknown(fixture((51,51,51)))
+
     def test_partial_or_missing_f_and_l_never_become_state_observations(self):
         for removed in ((slice(18,21),slice(15,24)), (slice(26,29),slice(15,23)),
                         (slice(34,37),slice(30,39)), (slice(18,37),slice(27,30)),
@@ -61,6 +85,19 @@ class LaserVisualTests(unittest.TestCase):
                 image=fixture()
                 image[removed]=0
                 self.unknown(image)
+
+    def test_shared_native_pose_rejects_single_and_paired_column_amputation(self):
+        for color in ((204,0,0),(48,48,48)):
+            for columns in ((23,), (38,), (23,38)):
+                with self.subTest(color=color,columns=columns):
+                    image=fixture(color)
+                    for column in columns:image[:,column]=0
+                    self.unknown(image)
+            image=fixture(color)
+            shifted=np.zeros_like(image);shifted[:,1:]=image[:,:-1]
+            self.unknown(shifted)
+            result=observe_laser_enabled(fixture(color),(9,8,40,40),text="FL")
+            self.assertIsNone(result["laser_enabled"])
 
     def test_solid_patches_blank_crop_and_extra_components_are_unknown(self):
         self.unknown(np.zeros_like(fixture()))

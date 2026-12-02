@@ -46,7 +46,7 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
-JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles")
+JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 AUDIO_CHECKS = audio_check_names("audio")
 
@@ -69,6 +69,24 @@ def required_checks(suite: str) -> set[str]:
     if suite == "jbv1":
         from jbv1 import CHECKS
         checks.update(CHECKS)
+    if suite == "jbv1-quiet-handoff":
+        from jbv1_quiet import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-background":
+        from jbv1_background import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-alerts":
+        from jbv1_alerts import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-live-interruption":
+        from jbv1_live_interruption import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-dut-reset":
+        from jbv1_dut_reset import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-multiple-alerts":
+        from jbv1_multiple_alerts import CHECKS
+        checks.update(CHECKS)
     if suite == "jbv1-timing":
         from jbv1 import TIMING_CHECKS
         checks.update(TIMING_CHECKS)
@@ -79,6 +97,9 @@ def required_checks(suite: str) -> set[str]:
         checks.update(CHECKS)
     if suite == "jbv1-profiles":
         from jbv1_profiles import CHECKS
+        checks.update(CHECKS)
+    if suite == "jbv1-sweep-writes":
+        from jbv1_sweep_write_recipe import CHECKS
         checks.update(CHECKS)
     if suite == "jbv1-sweeps":
         from jbv1_sweeps import CHECKS
@@ -618,7 +639,10 @@ class Runner:
         android_error = None
         if any((self.directory / name).exists() for name in
                ("jbv1-android-recovery.json", "jbv1-android-awake.json", "jbv1-settings-recovery.json",
-                "jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json", "jbv1-profiles-recovery.json")):
+                "jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json", "jbv1-profiles-recovery.json", "jbv1-quiet-recovery.json", "jbv1-background-recovery.json",
+                "jbv1-alerts-recovery.json", "jbv1-live-interruption-recovery.json", "jbv1-live-interruption-startup.json",
+                "jbv1-sweep-write-recovery.json", "jbv1-dut-reset-recovery.json",
+                "jbv1-dut-reset-startup.json", "jbv1-multiple-alerts-recovery.json")):
             try:
                 from jbv1 import restore_android
                 restore_android(self)
@@ -753,7 +777,7 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles"):
+                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-sweep-writes"):
                     self.mode("normal")
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
@@ -775,6 +799,24 @@ class Runner:
                 if self.args.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute"):
                     from jbv1 import run_round_trip
                     self.checks.extend(run_round_trip(self))
+                if self.args.suite == "jbv1-quiet-handoff":
+                    from jbv1_quiet import run_quiet
+                    self.checks.extend(run_quiet(self))
+                if self.args.suite == "jbv1-background":
+                    from jbv1_background import run_background
+                    self.checks.extend(run_background(self))
+                if self.args.suite == "jbv1-alerts":
+                    from jbv1_alerts import run_alert_matrix
+                    self.checks.extend(run_alert_matrix(self))
+                if self.args.suite == "jbv1-live-interruption":
+                    from jbv1_live_interruption import run_interruption
+                    self.checks.extend(run_interruption(self))
+                if self.args.suite == "jbv1-dut-reset":
+                    from jbv1_dut_reset import run_reset
+                    self.checks.extend(run_reset(self))
+                if self.args.suite == "jbv1-multiple-alerts":
+                    from jbv1_multiple_alerts import run_multiple_alerts
+                    self.checks.extend(run_multiple_alerts(self))
                 if self.args.suite == "jbv1-timing":
                     from jbv1 import run_timing_train
                     self.checks.extend(run_timing_train(self))
@@ -787,6 +829,9 @@ class Runner:
                 if self.args.suite == "jbv1-profiles":
                     from jbv1_profiles import run_profiles
                     self.checks.extend(run_profiles(self))
+                if self.args.suite == "jbv1-sweep-writes":
+                    from jbv1_sweep_write_recipe import run_sweep_writes
+                    self.checks.extend(run_sweep_writes(self))
                 if self.args.suite == "jbv1-sweeps":
                     from jbv1_sweeps import run_sweeps
                     self.checks.extend(run_sweeps(self))
@@ -834,6 +879,21 @@ class Runner:
                     if self.args.suite in ("jbv1-controls","jbv1-soft-mute"):
                         from jbv1_soft_mute import analyze_soft_mute
                         self.checks.append(analyze_soft_mute(self.directory))
+                if self.args.suite == "jbv1-background":
+                    from jbv1_background import analyze_background
+                    self.checks.extend(analyze_background(self.directory))
+                if self.args.suite == "jbv1-alerts":
+                    from jbv1_alerts import analyze_alert_matrix
+                    self.checks.extend(analyze_alert_matrix(self.directory))
+                if self.args.suite == "jbv1-live-interruption":
+                    from jbv1_live_interruption import analyze_interruption
+                    self.checks.extend(analyze_interruption(self.directory))
+                if self.args.suite == "jbv1-dut-reset":
+                    from jbv1_dut_reset import analyze_reset
+                    self.checks.extend(analyze_reset(self.directory))
+                if self.args.suite == "jbv1-multiple-alerts":
+                    from jbv1_multiple_alerts import analyze_multiple_alerts
+                    self.checks.extend(analyze_multiple_alerts(self.directory))
                 if self.args.suite == "jbv1-timing":
                     from jbv1 import analyze_timing_train
                     self.checks.extend(analyze_timing_train(self.directory))
@@ -1223,7 +1283,7 @@ def main(argv=None):
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
     parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", *JBV1_SUITES), default="all")
-    parser.add_argument("--detector-model", help="explicit canonical detector model or owned original_model JSON envelope for jbv1-profiles")
+    parser.add_argument("--detector-model", help="explicit canonical detector model or owned original_model JSON envelope for explicit-model JBV1 suites")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
     parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
@@ -1267,17 +1327,32 @@ def main(argv=None):
             args.android_observer_apk_sha256 = hashlib.sha256(helper.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", args.android_observer_apk_sha256):
             parser.error("android-observer-apk-sha256 requires a lowercase SHA-256 digest")
-    if args.command == "run" and args.suite == "jbv1-profiles":
+    if args.command == "run" and args.suite in ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts"):
         if not args.detector_model:
-            parser.error("jbv1-profiles requires an explicit --detector-model")
-        from jbv1_profiles import load_detector_model
+            parser.error(args.suite + " requires an explicit --detector-model")
+        if args.suite == "jbv1-sweep-writes":
+            from jbv1_sweep_write_recipe import load_detector_model
+        elif args.suite == "jbv1-quiet-handoff":
+            from jbv1_quiet import load_detector_model
+        elif args.suite == "jbv1-background":
+            from jbv1_background import load_background_model as load_detector_model
+        elif args.suite == "jbv1-alerts":
+            from jbv1_alerts import load_alert_model as load_detector_model
+        elif args.suite == "jbv1-live-interruption":
+            from jbv1_live_interruption import load_interruption_model as load_detector_model
+        elif args.suite == "jbv1-dut-reset":
+            from jbv1_dut_reset import load_reset_model as load_detector_model
+        elif args.suite == "jbv1-multiple-alerts":
+            from jbv1_multiple_alerts import load_multiple_model as load_detector_model
+        else:
+            from jbv1_profiles import load_detector_model
         try:
             admitted = load_detector_model(args.detector_model)
-        except (ValueError, OSError) as exc:
+        except (Incomplete, ValueError, OSError) as exc:
             parser.error(str(exc))
         args.detector_model_sha256 = admitted["source"]["sha256"]
     elif args.detector_model:
-        parser.error("detector-model is a jbv1-profiles run-only input")
+        parser.error("detector-model is an explicit-model JBV1 run-only input")
     if args.command == "run" and (not re.fullmatch(r"[0-9a-f]{7,40}", args.git)
                                    or not re.fullmatch(r"[0-9a-f]{9}", args.image)):
         parser.error("run requires a pinned --git and --image identity")
@@ -1328,7 +1403,7 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")

@@ -205,6 +205,100 @@ not a complete app-database backup. Unresolved ownership blocks verified app
 shutdown. The suite uses the shared DUT lease and recovery journal, needs 1 GB,
 and starts no camera. It does not qualify the main-screen Laser glyph or RF.
 
+`--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
+sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
+Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and
+current/saved volume pairs `4/0`. The raw caller input and canonical selected
+model are hash-bound and copied into the run; there is no implicit fixture file
+or device identity. This bounded route supports JBV1 `2026.11.04`.
+
+With proxy enabled and OBD/AutoPush disabled in the saved baseline, it temporarily
+enables a one-second local fade to volume `1`. A real JBV1 slider selects current
+volume `6` without saving it. Actual command/model and returned-display history
+must show that local policy preserves the phone choice while attached, then uses
+`6` as its fresh restoration value across two later local fade/clear episodes
+after one verified app stop. It rejects transient unrelated state changes and
+stale volume `4` even when a later matching value would hide them. One owned
+compensating slider returns the original current volume before the source stops.
+The complete original model and saved values are checked again in the final
+native drain and persisted state; saved-volume coverage is model-only on this
+route. App, screen timeout and DUT configuration restoration use the existing
+independent owners. An unresolved source model blocks verified app shutdown.
+
+This suite requires 1 GB, collects no camera or microphone recording, and makes
+no RF, physical speaker, phone speech, HCI identity or latency claim. Its four
+required checks cover the ownership sequence, full-model restoration, source
+lifecycle and disconnected Android Main return.
+
+Three additional explicit-model suites use the same DUT lease, Android helper,
+recorders and independent recovery owners. Each requires `--detector-model`
+with the admitted Gen2 4.1038, Advanced Logic, `7FFFFFFFFFFF`, two-slot and
+current/saved `4/0` controlled fixture. The raw input and canonical model are
+copied and hash-bound within the run. No private fixture path or device serial
+is supplied by a recipe. Select the Android device and expected helper APK with
+the ordinary arguments.
+
+- `--suite jbv1-background` sends Home once during the original Ka warning,
+  positively observes the selected Launcher with the same app process, delivers
+  clear and a different Ka frequency while backgrounded, then explicitly brings
+  V1Screen forward. It requires the fresh current warning and unchanged complete
+  model. Every retained camera exposure from Home through the fresh return is
+  graded for the physical proxy indicator, with source-frame count and gaps.
+  This is observed indicator continuity at capture cadence; it is not HCI or a
+  guarantee about events between exposures. The current navigation contract
+  expects `com.zui.launcher/.drawer.DrawerLauncher`; another launcher needs its
+  own explicit admission rather than accepting arbitrary foreign foregrounds.
+- `--suite jbv1-alerts` presents settled X, K and Laser phases with clear states,
+  independent native app observations, source settings queries and final model
+  return. Physical X/K primary content and the proxy indicator are graded.
+  Physical Laser primary content remains explicitly unqualified. Intentional
+  app presentation and hidden/retained alert rows use the declared native
+  reader contract; missing data cannot become an invented clear state. This
+  recipe requires a fresh visible priority alert and an unmuted physical X/K
+  primary. Existing policies such as Silent Ride can legitimately suppress that
+  primary or send ESP mute, leaving the suite INCOMPLETE. This recipe does not
+  qualify policy muting or establish all-band compatibility.
+- `--suite jbv1-live-interruption` stops the app once during a confirmed live
+  Ka warning. It brackets a stopped-process observation window and grades
+  every retained physical DUT-warning exposure in that window. Clear and a
+  new Ka warning must be delivered while the app remains stopped at the
+  recorded process boundaries. One owned cold relaunch and explicit reconnect
+  must expose the new frequency; an observed stale old frequency remains a
+  failure even if a later correct capture appears. Boot, complete model and
+  source generation remain fixed. Process observations are bounded samples,
+  not a continuous operating-system process trace.
+
+Two further recipes are staged candidates pending native qualification of their
+exact source, helper, app and firmware tuple. They use the same explicit two-slot
+model admission and 12 GB camera reservation:
+
+- `--suite jbv1-dut-reset` performs one journaled native USB reset on the existing
+  owned serial handle while the upstream source stays running. It requires one
+  fresh USB-reset BOOT/readiness sequence, one upstream retirement/rejoin,
+  unchanged complete detector model and persistent DUT settings/profiles, one
+  owned app reconnect and fresh warning, and complete settled warning windows
+  before and after the reset. It does not claim power-loss equivalence,
+  uninterrupted warning visibility through boot, or reset latency.
+- `--suite jbv1-multiple-alerts` presents two Ka identities, changes literal row
+  order, transfers source priority, removes one identity and clears. It requires
+  complete accepted table/display bundles and fresh native counter/active-primary
+  observations. Every original exposure in each settled window must independently
+  show the expected physical primary, secondary cards and proxy rune. App ranking
+  is observed; matching the source priority is not imposed on the app. This does
+  not qualify track IDs, ranking preferences, short-alert timing, RF or audio.
+
+These camera suites reserve 12 GB per cycle. Background and live interruption
+change no app preferences; broader alerts temporarily use journaled display and
+persistence settings and restore them through the existing DUT owner. Their app
+stop guards refuse an unresolved source model, and Android timeout and DUT
+recovery remain independent. Startup or controller uncertainty never triggers
+an automatic repeat input. Each result must name the actual app, Android,
+helper, firmware image and modeled detector tuple. The cases do not establish
+real-detector/RF behavior, phone speech, GPS/OBD, or a general version-support
+promise. `--cycles N` repeats complete independent, restored suite runs; it is
+repeat-cycle coverage rather than a sustained continuously attached endurance
+measurement.
+
 The programming, profile and sweep fixtures finish their short authored clear timeline,
 then continue requested empty alert-table and idle display traffic. These hold
 packets have no authored stimulus tag and keep the normal no-alert stream alive.
@@ -234,6 +328,39 @@ including after a cold restart, must match the original before restoration can
 pass. Changed, missing or uncertain ownership prevents deletion and verified
 restoration. This is observed-catalog preservation, not a complete app-database
 backup. The recipe needs 1 GB and starts no camera.
+
+`--suite jbv1-sweep-writes` tests a separate six-slot programming case through
+the installed app and physical proxy. Supply `--detector-model <JSON>` explicitly.
+It accepts a complete canonical model or an owned document's `original_model`,
+requires Gen2 4.1038, Advanced Logic and user bytes `7FFFFFFFFFFF`, and refuses
+two-slot models without padding them. The six slots must be K 24050–24150 MHz,
+Ka 34100–34200 MHz, followed by four explicit zero/zero inactive slots. All four
+current and saved volume fields must be declared and remain unchanged. There is
+no default model or implicit conversion from an earlier fixture. The CLI admits
+the input hash before opening a device; immutable input and canonical model
+copies bind final evidence and recovery.
+
+The recipe inventories all named sweep bodies and catalog metadata before
+Connect, requires no preexisting `Unknown.G2`, and excludes matching ties for
+both the original and target bodies. It enables CF through an independently
+verified settings transaction, changes only the second row's upper edge from
+34.200 to 34.300 GHz using native editable-field input, then presses the actual
+Save control once. The write check requires every actual `0x15` definition in
+order, final-only commit, an accepted `0x21=0`, and a later independent `0x16`
+with all six exact `0x17` replies and fresh Current Sweeps UI. The selected
+installed SDK sets reserved index bit `0x80`; this raw sender variant is explicit,
+while historical zero-flag protocol fixtures retain their default meaning.
+
+Restoration performs a separate original-table Save/readback and CF-off
+transaction, verifies the complete original model through graceful source
+shutdown, and removes only the run's owned generated row. Fresh named-body and
+catalog reads must match the originals. Eight checks separately cover the
+snapshot, CF setup, target write, original-table restoration, CF restoration,
+source lifecycle, cache cleanup and Android return. Failed qualification is
+retained through compensation; uncertain ownership blocks deletion and verified
+app shutdown. This suite needs 1 GB and starts no camera. It does not qualify RF,
+real-detector sweep calibration, panel rendering, or a complete app-database
+backup. Automatic process-crash compensation is not inferred from a journal.
 
 `--suite jbv1-controls` adds the complete current-volume ranges to the core
 round trip. It exercises all ten detector main-volume values and all ten

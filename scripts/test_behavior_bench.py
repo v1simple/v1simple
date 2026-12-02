@@ -293,7 +293,9 @@ class Fixture:
                     for name in sorted(bench.required_checks(self.suite) - {
                         "jbv1_visual", "jbv1_topology", "jbv1_timing_android",
                         "jbv1_timing_visual", "jbv1_android_restoration", "jbv1_settings_restoration",
-                        "jbv1_soft_mute_visual"})]
+                        "jbv1_soft_mute_visual", "jbv1_background_phone_indicator", "jbv1_alert_source", "jbv1_alert_android",
+                        "jbv1_alert_visual", "jbv1_alert_topology", "jbv1_live_interruption_dut_warning", "jbv1_dut_reset_physical_warning",
+                        "jbv1_multiple_source", "jbv1_multiple_android", "jbv1_multiple_visual", "jbv1_multiple_topology"})]
 
         def restore_jbv1(runner):
             self.events.append("jbv1_restore")
@@ -330,11 +332,30 @@ class Fixture:
                 collection_path = ("jbv1_preferences.run_preferences" if self.suite == "jbv1-settings" else
                                    "jbv1_programming.run_programming" if self.suite == "jbv1-programming" else
                                    "jbv1_profiles.run_profiles" if self.suite == "jbv1-profiles" else
+                                   "jbv1_sweep_write_recipe.run_sweep_writes" if self.suite == "jbv1-sweep-writes" else
                                    "jbv1_sweeps.run_sweeps" if self.suite == "jbv1-sweeps" else
+                                   "jbv1_quiet.run_quiet" if self.suite == "jbv1-quiet-handoff" else
+                                   "jbv1_background.run_background" if self.suite == "jbv1-background" else
+                                   "jbv1_alerts.run_alert_matrix" if self.suite == "jbv1-alerts" else
+                                   "jbv1_live_interruption.run_interruption" if self.suite == "jbv1-live-interruption" else
+                                   "jbv1_dut_reset.run_reset" if self.suite == "jbv1-dut-reset" else
+                                   "jbv1_multiple_alerts.run_multiple_alerts" if self.suite == "jbv1-multiple-alerts" else
                                    "jbv1." + collector)
                 stack.enter_context(patch(collection_path, side_effect=collect_jbv1, create=True))
                 stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
                 stack.enter_context(patch("jbv1." + analyzer, side_effect=analyze_jbv1, create=True))
+                for selected, target in (("jbv1-background", "jbv1_background.analyze_background"),
+                        ("jbv1-alerts", "jbv1_alerts.analyze_alert_matrix"),
+                        ("jbv1-live-interruption", "jbv1_live_interruption.analyze_interruption"),
+                        ("jbv1-dut-reset", "jbv1_dut_reset.analyze_reset"),
+                        ("jbv1-multiple-alerts", "jbv1_multiple_alerts.analyze_multiple_alerts")):
+                    if self.suite == selected:
+                        stack.enter_context(patch(target, side_effect=lambda directory:
+                            [{"check": name,"result":"PASS"} for name in sorted(bench.required_checks(self.suite))
+                             if name in {"jbv1_background_phone_indicator", "jbv1_alert_source", "jbv1_alert_android",
+                                 "jbv1_alert_visual", "jbv1_alert_topology", "jbv1_live_interruption_dut_warning",
+                                 "jbv1_dut_reset_physical_warning", "jbv1_multiple_source", "jbv1_multiple_android",
+                                 "jbv1_multiple_visual", "jbv1_multiple_topology"}]))
                 if self.suite in ("jbv1-controls","jbv1-soft-mute"):
                     stack.enter_context(patch("jbv1_soft_mute.analyze_soft_mute",return_value={
                         "check":"jbv1_soft_mute_visual","result":"PASS"}))
@@ -992,6 +1013,63 @@ class CoordinatorTests(unittest.TestCase):
         self.assertLess(fixture.events.index("jbv1-sweeps_collect"),fixture.events.index("jbv1_restore"))
         self.assertLess(fixture.events.index("jbv1_restore"),fixture.events.index("usb_close"))
 
+    def test_quiet_handoff_uses_shared_recovery_without_camera(self):
+        fixture = Fixture(self.directory, suite="jbv1-quiet-handoff")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1-quiet-handoff"))
+        self.assertNotIn("camera_start", fixture.events)
+        self.assertNotIn("jbv1-quiet-handoff_analysis", fixture.events)
+        self.assertLess(fixture.events.index("jbv1-quiet-handoff_collect"), fixture.events.index("jbv1_restore"))
+        self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
+
+    def test_quiet_failure_keeps_independent_android_and_dut_recovery(self):
+        for failure in ("jbv1_collection", "jbv1_restoration"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                fixture = Fixture(Path(temporary), (failure,), suite="jbv1-quiet-handoff")
+                result = fixture.execute()
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertEqual(result["restoration"], "unverified" if failure == "jbv1_restoration" else "verified")
+                self.assertEqual(fixture.config, fixture.initial)
+                self.assertIn("jbv1_restore", fixture.events)
+                self.assertIn("usb_close", fixture.events)
+
+    def test_new_observation_suites_keep_camera_and_independent_source_app_dut_recovery(self):
+        for suite in ("jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts"):
+            for failures in ((), ("jbv1_collection",), ("jbv1_restoration",)):
+                with self.subTest(suite=suite,failures=failures), tempfile.TemporaryDirectory() as temporary:
+                    fixture=Fixture(Path(temporary),failures,suite=suite)
+                    result=fixture.execute()
+                    self.assertEqual(result["result"],"INCOMPLETE" if failures else "PASS",result)
+                    self.assertEqual(result["restoration"],"unverified" if failures==("jbv1_restoration",) else "verified")
+                    self.assertEqual(fixture.config,fixture.initial)
+                    self.assertIn("camera_start",fixture.events)
+                    self.assertIn("jbv1_restore",fixture.events)
+                    self.assertIn("usb_close",fixture.events)
+                    if not failures:
+                        self.assertEqual({r["check"] for r in result["checks"]},bench.required_checks(suite))
+
+    def test_new_model_suites_refuse_missing_input_before_output_or_device_lease(self):
+        for suite in ("jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts"):
+            target=self.directory/suite
+            with self.subTest(suite=suite),patch.object(bench,"Runner") as runner,patch.object(bench,"DutLease") as lease,redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    bench.main(["run","--suite",suite,"--git",IDENTITY["git"],"--image",IDENTITY["image"],
+                        "--android-serial","fixture","--android-observer-apk-sha256","a"*64,"--out-dir",str(target)])
+                runner.assert_not_called();lease.assert_not_called();self.assertFalse(target.exists())
+
+    def test_quiet_cli_requires_explicit_model_before_output_or_lease(self):
+        target = self.directory / "quiet"
+        with patch.object(bench, "Runner") as runner, patch.object(bench, "DutLease") as lease, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                bench.main(["run", "--suite", "jbv1-quiet-handoff", "--git", IDENTITY["git"], "--image", IDENTITY["image"],
+                    "--android-serial", "fixture", "--android-observer-apk-sha256", "a"*64, "--out-dir", str(target)])
+        runner.assert_not_called()
+        lease.assert_not_called()
+        self.assertFalse(target.exists())
+
     def test_profile_cli_model_is_required_before_creating_output_or_lease(self):
         target=self.directory/"profiles"
         with patch.object(bench,"Runner") as runner,patch.object(bench,"DutLease") as lease,redirect_stderr(io.StringIO()):
@@ -999,6 +1077,120 @@ class CoordinatorTests(unittest.TestCase):
                 bench.main(["run","--suite","jbv1-profiles","--git",IDENTITY["git"],"--image",IDENTITY["image"],
                     "--android-serial","fixture","--android-observer-apk-sha256","a"*64,"--out-dir",str(target)])
         runner.assert_not_called();lease.assert_not_called();self.assertFalse(target.exists())
+
+    def test_sweep_write_suite_requires_eight_distinct_checks_and_shared_camera_free_recovery(self):
+        fixture = Fixture(self.directory, suite="jbv1-sweep-writes")
+        result = fixture.execute()
+        self.assertEqual(result["result"], "PASS", result)
+        self.assertEqual(result["restoration"], "verified")
+        self.assertEqual(fixture.config, fixture.initial)
+        self.assertEqual(len(bench.required_checks("jbv1-sweep-writes")), 8)
+        self.assertEqual({row["check"] for row in result["checks"]}, bench.required_checks("jbv1-sweep-writes"))
+        self.assertNotIn("camera_start", fixture.events)
+        self.assertNotIn("jbv1-sweep-writes_analysis", fixture.events)
+        self.assertLess(fixture.events.index("jbv1-sweep-writes_collect"), fixture.events.index("jbv1_restore"))
+        self.assertLess(fixture.events.index("jbv1_restore"), fixture.events.index("usb_close"))
+
+    def test_sweep_write_failure_keeps_independent_android_and_dut_return(self):
+        for failure in ("jbv1_collection", "jbv1_restoration"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                fixture = Fixture(Path(temporary), (failure,), suite="jbv1-sweep-writes")
+                result = fixture.execute()
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertEqual(result["restoration"], "unverified" if failure == "jbv1_restoration" else "verified")
+                self.assertEqual(fixture.config, fixture.initial)
+                self.assertIn("jbv1_restore", fixture.events)
+                self.assertIn("usb_close", fixture.events)
+
+    def test_sweep_write_cli_requires_explicit_six_slots_before_output_or_lease(self):
+        from test_jbv1_sweep_write_contract import MODEL
+        for selected in (None, {**MODEL, "sweepDefinitions": MODEL["sweepDefinitions"][:2]}):
+            with self.subTest(selected=selected), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                args = ["run", "--suite", "jbv1-sweep-writes", "--git", IDENTITY["git"],
+                    "--image", IDENTITY["image"], "--android-serial", "fixture",
+                    "--android-observer-apk-sha256", "a" * 64, "--out-dir", str(root / "output")]
+                if selected is not None:
+                    source = root / "two-slots.json"
+                    source.write_text(json.dumps(selected))
+                    args.extend(["--detector-model", str(source)])
+                with patch.object(bench, "Runner") as runner, patch.object(bench, "DutLease") as lease, redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        bench.main(args)
+                runner.assert_not_called()
+                lease.assert_not_called()
+                self.assertFalse((root / "output").exists())
+
+    def test_sweep_write_cli_admits_model_hash_and_default_space_while_profiles_stay_two_slot(self):
+        from test_jbv1_sweep_write_contract import MODEL
+        root = self.directory / "repo"
+        replay = root / "tools/v1replay/.build/v1replay"
+        replay.parent.mkdir(parents=True)
+        replay.write_bytes(b"fixture executable")
+        source = self.directory / "six-slots.json"
+        source.write_text(json.dumps(MODEL))
+        with patch.object(bench, "ROOT", root), patch.object(bench, "require_space") as space, \
+                patch.object(bench, "Runner") as runner, patch.object(bench, "DutLease", return_value=nullcontext()), \
+                patch.object(bench.signal, "signal"), redirect_stdout(io.StringIO()):
+            runner.return_value.execute.return_value = {"result": "PASS", "restoration": "verified"}
+            result = bench.main(["run", "--suite", "jbv1-sweep-writes", "--git", IDENTITY["git"],
+                "--image", IDENTITY["image"], "--android-serial", "fixture",
+                "--android-observer-apk-sha256", "a" * 64, "--detector-model", str(source),
+                "--out-dir", str(self.directory / "write-run")])
+        self.assertEqual(result, 0)
+        self.assertEqual(space.call_args.args[1], 1_000_000_000)
+        self.assertEqual(runner.call_args.args[0].detector_model_sha256, hashlib.sha256(source.read_bytes()).hexdigest())
+        from jbv1_profiles import load_detector_model
+        with self.assertRaises(ValueError):
+            load_detector_model(source)
+
+    def test_real_cli_keeps_two_and_six_slot_admission_separate_before_creating_output(self):
+        from test_jbv1_sweep_write_contract import MODEL
+        six = deepcopy(MODEL)
+        six.update(mainVolume=4, mutedVolume=0, savedMainVolume=4, savedMutedVolume=0)
+        two = {**six, "sweepDefinitions": six["sweepDefinitions"][:2]}
+        cases = [("jbv1-sweep-writes", two), *[(suite, six) for suite in
+            ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts")]]
+        for index, (suite, model) in enumerate(cases):
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source, output = root / "explicit-model.json", root / "output"
+                source.write_text(json.dumps(model))
+                result = subprocess.run([sys.executable, str(Path(bench.__file__).resolve()), "run",
+                    "--suite", suite, "--git", IDENTITY["git"], "--image", IDENTITY["image"],
+                    "--android-serial", "fixture-serial", "--android-observer-apk-sha256", "a"*64,
+                    "--detector-model", str(source), "--out-dir", str(output)],
+                    capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 2, (suite, result.stdout, result.stderr))
+                self.assertIn("detector-model", result.stderr)
+                self.assertFalse(output.exists(), suite)
+        help_result = subprocess.run([sys.executable, str(Path(bench.__file__).resolve()), "--help"],
+            capture_output=True, text=True, timeout=15, check=True)
+        for suite, _ in cases:
+            self.assertIn(suite, help_result.stdout)
+        self.assertIn("jbv1-multiple-alerts", help_result.stdout)
+        self.assertIn("jbv1-dut-reset", help_result.stdout)
+
+    def test_reset_and_multiple_cli_bind_explicit_two_slot_model_and_camera_budget(self):
+        from test_jbv1_alerts import MODEL
+        root=self.directory/"repo"
+        replay=root/"tools/v1replay/.build/v1replay"
+        replay.parent.mkdir(parents=True)
+        replay.write_bytes(b"fixture executable")
+        source=self.directory/"two-slots.json";source.write_text(json.dumps(MODEL))
+        for suite in ("jbv1-dut-reset", "jbv1-multiple-alerts"):
+            with self.subTest(suite=suite), patch.object(bench,"ROOT",root), patch.object(bench,"require_space") as space, \
+                    patch.object(bench,"Runner") as runner, patch.object(bench,"DutLease",return_value=nullcontext()), \
+                    patch.object(bench.signal,"signal"), redirect_stdout(io.StringIO()):
+                runner.return_value.execute.return_value={"result":"PASS","restoration":"verified"}
+                result=bench.main(["run","--suite",suite,"--git",IDENTITY["git"],"--image",IDENTITY["image"],
+                    "--android-serial","fixture","--android-observer-apk-sha256","a"*64,
+                    "--detector-model",str(source),"--out-dir",str(self.directory/suite)])
+                self.assertEqual(result,0)
+                self.assertEqual(space.call_args.args[1],12_000_000_000)
+                self.assertEqual(runner.call_args.args[0].suite,suite)
+                self.assertEqual(runner.call_args.args[0].detector_model_sha256,hashlib.sha256(source.read_bytes()).hexdigest())
+                self.assertEqual(len(bench.required_checks(suite)),6)
 
     def test_sweep_cli_admits_default_space_before_runner(self):
         root=self.directory/"repo"

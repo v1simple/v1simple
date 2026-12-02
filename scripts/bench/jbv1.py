@@ -200,6 +200,9 @@ def _restore_app(runner, path):
             or saved.get("baseline", {}).get("foreground_activity") != PACKAGE + "/.MainActivity"
             or saved.get("settings_intents") != []):
         raise Incomplete("JBV1 recovery does not name this supported unmodified disconnected baseline")
+    if (Path(runner.directory) / "jbv1-sweep-write-recovery.json").exists():
+        from jbv1_sweep_write_recipe import assert_restored
+        assert_restored(runner)
     for owner_file in ("jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json", "jbv1-profiles-recovery.json"):
         owner_path=Path(runner.directory)/owner_file
         if not owner_path.exists():
@@ -210,6 +213,20 @@ def _restore_app(runner, path):
                 or _identity(identity)!=_identity(runner.expected)
                 or not (owner.get("restoration")=="verified" or owner.get("intents")==[])):
             raise Incomplete("Owned detector programming must be restored before stopping the app")
+    if (Path(runner.directory)/"jbv1-quiet-recovery.json").exists():
+        from jbv1_quiet import assert_restored
+        assert_restored(runner)
+    guarded_modules = set()
+    for filename, module in (("jbv1-dut-reset-recovery.json", "jbv1_dut_reset"),
+            ("jbv1-dut-reset-startup.json", "jbv1_dut_reset"),
+            ("jbv1-multiple-alerts-recovery.json", "jbv1_multiple_alerts"),
+            ("jbv1-background-recovery.json", "jbv1_background"),
+            ("jbv1-alerts-recovery.json", "jbv1_alerts"),
+            ("jbv1-live-interruption-startup.json", "jbv1_live_interruption")):
+        if module not in guarded_modules and (Path(runner.directory)/filename).exists():
+            from importlib import import_module
+            import_module(module).assert_restored(runner)
+            guarded_modules.add(module)
     observation = ({"observation_backend": saved["observation_backend"],
                     "observer_apk_sha256": saved.get("observer_apk_sha256")}
                    if "observation_backend" in saved else {})
@@ -324,9 +341,21 @@ def restore_android(runner):
             results["settings"] = restore_preferences(runner)
         except BaseException as exc:
             errors.append(f"settings: {type(exc).__name__}: {exc}")
+    sweep_write_error = None
+    if (Path(runner.directory)/"jbv1-sweep-write-recovery.json").exists():
+        try:
+            from jbv1_sweep_write_recipe import assert_restored
+            assert_restored(runner)
+            if not (Path(runner.directory)/RECOVERY_FILE).exists():
+                raise Incomplete("sweep writes lack their original app recovery owner")
+        except BaseException as exc:
+            sweep_write_error = exc
+            errors.append(f"sweep writes: {type(exc).__name__}: {exc}")
     for name, filename, restore in (("app", RECOVERY_FILE, _restore_app), ("screen timeout", AWAKE_FILE, _restore_awake)):
         path = Path(runner.directory)/filename
         if not path.exists():
+            continue
+        if name == "app" and sweep_write_error is not None:
             continue
         try:
             results[name] = restore(runner, path)

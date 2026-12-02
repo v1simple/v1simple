@@ -14,6 +14,40 @@ private struct EncounterFile: Decodable {
     let samples: [Sample]
 
     struct Sample: Decodable {
+        struct Alert: Decodable {
+            let band: String
+            let frequencyMHz: Int
+            let strength: Int
+            let direction: String
+            let priority: Bool
+
+            private struct Key: CodingKey {
+                let stringValue: String
+                var intValue: Int? { nil }
+                init?(stringValue: String) { self.stringValue = stringValue }
+                init?(intValue: Int) { return nil }
+            }
+
+            private enum Field: String, CodingKey {
+                case band, frequencyMHz, strength, direction, priority
+            }
+
+            init(from decoder: Decoder) throws {
+                let supplied = try decoder.container(keyedBy: Key.self)
+                let allowed = Set(["band", "frequencyMHz", "strength", "direction", "priority"])
+                guard Set(supplied.allKeys.map(\.stringValue)) == allowed else {
+                    throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                        debugDescription: "an alert row needs exactly the declared fields"))
+                }
+                let values = try decoder.container(keyedBy: Field.self)
+                band = try values.decode(String.self, forKey: .band)
+                frequencyMHz = try values.decode(Int.self, forKey: .frequencyMHz)
+                strength = try values.decode(Int.self, forKey: .strength)
+                direction = try values.decode(String.self, forKey: .direction)
+                priority = try values.decode(Bool.self, forKey: .priority)
+            }
+        }
+
         let offsetSeconds: Double?
         let timestamp: String?
         let strength: Int
@@ -23,6 +57,44 @@ private struct EncounterFile: Decodable {
         let band: String?
         let active: Bool?
         let phaseIndex: Int?
+        let alerts: [Alert]?
+
+        private enum CodingKeys: String, CodingKey {
+            case offsetSeconds, timestamp, strength, frequencyGHz, direction
+            case muteState, band, active, phaseIndex, alerts
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            offsetSeconds = try values.decodeIfPresent(Double.self, forKey: .offsetSeconds)
+            timestamp = try values.decodeIfPresent(String.self, forKey: .timestamp)
+            muteState = try values.decodeIfPresent(String.self, forKey: .muteState)
+            phaseIndex = try values.decodeIfPresent(Int.self, forKey: .phaseIndex)
+            if values.contains(.alerts) {
+                // Explicit array ownership is exclusive. Do not ignore a null
+                // array or silently fall back to contradictory scalar fields.
+                let scalar: [CodingKeys] = [.strength, .direction, .frequencyGHz, .band, .active]
+                guard !scalar.contains(where: { values.contains($0) }) else {
+                    throw DecodingError.dataCorruptedError(forKey: .alerts, in: values,
+                        debugDescription: "alert arrays cannot be mixed with scalar alert fields")
+                }
+                alerts = try values.decode([Alert].self, forKey: .alerts)
+                // These legacy-only properties are never read by the array
+                // branch. Keeping their types preserves legacy decoding below.
+                strength = 0
+                direction = "FRONT"
+                frequencyGHz = nil
+                band = nil
+                active = nil
+            } else {
+                alerts = nil
+                strength = try values.decode(Int.self, forKey: .strength)
+                direction = try values.decode(String.self, forKey: .direction)
+                frequencyGHz = try values.decodeIfPresent(Double.self, forKey: .frequencyGHz)
+                band = try values.decodeIfPresent(String.self, forKey: .band)
+                active = try values.decodeIfPresent(Bool.self, forKey: .active)
+            }
+        }
     }
 }
 
@@ -360,6 +432,35 @@ struct Encounter {
         timed.reserveCapacity(file.samples.count)
 
         for (index, sample) in file.samples.enumerated() {
+            if let authored = sample.alerts {
+                guard authored.count <= 3,
+                      authored.isEmpty || authored.filter({ $0.priority }).count == 1 else {
+                    throw ReplayError.message("external alert array needs zero through three rows and exactly one priority")
+                }
+                if let phaseIndex = sample.phaseIndex, !(0...9999).contains(phaseIndex) {
+                    throw ReplayError.message("external replay input contains an invalid phase index")
+                }
+                var identities = Set<String>()
+                let alerts = try authored.map { row -> ReplayAlert in
+                    guard let rowBand = V1.Band.named(row.band),
+                          let rowDirection = V1.Direction.named(row.direction),
+                          (0...8).contains(row.strength),
+                          (0...65535).contains(row.frequencyMHz),
+                          (rowBand.mask == V1.Band.laser.mask ? row.frequencyMHz == 0 : row.frequencyMHz > 0) else {
+                        throw ReplayError.message("external alert array contains an invalid row")
+                    }
+                    let identity = "\(rowBand.mask):\(row.frequencyMHz)"
+                    guard identities.insert(identity).inserted else {
+                        throw ReplayError.message("external alert array contains a duplicate band/frequency identity")
+                    }
+                    return ReplayAlert(band: rowBand, frequencyMHz: UInt16(row.frequencyMHz),
+                        strength: row.strength, direction: rowDirection, isPriority: row.priority)
+                }
+                timed.append(TimedSample(offset: offsets[index],
+                    phase: sample.phaseIndex.map { "external_\($0)" } ?? "external",
+                    muted: (sample.muteState ?? "") == mutedWhen, alerts: alerts, sourceIndex: index))
+                continue
+            }
             guard (0...8).contains(sample.strength) else {
                 throw ReplayError.message("external replay input contains an invalid strength")
             }

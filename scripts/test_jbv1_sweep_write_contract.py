@@ -137,7 +137,15 @@ def replace_reply(events, pid, data, *, last=True):
 
 class SweepWriteTests(unittest.TestCase):
     def grade(
-        self, case=None, *, model=MODEL, end=None, close=300, deadline=400, baseline=1
+        self,
+        case=None,
+        *,
+        model=MODEL,
+        end=None,
+        close=300,
+        deadline=400,
+        baseline=1,
+        index_flag=0,
     ):
         events, before, action, after, changed = case or make_case(model)
         return subject.grade_sweep_write(
@@ -152,6 +160,7 @@ class SweepWriteTests(unittest.TestCase):
             input_target=TARGET,
             event_end_index=end,
             observed_until_ns=close,
+            index_flag=index_flag,
         )
 
     def test_literal_vectors_complete_batch_commit_readback_and_disabled_slots(self):
@@ -467,7 +476,7 @@ class SweepWriteTests(unittest.TestCase):
             with self.subTest(missing_retry=request_id):
                 self.assertNotEqual(self.grade(case)["result"], "PASS")
 
-    def test_selected_literal_sdk_batch_rejects_reserved_index_bit(self):
+    def test_historical_zero_and_installed_sdk80_are_distinct_literal_variants(self):
         case = make_case()
         for index, row in enumerate(case[0]):
             if row.get("commandID") == 0x15:
@@ -481,6 +490,79 @@ class SweepWriteTests(unittest.TestCase):
                     row["commandSequence"],
                 )
         self.assertEqual(self.grade(case)["result"], "FAIL")
+        corrected = self.grade(case, index_flag=0x80)
+        self.assertEqual(corrected["result"], "PASS", corrected.get("reason"))
+        self.assertEqual(corrected["index_flag"], 0x80)
+        writes = [r for r in case[0] if r.get("commandID") == 0x15]
+        self.assertEqual(
+            [r["payloadHex"] for r in writes],
+            [
+                "805E565DF2",
+                "8185FC8534",
+                "8200000000",
+                "8300000000",
+                "8400000000",
+                "C500000000",
+            ],
+        )
+
+    def test_sdk_flag_is_explicit_and_mixed_flag_or_early_commit_cannot_be_hidden(self):
+        for flag in (True, 1, 0x40, 0xC0):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                self.grade(index_flag=flag)
+        self.assertNotEqual(self.grade(index_flag=0x80)["result"], "PASS")
+        for cause in ("mixed", "early", "final"):
+            case = make_case()
+            for index, row in enumerate(case[0]):
+                if row.get("commandID") == 0x15:
+                    data = bytearray.fromhex(row["payloadHex"])
+                    data[0] |= 0x80
+                    if cause == "mixed" and data[0] & 0x3F == 3:
+                        data[0] &= ~0x80
+                    if cause == "early" and data[0] & 0x3F == 2:
+                        data[0] |= 0x40
+                    if cause == "final" and data[0] & 0x3F == 5:
+                        data[0] &= ~0x40
+                    case[0][index] = command(
+                        0x15,
+                        data,
+                        row["modelState"],
+                        row["hostMonotonicNs"],
+                        row["commandSequence"],
+                    )
+            with self.subTest(cause=cause):
+                self.assertNotEqual(self.grade(case, index_flag=0x80)["result"], "PASS")
+
+    def test_sdk80_original_save_from_modified_cf_on_state_uses_full_reverse_readback(
+        self,
+    ):
+        model = deepcopy(MODEL)
+        model["userBytes"][1] &= ~8
+        model["sweepDefinitions"][1]["upperMHz"] = 34300
+        case = make_case(model, wanted=MODEL["sweepDefinitions"])
+        for index, row in enumerate(case[0]):
+            if row.get("commandID") == 0x15:
+                data = bytearray.fromhex(row["payloadHex"])
+                data[0] |= 0x80
+                case[0][index] = command(
+                    0x15,
+                    data,
+                    row["modelState"],
+                    row["hostMonotonicNs"],
+                    row["commandSequence"],
+                )
+        report = self.grade(case, model=model, index_flag=0x80)
+        self.assertEqual(report["result"], "PASS", report.get("reason"))
+        self.assertEqual(report["expected_sweeps"], MODEL["sweepDefinitions"])
+        for key in (
+            "userBytes",
+            "mainVolume",
+            "mutedVolume",
+            "savedMainVolume",
+            "savedMutedVolume",
+            "mode",
+        ):
+            self.assertEqual(case[-1][key], model[key])
 
     def test_fresh_definitions_query_cannot_precede_commit_acceptance_at_equal_clock(
         self,

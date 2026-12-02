@@ -430,7 +430,12 @@ def grade_sweep_write(
     input_target,
     event_end_index=None,
     observed_until_ns=None,
+    index_flag=0,
 ):
+    if type(index_flag) is not int or index_flag not in (0, 0x80):
+        raise ValueError(
+            "sweep sender index_flag must be the explicit historical 0 or installed SDK 0x80 variant"
+        )
     model = _model(original_model)
     target = _target(model, expected_sweeps)
     if (
@@ -464,6 +469,7 @@ def grade_sweep_write(
         "event_end_index": end,
         "source_end_ns": close,
         "expected_sweeps": target,
+        "index_flag": index_flag,
         "app_catalog_preservation_qualified": False,
         "physical_detector_calibration_qualified": False,
         "notification_acceptance_is_app_ack": False,
@@ -589,7 +595,8 @@ def grade_sweep_write(
                     len(data) != 5
                     # This case pins the SDK's literal canonical batch; it does
                     # not qualify other senders' reserved-bit combinations.
-                    or data[0] != position | (0x40 if position == SLOTS - 1 else 0)
+                    or data[0]
+                    != index_flag | position | (0x40 if position == SLOTS - 1 else 0)
                     or list(data[1:])
                     != [
                         value["upperMHz"] >> 8,

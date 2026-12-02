@@ -129,15 +129,12 @@ def read_current_sweeps(snapshot):
     if snapshot.foreground_activity != PACKAGE + "/.V1Screen":
         raise Incomplete("Current Sweeps is not in the actual V1 screen")
     nodes = parse_ui(snapshot.raw_xml)
-    titles = [node for node in nodes if node.package == PACKAGE and node.visible and node.text == "Current Sweeps"]
-    if len(titles) != 1:
+    title = _one(nodes, PACKAGE + ":id/tvMessageTitle")
+    if title.text != "Current Sweeps":
         raise Incomplete("Current Sweeps has no unique positive title")
-    messages = [node for node in nodes if node.package == PACKAGE and node.visible
-                and node.resource_id == "android:id/message"]
-    if len(messages) != 1:
-        raise Incomplete("Current Sweeps has no complete native message")
+    message = _one(nodes, PACKAGE + ":id/tvMessage")
     result = []
-    for index, line in enumerate(messages[0].text.splitlines(), 1):
+    for index, line in enumerate(message.text.splitlines(), 1):
         match = re.fullmatch(r"([1-6]):  ([0-9]{1,5}) - ([0-9]{1,5})", line)
         if match is None or int(match[1]) != index or not 0 < int(match[2]) < int(match[3]) <= 65535:
             raise Incomplete("Current Sweeps is partial, reordered or outside the supported MHz table")

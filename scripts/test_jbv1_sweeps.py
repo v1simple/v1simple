@@ -80,7 +80,7 @@ class SweepParserTests(unittest.TestCase):
     def test_complete_catalog_editor_and_integer_mhz_dialog_are_independently_read(self):
         self.assertEqual(subject.read_catalog(catalog()), ORIGINAL_ROWS)
         self.assertEqual(subject.read_editor(editor()), {"name": "Unknown", "ranges": RANGES})
-        body = node("android:id/alertTitle", "Current Sweeps") + node("android:id/message", "1:  24050 - 24150\n2:  34100 - 34200")
+        body = node(subject.PACKAGE + ":id/tvMessageTitle", "Current Sweeps") + node(subject.PACKAGE + ":id/tvMessage", "1:  24050 - 24150\n2:  34100 - 34200")
         value = subject.read_current_sweeps(snapshot("<hierarchy>" + body + "</hierarchy>", "V1Screen"))
         self.assertEqual(value, MODEL["sweepDefinitions"])
         self.assertEqual(subject.read_delete_confirmation(confirmation())["name"], subject.OWNED_NAME)
@@ -119,8 +119,36 @@ class SweepParserTests(unittest.TestCase):
 
     def test_old_reordered_decimal_or_partial_sweep_text_is_not_filled_from_the_fixture(self):
         for message in ("1:  24.050 - 24.150", "2:  24050 - 24150", "1:  disabled", "", "1:  24150 - 24050"):
-            raw = "<hierarchy>" + node("android:id/alertTitle", "Current Sweeps") + node("android:id/message", message) + "</hierarchy>"
+            raw = "<hierarchy>" + node(subject.PACKAGE + ":id/tvMessageTitle", "Current Sweeps") + node(subject.PACKAGE + ":id/tvMessage", message) + "</hierarchy>"
             with self.assertRaises(Incomplete):
+                subject.read_current_sweeps(snapshot(raw, "V1Screen"))
+
+    def test_current_sweeps_requires_exact_visible_custom_title_and_body_ids(self):
+        title = node(subject.PACKAGE + ":id/tvMessageTitle", "Current Sweeps")
+        message = node(subject.PACKAGE + ":id/tvMessage", "1:  24050 - 24150\n2:  34100 - 34200")
+        for defect in ("android_title", "android_message", "wrong_title", "wrong_message", "hidden_title", "hidden_message",
+                       "duplicate_title", "duplicate_message", "wrong_text", "foreign_package"):
+            changed_title, changed_message = title, message
+            if defect in ("android_title", "wrong_title"):
+                changed_title = title.replace(subject.PACKAGE + ":id/tvMessageTitle",
+                    "android:id/alertTitle" if defect == "android_title" else subject.PACKAGE + ":id/otherTitle")
+            elif defect in ("android_message", "wrong_message"):
+                changed_message = message.replace(subject.PACKAGE + ":id/tvMessage",
+                    "android:id/message" if defect == "android_message" else subject.PACKAGE + ":id/otherMessage")
+            elif defect == "hidden_title":
+                changed_title = title.replace('visible-to-user="true"', 'visible-to-user="false"')
+            elif defect == "hidden_message":
+                changed_message = message.replace('visible-to-user="true"', 'visible-to-user="false"')
+            elif defect == "duplicate_title":
+                changed_title += title
+            elif defect == "duplicate_message":
+                changed_message += message
+            elif defect == "wrong_text":
+                changed_title = title.replace("Current Sweeps", "Other Sweeps")
+            else:
+                changed_message = message.replace('package="' + subject.PACKAGE + '"', 'package="foreign.fixture"')
+            raw = "<hierarchy>" + changed_title + changed_message + "</hierarchy>"
+            with self.subTest(defect=defect), self.assertRaises(Incomplete):
                 subject.read_current_sweeps(snapshot(raw, "V1Screen"))
 
     def test_cache_claim_binds_full_body_name_timestamp_and_every_unrelated_row(self):
@@ -250,7 +278,7 @@ class SweepRig:
 
     def show_current(self, *, deadline_ns):
         source = main(self.clock())
-        source.raw_xml = "<hierarchy>" + node("android:id/alertTitle", "Current Sweeps") + node("android:id/message", "1:  24050 - 24150\n2:  34100 - 34200") + "</hierarchy>"
+        source.raw_xml = "<hierarchy>" + node(subject.PACKAGE + ":id/tvMessageTitle", "Current Sweeps") + node(subject.PACKAGE + ":id/tvMessage", "1:  24050 - 24150\n2:  34100 - 34200") + "</hierarchy>"
         return self.observe(source, "current-" + str(len(self.driver.observations)))
 
     def reconnect(self, label, *, deadline_ns, expected_model=None):
@@ -485,7 +513,7 @@ class NavigationDevice:
         raw=main().raw_xml.replace('</hierarchy>',node(subject.PACKAGE+':id/llSettings',
             **{'class':'android.widget.LinearLayout'})+'</hierarchy>')
         if self.dialog:
-            raw='<hierarchy>'+node('android:id/alertTitle','Current Sweeps')+node('android:id/message',
+            raw='<hierarchy>'+node(subject.PACKAGE + ':id/tvMessageTitle','Current Sweeps')+node(subject.PACKAGE + ':id/tvMessage',
                 '1:  24050 - 24150\n2:  34100 - 34200')+'</hierarchy>'
         if self.counter==3 and self.fault=='context':raw=raw.replace('Unknown','Different')
         if self.counter==3 and self.fault=='version':raw=raw.replace(subject.SUPPORTED_VERSION,'2099.01.01')

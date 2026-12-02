@@ -2702,6 +2702,94 @@ void test_advanced_logic_in_existing_euro_mode_is_rejected_before_writes() {
     TEST_ASSERT_EQUAL_INT(0, ble.setModeCalls);
 }
 
+void test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_allows_fresh_apply() {
+    configureProfile();
+    const V1Profile originalProfile = profiles.loadableProfile;
+    const auto before = makeSnapshot();
+    stageSnapshot(before);
+    ble.setProxyConnected(true);
+
+    queueAndPreflight();
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Failed);
+    for (const auto component : {ApplyComponent::UserSettings, ApplyComponent::Display,
+                                 ApplyComponent::Mode, ApplyComponent::Volume}) {
+        const auto status = componentStatus(component);
+        TEST_ASSERT_TRUE(status.requested);
+        TEST_ASSERT_FALSE(status.sent);
+        TEST_ASSERT_FALSE(status.verified);
+        TEST_ASSERT_EQUAL_INT(ApplyOutcome::Blocked, status.outcome);
+        TEST_ASSERT_EQUAL_INT(ApplyReason::ProxyOwnsDetector, status.reason);
+    }
+    TEST_ASSERT_FALSE(ble.commandPending);
+    TEST_ASSERT_TRUE(ble.commandHistory.empty());
+    TEST_ASSERT_EQUAL_INT(0, ble.writeUserBytesCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.setDisplayOnCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.setModeCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.writeSweepDefinitionCalls);
+    TEST_ASSERT_EQUAL_INT(1, profilePresentationCalls); // Requested label is not a verified-apply edge.
+    TEST_ASSERT_FALSE(ble.consumeVerifyPushMatchEdge());
+    TEST_ASSERT_EQUAL_MEMORY(before.userBytes.data(), ble.sessionUserBytes, before.userBytes.size());
+    TEST_ASSERT_EQUAL_UINT8(before.currentMainVolume, parser.allVolumeObservation().currentMain);
+    TEST_ASSERT_EQUAL_UINT8(before.currentMutedVolume, parser.allVolumeObservation().currentMuted);
+    TEST_ASSERT_EQUAL_UINT8(before.savedMainVolume, parser.allVolumeObservation().savedMain);
+    TEST_ASSERT_EQUAL_UINT8(before.savedMutedVolume, parser.allVolumeObservation().savedMuted);
+    TEST_ASSERT_EQUAL_STRING(originalProfile.name.c_str(), profiles.loadableProfile.name.c_str());
+    TEST_ASSERT_EQUAL_MEMORY(originalProfile.settings.bytes, profiles.loadableProfile.settings.bytes, 6);
+    TEST_ASSERT_EQUAL_INT(originalProfile.detector.userSettingsPolicy, profiles.loadableProfile.detector.userSettingsPolicy);
+    TEST_ASSERT_EQUAL_INT(originalProfile.detector.displayPolicy, profiles.loadableProfile.detector.displayPolicy);
+    TEST_ASSERT_EQUAL_UINT8(originalProfile.detector.mode, profiles.loadableProfile.detector.mode);
+    TEST_ASSERT_EQUAL_INT(originalProfile.detector.volumePolicy, profiles.loadableProfile.detector.volumePolicy);
+    TEST_ASSERT_EQUAL_UINT8(originalProfile.detector.mainVolume, profiles.loadableProfile.detector.mainVolume);
+    TEST_ASSERT_EQUAL_UINT8(originalProfile.detector.mutedVolume, profiles.loadableProfile.detector.mutedVolume);
+    TEST_ASSERT_EQUAL_STRING("ROAD", settings.slotConfigs[0].profileName.c_str());
+
+    // Releasing the phone does not replay the refused operation. Only an
+    // explicit new request with a current snapshot may start a local apply.
+    ble.setProxyConnected(false);
+    at(110);
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Failed);
+    TEST_ASSERT_TRUE(ble.commandHistory.empty());
+    TEST_ASSERT_FALSE(ble.commandPending);
+    TEST_ASSERT_FALSE(ble.consumeVerifyPushMatchEdge());
+
+    stageSnapshot(makeSnapshot());
+    queueAndPreflight(210);
+    at(210); // UserWrite
+    at(240); // UserRead
+    observeUserBytes(ble.lastUserBytes);
+    at(240); // UserVerify
+    at(270); // DisplayWrite
+    observeDisplay(false, 1);
+    at(270); // DisplayVerify
+    at(300); // ModeWrite
+    observeDisplay(false, 2);
+    at(300); // ModeVerify
+    at(330); // VolumeWrite
+    at(360); // VolumeRead
+    observeAllVolume(7, 3, 4, 1);
+    at(360); // VolumeVerify
+
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
+    for (const auto component : {ApplyComponent::UserSettings, ApplyComponent::Display,
+                                 ApplyComponent::Mode, ApplyComponent::Volume}) {
+        TEST_ASSERT_TRUE(componentStatus(component).sent);
+        TEST_ASSERT_TRUE(componentStatus(component).verified);
+        TEST_ASSERT_EQUAL_INT(ApplyOutcome::Verified, componentStatus(component).outcome);
+        TEST_ASSERT_EQUAL_INT(ApplyReason::None, componentStatus(component).reason);
+    }
+    TEST_ASSERT_EQUAL_INT(1, ble.writeUserBytesCalls);
+    TEST_ASSERT_EQUAL_INT(1, ble.setDisplayOnCalls);
+    TEST_ASSERT_EQUAL_INT(1, ble.setModeCalls);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.writeSweepDefinitionCalls);
+    TEST_ASSERT_TRUE(ble.consumeVerifyPushMatchEdge());
+    TEST_ASSERT_FALSE(ble.consumeVerifyPushMatchEdge());
+}
+
 void test_speed_volume_owner_blocks_whole_plan_before_any_detector_write() {
     configureProfile();
     stageSnapshot(makeSnapshot());
@@ -4050,6 +4138,7 @@ int main() {
     RUN_TEST(test_disabling_custom_filtering_does_not_require_or_write_definitions);
     RUN_TEST(test_unrelated_display_apply_does_not_require_sweeps_when_custom_was_already_enabled);
     RUN_TEST(test_advanced_logic_in_existing_euro_mode_is_rejected_before_writes);
+    RUN_TEST(test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_allows_fresh_apply);
     RUN_TEST(test_speed_volume_owner_blocks_whole_plan_before_any_detector_write);
     RUN_TEST(test_active_volume_fade_owner_blocks_whole_plan_before_writes);
     RUN_TEST(test_fade_delay_blocks_apply_before_any_detector_write);

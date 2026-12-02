@@ -18,7 +18,7 @@ from jbv1 import SUPPORTED_VERSION
 from test_jbv1_controls import command
 from test_jbv1_programming_contract import MODEL, accepted_reply, queued_reply
 from test_jbv1_settings import node
-from test_jbv1_sweep_contract import fixture, native
+from test_jbv1_sweep_contract import fixture, native, response
 
 
 ORIGINAL_ROWS = [{"name": "Fixture A.G2", "updated": "2026-01-01 01:02:03", "pushed": ""},
@@ -68,6 +68,7 @@ def confirmation(name=subject.OWNED_NAME, cancel="CANCEL", when=30):
 
 
 def record(sample, source):
+    sample.nodes = parse_ui(sample.raw_xml)
     raw = sample.raw_xml.encode()
     return {"session_id": "fixture-session", "boot_id": sample.boot_id, "package": subject.PACKAGE,
         "foreground_activity": sample.foreground_activity, "source_id": source,
@@ -200,6 +201,8 @@ class SweepRig:
         self.wait = lambda seconds: setattr(self.clock, "value", self.clock.value + 15_000_000_000)
         self.replay = SimpleNamespace(events=self.events, health_problem=lambda: "")
         self.driver = SimpleNamespace(session_id="fixture-session", boot_id="fixture-boot", observations=[], actions=[], observation_errors=[])
+        self.driver.directory = self.directory / "android"
+        self.driver.directory.mkdir()
         self.driver.semantic_click, self.driver.semantic_long_click = self.click, self.long_click
         self.proof = {"identity": {"git": "fixture", "image": "fixture"}, "upstream_anchor_index": 1}
         self.path = self.directory / "proof.json"
@@ -213,6 +216,9 @@ class SweepRig:
 
     def observe(self, sample, source):
         row = record(sample, source)
+        path = self.driver.directory / (source + ".xml")
+        path.write_text(sample.raw_xml)
+        row["ui_xml_path"] = path.name
         self.driver.observations.append(row)
         return row
 
@@ -633,6 +639,128 @@ class SweepNavigationRefreshTests(unittest.TestCase):
             with patch.object(subject.time,'monotonic_ns',lambda:device.now),self.assertRaises(Incomplete):
                 nav.show_current(deadline_ns=10_000_000)
             self.assertEqual((device.calls,device.gestures),(0,0))
+
+
+class SweepFinalSealTests(unittest.TestCase):
+    def ready(self, directory, *, heartbeat=False):
+        rig = SweepRig(directory)
+        with patch.object(subject.time, "monotonic_ns", rig.clock), patch.object(subject, "_wait_app", evaluate):
+            owner = rig.owner()
+            owner.read()
+            on = owner.data["intents"][0]
+            if heartbeat:
+                rig.tx += 1
+                queued = response(0x31, [56,56,0,0,0,12,12,64], on["closed_ns"]-2, rig.tx)
+                rig.events.extend([queued, accepted_reply(queued, on["closed_ns"]+1)])
+            owner.restore_live()
+        return rig, owner
+
+    def finish(self, rig, *, extra=(), stop=None):
+        events = deepcopy(rig.events) + list(extra)
+        events += [stop if stop is not None else {"state":"stopping", "sessionTransportActive":True},
+                   {"state":"session_transport", "active":False}, {"state":"stopped"}]
+        path = rig.directory / "jbv1/replay/behavior_replay_result.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subject.atomic_json(path, {"returncode":0, "graceful_stop_confirmed":True, "events":events})
+        rig.proof["replay_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        rig.replay = None
+        return events, path
+
+    def test_final_drain_retains_late_heartbeat_and_original_epoch_without_future_off_cohort(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig, owner = self.ready(directory, heartbeat=True)
+            original = deepcopy(owner.data["intents"])
+            owner.revalidate()  # Raw source validation does not seal a live prefix.
+            with self.assertRaises(Incomplete):
+                owner.seal_final()
+            events, path = self.finish(rig)
+            on = original[0]
+            common = dict(original_model=owner.original, baseline_event_index=owner.data["baseline"]["wire"]["baseline_event_index"],
+                input_target={k:v for k,v in vars(subject._cf_selector()).items() if v is not None},
+                deadline_ns=on["response_deadline_ns"], observed_until_ns=on["closed_ns"])
+            omitted = subject.grade_cf_sweep_read(events, owner.data["baseline"]["witness"], on["action"],
+                rig.driver.observations, event_end_index=on["event_end_index"], **common)
+            self.assertEqual(omitted["reason"], "closed source prefix omits an already observed callback")
+            sealed = owner.seal_final()
+            self.assertEqual([row["result"] for row in sealed], ["PASS","PASS"])
+            self.assertGreater(owner.data["intents"][0]["sealed_event_end_index"], on["event_end_index"])
+            for current, live in zip(owner.data["intents"], original):
+                for key in ("closed_ns","response_deadline_ns","event_end_index","result"):
+                    self.assertEqual(current[key], live[key])
+                self.assertEqual(current["provisional_boundary"]["event_end_index"], live["event_end_index"])
+            self.assertEqual(owner.data["final_source"]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(rig.inputs, [True,False])
+
+    def test_whole_final_history_refuses_untimed_retirement_late_write_and_transient_nonowned_state(self):
+        for defect in ("untimed_retirement","late13","rejected13","transient"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                last = [row for row in rig.events if row.get("state")=="detector_command"][-1]
+                when = owner.data["intents"][-1]["closed_ns"] + 10
+                if defect == "untimed_retirement":
+                    extra = [{"state":"session_transport","active":False}]
+                elif defect in ("late13","rejected13"):
+                    extra = [command(0x13, owner.original["userBytes"], owner.original, when, last["commandSequence"]+1)]
+                    if defect == "rejected13":
+                        extra[0]["accepted"] = False
+                else:
+                    changed = {**deepcopy(owner.original), "savedMainVolume":5}
+                    extra = [command(0x01, (), changed, when, last["commandSequence"]+1),
+                             command(0x01, (), owner.original, when+1, last["commandSequence"]+2)]
+                self.finish(rig, extra=extra)
+                with self.assertRaises(Incomplete):
+                    owner.seal_final()
+                self.assertNotEqual(owner.data.get("qualification_evidence"), "verified")
+
+    def test_reply_after_original_close_is_not_admitted_by_final_sealing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig, owner = self.ready(directory)
+            on = owner.data["intents"][0]
+            accepted = next(row for row in rig.events if row.get("state")=="notification_accepted"
+                            and row.get("payloadHex", "")[6:8]=="17")
+            accepted["hostMonotonicNs"] = on["closed_ns"]+1
+            self.finish(rig)
+            sealed = owner.seal_final()
+            self.assertEqual(sealed[0]["result"], "INCOMPLETE")
+            self.assertEqual(owner.data["intents"][0]["closed_ns"], on["closed_ns"])
+            self.assertEqual(owner.data["qualification_evidence"], "unverified")
+
+    def test_final_seal_never_promotes_an_originally_unverified_transaction(self):
+        for status in ("not_verified", "verified"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                owner.data["intents"][0].update(status=status, result={"result":"INCOMPLETE","reason":"original read failed"})
+                self.finish(rig)
+                sealed = owner.seal_final()
+                self.assertEqual(sealed[0]["result"], "INCOMPLETE")
+                self.assertEqual(owner.data["intents"][0]["status"], status)
+                self.assertEqual(owner.data["intents"][0]["result"]["reason"], "original read failed")
+
+    def test_missing_transaction_or_changed_final_artifact_cannot_produce_qualified_checks(self):
+        for defect in ("missing_transaction", "changed_artifact", "conflicting_finished_hash"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                if defect == "missing_transaction":
+                    owner.data["intents"] = []
+                    rig.events = rig.events[:4]
+                _, path = self.finish(rig)
+                if defect == "changed_artifact":
+                    path.write_bytes(path.read_bytes() + b"\n")
+                elif defect == "conflicting_finished_hash":
+                    owner.data["source_finished"] = {"replay_sha256":"0"*64}
+                with self.assertRaises(Incomplete):
+                    owner.seal_final()
+
+    def test_missing_false_or_duplicate_stopping_boundary_cannot_hide_normal_retirement(self):
+        for defect in ("missing_active","false_active","duplicate"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                rig, owner = self.ready(directory)
+                stop={"state":"stopping"}
+                if defect=="false_active":stop["sessionTransportActive"]=False
+                extra=[{"state":"stopping","sessionTransportActive":True}] if defect=="duplicate" else []
+                self.finish(rig, extra=extra, stop=stop)
+                with self.assertRaises(Incomplete):
+                    owner.seal_final()
 
 
 if __name__ == "__main__":

@@ -507,7 +507,10 @@ class _Owner:
 
     def current(self):
         _pump(self.runner)
-        events = self.runner.replay.events
+        return self._source_model(self.runner.replay.events)
+
+    def _source_model(self, events):
+        """Audit the complete owned history, including untimed retirements."""
         start = self.proof["upstream_anchor_index"]
         anchor = events[start]
         model = deepcopy(self.original)
@@ -528,7 +531,7 @@ class _Owner:
                     following = self.data["intents"][position + 1:]
                     end = following[0]["event_start_index"] if following else len(events)
                     if intent.get("status") == "verified":
-                        end = min(end, intent["event_end_index"])
+                        end = min(end, intent.get("sealed_event_end_index", intent["event_end_index"]))
                     if (intent["event_start_index"] <= index < end and _bounds(action.get("host_bounds_ns"))
                             and self._owned_request(action)
                             and action.get("value") is intent["enabled"]
@@ -541,7 +544,7 @@ class _Owner:
                 if len(matched) != 1:
                     raise Incomplete("sweep recovery refuses an unowned or stale user-byte write")
                 model = {**deepcopy(self.original), "userBytes": deepcopy(matched[0]["target_user_bytes"])}
-            elif row.get("commandID") in MUTATIONS:
+            elif row.get("commandID") in MUTATIONS | {0x13}:
                 raise Incomplete("sweep recipe refuses a sweep write or another detector mutation")
             if not _same(row.get("modelState"), model):
                 raise Incomplete("sweep recipe refuses changed nonowned model state")
@@ -684,22 +687,69 @@ class _Owner:
             snapshot = SimpleNamespace(raw_xml=raw, nodes=parse_ui(raw), foreground_activity=row["foreground_activity"])
             if not _same(read_fields(snapshot), row["fields"]):
                 raise Incomplete("sweep app projection differs from original XML")
+    def seal_final(self):
+        """Resolve immutable epoch prefixes only after the source fully drains."""
+        path = Path(self.runner.directory) / "jbv1/replay/behavior_replay_result.json"
+        if self.runner.replay is not None or path.is_symlink() or not path.is_file():
+            raise Incomplete("final sweep source is not a drained original artifact")
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if (self.proof.get("replay_sha256") != digest
+                or self.data.get("source_finished", {}).get("replay_sha256", digest) != digest):
+            raise Incomplete("final sweep artifact differs from the original finished-source hash")
+        final = json.loads(raw)
+        events = final["events"]
+        stops = [index for index, row in enumerate(events) if row.get("state") == "stopping"]
+        if (final.get("graceful_stop_confirmed") is not True or final.get("returncode") != 0
+                or len(stops) != 1 or events[-1].get("state") != "stopped"
+                or events[stops[0]].get("sessionTransportActive") is not True):
+            raise Incomplete("final sweep evidence lacks one active pre-stop boundary and graceful completion")
+        stop = stops[0]
+        self.data["final_source"] = {"path": "jbv1/replay/behavior_replay_result.json",
+            "sha256": digest, "event_count": len(events), "pre_stopping_end_index": stop}
+        relevant = {"detector_command", "notification_requested", "notification_accepted", "session_transport"}
+        for intent in self.data["intents"]:
+            if all(key in intent for key in ("event_end_index", "closed_ns", "response_deadline_ns")):
+                intent.setdefault("provisional_boundary", {"event_end_index": intent["event_end_index"],
+                    "closed_ns": intent["closed_ns"], "response_deadline_ns": intent["response_deadline_ns"],
+                    "result": deepcopy(intent.get("result"))})
+            if intent.get("status") != "verified" or intent.get("result", {}).get("result") != "PASS":
+                continue
+            close = min(intent["closed_ns"], intent["response_deadline_ns"])
+            indices = [index for index, row in enumerate(events[:stop]) if row.get("state") in relevant
+                       and type(row.get("hostMonotonicNs")) is int and row["hostMonotonicNs"] <= close]
+            if not indices:
+                raise Incomplete("final sweep epoch has no actual complete source prefix")
+            intent["sealed_event_end_index"] = max(indices) + 1
+        # Clock selection cannot discard a late unowned write, transient state
+        # change, or retirement without a producer timestamp anywhere before stop.
+        if not _same(self._source_model(events[:stop]), self.original):
+            raise Incomplete("complete final sweep history does not end in the original model")
+        if len(self.data["intents"]) != 2:
+            raise Incomplete("final CF qualification requires both original live ON and restoration transactions")
         target = {key: value for key, value in vars(_cf_selector()).items() if value is not None}
+        checks = []
         for index, intent in enumerate(self.data["intents"]):
-            if intent.get("status") != "verified":
+            if intent.get("status") != "verified" or intent.get("result", {}).get("result") != "PASS":
+                intent["sealed_result"] = {"check": READ_CHECK if index == 0 else RESTORATION_CHECK,
+                    "result": "FAIL" if intent.get("result", {}).get("result") == "FAIL" else "INCOMPLETE",
+                    "reason": "the original live transaction was not verified; final evidence cannot promote it"}
+                checks.append(intent["sealed_result"])
                 continue
             args = dict(original_model=self.original, baseline_event_index=self.data["baseline"]["wire"]["baseline_event_index"],
-                deadline_ns=intent["response_deadline_ns"], input_target=target, event_end_index=intent["event_end_index"],
+                deadline_ns=intent["response_deadline_ns"], input_target=target, event_end_index=intent["sealed_event_end_index"],
                 observed_until_ns=intent["closed_ns"])
             if index == 0:
-                result = grade_cf_sweep_read(self.runner.replay.events, self.data["baseline"]["witness"], intent["action"],
+                result = grade_cf_sweep_read(events, self.data["baseline"]["witness"], intent["action"],
                                              self.driver.observations, **args)
             else:
-                result = grade_cf_restore(self.runner.replay.events, self.data["baseline"]["witness"],
+                result = grade_cf_restore(events, self.data["baseline"]["witness"],
                     self.data["intents"][0]["action"], intent["action"], self.driver.observations, **args)
-            intent["result"] = result
-            self.save()
-            _require_pass(result)
+            intent["sealed_result"] = result
+            checks.append(result)
+        self.data["qualification_evidence"] = "verified" if len(checks) == 2 and all(row["result"] == "PASS" for row in checks) else "unverified"
+        self.save()
+        return checks
 
     def _verify_delete_navigation(self, action):
         receipt = action.get("control_receipt") or {}
@@ -947,6 +997,26 @@ def run_sweeps(runner):
                         owner.data["source_finished"] = {"graceful": True, "qualification_complete": False}
                         owner.save()
         if owner is not None:
+            if owner.data.get("source_finished"):
+                sealed = None
+                try:
+                    sealed = owner.seal_final()
+                    for check in sealed:
+                        previous = [row for row in proof["checks"] if row.get("check") == check["check"]]
+                        if any(row.get("result") != "PASS" for row in previous):
+                            continue
+                        proof["checks"][:] = [row for row in proof["checks"] if row.get("check") != check["check"]]
+                        proof["checks"].append(check)
+                    for check in sealed:
+                        _require_pass(check)
+                except BaseException as exc:
+                    owner.data["qualification_evidence"] = "unverified"
+                    owner.save()
+                    proof["source_sealing_error"] = type(exc).__name__
+                    failure = failure or exc
+                    if sealed is None and not any(row.get("result") != "PASS" and row.get("check") == READ_CHECK for row in proof["checks"]):
+                        proof["checks"][:] = [row for row in proof["checks"] if row.get("check") != READ_CHECK]
+                        proof["checks"].append({"check": READ_CHECK, "result": "FAIL" if isinstance(exc, BehaviorFailure) else "INCOMPLETE", "reason": str(exc)})
             try:
                 proof["checks"].append(owner.cleanup_cache())
             except BaseException as exc:

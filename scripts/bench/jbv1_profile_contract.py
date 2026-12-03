@@ -15,7 +15,7 @@ from behavior_state import Incomplete
 from jbv1 import PACKAGE, _admit, _bounds, grade_state
 from jbv1_controls import _command_valid
 from jbv1_profile_editor import GENERATED_NAME, complete_association
-from jbv1_profile_options import LASER, IMF_OFF_OPTIONS, require_option
+from jbv1_profile_options import LASER, KA_PRIORITY, IMF_OFF_OPTIONS, require_option
 from jbv1_programming_contract import (
     MUTATIONS,
     _exact,
@@ -39,13 +39,27 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
     if type(value) is not bool or type(profile_mode) is not int or profile_mode not in (1, 2, 3):
         return False
     receipt = action.get("control_receipt") or {}
+    checked_context = option is KA_PRIORITY
+    expected_mode = "checked_context" if checked_context else "positive_context"
     expected_count = 6 if option in IMF_OFF_OPTIONS else 5
-    if require_native_admission and (receipt.get("context_validated") != "true" or receipt.get("context_mode") != "positive_context"
+    if require_native_admission and (receipt.get("context_validated") != "true" or receipt.get("context_mode") != expected_mode
             or str(receipt.get("context_count")) != str(expected_count)):
         return False
 
     try:
         payload = json.loads(base64.b64decode(receipt["request_target_base64"], validate=True))
+        if type(payload) is not dict:
+            return False
+        if checked_context:
+            root = payload.get("context_root")
+            if (payload.get("context_mode") != "checked_context" or type(root) is not dict
+                    or root.get("package") != PACKAGE or not isinstance(root.get("bounds"), str) or not root["bounds"]
+                    or (require_native_admission and (receipt.get("context_count") != "5" or receipt.get("checked_context_blank_count") != "1"
+                        or receipt.get("checked_context_cache_clear_count") != "2"
+                        or receipt.get("display_id") != "0" or receipt.get("context_root_bounds") != root["bounds"]))):
+                return False
+        elif "context_mode" in payload:
+            return False
         expected = {"etName": ("Unknown", None), option.control: (option.caption, value),
                     "rbV4": ("Gen2 (v4.1)", True), "rbUSA": ("USA", True),
                     ("rbAllBogeys", "rbLogic", "rbAdvLogic")[profile_mode - 1]:
@@ -58,11 +72,20 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
         found = set()
         for item in contexts:
             selector = item["selector"]
+            if type(selector) is not dict or not isinstance(selector.get("resource_id"), str):
+                return False
             suffix = selector["resource_id"].removeprefix(PACKAGE + ":id/")
             if (suffix not in expected or suffix in found or selector.get("package") != PACKAGE
                     or selector.get("visible") is not True or selector.get("text") != expected[suffix][0]
                     or (expected[suffix][1] is not None and selector.get("checked") is not expected[suffix][1])):
                 return False
+            if checked_context and suffix == option.control:
+                description = item.get("description", {})
+                if (type(description) is not dict or selector.get("class_name") != "android.widget.CheckBox" or selector.get("enabled") is not True
+                        or item.get("checkable") is not True or item.get("checked") is not value
+                        or description.get("text") != "" or description.get("class") != "android.widget.CheckBox"
+                        or description.get("package") != PACKAGE or description.get("resource-id") != PACKAGE + ":id/" + option.control):
+                    return False
             found.add(suffix)
         return found == set(expected)
     except (ValueError, KeyError, TypeError, IndexError, binascii.Error):

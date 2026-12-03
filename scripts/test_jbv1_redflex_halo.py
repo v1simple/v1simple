@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from behavior_state import Incomplete
-from jbv1_profile_options import LASER, KA_BAND, REDFLEX_HALO, IMF_OFF_OPTIONS
+from jbv1_profile_options import LASER, KA_BAND, KA_PRIORITY, REDFLEX_HALO, IMF_OFF_OPTIONS
 from jbv1_profile_editor import (CATALOG_ACTIVITY, GENERATED_KEY, PACKAGE,
     admit_sorter_inventory, read_profile_catalog, read_profile_editor)
 from jbv1_profiles import Owner, SAVE_TARGET, change_and_restore_option, profile_checks
@@ -56,9 +56,20 @@ def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1,
     if option in IMF_OFF_OPTIONS:
         context.append({'selector':{'package':PACKAGE,'resource_id':PACKAGE+':id/cbIntersectionMgmtFilter',
             'text':'Intersection Mgmt Filter','checked':False,'visible':True}})
+    extra = {}
+    if option is KA_PRIORITY:
+        blank = context[1]
+        blank['selector'].update(class_name='android.widget.CheckBox', enabled=True)
+        blank.update(description={'package':PACKAGE,'resource-id':PACKAGE+':id/cbKaPriority','text':'',
+            'content-desc':'','class':'android.widget.CheckBox','bounds':'[0,0][20,20]'},checkable=True,checked=enabled)
+        extra={'context_mode':'checked_context','context_root':{'package':PACKAGE,'class':'android.widget.FrameLayout',
+            'resource-id':'','text':'','content-desc':'','bounds':'[0,0][800,1340]'}}
     receipt=control['control_receipt'];receipt.update(context_validated='true',context_count=str(len(context)),context_mode='positive_context',
         request_target_base64=base64.b64encode(json.dumps({'path':[description],'selector':SAVE_TARGET,
-            'target_steps':0,'checkable_target':False,'context':context}).encode()).decode())
+            'target_steps':0,'checkable_target':False,'context':context,**extra}).encode()).decode())
+    if option is KA_PRIORITY:
+        receipt.update(context_mode='checked_context',checked_context_blank_count='1',
+            checked_context_cache_clear_count='2',display_id='0',context_root_bounds=extra['context_root']['bounds'])
     for prefix in ('target_','anchor_'):receipt.update({prefix+k.replace('-','_'):v for k,v in description.items()})
     control['target'].update(resource_id=PACKAGE+':id/btSave',text='SAVE')
     return events,before,control,[before,source,final],result

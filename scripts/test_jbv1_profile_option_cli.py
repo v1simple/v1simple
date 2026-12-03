@@ -30,10 +30,10 @@ class ProfileOptionCliTests(unittest.TestCase):
         self.assertEqual(after,set(profile_checks(KA_BAND)))
         self.assertEqual(before-after,{'jbv1_profile_laser_write'})
         self.assertEqual(after-before,{'jbv1_profile_ka_band_write'})
-        with self.assertRaises(ValueError):bench.required_checks('jbv1-profiles',profile_option='ka-priority')
+        with self.assertRaises(ValueError):bench.required_checks('jbv1-profiles',profile_option='unselected')
 
     def test_real_parser_passes_explicit_option_and_model_to_one_owned_runner(self):
-        for selected in (None,'laser','ka-band','photo-verifier','mrct','redflex-halo','redflex-nk7','drivesafe-3d','drivesafe-3dhd','ekin'):
+        for selected in (None,'laser','ka-band','photo-verifier','mrct','redflex-halo','redflex-nk7','drivesafe-3d','drivesafe-3dhd','ekin','ka-priority'):
             with self.subTest(selected=selected),TemporaryDirectory() as temporary:
                 root=Path(temporary).resolve();model=root/'model.json';model.write_text(json.dumps(MODEL));events=[]
                 tool_root=root/'tool-root';binary=tool_root/'tools/v1replay/.build/v1replay'
@@ -95,7 +95,7 @@ class ProfileOptionCliTests(unittest.TestCase):
 
     def test_unknown_duplicate_foreign_suite_and_nonrun_selection_refuse_before_lease(self):
         for argv in (
-            ['run','--suite','jbv1-profiles','--jbv1-profile-option','ka-priority'],
+            ['run','--suite','jbv1-profiles','--jbv1-profile-option','unselected'],
             ['run','--suite','jbv1-profiles','--jbv1-profile-option','ka-band','--jbv1-profile-option','laser'],
             ['run','--suite','jbv1-programming','--jbv1-profile-option','ka-band'],
             ['restore','--suite','jbv1-profiles','--jbv1-profile-option','laser'],

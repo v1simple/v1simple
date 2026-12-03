@@ -229,6 +229,17 @@ The distinct `jbv1_profile_mrct_write` check requires complete six-byte replies,
 unchanged mode and sweep association, and the same catalog preservation.
 This programming route adds no MRCT alert or filtering-effect qualification.
 
+Select Ka Priority with `--jbv1-profile-option ka-priority`. This route requires
+the blank native **Ka Priority** CheckBox by its exact resource ID, role and
+actual checked state, plus observer helper 1.14. Its Save uses the explicit
+`checked_context` mode: that one blank CheckBox and four positive name, Gen2,
+USA and mode anchors must pass both native cache refreshes. The suite inverts
+the observed original value and restores it; inverted byte-1 bit-4 encoding
+produces `7FFFFFFFFFFF→7FEFFFFFFFFF→7FFFFFFFFFFF` for the selected model.
+Complete six-byte readback, unchanged mode/sweeps and logical catalog return
+remain required. This is a programming qualification, with no claim about
+which alert wins a physical or app priority decision.
+
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
 Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and

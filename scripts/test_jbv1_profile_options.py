@@ -176,12 +176,12 @@ class SaveFlow:
 
 
 class ProfileOptionTests(unittest.TestCase):
-    def test_registry_is_immutable_and_excludes_unqualified_captionless_routes(self):
+    def test_registry_is_immutable_and_excludes_unselected_routes(self):
         self.assertIs(select_option("laser"),LASER)
         self.assertIs(select_option("ka-band"),KA_BAND)
         with self.assertRaises(TypeError): OPTIONS["priority"] = KA_BAND
         with self.assertRaises(FrozenInstanceError): KA_BAND.bit = 3
-        for value in ("ka-priority", "cbKaBand", True, None):
+        for value in ("unselected", "cbKaBand", True, None):
             with self.subTest(value=value), self.assertRaises(ValueError): select_option(value)
         for value in (replace(KA_BAND),replace(KA_BAND,caption=""),replace(KA_BAND,bit=True),LASER.record()):
             with self.subTest(value=value), self.assertRaises(ValueError): require_option(value)
@@ -321,7 +321,7 @@ class ProfileOptionTests(unittest.TestCase):
             option=replace(KA_BAND))
 
     def test_unknown_option_refuses_before_android_or_any_input(self):
-        runner=SimpleNamespace(args=SimpleNamespace(jbv1_profile_option="ka-priority"),journal=None)
+        runner=SimpleNamespace(args=SimpleNamespace(jbv1_profile_option="unselected"),journal=None)
         with patch("jbv1_profiles.AndroidDevice.select") as select,self.assertRaises(ValueError):run_profiles(runner)
         select.assert_not_called()
 

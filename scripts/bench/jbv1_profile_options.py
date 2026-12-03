@@ -1,4 +1,4 @@
-"""Selected captioned Gen2 checkbox routes, with immutable byte mappings.
+"""Selected visible Gen2 checkbox routes, with immutable byte mappings.
 
 The registry is deliberately smaller than the complete editor reader. A logical
 widget that can be read offscreen does not thereby authorize native input.
@@ -35,6 +35,8 @@ class ProfileOption:
 
 
 LASER = ProfileOption("laser", "cbLaser", "Laser", 0, 3, False, "laser_enabled", "front Laser")
+KA_PRIORITY = ProfileOption("ka-priority", "cbKaPriority", "", 1, 4, True,
+                            "ka_priority_enabled", "Ka Priority")
 KA_BAND = ProfileOption("ka-band", "cbKaBand", "Ka", 0, 2, False, "ka_enabled", "Ka Band")
 PHOTO_VERIFIER = ProfileOption("photo-verifier", "cbPhotoVerifier", "Photo Verifier", 3, 7, True,
                                "photo_verifier_enabled", "Photo Verifier")
@@ -51,7 +53,7 @@ EKIN = ProfileOption("ekin", "cbEkin", "Ekin", 3, 6, True, "ekin_enabled", "Ekin
 # These three source-backed controls share the unchanged IMF-off availability.
 IMF_OFF_OPTIONS = (DRIVESAFE_3D, DRIVESAFE_3DHD, EKIN)
 OPTIONS = MappingProxyType({option.key: option for option in (
-    LASER, KA_BAND, PHOTO_VERIFIER, MRCT, REDFLEX_HALO, REDFLEX_NK7, *IMF_OFF_OPTIONS)})
+    LASER, KA_BAND, KA_PRIORITY, PHOTO_VERIFIER, MRCT, REDFLEX_HALO, REDFLEX_NK7, *IMF_OFF_OPTIONS)})
 
 
 def _bytes(values):
@@ -74,13 +76,13 @@ def _set_bit(values, byte_index, bit, enabled, *, inverse):
 def require_option(option):
     # Identity prevents a copied/forged descriptor from admitting unselected UI.
     if type(option) is not ProfileOption or OPTIONS.get(option.key) is not option:
-        raise ValueError("profile option is not a selected captioned native route")
+        raise ValueError("profile option is not a selected native route")
     return option
 
 
 def select_option(key):
     if type(key) is not str or key not in OPTIONS:
-        raise ValueError("unknown profile option; only selected captioned native routes are admitted")
+        raise ValueError("unknown profile option; only selected native routes are admitted")
     return OPTIONS[key]
 
 

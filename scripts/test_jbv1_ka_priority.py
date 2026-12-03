@@ -49,8 +49,8 @@ class CheckedFake(FakeAdb):
         return super().__call__(command,**kwargs)
 
 
-def sdk_editor(value=False):
-    tree=halo_editor(value,option=KA_PRIORITY)
+def sdk_editor(value=False, *, option=KA_PRIORITY):
+    tree=halo_editor(value,option=option)
     frame=ET.Element('node',{'package':PACKAGE,'resource-id':'','class':'android.widget.FrameLayout',
         'text':'','content-desc':'','bounds':'[0,0][800,1400]','enabled':'true','visible-to-user':'true',
         'clickable':'false','checkable':'false','checked':'false','password':'false'})

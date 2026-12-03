@@ -240,6 +240,17 @@ Complete six-byte readback, unchanged mode/sweeps and logical catalog return
 remain required. This is a programming qualification, with no claim about
 which alert wins a physical or app priority decision.
 
+Select `--jbv1-profile-option rear-laser` or `fast-laser-detection` for the
+corresponding blank native CheckBox. Both use the same helper 1.14 checked
+context: one selected checked widget and four positive name/Gen2/USA/mode
+anchors. The suite reads the original value, inverts it, then restores it.
+Rear Laser is direct byte-1 bit-2 (`7FFFFFFFFFFF→7FFBFFFFFFFF→7FFFFFFFFFFF`
+for the selected original); Fast Laser Detection is direct byte-1 bit-5
+(`7FFFFFFFFFFF→7FDFFFFFFFFF→7FFFFFFFFFFF`). All six bytes, mode, sweeps,
+original logical body and named catalog must return through the existing Save
+and cold-read route. Rear Laser controls the rear sensor when Laser is enabled;
+these programming cases add no physical sensor or detection-speed qualification.
+
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
 Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and

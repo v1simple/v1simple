@@ -37,6 +37,10 @@ class ProfileOption:
 LASER = ProfileOption("laser", "cbLaser", "Laser", 0, 3, False, "laser_enabled", "front Laser")
 KA_PRIORITY = ProfileOption("ka-priority", "cbKaPriority", "", 1, 4, True,
                             "ka_priority_enabled", "Ka Priority")
+REAR_LASER = ProfileOption("rear-laser", "cbRearLaser", "", 1, 2, False,
+                           "rear_laser_enabled", "Rear Laser")
+FAST_LASER_DETECTION = ProfileOption("fast-laser-detection", "cbFastLaserDetection", "", 1, 5, False,
+                                     "fast_laser_detection_enabled", "Fast Laser Detection")
 KA_BAND = ProfileOption("ka-band", "cbKaBand", "Ka", 0, 2, False, "ka_enabled", "Ka Band")
 PHOTO_VERIFIER = ProfileOption("photo-verifier", "cbPhotoVerifier", "Photo Verifier", 3, 7, True,
                                "photo_verifier_enabled", "Photo Verifier")
@@ -50,10 +54,12 @@ DRIVESAFE_3D = ProfileOption("drivesafe-3d", "cbDriveSafe3D", "DriveSafe 3D", 3,
 DRIVESAFE_3DHD = ProfileOption("drivesafe-3dhd", "cbDriveSafe3DHD", "DriveSafe 3DHD", 3, 3, True,
                               "drivesafe_3dhd_enabled", "DriveSafe 3DHD")
 EKIN = ProfileOption("ekin", "cbEkin", "Ekin", 3, 6, True, "ekin_enabled", "Ekin")
+# These selected blank native CheckBoxes use one checked and four positive Save anchors.
+CHECKED_CONTEXT_OPTIONS = (KA_PRIORITY, REAR_LASER, FAST_LASER_DETECTION)
 # These three source-backed controls share the unchanged IMF-off availability.
 IMF_OFF_OPTIONS = (DRIVESAFE_3D, DRIVESAFE_3DHD, EKIN)
 OPTIONS = MappingProxyType({option.key: option for option in (
-    LASER, KA_BAND, KA_PRIORITY, PHOTO_VERIFIER, MRCT, REDFLEX_HALO, REDFLEX_NK7, *IMF_OFF_OPTIONS)})
+    LASER, KA_BAND, *CHECKED_CONTEXT_OPTIONS, PHOTO_VERIFIER, MRCT, REDFLEX_HALO, REDFLEX_NK7, *IMF_OFF_OPTIONS)})
 
 
 def _bytes(values):

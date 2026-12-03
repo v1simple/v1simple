@@ -5,7 +5,7 @@ It does not rename/delete profiles or claim app-database timestamp restoration.
 """
 from __future__ import annotations
 
-from jbv1_profile_options import LASER, KA_PRIORITY, IMF_OFF_OPTIONS, require_option
+from jbv1_profile_options import LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, require_option
 
 import re
 from copy import deepcopy
@@ -172,8 +172,8 @@ def read_profile_editor(snapshot, *, option=LASER):
     if (not target.enabled or not target.clickable or 16 not in target.action_ids
             or (option is not LASER and target.text != option.caption)):
         raise Incomplete("selected profile checkbox does not authorize a fresh captioned native click")
-    if option is KA_PRIORITY and (target.class_name != "android.widget.CheckBox" or target.text != ""):
-        raise Incomplete("Ka Priority requires its actual blank native CheckBox")
+    if option in CHECKED_CONTEXT_OPTIONS and (target.class_name != "android.widget.CheckBox" or target.text != ""):
+        raise Incomplete(option.label + " requires its actual blank native CheckBox")
     fields = {"screen": "programming", "profile_editor": True, "name": name.text,
             "laser_enabled": checked["cbLaser"], "ka_enabled": checked["cbKaBand"], "user_bytes": payload,
             "profile_mode": RADIO_GROUPS["mode"].index(selected["mode"]) + 1,
@@ -321,7 +321,7 @@ class ProfileNavigation:
     def stage_option(self, original):
         if type(original) is not bool:
             raise Incomplete("profile checkbox input requires its actual original state")
-        target = {"class_name": "android.widget.CheckBox", "checked": original, "enabled": True} if self.option is KA_PRIORITY else {}
+        target = {"class_name": "android.widget.CheckBox", "checked": original, "enabled": True} if self.option in CHECKED_CONTEXT_OPTIONS else {}
         return self.driver.semantic_click("stage_profile_" + self.option.key,
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control, text=self.option.caption, visible=True, **target),
             expected_checked=original, checkable_target=True, value=not original)
@@ -335,7 +335,7 @@ class ProfileNavigation:
         value = editor[self.option.field]
         mode_id, mode_text = (("rbAllBogeys", "All-Bogeys"), ("rbLogic", "Logic"),
                               ("rbAdvLogic", "Adv Logic"))[editor["profile_mode"] - 1]
-        checked_target = {"class_name": "android.widget.CheckBox", "enabled": True} if self.option is KA_PRIORITY else {}
+        checked_target = {"class_name": "android.widget.CheckBox", "enabled": True} if self.option in CHECKED_CONTEXT_OPTIONS else {}
         context = (
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/etName", text=GENERATED_NAME, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control,
@@ -347,7 +347,7 @@ class ProfileNavigation:
         if self.option in IMF_OFF_OPTIONS:
             context += (Selector(package=PACKAGE, resource_id=PACKAGE + ":id/cbIntersectionMgmtFilter",
                                  text="Intersection Mgmt Filter", checked=False, visible=True),)
-        mode = {"context_mode": "checked_context"} if self.option is KA_PRIORITY else {}
+        mode = {"context_mode": "checked_context"} if self.option in CHECKED_CONTEXT_OPTIONS else {}
         return self.driver.semantic_click("save_generated_profile",
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/btSave", text="SAVE",
                      class_name="android.widget.Button", visible=True), value=value, context=context, **mode)

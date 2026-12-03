@@ -15,7 +15,7 @@ from behavior_state import Incomplete
 from jbv1 import PACKAGE, _admit, _bounds, grade_state
 from jbv1_controls import _command_valid
 from jbv1_profile_editor import GENERATED_NAME, complete_association
-from jbv1_profile_options import LASER, KA_PRIORITY, IMF_OFF_OPTIONS, require_option
+from jbv1_profile_options import LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, require_option
 from jbv1_programming_contract import (
     MUTATIONS,
     _exact,
@@ -39,7 +39,7 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
     if type(value) is not bool or type(profile_mode) is not int or profile_mode not in (1, 2, 3):
         return False
     receipt = action.get("control_receipt") or {}
-    checked_context = option is KA_PRIORITY
+    checked_context = option in CHECKED_CONTEXT_OPTIONS
     expected_mode = "checked_context" if checked_context else "positive_context"
     expected_count = 6 if option in IMF_OFF_OPTIONS else 5
     if require_native_admission and (receipt.get("context_validated") != "true" or receipt.get("context_mode") != expected_mode

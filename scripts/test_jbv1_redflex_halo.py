@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from behavior_state import Incomplete
-from jbv1_profile_options import LASER, KA_BAND, KA_PRIORITY, REDFLEX_HALO, IMF_OFF_OPTIONS
+from jbv1_profile_options import LASER, KA_BAND, CHECKED_CONTEXT_OPTIONS, REDFLEX_HALO, IMF_OFF_OPTIONS
 from jbv1_profile_editor import (CATALOG_ACTIVITY, GENERATED_KEY, PACKAGE,
     admit_sorter_inventory, read_profile_catalog, read_profile_editor)
 from jbv1_profiles import Owner, SAVE_TARGET, change_and_restore_option, profile_checks
@@ -31,9 +31,9 @@ def halo_editor(enabled=False, *, name='Unknown', option=REDFLEX_HALO):
 
 
 def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1,
-            option=REDFLEX_HALO, on_bytes=(127,255,255,239,255,255)):
+            option=REDFLEX_HALO, on_bytes=(127,255,255,239,255,255), off_bytes=(127,255,255,255,255,255)):
     # Expected bytes are independent per-case literals, never the registry encoder.
-    target = list(on_bytes) if enabled else [127,255,255,255,255,255]
+    target = list(on_bytes) if enabled else list(off_bytes)
     result = {**deepcopy(model),'userBytes':target}
     baseline = queued_reply(model['userBytes'],offset+120,tx)
     returned = queued_reply(target,offset+245,tx+1)
@@ -57,17 +57,17 @@ def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1,
         context.append({'selector':{'package':PACKAGE,'resource_id':PACKAGE+':id/cbIntersectionMgmtFilter',
             'text':'Intersection Mgmt Filter','checked':False,'visible':True}})
     extra = {}
-    if option is KA_PRIORITY:
+    if option in CHECKED_CONTEXT_OPTIONS:
         blank = context[1]
         blank['selector'].update(class_name='android.widget.CheckBox', enabled=True)
-        blank.update(description={'package':PACKAGE,'resource-id':PACKAGE+':id/cbKaPriority','text':'',
+        blank.update(description={'package':PACKAGE,'resource-id':PACKAGE+':id/'+option.control,'text':'',
             'content-desc':'','class':'android.widget.CheckBox','bounds':'[0,0][20,20]'},checkable=True,checked=enabled)
         extra={'context_mode':'checked_context','context_root':{'package':PACKAGE,'class':'android.widget.FrameLayout',
             'resource-id':'','text':'','content-desc':'','bounds':'[0,0][800,1340]'}}
     receipt=control['control_receipt'];receipt.update(context_validated='true',context_count=str(len(context)),context_mode='positive_context',
         request_target_base64=base64.b64encode(json.dumps({'path':[description],'selector':SAVE_TARGET,
             'target_steps':0,'checkable_target':False,'context':context,**extra}).encode()).decode())
-    if option is KA_PRIORITY:
+    if option in CHECKED_CONTEXT_OPTIONS:
         receipt.update(context_mode='checked_context',checked_context_blank_count='1',
             checked_context_cache_clear_count='2',display_id='0',context_root_bounds=extra['context_root']['bounds'])
     for prefix in ('target_','anchor_'):receipt.update({prefix+k.replace('-','_'):v for k,v in description.items()})
@@ -86,12 +86,12 @@ def inventory(named_halo=False, *, original_enabled=False, model=MODEL, option=R
 
 class HaloFlow(SaveFlow):
     def __init__(self,directory,*,lost_first=False,original_enabled=False,
-                 option=REDFLEX_HALO,on_bytes=(127,255,255,239,255,255)):
+                 option=REDFLEX_HALO,on_bytes=(127,255,255,239,255,255), off_bytes=(127,255,255,255,255,255)):
         self.root=Path(directory);self.now=190;self.calls=[];self.phase=0;self.lost_first=lost_first
         self.option=option
-        self.original=deepcopy(MODEL);self.original['userBytes']=list(on_bytes) if original_enabled else deepcopy(MODEL['userBytes'])
-        self.off=fixture(enabled=not original_enabled,model=self.original,option=option,on_bytes=on_bytes)
-        self.on=fixture(enabled=original_enabled,model=self.off[-1],offset=1000,sequence=4,tx=3,option=option,on_bytes=on_bytes)
+        self.original=deepcopy(MODEL);self.original['userBytes']=list(on_bytes) if original_enabled else list(off_bytes)
+        self.off=fixture(enabled=not original_enabled,model=self.original,option=option,on_bytes=on_bytes,off_bytes=off_bytes)
+        self.on=fixture(enabled=original_enabled,model=self.off[-1],offset=1000,sequence=4,tx=3,option=option,on_bytes=on_bytes,off_bytes=off_bytes)
         self.rows,self.sorter=inventory(original_enabled=original_enabled,model=self.original,option=option)
         self.runner=SimpleNamespace(directory=self.root,replay=SimpleNamespace(events=deepcopy(self.off[0][:4]),health_problem=lambda:None),
             pump=lambda:None,wait=lambda seconds:None)

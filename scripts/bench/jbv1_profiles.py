@@ -28,7 +28,8 @@ from jbv1 import (
 from jbv1 import RECOVERY_FILE as APP_RECOVERY_FILE
 from jbv1_controls import _command_valid
 from jbv1_profile_contract import CF_TARGET, _association, _save_context, grade_profile_save
-from jbv1_profile_options import LASER, record_matches, require_option, select_option
+from jbv1_profile_options import (LASER, ProfileChoiceOption, other_values, valid_value,
+    record_matches, require_option, select_option)
 from jbv1_profile_editor import (
     CATALOG_ACTIVITY,
     EDITOR_ACTIVITY,
@@ -96,7 +97,8 @@ def load_detector_model(value, *, expected_sha256=None):
 SCOPE = "generated-profile front Laser Save/off/on; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
 def option_scope(option=LASER):
     option = require_option(option)
-    sequence = "Save/invert/original-return" if option.inverse else "Save/off/on"
+    sequence = ("Save/each-nonoriginal-choice/original-return" if type(option) is ProfileChoiceOption
+                else "Save/invert/original-return" if option.inverse else "Save/off/on")
     return "generated-profile " + option.label + " " + sequence + "; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
 
 
@@ -149,7 +151,7 @@ def owned_save_source(intent, observations, *, option=LASER):
             or source.get("foreground_activity") != EDITOR_ACTIVITY
             or source.get("fields", {}).get("screen") != "programming"
             or source.get("fields", {}).get("name") != "Unknown"
-            or source["fields"].get(option.field) is not intent["enabled"]
+            or not _exact(source["fields"].get(option.field), intent["enabled"])
             or not _exact(source["fields"].get("user_bytes"), intent["target_user_bytes"])
             or source["fields"].get("profile_mode") != 3 or original.get("mode") != 56
             or not _save_context(action, intent["enabled"], 3,
@@ -312,7 +314,7 @@ class Owner:
                     if (intent["event_start_index"] <= index and owned_save_source(intent, self.driver.observations, option=self.option) is not None
                             and action.get("input_method") == "semantic_click"
                             and action.get("target", {}).get("resource_id") == PACKAGE+":id/btSave"
-                            and action.get("value") is intent["enabled"]
+                            and _exact(action.get("value"), intent["enabled"])
                             and action.get("host_bounds_ns", [10**30])[0] <= row["hostMonotonicNs"] <= intent["receipt_deadline_ns"]):
                         following = [item["event_start_index"] for item in self.data["intents"] if item["id"] > intent["id"]]
                         if following and index >= min(following):
@@ -342,11 +344,13 @@ class Owner:
             post_association_actions=intent.get("reopened", {}).get("editor", {}).get("association_actions"), option=self.option)
 
     def change(self, initial, logical, enabled, *, restoring=False, body_only=False):
-        if type(enabled) is not bool:
-            raise Incomplete("profile Save requires a typed selected checkbox state")
+        if not valid_value(self.option, enabled):
+            raise Incomplete("profile Save requires a canonical selected value")
         before_model = self.current()
-        if not _exact(before_model, initial["model"]) or logical["fields"].get(self.option.field) is not (not enabled):
-            raise Incomplete("profile Save lacks an independently read opposite state")
+        before_value = logical["fields"].get(self.option.field)
+        if (not _exact(before_model, initial["model"]) or not valid_value(self.option, before_value)
+                or _exact(before_value, enabled)):
+            raise Incomplete("profile Save lacks an independently read different canonical value")
         original_body = self.data["profile_baseline"]["body"]
         expected = self.option.target(original_body["user_bytes"], enabled)
         before_body = {key: logical["fields"][key] for key in original_body}
@@ -362,8 +366,9 @@ class Owner:
         if restoring and expected != self.original["userBytes"]:
             raise Incomplete("profile compensation may target only original full bytes")
         route = ProfileNavigation(self.driver, option=self.option)
-        route.ensure_visible(logical["fields"], not enabled)
-        action = route.stage_option(not enabled)
+        choice_target = {"target_value": enabled} if type(self.option) is ProfileChoiceOption else {}
+        route.ensure_visible(logical["fields"], before_value, **choice_target)
+        action = route.stage_option(before_value, **choice_target)
         self.navigation.save()
         staged = self.navigation.wait({"screen": "programming", self.option.field: enabled, "user_bytes": expected},
             "profile_" + self.option.key + "_staged", start_ns=action["host_bounds_ns"][1], deadline_ns=time.monotonic_ns()+15_000_000_000)
@@ -533,22 +538,32 @@ class Owner:
             intent["sealed_end_index"] = max(indices)+1
             intent["sealed_result"] = self.grade(intent, events=events[:stops[0]], end=intent["sealed_end_index"])
             checks.append(intent["sealed_result"])
-        if len(checks) != 2 or [row["restoring"] for row in self.data["intents"]] != [False, True] or any(row["result"] != "PASS" for row in checks):
+        original_value = self.option.value(self.original["userBytes"])
+        expected_values = [*other_values(self.option, original_value), original_value]
+        if (len(checks) != len(expected_values)
+                or not _exact([row["enabled"] for row in self.data["intents"]], expected_values)
+                or [row["restoring"] for row in self.data["intents"]] != [False]*(len(expected_values)-1)+[True]
+                or any(row["result"] != "PASS" for row in checks)):
             self.data["qualification_evidence"] = "unverified"
             self.save()
-            raise Incomplete("profile qualification requires both original live Save epochs and unchanged final source")
+            raise Incomplete("profile qualification requires all declared live Save epochs and unchanged final source")
         self.data["qualification_evidence"] = "verified"
         self.data["collection_completed"] = True
         self.save()
+        if type(self.option) is ProfileChoiceOption:
+            return [{"result": "PASS", "scope": "each finite nonoriginal choice independently saved and cold-read",
+                     "option": self.option.record(), "epochs": checks[:-1]}, checks[-1]]
         return checks
 
 
 def change_and_restore_option(owner, initial, logical):
-    """Invert the observed original checkbox, then restore that same original."""
+    """Visit every finite nonoriginal value, then restore the observed original."""
     value = logical["fields"].get(owner.option.field)
-    if type(value) is not bool or value is not owner.option.value(initial["model"]["userBytes"]):
-        raise Incomplete("selected original checkbox is absent or contradicts the fresh six-byte baseline")
-    changed = owner.change(initial, logical, not value)
+    if not valid_value(owner.option, value) or not _exact(value, owner.option.value(initial["model"]["userBytes"])):
+        raise Incomplete("selected original value is absent or contradicts the fresh six-byte baseline")
+    changed = {"wire": initial, "editor": logical}
+    for target in other_values(owner.option, value):
+        changed = owner.change(changed["wire"], changed["editor"], target)
     return owner.change(changed["wire"], changed["editor"], value, restoring=True)
 
 

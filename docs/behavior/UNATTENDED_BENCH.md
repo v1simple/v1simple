@@ -274,6 +274,15 @@ still require visible controls and the existing name/Gen2/USA/mode context.
 These cases qualify stored programming and preservation, without claiming
 physical display, filtering, or radar behavior.
 
+Select `--jbv1-profile-option ka-sensitivity`, `k-sensitivity`, or
+`x-sensitivity` for the native Full/Original/Relaxed radio group. The suite
+reads the selected starting value, saves each of the other two values, and
+restores the starting value. Each Save requires an independent complete six-byte
+reply and a cold editor read. The exact selected radio ID and caption distinguish
+the repeated labels across bands; name, Gen2, USA and mode remain visible Save
+guards. Reserved encodings and unknown values refuse input. This qualifies the
+stored sensitivity setting and preservation, without an RF sensitivity claim.
+
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
 Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and

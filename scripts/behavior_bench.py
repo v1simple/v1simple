@@ -1303,8 +1303,8 @@ def main(argv=None):
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
     parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", *JBV1_SUITES), default="all")
-    from jbv1_profile_options import OPTIONS
-    parser.add_argument("--jbv1-profile-option", choices=tuple(OPTIONS), action="append",
+    from jbv1_profile_options import SELECTABLE_KEYS
+    parser.add_argument("--jbv1-profile-option", choices=SELECTABLE_KEYS, action="append",
                         help="selected generated-profile checkbox for jbv1-profiles run (default: laser)")
     parser.add_argument("--detector-model", help="explicit canonical detector model or owned original_model JSON envelope for explicit-model JBV1 suites")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")

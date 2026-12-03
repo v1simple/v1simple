@@ -15,7 +15,8 @@ from behavior_state import Incomplete
 from jbv1 import PACKAGE, _admit, _bounds, grade_state
 from jbv1_controls import _command_valid
 from jbv1_profile_editor import GENERATED_NAME, complete_association
-from jbv1_profile_options import LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, require_option
+from jbv1_profile_options import (LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS,
+    ProfileChoiceOption, native_target, valid_value, require_option)
 from jbv1_programming_contract import (
     MUTATIONS,
     _exact,
@@ -36,8 +37,9 @@ class _AssociationMismatch(Incomplete):
 
 def _save_context(action, value, profile_mode, *, require_native_admission=True, option=LASER):
     option = require_option(option)
-    if type(value) is not bool or type(profile_mode) is not int or profile_mode not in (1, 2, 3):
+    if not valid_value(option, value) or type(profile_mode) is not int or profile_mode not in (1, 2, 3):
         return False
+    control, caption, native_class, selected_checked = native_target(option, value)
     receipt = action.get("control_receipt") or {}
     checked_context = option in CHECKED_CONTEXT_OPTIONS
     expected_mode = "checked_context" if checked_context else "positive_context"
@@ -60,7 +62,7 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
                 return False
         elif "context_mode" in payload:
             return False
-        expected = {"etName": ("Unknown", None), option.control: (option.caption, value),
+        expected = {"etName": ("Unknown", None), control: (caption, selected_checked),
                     "rbV4": ("Gen2 (v4.1)", True), "rbUSA": ("USA", True),
                     ("rbAllBogeys", "rbLogic", "rbAdvLogic")[profile_mode - 1]:
                         (("All-Bogeys", "Logic", "Adv Logic")[profile_mode - 1], True)}
@@ -79,7 +81,10 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
                     or selector.get("visible") is not True or selector.get("text") != expected[suffix][0]
                     or (expected[suffix][1] is not None and selector.get("checked") is not expected[suffix][1])):
                 return False
-            if checked_context and suffix == option.control:
+            if type(option) is ProfileChoiceOption and suffix == control:
+                if selector.get("class_name") != native_class or selector.get("enabled") is not True:
+                    return False
+            if checked_context and suffix == control:
                 description = item.get("description", {})
                 if (type(description) is not dict or selector.get("class_name") != "android.widget.CheckBox" or selector.get("enabled") is not True
                         or item.get("checkable") is not True or item.get("checked") is not value
@@ -127,7 +132,7 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
                        receipt_deadline_ns, workflow_deadline_ns, save_target,
                        event_end_index=None, observed_until_ns=None, association_witness=None,
                        association_actions=None, post_association_witness=None, post_association_actions=None, option=LASER):
-    """Prove the selected staged checkbox Save→13→11/12→fresh independent editor state.
+    """Prove the selected staged field Save→13→11/12→fresh independent editor state.
 
     Both deadlines are fixed before input from the same Save operation. A native
     Save receipt is not delivery; a returned 12 is not Android acknowledgement.
@@ -143,8 +148,9 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
                 or observed_until_ns < action["host_bounds_ns"][1]))):
         raise ValueError("profile Save requires its original clocks and closed source prefix")
     value = action.get("value")
-    if type(value) is not bool or value == option.value(model["userBytes"]):
-        raise ValueError("profile Save must change the one selected checkbox bit")
+    original_value = option.value(model["userBytes"])
+    if not valid_value(option, value) or _exact(value, original_value):
+        raise ValueError("profile Save must change the selected field to a different canonical value")
     target = option.target(model["userBytes"], value)
     expected_model = {**model, "userBytes": target}
     close = min(workflow_deadline_ns, observed_until_ns if observed_until_ns is not None else workflow_deadline_ns)
@@ -179,7 +185,7 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
             or not association or original_body["profile_mode"] is None
             or any(not _exact(before.get("fields", {}).get(key), val) for key, val in original_body.items())
             or before.get("fields", {}).get("screen") != "programming"
-            or before.get("fields", {}).get(option.field) is not (not value)
+            or not _exact(before.get("fields", {}).get(option.field), original_value)
             or before["host_bounds_ns"][1] > action["host_bounds_ns"][0]
             or before.get("observation_backend") != "observer"
             or not re.fullmatch(r"[a-f0-9]{64}", before.get("observer_apk_sha256", ""))
@@ -188,7 +194,7 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
         return result("INCOMPLETE", "profile Save lacks the original complete same-session editor body")
     source = _native_input(before, action, after, save_target)
     expected_body = {**original_body, "user_bytes": target}
-    if (source is None or source.get("fields", {}).get(option.field) is not value
+    if (source is None or not _exact(source.get("fields", {}).get(option.field), value)
             or any(not _exact(source.get("fields", {}).get(key), val) for key, val in expected_body.items())
             or not _save_context(action, value, original_body["profile_mode"], option=option)):
         return result("INCOMPLETE", "profile Save lacks its accepted native target and complete staged editor body")

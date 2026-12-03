@@ -5,7 +5,8 @@ It does not rename/delete profiles or claim app-database timestamp restoration.
 """
 from __future__ import annotations
 
-from jbv1_profile_options import LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, REVEAL_OPTIONS, require_option
+from jbv1_profile_options import (LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, REVEAL_OPTIONS,
+    ProfileChoiceOption, native_target, other_values, valid_value, require_option)
 
 import re
 from copy import deepcopy
@@ -173,12 +174,15 @@ def read_profile_editor(snapshot, *, option=LASER, association_peek=False):
     logical_peek = association_peek and checked["cbCustomFrequencies"] is True
     if logical_peek and (name.text != GENERATED_NAME or association != "Current"):
         raise Incomplete("logical association peek requires the actual generated Current sweep panel")
-    target = _one(nodes, option.control)
+    value = option.value(payload)
+    control, caption, native_class, _ = native_target(option, value)
+    target = _one(nodes, control)
     if target.attributes.get("visible-to-user") not in {"true", "false"}:
         raise Incomplete("profile logical target has no actual visibility state")
     if (not target.enabled or not target.clickable or 16 not in target.action_ids
-            or (option is not LASER and target.text != option.caption)):
-        raise Incomplete("selected profile logical checkbox has invalid caption or capability metadata")
+            or (option is not LASER and target.text != caption)
+            or type(option) is ProfileChoiceOption and target.class_name != native_class):
+        raise Incomplete("selected profile logical control has invalid caption or capability metadata")
     if option in CHECKED_CONTEXT_OPTIONS and (target.class_name != "android.widget.CheckBox" or target.text != ""):
         raise Incomplete(option.label + " requires its actual blank native CheckBox")
     fields = {"screen": "programming", "profile_editor": True, "name": name.text,
@@ -186,7 +190,7 @@ def read_profile_editor(snapshot, *, option=LASER, association_peek=False):
             "profile_mode": RADIO_GROUPS["mode"].index(selected["mode"]) + 1,
             "sweep_association": association, "checked": checked,
             "visible_controls": visible, "full_byte_app_database_restoration": False}
-    fields[option.field] = checked[option.control]
+    fields[option.field] = value
     return fields
 
 
@@ -274,15 +278,16 @@ def admit_sorter_inventory(catalog, entries, original_model, *, after_catalog, o
     if not _exact(bodies[GENERATED_KEY]["user_bytes"], original_model.get("userBytes")):
         raise Incomplete("generated profile inventory does not contain the independently saved original bytes")
     original_bytes = bodies[GENERATED_KEY]["user_bytes"]
-    target = option.target(original_bytes, not option.value(original_bytes))
-    target_key = (target[0] & ~2, *target[1:])
-    if any((body["user_bytes"][0] & ~2, *body["user_bytes"][1:]) == target_key
+    targets = [option.target(original_bytes, value) for value in other_values(option, option.value(original_bytes))]
+    target_keys = [(target[0] & ~2, *target[1:]) for target in targets]
+    if any((body["user_bytes"][0] & ~2, *body["user_bytes"][1:]) in target_keys
            for name, body in bodies.items() if name != GENERATED_KEY):
         raise Incomplete("the selected option target would create a matcher tie with a named profile")
     return {"catalog": deepcopy(catalog), "entries": deepcopy(entries), "bodies": bodies,
             "option": option.record(),
             "normalized_keys": [list(key) for key in normalized],
-            "target_normalized_key": list(target_key),
+            **({"target_normalized_keys": [list(key) for key in target_keys]} if type(option) is ProfileChoiceOption
+               else {"target_normalized_key": list(target_keys[0])}),
             "selection_effect": "none for the unchanged captured catalog; all possible matcher ties excluded",
             "pushed_profile_value_restored": False,
             "scope": "all current Gen2 bodies pairwise distinct even with K bit ignored; at most one current Gen1 row"}
@@ -325,21 +330,35 @@ class ProfileNavigation:
             raise Incomplete("stage_laser is reserved for the default Laser route")
         return self.stage_option(original)
 
-    def stage_option(self, original):
-        if type(original) is not bool:
-            raise Incomplete("profile checkbox input requires its actual original state")
+    def stage_option(self, original, *, target_value=None):
+        if not valid_value(self.option, original):
+            raise Incomplete("profile input requires its actual canonical original value")
+        if type(self.option) is ProfileChoiceOption:
+            if not valid_value(self.option, target_value) or target_value == original:
+                raise Incomplete("profile radio input requires a different canonical target")
+            control, caption, native_class, _ = native_target(self.option, target_value)
+            return self.driver.semantic_click("stage_profile_" + self.option.key,
+                Selector(package=PACKAGE, resource_id=PACKAGE+":id/"+control, text=caption,
+                         class_name=native_class, checked=False, enabled=True, visible=True),
+                expected_checked=False, checkable_target=True, value=target_value)
         target = {"class_name": "android.widget.CheckBox", "checked": original, "enabled": True} if self.option in CHECKED_CONTEXT_OPTIONS else {}
         return self.driver.semantic_click("stage_profile_" + self.option.key,
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control, text=self.option.caption, visible=True, **target),
             expected_checked=original, checkable_target=True, value=not original)
 
-    def ensure_visible(self, editor, original):
+    def ensure_visible(self, editor, original, *, target_value=None):
         """Reveal only the selected generated option, without changing its state."""
-        if self.option not in REVEAL_OPTIONS:
+        choice = type(self.option) is ProfileChoiceOption
+        if self.option not in REVEAL_OPTIONS and not choice:
             return None
-        visible = editor.get("visible_controls", {}).get(self.option.control)
-        if (editor.get("name") != GENERATED_NAME or type(original) is not bool
-                or editor.get(self.option.field) is not original or type(visible) is not bool):
+        if choice and (not valid_value(self.option, target_value) or target_value == original):
+            raise Incomplete("profile radio reveal requires a different canonical target")
+        control, caption, native_class, before_checked = native_target(self.option, target_value if choice else original)
+        if choice:
+            before_checked = False
+        visible = editor.get("visible_controls", {}).get(control)
+        if (editor.get("name") != GENERATED_NAME or not valid_value(self.option, original)
+                or not _exact(editor.get(self.option.field), original) or type(visible) is not bool):
             raise Incomplete("selected reveal lacks its actual generated editor state")
         if visible:
             return None
@@ -367,8 +386,8 @@ class ProfileNavigation:
         device.snapshot = guarded_snapshot
         try:
             action = self.driver.semantic_show_on_screen("reveal_profile_" + self.option.key,
-                Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control,
-                         class_name="android.widget.CheckBox", text="", checked=original, enabled=True, visible=False),
+                Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + control,
+                         class_name=native_class, text=caption, checked=before_checked, enabled=True, visible=False),
                 scroll_ancestor=Selector(package=PACKAGE, resource_id=PACKAGE + ":id/sv",
                                          class_name="android.widget.ScrollView", enabled=True, visible=True))
         finally:
@@ -382,19 +401,22 @@ class ProfileNavigation:
         return action
 
     def save(self, editor):
-        if (editor.get("name") != GENERATED_NAME or type(editor.get(self.option.field)) is not bool
+        if (editor.get("name") != GENERATED_NAME or not valid_value(self.option, editor.get(self.option.field))
                 or type(editor.get("profile_mode")) is not int or editor.get("profile_mode") not in (1, 2, 3)):
             raise Incomplete("Save requires the actual selected generated editor state")
         if self.option in IMF_OFF_OPTIONS and editor.get("checked", {}).get("cbIntersectionMgmtFilter") is not False:
             raise Incomplete(self.option.label + " Save requires its actual IMF-off precondition")
         value = editor[self.option.field]
+        control, caption, native_class, checked = native_target(self.option, value)
         mode_id, mode_text = (("rbAllBogeys", "All-Bogeys"), ("rbLogic", "Logic"),
                               ("rbAdvLogic", "Adv Logic"))[editor["profile_mode"] - 1]
         checked_target = {"class_name": "android.widget.CheckBox", "enabled": True} if self.option in CHECKED_CONTEXT_OPTIONS else {}
+        if type(self.option) is ProfileChoiceOption:
+            checked_target = {"class_name": native_class, "enabled": True}
         context = (
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/etName", text=GENERATED_NAME, visible=True),
-            Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control,
-                     text=self.option.caption, checked=value, visible=True, **checked_target),
+            Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + control,
+                     text=caption, checked=checked, visible=True, **checked_target),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/rbV4", text="Gen2 (v4.1)", checked=True, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/rbUSA", text="USA", checked=True, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + mode_id, text=mode_text, checked=True, visible=True),

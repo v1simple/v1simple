@@ -14,7 +14,7 @@ from android import AndroidDevice, AndroidError, ActionResult, CONTROL_COMPONENT
 from behavior_state import Incomplete
 from jbv1 import Jbv1Driver, observation_record
 from jbv1_profile_options import (REAR_LASER, FAST_LASER_DETECTION, STARTUP_SEQUENCE, KA_PRIORITY, CHECKED_CONTEXT_OPTIONS,
-    LASER, KA_BAND, DRIVESAFE_3D, select_option)
+    LASER, KA_BAND, DRIVESAFE_3D, REVEAL_OPTIONS, select_option)
 from jbv1_profile_editor import (CATALOG_ACTIVITY, GENERATED_KEY, PACKAGE, ProfileNavigation,
     admit_sorter_inventory, read_profile_catalog, read_profile_editor)
 from jbv1_profile_contract import _save_context, grade_profile_save
@@ -48,7 +48,7 @@ def grade(rows,option,model):
 
 class DirectBlankCheckboxTests(unittest.TestCase):
     def test_literal_mappings_both_states_nonowned_bytes_and_selected_checks(self):
-        self.assertEqual(CHECKED_CONTEXT_OPTIONS,(KA_PRIORITY,REAR_LASER,FAST_LASER_DETECTION,STARTUP_SEQUENCE))
+        self.assertEqual(CHECKED_CONTEXT_OPTIONS,(KA_PRIORITY,REAR_LASER,FAST_LASER_DETECTION,STARTUP_SEQUENCE,*REVEAL_OPTIONS))
         for option,off in CASES:
             with self.subTest(option=option.key):
                 self.assertIs(option.inverse,False);self.assertEqual(option.caption,'')
@@ -59,7 +59,7 @@ class DirectBlankCheckboxTests(unittest.TestCase):
                 self.assertEqual(option.target(list(NONOWNED_OFF[option]),True),original)
                 self.assertEqual(profile_checks(option)[1],'jbv1_profile_'+option.key.replace('-','_')+'_write')
         self.assertIs(select_option('startup-sequence'),STARTUP_SEQUENCE)
-        with self.assertRaises(ValueError):select_option('resting-display')
+        with self.assertRaises(ValueError):select_option('memo-loud')
 
     def test_full_logical_body_and_native_blank_target_state_are_read_independently(self):
         for option,off in CASES:
@@ -67,7 +67,7 @@ class DirectBlankCheckboxTests(unittest.TestCase):
                 fields=read_profile_editor(snap(halo_editor(state,option=option)),option=option)
                 self.assertIs(fields[option.field],state);self.assertEqual(fields['user_bytes'],expected)
             for attrs in ({'text':option.label},{'checked':'unknown'},{'class':'android.widget.RadioButton'},
-                    {'checkable':'false'},{'visible-to-user':'false'},{'enabled':'false'},{'actions':''}):
+                    {'checkable':'false'},{'enabled':'false'},{'actions':''}):
                 raw=halo_editor(True,option=option);find(raw,option.control).attrib.update(attrs)
                 with self.subTest(option=option.key,attrs=attrs),self.assertRaises(Incomplete):
                     read_profile_editor(snap(raw),option=option)
@@ -234,13 +234,12 @@ class DirectBlankCheckboxTests(unittest.TestCase):
         option=STARTUP_SEQUENCE
         raw=editor('Current');find(raw,'cbCustomFrequencies').set('checked','true')
         find(raw,option.control).set('visible-to-user','false')
-        with self.assertRaises(Incomplete):read_profile_editor(snap(raw),option=option)
+        self.assertIs(read_profile_editor(snap(raw),option=option)['visible_controls'][option.control],False)
         fields=read_profile_editor(snap(raw),option=option,association_peek=True)
         self.assertIs(fields[option.field],True);self.assertIs(fields['visible_controls'][option.control],False)
-        for kind in ('CF_off','other_association','other_name','missing','duplicate','wrong_class','unknown_checked'):
+        for kind in ('other_association','other_name','missing','duplicate','wrong_class','unknown_checked'):
             bad=deepcopy(raw);target=find(bad,option.control)
-            if kind=='CF_off':find(bad,'cbCustomFrequencies').set('checked','false')
-            elif kind=='other_association':find(bad,'spSweepSet')[0].set('text','Other')
+            if kind=='other_association':find(bad,'spSweepSet')[0].set('text','Other')
             elif kind=='other_name':find(bad,'etName').set('text','Other')
             elif kind=='missing':bad.remove(target)
             elif kind=='duplicate':bad.append(deepcopy(target))

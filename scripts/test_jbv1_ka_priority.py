@@ -80,7 +80,7 @@ class KaPriorityTests(unittest.TestCase):
             self.assertIs(fields[KA_PRIORITY.field],value);self.assertEqual(fields['user_bytes'],target)
         for attrs in ({'text':'Ka Priority'},{'text':' '},{'checked':'0'},{'checked':'unknown'},
                       {'class':'android.widget.RadioButton'},{'class':'android.widget.Switch'},
-                      {'checkable':'false'},{'visible-to-user':'false'},{'enabled':'false'},
+                      {'checkable':'false'},{'enabled':'false'},
                       {'clickable':'false'},{'actions':''}):
             raw=halo_editor(option=KA_PRIORITY);find(raw,KA_PRIORITY.control).attrib.update(attrs)
             with self.subTest(attrs=attrs),self.assertRaises(Incomplete):read_profile_editor(snap(raw),option=KA_PRIORITY)

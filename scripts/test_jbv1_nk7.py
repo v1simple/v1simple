@@ -40,7 +40,7 @@ class RedflexNK7Tests(unittest.TestCase):
             self.assertIs(fields[OPTION.field], enabled)
             self.assertEqual(fields['user_bytes'], values)
         for key, value in (('text', ''), ('text', 'Redflex NK 7'), ('enabled', 'false'),
-                           ('visible-to-user', 'false'), ('actions', ''), ('checked', 'unknown')):
+                            ('actions', ''), ('checked', 'unknown')):
             raw = halo_editor(option=OPTION); find(raw, OPTION.control).set(key, value)
             with self.subTest(key=key), self.assertRaises(Incomplete):
                 read_profile_editor(snap(raw), option=OPTION)

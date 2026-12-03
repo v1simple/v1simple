@@ -361,7 +361,9 @@ class Owner:
             raise Incomplete("profile editor differs from its original or owned logical body")
         if restoring and expected != self.original["userBytes"]:
             raise Incomplete("profile compensation may target only original full bytes")
-        action = ProfileNavigation(self.driver, option=self.option).stage_option(not enabled)
+        route = ProfileNavigation(self.driver, option=self.option)
+        route.ensure_visible(logical["fields"], not enabled)
+        action = route.stage_option(not enabled)
         self.navigation.save()
         staged = self.navigation.wait({"screen": "programming", self.option.field: enabled, "user_bytes": expected},
             "profile_" + self.option.key + "_staged", start_ns=action["host_bounds_ns"][1], deadline_ns=time.monotonic_ns()+15_000_000_000)
@@ -500,12 +502,14 @@ class Owner:
                 identity={"session_id":first["session_id"],"boot_id":first["boot_id"],"package":PACKAGE},
                 helper_hash=first["observer_apk_sha256"], after_ns=first["host_bounds_ns"][0], before_ns=last["host_bounds_ns"][1])
             revealed_sources = [row for row in self.driver.observations if row["source_id"] == witness[1]["source_id"]]
-            if (len(revealed_sources) == 1 and _exact(revealed_sources[0], witness[1])
-                    and revealed_sources[0].get("label") == "profile_association_visible"):
-                logical_sources.add(witness[1]["source_id"])
+            if (len(revealed_sources) != 1 or not _exact(revealed_sources[0], witness[1])
+                    or revealed_sources[0].get("label") != "profile_association_visible"):
+                raise Incomplete("profile association lacks its exact owned reveal source")
+            logical_sources.add(witness[1]["source_id"])
             revert_sources = [row for row in self.driver.observations if row["source_id"] == actions[1]["source_id"]]
-            if len(revert_sources) == 1 and revert_sources[0].get("label") == "before_revert_profile_association_reveal":
-                logical_sources.add(revert_sources[0]["source_id"])
+            if len(revert_sources) != 1 or revert_sources[0].get("label") != "before_revert_profile_association_reveal":
+                raise Incomplete("profile association lacks its exact owned revert source")
+            logical_sources.add(revert_sources[0]["source_id"])
         for row in self.driver.observations:
             source = self.driver.directory/row["ui_xml_path"]
             raw_xml = source.read_bytes()

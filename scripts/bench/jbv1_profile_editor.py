@@ -5,12 +5,12 @@ It does not rename/delete profiles or claim app-database timestamp restoration.
 """
 from __future__ import annotations
 
-from jbv1_profile_options import LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, require_option
+from jbv1_profile_options import LASER, CHECKED_CONTEXT_OPTIONS, IMF_OFF_OPTIONS, REVEAL_OPTIONS, require_option
 
 import re
 from copy import deepcopy
 
-from android import Selector, parse_ui
+from android import AndroidObservationError, Selector, parse_ui
 from behavior_state import Incomplete
 
 PACKAGE = "com.johnboysoftware.jbv1"
@@ -173,12 +173,12 @@ def read_profile_editor(snapshot, *, option=LASER, association_peek=False):
     logical_peek = association_peek and checked["cbCustomFrequencies"] is True
     if logical_peek and (name.text != GENERATED_NAME or association != "Current"):
         raise Incomplete("logical association peek requires the actual generated Current sweep panel")
-    target = _one(nodes, option.control, visible=None if logical_peek else True)
-    if logical_peek and target.attributes.get("visible-to-user") not in {"true", "false"}:
-        raise Incomplete("logical association target has no actual visibility state")
+    target = _one(nodes, option.control)
+    if target.attributes.get("visible-to-user") not in {"true", "false"}:
+        raise Incomplete("profile logical target has no actual visibility state")
     if (not target.enabled or not target.clickable or 16 not in target.action_ids
             or (option is not LASER and target.text != option.caption)):
-        raise Incomplete("selected profile checkbox does not authorize a fresh captioned native click")
+        raise Incomplete("selected profile logical checkbox has invalid caption or capability metadata")
     if option in CHECKED_CONTEXT_OPTIONS and (target.class_name != "android.widget.CheckBox" or target.text != ""):
         raise Incomplete(option.label + " requires its actual blank native CheckBox")
     fields = {"screen": "programming", "profile_editor": True, "name": name.text,
@@ -332,6 +332,54 @@ class ProfileNavigation:
         return self.driver.semantic_click("stage_profile_" + self.option.key,
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control, text=self.option.caption, visible=True, **target),
             expected_checked=original, checkable_target=True, value=not original)
+
+    def ensure_visible(self, editor, original):
+        """Reveal only the selected generated option, without changing its state."""
+        if self.option not in REVEAL_OPTIONS:
+            return None
+        visible = editor.get("visible_controls", {}).get(self.option.control)
+        if (editor.get("name") != GENERATED_NAME or type(original) is not bool
+                or editor.get(self.option.field) is not original or type(visible) is not bool):
+            raise Incomplete("selected reveal lacks its actual generated editor state")
+        if visible:
+            return None
+        device = self.driver.device
+        snapshot = device.snapshot
+        reads = 0
+
+        def guarded_snapshot(*args, **kwargs):
+            nonlocal reads
+            ui = snapshot(*args, **kwargs)
+            try:
+                actual = read_profile_editor(ui, option=self.option)
+                if any(not _exact(actual[key], editor[key]) for key in
+                       ("name", "user_bytes", "profile_mode", "checked")):
+                    raise Incomplete("option reveal refuses a changed or named profile body")
+            except Incomplete as exc:
+                if reads:
+                    raise AndroidObservationError("profile_reveal_body_changed", raw_xml=ui.raw_xml,
+                        raw_observer_response="", receipt={"host_start_ns": ui.host_start_ns,
+                            "host_end_ns": ui.host_end_ns, "ui_admitted": False}) from exc
+                raise
+            reads += 1
+            return ui
+
+        device.snapshot = guarded_snapshot
+        try:
+            action = self.driver.semantic_show_on_screen("reveal_profile_" + self.option.key,
+                Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control,
+                         class_name="android.widget.CheckBox", text="", checked=original, enabled=True, visible=False),
+                scroll_ancestor=Selector(package=PACKAGE, resource_id=PACKAGE + ":id/sv",
+                                         class_name="android.widget.ScrollView", enabled=True, visible=True))
+        finally:
+            device.snapshot = snapshot
+        if reads != 2:
+            raise Incomplete("option reveal lacks its actual before and after SDK snapshots")
+        receipt = action.get("control_receipt", {})
+        if any(receipt.get(key) is not True for key in
+               ("response_admitted", "action_attempted", "accepted", "show_readback_verified")):
+            raise Incomplete("selected option reveal has no admitted visible unchanged-state readback")
+        return action
 
     def save(self, editor):
         if (editor.get("name") != GENERATED_NAME or type(editor.get(self.option.field)) is not bool

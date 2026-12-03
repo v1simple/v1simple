@@ -203,7 +203,7 @@ class ProfileOptionTests(unittest.TestCase):
 
     def test_selected_actual_caption_visibility_and_native_capability_required(self):
         self.assertEqual(read_profile_editor(snap(ka_editor()),option=KA_BAND)["user_bytes"],[127,255,255,255,255,255])
-        for attr,value in (("text",""),("text","KA"),("visible-to-user","false"),("enabled","false"),
+        for attr,value in (("text",""),("text","KA"),("enabled","false"),
                            ("clickable","false"),("actions",""),("checked","unknown")):
             with self.subTest(attr=attr,value=value):
                 root=ka_editor();find(root,"cbKaBand").set(attr,value)

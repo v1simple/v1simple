@@ -165,7 +165,7 @@ class RedflexHaloTests(unittest.TestCase):
         self.assertNotIn('redflex_halo_enabled',read_profile_editor(snap(editor('Current'))))
 
     def test_blank_offscreen_disabled_wrong_caption_or_duplicate_never_authorizes_new_option(self):
-        for key,value in (('text',''),('text','Redflex halo'),('enabled','false'),('visible-to-user','false'),('actions','')):
+        for key,value in (('text',''),('text','Redflex halo'),('enabled','false'),('actions','')):
             root=halo_editor();find(root,'cbRedflexHalo').set(key,value)
             with self.subTest(key=key),self.assertRaises(Incomplete):read_profile_editor(snap(root),option=REDFLEX_HALO)
         root=halo_editor();root.append(deepcopy(find(root,'cbRedflexHalo')))

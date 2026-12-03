@@ -262,6 +262,18 @@ uses semantic ACTION_CLICK with the widget's actual nonempty bounds inside
 the admitted root; it adds no scrolling or minimum-height rule. It qualifies
 programming/readback only, not a physical detector startup or self-test sequence.
 
+Select `--jbv1-profile-option resting-display`, `bsm-plus`, or `k-verifier` for
+the corresponding native CheckBox. Each route reads the actual original state,
+changes only its assigned bit (Resting Display byte 2 bit 1, inverse BSM+ byte 2
+bit 2, or K Verifier byte 1 bit 1), and restores it through Save and cold full
+six-byte readback. Logical profile reads retain offscreen values and their
+actual visibility. Before changing the generated option, helper 1.15 may issue
+one semantic SHOW_ON_SCREEN layout action; its fresh readback must show the
+selected widget with every checkbox state unchanged. The value click and Save
+still require visible controls and the existing name/Gen2/USA/mode context.
+These cases qualify stored programming and preservation, without claiming
+physical display, filtering, or radar behavior.
+
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
 Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and

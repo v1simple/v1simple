@@ -43,6 +43,12 @@ FAST_LASER_DETECTION = ProfileOption("fast-laser-detection", "cbFastLaserDetecti
                                      "fast_laser_detection_enabled", "Fast Laser Detection")
 STARTUP_SEQUENCE = ProfileOption("startup-sequence", "cbStartupSequence", "", 2, 0, False,
                                  "startup_sequence_enabled", "Startup Sequence")
+RESTING_DISPLAY = ProfileOption("resting-display", "cbRestingDisplay", "", 2, 1, False,
+                                "resting_display_enabled", "Resting Display")
+BSM_PLUS = ProfileOption("bsm-plus", "cbBsmPlus", "", 2, 2, True,
+                         "bsm_plus_enabled", "BSM Plus")
+K_VERIFIER = ProfileOption("k-verifier", "cbKVerifier", "", 1, 1, False,
+                           "k_verifier_enabled", "K Verifier")
 KA_BAND = ProfileOption("ka-band", "cbKaBand", "Ka", 0, 2, False, "ka_enabled", "Ka Band")
 PHOTO_VERIFIER = ProfileOption("photo-verifier", "cbPhotoVerifier", "Photo Verifier", 3, 7, True,
                                "photo_verifier_enabled", "Photo Verifier")
@@ -57,7 +63,8 @@ DRIVESAFE_3DHD = ProfileOption("drivesafe-3dhd", "cbDriveSafe3DHD", "DriveSafe 3
                               "drivesafe_3dhd_enabled", "DriveSafe 3DHD")
 EKIN = ProfileOption("ekin", "cbEkin", "Ekin", 3, 6, True, "ekin_enabled", "Ekin")
 # These selected blank native CheckBoxes use one checked and four positive Save anchors.
-CHECKED_CONTEXT_OPTIONS = (KA_PRIORITY, REAR_LASER, FAST_LASER_DETECTION, STARTUP_SEQUENCE)
+REVEAL_OPTIONS = (RESTING_DISPLAY, BSM_PLUS, K_VERIFIER)
+CHECKED_CONTEXT_OPTIONS = (KA_PRIORITY, REAR_LASER, FAST_LASER_DETECTION, STARTUP_SEQUENCE, *REVEAL_OPTIONS)
 # These three source-backed controls share the unchanged IMF-off availability.
 IMF_OFF_OPTIONS = (DRIVESAFE_3D, DRIVESAFE_3DHD, EKIN)
 OPTIONS = MappingProxyType({option.key: option for option in (

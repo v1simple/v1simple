@@ -83,7 +83,7 @@ class MRCTTests(unittest.TestCase):
                 self.assertEqual(actual["user_bytes"], values)
 
     def test_blank_wrong_caption_offscreen_disabled_or_duplicate_cannot_authorize_input(self):
-        for key, value in (("text", ""), ("text", "Mrct"), ("visible-to-user", "false"),
+        for key, value in (("text", ""), ("text", "Mrct"),
                            ("enabled", "false"), ("clickable", "false"), ("actions", "")):
             root = mrct_editor(); find(root, "cbMRCT").set(key, value)
             with self.subTest(key=key), self.assertRaises(Incomplete): read_profile_editor(snap(root), option=MRCT)

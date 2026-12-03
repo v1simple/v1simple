@@ -33,7 +33,7 @@ class ProfileOptionCliTests(unittest.TestCase):
         with self.assertRaises(ValueError):bench.required_checks('jbv1-profiles',profile_option='unselected')
 
     def test_real_parser_passes_explicit_option_and_model_to_one_owned_runner(self):
-        for selected in (None,'laser','ka-band','photo-verifier','mrct','redflex-halo','redflex-nk7','drivesafe-3d','drivesafe-3dhd','ekin','ka-priority','rear-laser','fast-laser-detection','startup-sequence'):
+        for selected in (None,'laser','ka-band','photo-verifier','mrct','redflex-halo','redflex-nk7','drivesafe-3d','drivesafe-3dhd','ekin','ka-priority','rear-laser','fast-laser-detection','startup-sequence','resting-display','bsm-plus','k-verifier'):
             with self.subTest(selected=selected),TemporaryDirectory() as temporary:
                 root=Path(temporary).resolve();model=root/'model.json';model.write_text(json.dumps(MODEL));events=[]
                 tool_root=root/'tool-root';binary=tool_root/'tools/v1replay/.build/v1replay'

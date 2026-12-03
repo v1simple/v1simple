@@ -143,7 +143,7 @@ class PhotoVerifierTests(unittest.TestCase):
         self.assertNotIn('photo_verifier_enabled',read_profile_editor(snap(editor('Current'))))
 
     def test_blank_offscreen_disabled_wrong_caption_or_duplicate_never_authorizes_new_option(self):
-        for key,value in (('text',''),('text','Photo verifier'),('enabled','false'),('visible-to-user','false'),('actions','')):
+        for key,value in (('text',''),('text','Photo verifier'),('enabled','false'),('actions','')):
             root=photo_editor();find(root,'cbPhotoVerifier').set(key,value)
             with self.subTest(key=key),self.assertRaises(Incomplete):read_profile_editor(snap(root),option=PHOTO_VERIFIER)
         root=photo_editor();root.append(deepcopy(find(root,'cbPhotoVerifier')))

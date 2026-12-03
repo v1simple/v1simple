@@ -83,7 +83,7 @@ class ProfileEditorTests(unittest.TestCase):
         self.assertIs(changed["laser_enabled"], False)
 
     def test_missing_duplicate_partial_or_hidden_target_cannot_authorize(self):
-        for variation in ("missing", "duplicate", "partial", "hidden", "wrong_id", "wrong_activity"):
+        for variation in ("missing", "duplicate", "partial", "wrong_id", "wrong_activity"):
             with self.subTest(variation=variation):
                 source = editor("Current")
                 target = find(source, "cbLaser")
@@ -91,7 +91,6 @@ class ProfileEditorTests(unittest.TestCase):
                 if variation == "missing": source.remove(find(source, "cbRestingDisplay"))
                 elif variation == "duplicate": source.append(deepcopy(target))
                 elif variation == "partial": target.set("checked", "unknown")
-                elif variation == "hidden": target.set("visible-to-user", "false")
                 elif variation == "wrong_id": target.set("resource-id", "android:id/cbLaser")
                 else: activity = CATALOG_ACTIVITY
                 with self.assertRaises(Incomplete): read_profile_editor(snap(source, activity))

@@ -6,6 +6,7 @@ from __future__ import annotations
 import subprocess
 import base64
 import json
+import hashlib
 import io
 import threading
 import sys
@@ -1435,6 +1436,8 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(result.control_receipt['target_resource_id'],'example.app:id/rl')
         self.assertIn('RelativeLayout',result.raw_popup_xml)
         self.assertIn('popup_observer_protocol',result.raw_popup_observer_response)
+        self.assertIn('INSTRUMENTATION_CODE: -1',result.raw_control_response)
+        self.assertIn('popup_control_protocol',result.raw_control_response)
         self.assertEqual(sum(x[-1:] == [POPUP_CONTROL_COMPONENT] for x in self.args()),1)
         self.assertFalse(any(x[:2] == ['shell','input'] for x in self.args()))
 
@@ -1890,6 +1893,31 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(call[call.index("action") + 1], "click")
         self.assertEqual(call[call.index("control_protocol") + 1], "4")
         self.assertFalse(any(value[:2] == ["shell", "input"] for value in self.args()))
+
+    def test_successful_control_retains_exact_native_response_in_shared_driver_artifacts(self):
+        from jbv1 import Jbv1Driver
+        self.fake.uptimes = ["20.00 0", "20.25 0", "20.25 0", "20.50 0"]
+        device = self.observer()
+        runner = device._runner
+        responses = []
+        def recorded(command, **kwargs):
+            result = runner(command, **kwargs)
+            if command[-1] == CONTROL_COMPONENT:
+                responses.append(result.stdout)
+            return result
+        device._runner = recorded
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Jbv1Driver(device, Path(directory)/"android", session_id="raw-success",
+                package="example.app", read_fields=lambda snapshot: {"screen": "fixture"})
+            driver.semantic_click("one_click", Selector(package="example.app", resource_id="example.app:id/mute"))
+            self.assertEqual(len(responses), 1)
+            action = driver.actions[0]
+            raw = action["raw_control_response"]
+            self.assertEqual((driver.directory/raw["path"]).read_bytes(), responses[0])
+            self.assertEqual(raw["sha256"], hashlib.sha256(responses[0]).hexdigest())
+            self.assertEqual(raw["size_bytes"], len(responses[0]))
+            self.assertTrue(action["control_receipt"]["response_admitted"])
+            self.assertEqual(len(self.control_calls()), 1)
 
     def test_semantic_click_rejects_nonclickable_long_clickable_node_without_dispatch(self):
         device = self.semantic_device()

@@ -248,6 +248,7 @@ class ActionResult:
     control_receipt: Mapping | None = None
     raw_popup_xml: str | None = None
     raw_popup_observer_response: str | None = None
+    raw_control_response: str | None = None
 
 
 @dataclass(frozen=True)
@@ -496,9 +497,10 @@ class AndroidDevice:
             raise AndroidError(f"ADB command failed with exit status {result.returncode}")
         return result.stdout
 
-    def _text(self, args: list[str], deadline_ns: int | None = None) -> str:
+    def _text(self, args: list[str], deadline_ns: int | None = None, *, strip: bool = True) -> str:
         try:
-            return self._run(args, deadline_ns=deadline_ns).decode("utf-8", errors="strict").strip()
+            value = self._run(args, deadline_ns=deadline_ns).decode("utf-8", errors="strict")
+            return value.strip() if strip else value
         except UnicodeDecodeError as exc:
             raise AndroidError("ADB returned invalid UTF-8") from exc
 
@@ -1329,7 +1331,7 @@ class AndroidDevice:
                                  "-e", "timeout_ms", str(min(5000, remaining_ms - 1000)),
                                  "-e", "action", action,
                                  "-e", "control_protocol", "4",
-                                 "-e", "target_base64", encoded, CONTROL_COMPONENT], deadline)
+                                 "-e", "target_base64", encoded, CONTROL_COMPONENT], deadline, strip=False)
         except AndroidError as exc:
             end = self._clock_ns()
             try:
@@ -1460,7 +1462,7 @@ class AndroidDevice:
             if item is not None:
                 receipt[key] = item
         return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
-                            input_method, MappingProxyType(receipt))
+                            input_method, MappingProxyType(receipt), raw_control_response=output)
 
     @staticmethod
     def _popup_selection(selector: Selector, context: tuple[Selector, ...]) -> dict:
@@ -1662,7 +1664,7 @@ class AndroidDevice:
         try:
             output = self._text(["shell","am","instrument","-w","-r","-e","request",request,
                 "-e","timeout_ms",str(min(5000,remaining-1000)),"-e","popup_control_protocol","1",
-                "-e","selection_base64",selection_encoded,"-e","expected_popup_base64",binding_encoded,POPUP_CONTROL_COMPONENT],deadline)
+                "-e","selection_base64",selection_encoded,"-e","expected_popup_base64",binding_encoded,POPUP_CONTROL_COMPONENT],deadline,strip=False)
         except AndroidError as exc:
             end = self._clock_ns()
             try:self.force_stop(OBSERVER_PACKAGE)
@@ -1710,7 +1712,7 @@ class AndroidDevice:
         receipt.update(times,response_admitted=True,accepted=fields["accepted"] == "true",action_attempted=True,boot_id=snapshot.boot_id)
         receipt.update({"target_"+key.replace("-","_"):val for key,val in self._control_description(node).items()})
         return ActionResult(start,end,snapshot,node,node,(),"validated_window_touch",MappingProxyType(receipt),
-                            observed.popup_raw_xml,observed.raw_observer_response)
+                            observed.popup_raw_xml,observed.raw_observer_response,raw_control_response=output)
 
     def screenshot(self, path: str | Path, *, deadline_ns: int | None = None) -> dict[str, int | str]:
         start = self._clock_ns()

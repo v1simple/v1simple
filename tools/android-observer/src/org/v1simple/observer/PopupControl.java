@@ -83,7 +83,7 @@ public final class PopupControl extends Instrumentation {
     }
     private void report(String error) {
         synchronized(dispatch){if(!completed.compareAndSet(false,true)){return;}}
-        Bundle out=new Bundle();out.putString("request",request);out.putString("popup_control_protocol","1");out.putString("popup_version","1.13");
+        Bundle out=new Bundle();out.putString("request",request);out.putString("popup_control_protocol","1");out.putString("popup_version","1.14");
         out.putString("control_action","validated_window_touch");out.putString("target_role","popup");
         out.putString("window_identity_scope","per_instrumentation_role_consistent");
         try {

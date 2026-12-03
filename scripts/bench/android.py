@@ -25,8 +25,8 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.13"
-OBSERVER_VERSION_CODE = "14"
+OBSERVER_VERSION = "1.14"
+OBSERVER_VERSION_CODE = "15"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
 STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
@@ -1031,7 +1031,8 @@ class AndroidDevice:
 
     def semantic_click(self, selector: Selector, *, clickable_ancestor: bool = False,
                        expected_checked: bool | None = None, checkable_target: bool = False,
-                       context: tuple[Selector, ...] = (), checkable_selector: Selector | None = None) -> ActionResult:
+                       context: tuple[Selector, ...] = (), checkable_selector: Selector | None = None,
+                       context_mode: str = "positive_context") -> ActionResult:
         """Click once, optionally resolving an ancestor and a checked row guard.
 
         A checked guard is the sole checkable node in the nearest ancestor
@@ -1039,7 +1040,7 @@ class AndroidDevice:
         """
         return self._semantic_action(selector, "click", clickable_ancestor=clickable_ancestor,
                                      expected_checked=expected_checked, checkable_target=checkable_target,
-                                     context=context, checkable_selector=checkable_selector)
+                                     context=context, checkable_selector=checkable_selector, context_mode=context_mode)
 
     def validated_touch(self, selector: Selector, *, expected_checked: bool,
                         context: tuple[Selector, ...]) -> ActionResult:
@@ -1089,7 +1090,8 @@ class AndroidDevice:
     def _semantic_action(self, selector: Selector, action: str, *, clickable_ancestor: bool = False,
                          expected_checked: bool | None = None, value: float | None = None,
                          checkable_target: bool = False, context: tuple[Selector, ...] = (),
-                         replacement_text: str | None = None, checkable_selector: Selector | None = None) -> ActionResult:
+                         replacement_text: str | None = None, checkable_selector: Selector | None = None,
+                         context_mode: str = "positive_context") -> ActionResult:
         """One explicit semantic action, with no retries after dispatch."""
         action_id = {"click": 16, "long_click": 32, "set_progress": 16908349, "set_text": 2097152,
                      "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0,
@@ -1112,6 +1114,11 @@ class AndroidDevice:
             raise ValueError("same-row click requires a positive exact title and explicit checked target selector")
         if not isinstance(context, tuple):
             raise ValueError("semantic input context must be an explicit selector tuple")
+        if type(context_mode) is not str or context_mode not in {"positive_context", "checked_context"}:
+            raise ValueError("unsupported semantic context mode")
+        checked_context = context_mode == "checked_context"
+        if checked_context and (action != "click" or not context or row_checked):
+            raise ValueError("checked context belongs only to a direct contextual click")
         if action == "set_text" and (not isinstance(replacement_text, str)
                 or not 1 <= len(replacement_text) <= 128
                 or any(not 0x20 <= ord(char) <= 0x7e for char in replacement_text)
@@ -1125,14 +1132,21 @@ class AndroidDevice:
                 or not isinstance(selector, Selector) or not selector.package or not selector.resource_id
                 or not isinstance(selector.text, str) or not selector.text.strip() or selector.visible is not True
                 or any(not isinstance(item, Selector) or item.package != selector.package or not item.resource_id
-                       or not isinstance(item.text, str) or not item.text.strip() or item.visible is not True
-                       for item in context)):
+                       or not isinstance(item.text, str) or item.visible is not True
+                       or (not checked_context and not item.text.strip()) for item in context)):
             raise ValueError("contextual click requires a direct positive target and explicit same-package visible text context")
+        if checked_context:
+            blanks = [item for item in context if item.text == ""]
+            if (len(context) != 5 or len(blanks) != 1
+                    or any(not item.text.strip() for item in context if item not in blanks)
+                    or blanks[0].class_name != "android.widget.CheckBox"
+                    or type(blanks[0].checked) is not bool or blanks[0].enabled is not True):
+                raise ValueError("checked context requires one explicit blank CheckBox and four positive anchors")
         input_method = action if action.startswith("validated_") else "semantic_" + action
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
-        if action == "set_text" or row_checked:
+        if action == "set_text" or row_checked or checked_context:
             try:
                 sdk = int(self._text(["shell", "getprop", "ro.build.version.sdk"], deadline))
             except ValueError as exc:
@@ -1286,6 +1300,13 @@ class AndroidDevice:
                                 "selector": {key: val for key, val in vars(selected).items() if val is not None},
                                 "checkable": item.checkable, "checked": item.checked}
                                for item, selected in zip(context_nodes, context)]
+            if checked_context:
+                blank = context_nodes[context.index(blanks[0])]
+                if (any(item is anchor for item in context_nodes) or not blank.checkable
+                        or blank.class_name != "android.widget.CheckBox" or blank.text != ""
+                        or blank.attributes.get("checked") not in {"true", "false"}
+                        or blank.checked is not blanks[0].checked):
+                    raise AndroidError("checked context lacks its actual unique blank CheckBox and four other anchors")
         if action == "validated_area_double_tap":
             root, records = self._area_context(snapshot, node, selector, context)
             area_root = self._control_description(root)
@@ -1344,6 +1365,8 @@ class AndroidDevice:
             payload["area_root"] = area_root
         if context_root is not None:
             payload["context_root"] = context_root
+        if checked_context:
+            payload["context_mode"] = context_mode
         if action == "set_text":
             payload["replacement_text"] = replacement_text
         if not snapshot.foreground_activity.startswith(node.package + "/"):
@@ -1445,10 +1468,13 @@ class AndroidDevice:
                     or 2097152 not in tuple(int(item) for item in fields.get("target_actions", "").split(",") if item)):
                 raise ValueError()
             if contextual_click and (fields.get("context_validated") != "true"
-                    or fields.get("context_mode") != "positive_context"
+                    or fields.get("context_mode") != context_mode
                     or int(fields["context_count"]) != len(context_records)
                     or fields.get("context_root_bounds") != context_root["bounds"]
                     or fields.get("display_id") != "0"):
+                raise ValueError()
+            if checked_context and (fields.get("checked_context_blank_count") != "1"
+                    or fields.get("checked_context_cache_clear_count") != "2"):
                 raise ValueError()
             if row_checked and (fields.get("row_scope_validated") != "true"
                     or fields.get("row_cache_clear_count") != "2"

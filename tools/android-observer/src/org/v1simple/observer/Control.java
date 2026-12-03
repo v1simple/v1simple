@@ -52,6 +52,9 @@ public final class Control extends Instrumentation {
     private int touchY;
     private boolean contextValidated;
     private boolean positiveContextClick;
+    private boolean checkedContextClick;
+    private int checkedContextCacheClearCount;
+    private int checkedContextBlankCount;
     private int choiceCount;
     private int targetSteps;
     private int guardSteps = -1;
@@ -116,7 +119,15 @@ public final class Control extends Instrumentation {
             expected = new JSONObject(new String(Base64.decode(encoded, Base64.NO_WRAP), StandardCharsets.UTF_8));
             positiveContextClick = (action.equals("click") || action.equals("set_text")) && expected.has("context_root");
             if (expected.length() != (action.equals("validated_area_double_tap") || positiveContextClick ? 13 : 12)
-                    + (action.equals("set_text") ? 1 : 0) + (expected.has("row_target_selector") ? 3 : 0)) {
+                    + (action.equals("set_text") ? 1 : 0) + (expected.has("row_target_selector") ? 3 : 0)
+                    + (expected.has("context_mode") ? 1 : 0)) {
+                throw new IllegalArgumentException();
+            }
+            checkedContextClick = expected.has("context_mode");
+            if (checkedContextClick && (Build.VERSION.SDK_INT < 34 || !action.equals("click")
+                    || !positiveContextClick || expected.has("row_target_selector")
+                    || !(expected.get("context_mode") instanceof String)
+                    || !expected.getString("context_mode").equals("checked_context"))) {
                 throw new IllegalArgumentException();
             }
             selector = expected.getJSONObject("selector");
@@ -236,18 +247,39 @@ public final class Control extends Instrumentation {
                     }
                     validateDescription(expected.getJSONObject(area ? "area_root" : "context_root"), pkg);
                 } else { validateDescription(expected.getJSONObject("choice_parent"), pkg); }
+                int blankCount = 0;
+                int positiveCount = 0;
                 for (int i = 0; i < context.length(); i++) {
                     JSONObject item = context.getJSONObject(i);
                     if (item.length() != 4 || !(item.get("checkable") instanceof Boolean)
                             || !(item.get("checked") instanceof Boolean)) { throw new IllegalArgumentException(); }
                     validateDescription(item.getJSONObject("description"), pkg);
                     validateSelector(item.getJSONObject("selector"));
+                    JSONObject selected = item.getJSONObject("selector");
+                    boolean blank = checkedContextClick && selected.optString("text").isEmpty();
                     if (positive && (!item.getJSONObject("selector").optString("package").equals(pkg)
                             || item.getJSONObject("selector").optString("resource_id").isEmpty()
-                            || item.getJSONObject("selector").optString("text").trim().isEmpty()
+                            || (!blank && item.getJSONObject("selector").optString("text").trim().isEmpty())
                             || !item.getJSONObject("selector").optBoolean("visible"))) {
                         throw new IllegalArgumentException();
                     }
+                    if (blank) {
+                        JSONObject description = item.getJSONObject("description");
+                        if (!selected.has("text") || !(selected.opt("checked") instanceof Boolean)
+                                || selected.getBoolean("checked") != item.getBoolean("checked")
+                                || !description.getString("text").equals(selected.getString("text"))
+                                || !description.getString("class").equals(selected.optString("class_name"))
+                                || !description.getString("resource-id").equals(selected.optString("resource_id"))
+                                || !CheckedContextPolicy.blank(selected.getString("text"), selected.optString("class_name"),
+                                    selected.opt("checked") instanceof Boolean, selected.optBoolean("visible"),
+                                    selected.optBoolean("enabled"), item.getBoolean("checkable"))) {
+                            throw new IllegalArgumentException();
+                        }
+                        blankCount++;
+                    } else { positiveCount++; }
+                }
+                if (checkedContextClick && !CheckedContextPolicy.complete(context.length(), blankCount, positiveCount, context.length())) {
+                    throw new IllegalArgumentException();
                 }
             } else if (context.length() != 0 || !expected.isNull("choice_parent")) {
                 throw new IllegalArgumentException();
@@ -298,10 +330,11 @@ public final class Control extends Instrumentation {
             automation.setServiceInfo(info);
             if (Build.VERSION.SDK_INT >= 34) {
                 boolean cleared = automation.clearCache();
-                if (action.equals("set_text") || rowScoped) {
+                if (action.equals("set_text") || rowScoped || checkedContextClick) {
                     if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
                     if (action.equals("set_text")) { setTextCacheClearCount++; }
                     if (rowScoped) { rowCacheClearCount++; }
+                    if (checkedContextClick) { checkedContextCacheClearCount++; }
                 }
             }
             AccessibilityNodeInfo root;
@@ -380,10 +413,11 @@ public final class Control extends Instrumentation {
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 boolean cleared = automation.clearCache();
-                if (action.equals("set_text") || rowScoped) {
+                if (action.equals("set_text") || rowScoped || checkedContextClick) {
                     if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
                     if (action.equals("set_text")) { setTextCacheClearCount++; }
                     if (rowScoped) { rowCacheClearCount++; }
+                    if (checkedContextClick) { checkedContextCacheClearCount++; }
                 }
             }
             root = automation.getRootInActiveWindow();
@@ -635,6 +669,8 @@ public final class Control extends Instrumentation {
             root.getBoundsInScreen(rootBounds);
             areaRootBounds = expected.getJSONObject(rootKey).getString("bounds");
             int nonTargetCount = 0;
+            int blankCount = 0;
+            int positiveCount = 0;
             for (int i = 0; i < context.length(); i++) {
                 JSONObject item = context.getJSONObject(i);
                 AccessibilityNodeInfo node = contextNodes[i];
@@ -650,11 +686,31 @@ public final class Control extends Instrumentation {
                         || node.isChecked() != item.getBoolean("checked")) {
                     throw new ControlFailure(errorCode);
                 }
+                if (checkedContextClick) {
+                    if (string(node.getText()).isEmpty()) {
+                        if (!CheckedContextPolicy.blank(string(node.getText()), string(node.getClassName()),
+                                item.getJSONObject("selector").opt("checked") instanceof Boolean,
+                                node.isVisibleToUser(), node.isEnabled(), node.isCheckable())) {
+                            throw new ControlFailure(errorCode);
+                        }
+                        blankCount++;
+                    } else {
+                        if (string(node.getText()).trim().isEmpty()) { throw new ControlFailure(errorCode); }
+                        positiveCount++;
+                    }
+                }
                 for (int j = 0; j < i; j++) {
                     if (node.equals(contextNodes[j])) { throw new ControlFailure(errorCode); }
                 }
             }
             if (positiveContextClick && nonTargetCount < 2) { throw new ControlFailure(errorCode); }
+            if (checkedContextClick) {
+                if (checkedContextCacheClearCount != 2
+                        || !CheckedContextPolicy.complete(context.length(), blankCount, positiveCount, nonTargetCount)) {
+                    throw new ControlFailure(errorCode);
+                }
+                checkedContextBlankCount = blankCount;
+            }
         } finally { if (root != null) { recycle(root); } }
         AccessibilityWindowInfo window = target.getWindow();
         try {
@@ -942,16 +998,20 @@ public final class Control extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("control_protocol", "4");
-        result.putString("control_version", "1.13");
+        result.putString("control_version", "1.14");
         result.putString("control_action", action);
         result.putString("action_id", Integer.toString(actionId));
         result.putString("target_role", targetRole);
         if (positiveContextClick) {
-            result.putString("context_mode", "positive_context");
+            result.putString("context_mode", checkedContextClick ? "checked_context" : "positive_context");
             result.putString("context_validated", Boolean.toString(contextValidated));
             result.putString("context_count", Integer.toString(context == null ? 0 : context.length()));
             result.putString("context_root_bounds", areaRootBounds);
             result.putString("display_id", Integer.toString(displayId));
+            if (checkedContextClick) {
+                result.putString("checked_context_blank_count", Integer.toString(checkedContextBlankCount));
+                result.putString("checked_context_cache_clear_count", Integer.toString(checkedContextCacheClearCount));
+            }
         }
         if (action.equals("validated_area_double_tap")) {
             result.putString("context_validated", Boolean.toString(contextValidated));

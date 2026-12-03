@@ -509,7 +509,7 @@ class Jbv1Driver:
         return self._record_action(label,action,value)
 
     def semantic_click(self, label, selector, *, value=None, clickable_ancestor=False, expected_checked=None,
-                       checkable_target=False, context=()):
+                       checkable_target=False, context=(), context_mode="positive_context"):
         parameters = {}
         if clickable_ancestor:
             parameters["clickable_ancestor"] = True
@@ -519,6 +519,8 @@ class Jbv1Driver:
             parameters["checkable_target"] = True
         if context:
             parameters["context"] = context
+        if context_mode != "positive_context":
+            parameters["context_mode"] = context_mode
         return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
 
     def validated_touch(self, label, selector, *, expected_checked, context, value=None):

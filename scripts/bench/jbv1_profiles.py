@@ -28,7 +28,7 @@ from jbv1 import (
 from jbv1 import RECOVERY_FILE as APP_RECOVERY_FILE
 from jbv1_controls import _command_valid
 from jbv1_profile_contract import CF_TARGET, _save_context, grade_profile_save
-from jbv1_profile_options import LASER, record_matches, require_option, select_option
+from jbv1_profile_options import LASER, PHOTO_VERIFIER, record_matches, require_option, select_option
 from jbv1_profile_editor import (
     CATALOG_ACTIVITY,
     EDITOR_ACTIVITY,
@@ -96,12 +96,13 @@ def load_detector_model(value, *, expected_sha256=None):
 SCOPE = "generated-profile front Laser Save/off/on; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
 def option_scope(option=LASER):
     option = require_option(option)
-    return "generated-profile " + option.label + " Save/off/on; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
+    sequence = "Save/invert/original-return" if option is PHOTO_VERIFIER else "Save/off/on"
+    return "generated-profile " + option.label + " " + sequence + "; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
 
 
 def profile_checks(option=LASER):
     option = require_option(option)
-    return (SNAPSHOT_CHECK, CHECK if option is LASER else "jbv1_profile_ka_band_write",
+    return (SNAPSHOT_CHECK, CHECK if option is LASER else "jbv1_profile_" + option.key.replace("-", "_") + "_write",
             RESTORATION_CHECK, LIFECYCLE_CHECK, "jbv1_android_restoration")
 
 
@@ -513,6 +514,15 @@ class Owner:
         return checks
 
 
+def change_and_restore_option(owner, initial, logical):
+    """Invert the observed original checkbox, then restore that same original."""
+    value = logical["fields"].get(owner.option.field)
+    if type(value) is not bool or value is not owner.option.value(initial["model"]["userBytes"]):
+        raise Incomplete("selected original checkbox is absent or contradicts the fresh six-byte baseline")
+    changed = owner.change(initial, logical, not value)
+    return owner.change(changed["wire"], changed["editor"], value, restoring=True)
+
+
 def run_profiles(runner):
     """Run through the existing programming suite lifecycle, without a camera."""
     from behavior_capture import ReplaySession, jbv1_programming_scenario
@@ -604,8 +614,7 @@ def run_profiles(runner):
         owner.current()
         proof["checks"].append({"check": SNAPSHOT_CHECK, "result": "PASS", "scope": scope,
                                  "baseline": deepcopy(initial_read), "profile_editor": deepcopy(logical)})
-        changed = owner.change(initial_read, logical, False)
-        owner.change(changed["wire"], changed["editor"], True, restoring=True)
+        change_and_restore_option(owner, initial_read, logical)
         owner.restore()
         proof["collection_completed"] = True
     except BaseException as exc:  # noqa: BLE001 - independent preservation must run on interruption

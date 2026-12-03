@@ -168,11 +168,13 @@ def read_profile_editor(snapshot, *, option=LASER):
     if (not target.enabled or not target.clickable or 16 not in target.action_ids
             or (option is not LASER and target.text != option.caption)):
         raise Incomplete("selected profile checkbox does not authorize a fresh captioned native click")
-    return {"screen": "programming", "profile_editor": True, "name": name.text,
+    fields = {"screen": "programming", "profile_editor": True, "name": name.text,
             "laser_enabled": checked["cbLaser"], "ka_enabled": checked["cbKaBand"], "user_bytes": payload,
             "profile_mode": RADIO_GROUPS["mode"].index(selected["mode"]) + 1,
             "sweep_association": association, "checked": checked,
             "visible_controls": visible, "full_byte_app_database_restoration": False}
+    fields[option.field] = checked[option.control]
+    return fields
 
 
 def complete_association(before, revealed, restored):

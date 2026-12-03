@@ -194,7 +194,7 @@ fresh independent settings replies to agree. There is no implicit saved model.
 
 This route requires the preexisting generated `Unknown.G2` profile. It inventories
 every Gen2 profile before Connect, excludes possible matching ties for both the
-original and selected-off bodies, and reads the hidden **Current** sweep association
+original and selected changed bodies, and reads the hidden **Current** sweep association
 through an unsaved reveal/revert. Each Save needs a native receipt, the actual
 complete settings write, a subsequent independent six-byte reply and the reopened
 editor. It restores the complete original model and logical profile body, then
@@ -208,10 +208,18 @@ and starts no camera. It does not qualify the main-screen Laser glyph or RF.
 Select Ka Band with `--jbv1-profile-option ka-band`. It exercises the visible
 **Ka** checkbox and the exact `7F→7B→7F` first-byte round trip while preserving
 the other five bytes, mode, sweeps and catalog. The option is a single selection
-for a `jbv1-profiles` run; `laser` retains the default check set and `ka-band`
-requires its own write check. Other checkboxes and radio groups require their
+for a `jbv1-profiles` run; `laser` retains the default check set and each
+other admitted option requires its own write check. Other checkboxes and radio groups require their
 own admitted input and preservation cases. This setting route adds no optical
 Ka alert, detector-speaker or RF qualification.
+
+Select Photo Verifier with `--jbv1-profile-option photo-verifier`. The suite
+reads the original checkbox value, inverts it and restores that same original
+value. Its inverted byte-3 bit-7 encoding produces the selected full-byte round
+trip `7FFFFFFFFFFF→7FFFFF7FFFFF→7FFFFFFFFFFF`. The checkbox must be fully
+visible and captioned **Photo Verifier**; all other bytes, mode, sweeps and
+logical catalog preservation remain required. This qualifies programming only;
+Photo alert handling and filtering need their own observations.
 
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:

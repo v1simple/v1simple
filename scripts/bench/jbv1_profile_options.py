@@ -36,7 +36,9 @@ class ProfileOption:
 
 LASER = ProfileOption("laser", "cbLaser", "Laser", 0, 3, False, "laser_enabled", "front Laser")
 KA_BAND = ProfileOption("ka-band", "cbKaBand", "Ka", 0, 2, False, "ka_enabled", "Ka Band")
-OPTIONS = MappingProxyType({option.key: option for option in (LASER, KA_BAND)})
+PHOTO_VERIFIER = ProfileOption("photo-verifier", "cbPhotoVerifier", "Photo Verifier", 3, 7, True,
+                               "photo_verifier_enabled", "Photo Verifier")
+OPTIONS = MappingProxyType({option.key: option for option in (LASER, KA_BAND, PHOTO_VERIFIER)})
 
 
 def _bytes(values):
@@ -65,7 +67,7 @@ def require_option(option):
 
 def select_option(key):
     if type(key) is not str or key not in OPTIONS:
-        raise ValueError("unknown profile option; only laser and ka-band are selected")
+        raise ValueError("unknown profile option; only laser, ka-band and photo-verifier are selected")
     return OPTIONS[key]
 
 

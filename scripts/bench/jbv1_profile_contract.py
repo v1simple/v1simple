@@ -122,7 +122,7 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
     target = option.target(model["userBytes"], value)
     expected_model = {**model, "userBytes": target}
     close = min(workflow_deadline_ns, observed_until_ns if observed_until_ns is not None else workflow_deadline_ns)
-    proof = {"check": CHECK if option is LASER else "jbv1_profile_ka_band_save", "result": "INCOMPLETE", "expected_user_bytes": target,
+    proof = {"check": CHECK if option is LASER else "jbv1_profile_" + option.key.replace("-", "_") + "_save", "result": "INCOMPLETE", "expected_user_bytes": target,
              "receipt_deadline_ns": receipt_deadline_ns, "workflow_deadline_ns": workflow_deadline_ns,
              "source_end_ns": close, "baseline_event_index": baseline_event_index, "event_end_index": end,
              "scope": "one generated-profile " + option.label + " Save; original mode and sweeps; fresh independent six-byte reply and editor",

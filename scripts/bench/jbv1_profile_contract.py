@@ -15,7 +15,7 @@ from behavior_state import Incomplete
 from jbv1 import PACKAGE, _admit, _bounds, grade_state
 from jbv1_controls import _command_valid
 from jbv1_profile_editor import GENERATED_NAME, complete_association
-from jbv1_profile_options import LASER, require_option
+from jbv1_profile_options import LASER, IMF_OFF_OPTIONS, require_option
 from jbv1_programming_contract import (
     MUTATIONS,
     _exact,
@@ -39,8 +39,9 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
     if type(value) is not bool or type(profile_mode) is not int or profile_mode not in (1, 2, 3):
         return False
     receipt = action.get("control_receipt") or {}
+    expected_count = 6 if option in IMF_OFF_OPTIONS else 5
     if require_native_admission and (receipt.get("context_validated") != "true" or receipt.get("context_mode") != "positive_context"
-            or str(receipt.get("context_count")) != "5"):
+            or str(receipt.get("context_count")) != str(expected_count)):
         return False
 
     try:
@@ -49,6 +50,8 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True,
                     "rbV4": ("Gen2 (v4.1)", True), "rbUSA": ("USA", True),
                     ("rbAllBogeys", "rbLogic", "rbAdvLogic")[profile_mode - 1]:
                         (("All-Bogeys", "Logic", "Adv Logic")[profile_mode - 1], True)}
+        if option in IMF_OFF_OPTIONS:
+            expected["cbIntersectionMgmtFilter"] = ("Intersection Mgmt Filter", False)
         contexts = payload["context"]
         if len(contexts) != len(expected):
             return False

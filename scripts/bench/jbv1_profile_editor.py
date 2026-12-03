@@ -5,7 +5,7 @@ It does not rename/delete profiles or claim app-database timestamp restoration.
 """
 from __future__ import annotations
 
-from jbv1_profile_options import LASER, require_option
+from jbv1_profile_options import LASER, IMF_OFF_OPTIONS, require_option
 
 import re
 from copy import deepcopy
@@ -164,6 +164,10 @@ def read_profile_editor(snapshot, *, option=LASER):
         if len(labels) != 1 or not labels[0].text:
             raise Incomplete("profile sweep association has no actual selected label")
         association = labels[0].text
+    if option in IMF_OFF_OPTIONS:
+        imf = _one(nodes, "cbIntersectionMgmtFilter", visible=True)
+        if checked["cbIntersectionMgmtFilter"] is not False or imf.text != "Intersection Mgmt Filter":
+            raise Incomplete(option.label + " requires its actual visible IMF-off precondition")
     target = _one(nodes, option.control, visible=True)
     if (not target.enabled or not target.clickable or 16 not in target.action_ids
             or (option is not LASER and target.text != option.caption)):
@@ -323,6 +327,8 @@ class ProfileNavigation:
         if (editor.get("name") != GENERATED_NAME or type(editor.get(self.option.field)) is not bool
                 or type(editor.get("profile_mode")) is not int or editor.get("profile_mode") not in (1, 2, 3)):
             raise Incomplete("Save requires the actual selected generated editor state")
+        if self.option in IMF_OFF_OPTIONS and editor.get("checked", {}).get("cbIntersectionMgmtFilter") is not False:
+            raise Incomplete(self.option.label + " Save requires its actual IMF-off precondition")
         value = editor[self.option.field]
         mode_id, mode_text = (("rbAllBogeys", "All-Bogeys"), ("rbLogic", "Logic"),
                               ("rbAdvLogic", "Adv Logic"))[editor["profile_mode"] - 1]
@@ -334,6 +340,9 @@ class ProfileNavigation:
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/rbUSA", text="USA", checked=True, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + mode_id, text=mode_text, checked=True, visible=True),
         )
+        if self.option in IMF_OFF_OPTIONS:
+            context += (Selector(package=PACKAGE, resource_id=PACKAGE + ":id/cbIntersectionMgmtFilter",
+                                 text="Intersection Mgmt Filter", checked=False, visible=True),)
         return self.driver.semantic_click("save_generated_profile",
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/btSave", text="SAVE",
                      class_name="android.widget.Button", visible=True), value=value, context=context)

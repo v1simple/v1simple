@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from behavior_state import Incomplete
-from jbv1_profile_options import LASER, KA_BAND, REDFLEX_HALO
+from jbv1_profile_options import LASER, KA_BAND, REDFLEX_HALO, IMF_OFF_OPTIONS
 from jbv1_profile_editor import (CATALOG_ACTIVITY, GENERATED_KEY, PACKAGE,
     admit_sorter_inventory, read_profile_catalog, read_profile_editor)
 from jbv1_profiles import Owner, SAVE_TARGET, change_and_restore_option, profile_checks
@@ -21,15 +21,19 @@ from test_jbv1_programming_contract import MODEL, action, observation, queued_re
 from test_jbv1_controls import command
 
 
-def halo_editor(enabled=False, *, name='Unknown'):
+def halo_editor(enabled=False, *, name='Unknown', option=REDFLEX_HALO):
     root = editor('Current'); find(root,'etName').set('text',name)
-    find(root,'cbRedflexHalo').set('text','Redflex Halo')
-    find(root,'cbRedflexHalo').set('checked',str(enabled).lower())
+    find(root,option.control).set('text',option.caption)
+    find(root,option.control).set('checked',str(enabled).lower())
+    if option in IMF_OFF_OPTIONS:
+        find(root,'cbIntersectionMgmtFilter').set('text','Intersection Mgmt Filter')
     return root
 
 
-def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1):
-    target = [127,255,255,239 if enabled else 255,255,255]
+def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1,
+            option=REDFLEX_HALO, on_bytes=(127,255,255,239,255,255)):
+    # Expected bytes are independent per-case literals, never the registry encoder.
+    target = list(on_bytes) if enabled else [127,255,255,255,255,255]
     result = {**deepcopy(model),'userBytes':target}
     baseline = queued_reply(model['userBytes'],offset+120,tx)
     returned = queued_reply(target,offset+245,tx+1)
@@ -39,7 +43,7 @@ def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1):
     def native(label,when,value):
         row=observation(label+'-'+str(offset),offset+when,screen='programming')
         row['foreground_activity']=PACKAGE+'/.V1SettingsActivity'
-        row['fields']=read_profile_editor(snap(halo_editor(value)),option=REDFLEX_HALO)
+        row['fields']=read_profile_editor(snap(halo_editor(value,option=option)),option=option)
         return row
     before=native('before',160,not enabled);source=native('source',180,enabled);final=native('final',280,enabled)
     control=action(source,enabled);control['host_bounds_ns']=[offset+200,offset+210]
@@ -47,9 +51,12 @@ def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1):
         'class':'android.widget.Button','bounds':'[10,20][110,80]'}
     context=[{'selector':{'package':PACKAGE,'resource_id':PACKAGE+':id/'+suffix,'text':text,'visible':True,
         **({'checked':value} if value is not None else {})}} for suffix,text,value in
-        (('etName','Unknown',None),('cbRedflexHalo','Redflex Halo',enabled),('rbV4','Gen2 (v4.1)',True),
+        (('etName','Unknown',None),(option.control,option.caption,enabled),('rbV4','Gen2 (v4.1)',True),
          ('rbUSA','USA',True),('rbAdvLogic','Adv Logic',True))]
-    receipt=control['control_receipt'];receipt.update(context_validated='true',context_count='5',context_mode='positive_context',
+    if option in IMF_OFF_OPTIONS:
+        context.append({'selector':{'package':PACKAGE,'resource_id':PACKAGE+':id/cbIntersectionMgmtFilter',
+            'text':'Intersection Mgmt Filter','checked':False,'visible':True}})
+    receipt=control['control_receipt'];receipt.update(context_validated='true',context_count=str(len(context)),context_mode='positive_context',
         request_target_base64=base64.b64encode(json.dumps({'path':[description],'selector':SAVE_TARGET,
             'target_steps':0,'checkable_target':False,'context':context}).encode()).decode())
     for prefix in ('target_','anchor_'):receipt.update({prefix+k.replace('-','_'):v for k,v in description.items()})
@@ -57,29 +64,31 @@ def fixture(*, enabled=True, model=MODEL, offset=0, sequence=1, tx=1):
     return events,before,control,[before,source,final],result
 
 
-def inventory(named_halo=False, *, original_enabled=False, model=MODEL):
+def inventory(named_halo=False, *, original_enabled=False, model=MODEL, option=REDFLEX_HALO):
     rows=read_profile_catalog(snap(catalog(),CATALOG_ACTIVITY));entries=[]
     for row in rows:
-        root=halo_editor(named_halo if row['name']!=GENERATED_KEY else original_enabled,name=row['name'][:-3])
+        root=halo_editor(named_halo if row['name']!=GENERATED_KEY else original_enabled,name=row['name'][:-3],option=option)
         if row['name']!=GENERATED_KEY and not named_halo:find(root,'cbMemoLoud').set('checked','false')
-        entries.append({'catalog_name':row['name'],'witness':{'fields':read_profile_editor(snap(root),option=REDFLEX_HALO)}})
-    return rows,admit_sorter_inventory(rows,entries,model,after_catalog=rows,option=REDFLEX_HALO)
+        entries.append({'catalog_name':row['name'],'witness':{'fields':read_profile_editor(snap(root),option=option)}})
+    return rows,admit_sorter_inventory(rows,entries,model,after_catalog=rows,option=option)
 
 
 class HaloFlow(SaveFlow):
-    def __init__(self,directory,*,lost_first=False,original_enabled=False):
+    def __init__(self,directory,*,lost_first=False,original_enabled=False,
+                 option=REDFLEX_HALO,on_bytes=(127,255,255,239,255,255)):
         self.root=Path(directory);self.now=190;self.calls=[];self.phase=0;self.lost_first=lost_first
-        self.original=deepcopy(MODEL);self.original['userBytes']=[127,255,255,239 if original_enabled else 255,255,255]
-        self.off=fixture(enabled=not original_enabled,model=self.original)
-        self.on=fixture(enabled=original_enabled,model=self.off[-1],offset=1000,sequence=4,tx=3)
-        self.rows,self.sorter=inventory(original_enabled=original_enabled,model=self.original)
+        self.option=option
+        self.original=deepcopy(MODEL);self.original['userBytes']=list(on_bytes) if original_enabled else deepcopy(MODEL['userBytes'])
+        self.off=fixture(enabled=not original_enabled,model=self.original,option=option,on_bytes=on_bytes)
+        self.on=fixture(enabled=original_enabled,model=self.off[-1],offset=1000,sequence=4,tx=3,option=option,on_bytes=on_bytes)
+        self.rows,self.sorter=inventory(original_enabled=original_enabled,model=self.original,option=option)
         self.runner=SimpleNamespace(directory=self.root,replay=SimpleNamespace(events=deepcopy(self.off[0][:4]),health_problem=lambda:None),
             pump=lambda:None,wait=lambda seconds:None)
         self.driver=SimpleNamespace(directory=self.root/'android',observations=[],actions=[],semantic_click=self.click)
         self.driver.directory.mkdir()
         for data in (self.off,self.on):
             for row in data[3]:
-                raw=snap(halo_editor(row['fields']['redflex_halo_enabled'])).raw_xml.encode()
+                raw=snap(halo_editor(row['fields'][option.field],option=option)).raw_xml.encode()
                 row.update(ui_xml_path=row['source_id']+'.xml',ui_xml_sha256=hashlib.sha256(raw).hexdigest())
                 (self.driver.directory/row['ui_xml_path']).write_bytes(raw)
             data[2]['raw_source']['sha256']=data[3][1]['ui_xml_sha256']
@@ -87,22 +96,22 @@ class HaloFlow(SaveFlow):
         seed=self.root/'jbv1/fixture-original.json';seed.parent.mkdir();seed.write_text(json.dumps(self.original))
         self.proof={'upstream_anchor_index':1,'sorter_inventory':self.sorter,'fixture_source':{
             'selected_model_path':'jbv1/fixture-original.json','selected_model_sha256':hashlib.sha256(seed.read_bytes()).hexdigest()}}
-        self.nav=SimpleNamespace(driver=self.driver,option=REDFLEX_HALO,proof=self.proof,save=lambda:None,
+        self.nav=SimpleNamespace(driver=self.driver,option=option,proof=self.proof,save=lambda:None,
             wait=self.wait,reopened=self.reopened,leave_catalog=lambda **kwargs:None,
             catalog=lambda **kwargs:{'fields':{'catalog':self.rows}},inventory=lambda *args,**kwargs:self.sorter)
         self.initial={'model':deepcopy(self.original),'wire':{'baseline_event_index':1,'transport_generation':1}}
-        self.owner=Owner(self.runner,self.nav,self.initial,self.rows,{'fields':self.off[1]['fields']},{'identity':{}},option=REDFLEX_HALO)
+        self.owner=Owner(self.runner,self.nav,self.initial,self.rows,{'fields':self.off[1]['fields']},{'identity':{}},option=option)
 
     def click(self,label,selector,**kwargs):
         self.calls.append((label,selector,kwargs))
-        if selector.resource_id.endswith('/cbRedflexHalo'):
+        if selector.resource_id.endswith('/'+self.option.control):
             self.phase+=1;data=self.off if self.phase==1 else self.on;self.now=190 if self.phase==1 else 1190
-            if kwargs['expected_checked'] is not data[1]['fields']['redflex_halo_enabled'] or kwargs['checkable_target'] is not True:
+            if kwargs['expected_checked'] is not data[1]['fields'][self.option.field] or kwargs['checkable_target'] is not True:
                 raise AssertionError('actual original inverse checkbox guard changed')
             self.driver.observations.append(data[3][1]);return {'host_bounds_ns':[self.now-20,self.now-15]}
         if not selector.resource_id.endswith('/btSave'):raise AssertionError('unselected input')
         data=self.off if self.phase==1 else self.on
-        if kwargs['value'] is not data[3][1]['fields']['redflex_halo_enabled'] or kwargs['context'][1].resource_id!=PACKAGE+':id/cbRedflexHalo':
+        if kwargs['value'] is not data[3][1]['fields'][self.option.field] or kwargs['context'][1].resource_id!=PACKAGE+':id/'+self.option.control:
             raise AssertionError('wrong Halo Save value/context')
         if self.phase==1:self.runner.replay.events=deepcopy(self.off[0])
         else:self.runner.replay.events.extend(deepcopy(self.on[0][1:]))

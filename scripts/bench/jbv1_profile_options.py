@@ -41,7 +41,17 @@ PHOTO_VERIFIER = ProfileOption("photo-verifier", "cbPhotoVerifier", "Photo Verif
 MRCT = ProfileOption("mrct", "cbMRCT", "MRCT", 2, 7, True, "mrct_enabled", "MRCT")
 REDFLEX_HALO = ProfileOption("redflex-halo", "cbRedflexHalo", "Redflex Halo", 3, 4, True,
                             "redflex_halo_enabled", "Redflex Halo")
-OPTIONS = MappingProxyType({option.key: option for option in (LASER, KA_BAND, PHOTO_VERIFIER, MRCT, REDFLEX_HALO)})
+REDFLEX_NK7 = ProfileOption("redflex-nk7", "cbRedflexNK7", "Redflex NK7", 3, 5, True,
+                           "redflex_nk7_enabled", "Redflex NK7")
+DRIVESAFE_3D = ProfileOption("drivesafe-3d", "cbDriveSafe3D", "DriveSafe 3D", 3, 2, True,
+                            "drivesafe_3d_enabled", "DriveSafe 3D")
+DRIVESAFE_3DHD = ProfileOption("drivesafe-3dhd", "cbDriveSafe3DHD", "DriveSafe 3DHD", 3, 3, True,
+                              "drivesafe_3dhd_enabled", "DriveSafe 3DHD")
+EKIN = ProfileOption("ekin", "cbEkin", "Ekin", 3, 6, True, "ekin_enabled", "Ekin")
+# These three source-backed controls share the unchanged IMF-off availability.
+IMF_OFF_OPTIONS = (DRIVESAFE_3D, DRIVESAFE_3DHD, EKIN)
+OPTIONS = MappingProxyType({option.key: option for option in (
+    LASER, KA_BAND, PHOTO_VERIFIER, MRCT, REDFLEX_HALO, REDFLEX_NK7, *IMF_OFF_OPTIONS)})
 
 
 def _bytes(values):

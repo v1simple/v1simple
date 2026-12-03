@@ -90,11 +90,23 @@ def _assets(references):
     return {name:{key:value for key,value in row.items() if key!='rgba'} for name,row in references.items()}
 
 
+def _paths(raw):
+    rows=raw.splitlines()
+    _require(1<=len(rows)<=128 and len(raw)<=16384,
+        'installed JBV1 APK path listing is empty or unbounded')
+    pattern=(r'package:(/data/app/(?:[A-Za-z0-9_~+=-]+/)?'+re.escape(PACKAGE)
+        +r'-[A-Za-z0-9_~+=-]+/(?:base\.apk|split_[A-Za-z0-9_.-]+\.apk))')
+    found=[re.fullmatch(pattern,row) for row in rows]
+    _require(all(found),'installed JBV1 APK listing contains a foreign or malformed path')
+    paths=tuple(sorted(match[1] for match in found))
+    _require(len(set(paths))==len(paths) and sum(path.endswith('/base.apk') for path in paths)==1
+        and len({path.rsplit('/',1)[0] for path in paths})==1,
+        'installed JBV1 has no unique base APK and same-install split set')
+    return paths
+
+
 def _path(raw):
-    found=re.fullmatch(r'package:(/data/app/[A-Za-z0-9_~./+=-]+/base\.apk)',raw)
-    _require(found is not None and '/'+PACKAGE+'-' in found[1] and '..' not in found[1].split('/'),
-        'installed JBV1 has no unique bounded base APK path')
-    return found[1]
+    return next(path for path in _paths(raw) if path.endswith('/base.apk'))
 
 
 def _digest(raw,path):
@@ -127,18 +139,19 @@ def collect_references(device,directory,app_info):
     try:
         before_boot=device._boot_id(deadline);before_app=_app(device.package_info(PACKAGE,deadline_ns=deadline))
         _require(before_app==selected,'installed app changed before reference capture')
-        remote=_path(read('before_path',['shell','pm','path',PACKAGE]))
+        remote_paths=_paths(read('before_path',['shell','pm','path',PACKAGE]))
+        remote=next(path for path in remote_paths if path.endswith('/base.apk'))
         digest=_digest(read('before_sha256',['shell','sha256sum',remote]),remote)
         target=directory/APK_NAME
         with target.open('xb') as stream:stream.flush();os.fsync(stream.fileno())
         read('pull',['pull',remote,str(target)])
         references=load_references(target,expected_sha256=digest)
-        _require(_path(read('after_path',['shell','pm','path',PACKAGE]))==remote
+        _require(_paths(read('after_path',['shell','pm','path',PACKAGE]))==remote_paths
             and _digest(read('after_sha256',['shell','sha256sum',remote]),remote)==digest,
             'installed APK path or bytes changed during reference capture')
         after_app=_app(device.package_info(PACKAGE,deadline_ns=deadline));after_boot=device._boot_id(deadline)
         _require(before_boot==after_boot and before_app==after_app==selected,'Android boot/app changed during reference capture')
-        record.update(result='PASS',boot_id=before_boot,package_info_after=after_app,remote_apk_path=remote,
+        record.update(result='PASS',boot_id=before_boot,package_info_after=after_app,remote_apk_path=remote,remote_apk_paths=list(remote_paths),
             apk_sha256=digest,apk_size_bytes=target.stat().st_size,assets=_assets(references),host_bounds_ns=[start,clock()])
         atomic_json(journal,record)
         path=directory/MANIFEST_NAME
@@ -173,7 +186,10 @@ def load_collected_references(directory,receipt):
             _require(len(row['argv'])==3 and row['argv'][:2]==['pull',remote]
                 and Path(row['argv'][2]).name==APK_NAME,'Dark source pull target changed')
         else:_require(row['argv']==expected[index],'Dark source package/hash query changed')
-        if index in (0,3):_require(_path(data.decode().strip())==remote,'Dark installed source path changed')
+        if index in (0,3):
+            paths=_paths(data.decode().strip())
+            _require(list(paths)==manifest.get('remote_apk_paths')
+                and _path(data.decode().strip())==remote,'Dark installed source path set changed')
         if index in (1,4):_require(_digest(data.decode().strip(),remote)==manifest['apk_sha256'],'Dark installed source hash changed')
     _require(manifest.get('apk_path')==APK_NAME and _regular(directory/APK_NAME).stat().st_size==manifest.get('apk_size_bytes'),
         'Dark retained APK size/path changed')

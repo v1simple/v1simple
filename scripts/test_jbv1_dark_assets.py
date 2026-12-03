@@ -64,6 +64,12 @@ class Adb:
             if self.pulled and self.defect=='path-change':remote=remote.replace('-fixture','-updated')
             output=('package:'+remote+'\n').encode()
             if self.defect=='split':output+=b'package:/data/app/split.apk\n'
+            if self.defect in ('valid-splits','split-set-change'):
+                output+=('package:'+REMOTE.replace('base.apk','split_config.arm64_v8a.apk')+'\n'
+                    +'package:'+REMOTE.replace('base.apk','split_config.en.apk')+'\n'
+                    +'package:'+REMOTE.replace('base.apk','split_config.tvdpi.apk')+'\n').encode()
+                if self.pulled and self.defect=='split-set-change':
+                    output=output.replace(b'split_config.en.apk',b'split_config.fr.apk')
         elif args==['shell','sha256sum',REMOTE]:
             digest=hashlib.sha256(self.raw).hexdigest()
             if self.defect=='hash' or self.pulled and self.defect=='hash-change':digest='f'*64
@@ -108,6 +114,25 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(sum(args[3]=='pull' for args,_ in transport.calls),1)
             self.assertTrue(all(0<kwargs['timeout']<=90 for _,kwargs in transport.calls))
 
+    def test_same_install_splits_admit_one_base_pull_and_offline_rejoin(self):
+        with tempfile.TemporaryDirectory() as value:
+            root=Path(value).resolve();transport,receipt=collect(root,defect='valid-splits')
+            self.assertEqual(receipt['result'],'PASS')
+            self.assertEqual(len(receipt['remote_apk_paths']),4)
+            self.assertEqual(receipt['remote_apk_path'],REMOTE)
+            count=len(transport.calls)
+            self.assertEqual(len(subject.load_collected_references(root/'assets',receipt)),7)
+            self.assertEqual(len(transport.calls),count)
+            self.assertEqual(sum(args[3]=='pull' for args,_ in transport.calls),1)
+
+    def test_split_listing_rejects_duplicates_other_installs_missing_base_and_extra_text(self):
+        base='package:'+REMOTE
+        split=base.replace('base.apk','split_config.en.apk')
+        foreign=split.replace('-fixture/','-other/')
+        for raw in (base+'\n'+base,split,base+'\n'+foreign,base+'\n'+split+'\n'+split,
+                base+'\nwarning',base+'\n'+split.replace('.en.apk','/../en.apk')):
+            with self.subTest(raw=raw),self.assertRaises(Incomplete):subject._paths(raw)
+
     def test_unsupported_supplied_or_fresh_version_has_no_qualified_cache(self):
         for supplied in (PackageInfo(subject.PACKAGE,'other',subject.VERSION[1]),PackageInfo('other.package',*subject.VERSION)):
             with self.subTest(supplied=supplied),tempfile.TemporaryDirectory() as value:
@@ -120,7 +145,7 @@ class ReferenceTests(unittest.TestCase):
             self.assertFalse(transport.pulled);self.assertFalse((root/'assets/references.json').exists())
 
     def test_path_hash_pull_boot_or_updated_version_refuse_without_pull_retry(self):
-        for defect in ('other-package','traversal','split','hash','path-change','hash-change','pull-bytes','pull-failed','boot','post-version'):
+        for defect in ('other-package','traversal','split','split-set-change','hash','path-change','hash-change','pull-bytes','pull-failed','boot','post-version'):
             with self.subTest(defect=defect),tempfile.TemporaryDirectory() as value:
                 root=Path(value).resolve();transport=Adb(apk(),defect)
                 with self.assertRaises((Incomplete,AndroidError)):subject.collect_references(transport.device(),root/'assets',APP)

@@ -1,4 +1,4 @@
-"""Two direct blank native checkboxes reuse the selected checked-context Owner."""
+"""Direct blank native checkboxes reuse the selected checked-context Owner."""
 import base64
 from copy import deepcopy
 import json
@@ -8,11 +8,12 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
-from android import AndroidDevice, CONTROL_COMPONENT
+from android import AndroidDevice, AndroidError, CONTROL_COMPONENT
 from behavior_state import Incomplete
 from jbv1 import Jbv1Driver
-from jbv1_profile_options import (REAR_LASER, FAST_LASER_DETECTION, KA_PRIORITY, CHECKED_CONTEXT_OPTIONS,
+from jbv1_profile_options import (REAR_LASER, FAST_LASER_DETECTION, STARTUP_SEQUENCE, KA_PRIORITY, CHECKED_CONTEXT_OPTIONS,
     LASER, KA_BAND, DRIVESAFE_3D, select_option)
 from jbv1_profile_editor import (CATALOG_ACTIVITY, GENERATED_KEY, PACKAGE, ProfileNavigation,
     admit_sorter_inventory, read_profile_catalog, read_profile_editor)
@@ -25,7 +26,11 @@ from test_jbv1_ka_priority import CheckedFake, sdk_editor
 
 ON=(127,255,255,255,255,255)
 CASES=((REAR_LASER,(127,251,255,255,255,255)),
-       (FAST_LASER_DETECTION,(127,223,255,255,255,255)))
+       (FAST_LASER_DETECTION,(127,223,255,255,255,255)),
+       (STARTUP_SEQUENCE,(127,255,254,255,255,255)))
+NONOWNED_OFF={REAR_LASER:(127,251,165,219,203,227),
+              FAST_LASER_DETECTION:(127,223,165,219,203,227),
+              STARTUP_SEQUENCE:(127,255,164,219,203,227)}
 
 
 def data(option,off,**kwargs):
@@ -40,17 +45,18 @@ def grade(rows,option,model):
 
 class DirectBlankCheckboxTests(unittest.TestCase):
     def test_literal_mappings_both_states_nonowned_bytes_and_selected_checks(self):
-        self.assertEqual(CHECKED_CONTEXT_OPTIONS,(KA_PRIORITY,REAR_LASER,FAST_LASER_DETECTION))
+        self.assertEqual(CHECKED_CONTEXT_OPTIONS,(KA_PRIORITY,REAR_LASER,FAST_LASER_DETECTION,STARTUP_SEQUENCE))
         for option,off in CASES:
             with self.subTest(option=option.key):
                 self.assertIs(option.inverse,False);self.assertEqual(option.caption,'')
                 self.assertEqual(option.target(list(ON),False),list(off))
                 self.assertEqual(option.target(list(off),True),list(ON))
                 original=[127,255,165,219,203,227]
-                self.assertEqual(option.target(original,False),[127,off[1],165,219,203,227])
-                self.assertEqual(option.target([127,off[1],165,219,203,227],True),original)
+                self.assertEqual(option.target(original,False),list(NONOWNED_OFF[option]))
+                self.assertEqual(option.target(list(NONOWNED_OFF[option]),True),original)
                 self.assertEqual(profile_checks(option)[1],'jbv1_profile_'+option.key.replace('-','_')+'_write')
-        with self.assertRaises(ValueError):select_option('startup-sequence')
+        self.assertIs(select_option('startup-sequence'),STARTUP_SEQUENCE)
+        with self.assertRaises(ValueError):select_option('resting-display')
 
     def test_full_logical_body_and_native_blank_target_state_are_read_independently(self):
         for option,off in CASES:
@@ -182,6 +188,43 @@ class DirectBlankCheckboxTests(unittest.TestCase):
                         self.assertEqual(len(controls),1);self.assertEqual(len(driver.actions),1)
                         self.assertTrue(record['control_receipt']['accepted']);self.assertIn('raw_control_response',record)
                         self.assertEqual((driver.directory/record['raw_source']['path']).read_text(),fake.xml)
+
+    def test_actual_sdk_admits_visible_24px_Startup_and_refuses_hidden_positive_anchor_before_dispatch(self):
+        option=STARTUP_SEQUENCE
+        for checked in (False,True):
+            for operation,hidden in (('toggle',False),('save',False),('save',True)):
+                with self.subTest(checked=checked,operation=operation,hidden=hidden),TemporaryDirectory()as directory:
+                    raw=ET.fromstring(sdk_editor(checked,option=option))
+                    raw.find('node').set('bounds','[0,0][800,1340]')
+                    find(raw,option.control).set('bounds','[479,1316][795,1340]')
+                    visible_xml=ET.tostring(raw,encoding='unicode')
+                    if hidden:find(raw,'rbUSA').set('visible-to-user','false')
+                    fake=CheckedFake();fake.xml=ET.tostring(raw,encoding='unicode')
+                    fake.foregrounds=['mResumedActivity: ActivityRecord{abc u0 '+PACKAGE+'/.V1SettingsActivity t10}']
+                    fake.uptimes=['20.00 0','20.25 0','20.25 0','20.50 0']
+                    dev=AndroidDevice('test-device',runner=fake,observation_backend='observer',observer_apk_sha256='a'*64)
+                    driver=Jbv1Driver(dev,Path(directory)/'android',session_id='selected-profile',package=PACKAGE,
+                        read_fields=lambda s:read_profile_editor(s,option=option))
+                    nav=ProfileNavigation(driver,option=option)
+                    fields=read_profile_editor(SimpleNamespace(raw_xml=visible_xml,
+                        foreground_activity=PACKAGE+'/.V1SettingsActivity'),option=option)
+                    if hidden:
+                        with self.assertRaises(AndroidError):nav.save(fields)
+                        self.assertFalse(any(call[0][-1:]==[CONTROL_COMPONENT]for call in fake.calls))
+                        self.assertEqual(driver.actions,[])
+                        continue
+                    record=nav.stage_option(checked)if operation=='toggle'else nav.save(fields)
+                    controls=[call[0]for call in fake.calls if call[0][-1:]==[CONTROL_COMPONENT]]
+                    self.assertEqual(len(controls),1)
+                    payload=json.loads(base64.b64decode(record['control_receipt']['request_target_base64']))
+                    if operation=='toggle':
+                        self.assertEqual(payload['path'][-1]['bounds'],'[479,1316][795,1340]')
+                        self.assertIs(record['control_receipt']['expected_checked'],checked)
+                    else:
+                        self.assertEqual(payload['context_root']['bounds'],'[0,0][800,1340]')
+                        self.assertEqual(payload['context'][1]['description']['bounds'],'[479,1316][795,1340]')
+                        self.assertTrue(_save_context(record,checked,3,option=option))
+                    self.assertEqual((driver.directory/record['raw_source']['path']).read_text(),fake.xml)
 
 
 if __name__=='__main__':unittest.main()

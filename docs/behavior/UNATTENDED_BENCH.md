@@ -251,6 +251,17 @@ original logical body and named catalog must return through the existing Save
 and cold-read route. Rear Laser controls the rear sensor when Laser is enabled;
 these programming cases add no physical sensor or detection-speed qualification.
 
+Select `--jbv1-profile-option startup-sequence` for the blank native Startup
+Sequence CheckBox. It uses the same helper 1.14 checked context and existing
+Save/cold-read route, with direct byte-2 bit-0 encoding:
+`7FFFFFFFFFFF→7FFFFEFFFFFF→7FFFFFFFFFFF` for the selected original. The
+observed original value is inverted and restored; all six bytes, mode, sweeps
+and logical catalog preservation remain required. The selected widget and all
+four positive name/Gen2/USA/mode anchors must be visible together. This route
+uses semantic ACTION_CLICK with the widget's actual nonempty bounds inside
+the admitted root; it adds no scrolling or minimum-height rule. It qualifies
+programming/readback only, not a physical detector startup or self-test sequence.
+
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
 Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and

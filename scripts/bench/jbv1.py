@@ -561,6 +561,16 @@ class Jbv1Driver:
     def semantic_scroll(self, label, selector, *, direction):
         return self._semantic_control(label,selector,direction,"semantic_scroll",parameters={"direction":direction})
 
+    def semantic_show_on_screen(self, label, selector, *, scroll_ancestor):
+        record = self._semantic_control(label, selector, None, "semantic_show_on_screen",
+                                       parameters={"scroll_ancestor": scroll_ancestor})
+        receipt, after = record["control_receipt"], record.get("after_source", {})
+        if (receipt.get("show_readback_verified") is not True
+                or after.get("sha256") != receipt.get("show_after_xml_sha256")
+                or after.get("host_bounds_ns") != receipt.get("show_after_host_bounds_ns")):
+            raise Incomplete("show on screen lacks its retained visible unchanged-state readback")
+        return record
+
     def _semantic_control(self, label, selector, value, input_method, *, parameters=None):
         if getattr(selector, "package", None) != self.package:
             raise Incomplete("JBV1 actions require an exact package-qualified selector")
@@ -635,11 +645,21 @@ class Jbv1Driver:
             record["raw_source"] = {**save_raw(snapshot.raw_xml, "-source.xml"),
                 "host_bounds_ns": [snapshot.host_start_ns, snapshot.host_end_ns],
                 "boot_id": snapshot.boot_id, "foreground_activity": snapshot.foreground_activity}
+        after = getattr(action, "after_snapshot", None)
+        if after is not None:
+            record["after_source"] = {**save_raw(after.raw_xml, "-after-source.xml"),
+                "host_bounds_ns": [after.host_start_ns, after.host_end_ns],
+                "boot_id": after.boot_id, "foreground_activity": after.foreground_activity,
+                "observer_apk_sha256": after.observer_apk_sha256}
         for attribute,suffix in (("raw_popup_xml","-popup.xml"),
-                                 ("raw_popup_observer_response","-popup-observer.txt")):
+                                 ("raw_popup_observer_response","-popup-observer.txt"),
+                                 ("raw_show_after_xml","-after-unadmitted.xml"),
+                                 ("raw_show_after_observer_response","-after-observer.txt")):
             value = getattr(action,attribute,None)
             if value is not None:
                 record[attribute] = save_raw(value,suffix)
+        if getattr(action, "show_after_observation_receipt", None):
+            record["show_after_observation_receipt"] = dict(action.show_after_observation_receipt)
         raw_response = getattr(action, "raw_control_response", None)
         if raw_response is not None:
             record["raw_control_response"] = save_raw(raw_response, "-response.txt")

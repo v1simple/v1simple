@@ -59,6 +59,11 @@ public final class Control extends Instrumentation {
     private int targetSteps;
     private int guardSteps = -1;
     private boolean rowScoped;
+    private boolean showOnScreen;
+    private JSONObject showScrollSelector;
+    private volatile boolean showScopeValidated;
+    private volatile int showCacheClearCount;
+    private String showRootBounds = "";
     private JSONObject rowTargetSelector;
     private JSONArray rowCheckables;
     private volatile boolean rowScopeValidated;
@@ -110,17 +115,31 @@ public final class Control extends Instrumentation {
             String encoded = args == null ? "" : args.getString("target_base64", "");
             actionId = action.equals("click") ? 16 : action.equals("long_click") ? 32
                     : action.equals("set_progress") ? 16908349 : action.equals("set_text") ? 2097152 : action.equals("scroll_forward") ? 4096
-                    : action.equals("scroll_backward") ? 8192 : 0;
+                    : action.equals("scroll_backward") ? 8192 : action.equals("show_on_screen") ? 16908342 : 0;
             if (!request.matches("[a-f0-9]{32}") || !args.getString("control_protocol", "").equals("4")
                     || (actionId == 0 && !action.equals("validated_touch") && !action.equals("validated_area_double_tap"))
                     || timeoutMs < 100 || timeoutMs > 10000 || encoded.length() > 65536) {
                 throw new IllegalArgumentException();
             }
             expected = new JSONObject(new String(Base64.decode(encoded, Base64.NO_WRAP), StandardCharsets.UTF_8));
+            showOnScreen = action.equals("show_on_screen");
             positiveContextClick = (action.equals("click") || action.equals("set_text")) && expected.has("context_root");
             if (expected.length() != (action.equals("validated_area_double_tap") || positiveContextClick ? 13 : 12)
                     + (action.equals("set_text") ? 1 : 0) + (expected.has("row_target_selector") ? 3 : 0)
-                    + (expected.has("context_mode") ? 1 : 0)) {
+                    + (expected.has("context_mode") ? 1 : 0) + (action.equals("show_on_screen") ? 2 : 0)) {
+                throw new IllegalArgumentException();
+            }
+            if (showOnScreen) {
+                java.util.Set<String> keys = new java.util.HashSet<>();
+                java.util.Iterator<String> names = expected.keys();
+                while (names.hasNext()) { keys.add(names.next()); }
+                if (!ShowOnScreenPolicy.schema(keys) || Build.VERSION.SDK_INT < 34
+                        || !expected.has("show_scroll_selector") || !expected.has("show_root")
+                        || expected.has("row_target_selector") || expected.has("context_mode")
+                        || expected.has("context_root") || expected.has("area_root") || expected.has("replacement_text")) {
+                    throw new IllegalArgumentException();
+                }
+            } else if (expected.has("show_scroll_selector") || expected.has("show_root")) {
                 throw new IllegalArgumentException();
             }
             checkedContextClick = expected.has("context_mode");
@@ -165,7 +184,12 @@ public final class Control extends Instrumentation {
                     && (!action.equals("click") || expected.isNull("expected_checked")))) {
                 throw new IllegalArgumentException();
             }
-            if (!expected.isNull("expected_checked")) {
+            if (showOnScreen) {
+                if (!(expected.get("expected_checked") instanceof Boolean) || expected.getInt("guard_steps") != -1
+                        || !expected.isNull("guard") || expected.getBoolean("checkable_target")) {
+                    throw new IllegalArgumentException();
+                }
+            } else if (!expected.isNull("expected_checked")) {
                 if ((!action.equals("click") && !action.equals("validated_touch")) || !(expected.get("expected_checked") instanceof Boolean)) {
                     throw new IllegalArgumentException();
                 }
@@ -176,6 +200,29 @@ public final class Control extends Instrumentation {
                 validateDescription(expected.getJSONObject("guard"), pkg);
             } else if (!expected.isNull("guard_steps") || !expected.isNull("guard")) {
                 throw new IllegalArgumentException();
+            }
+            if (showOnScreen) {
+                showScrollSelector = expected.getJSONObject("show_scroll_selector");
+                JSONObject first = path.getJSONObject(0);
+                if (!ShowOnScreenPolicy.target(Build.VERSION.SDK_INT, first.getString("class"),
+                        selector.optBoolean("enabled"), true, expected.getBoolean("expected_checked"),
+                        selector.opt("checked") instanceof Boolean && selector.getBoolean("checked"), false, true)
+                        || !(selector.opt("checked") instanceof Boolean) || !(selector.opt("visible") instanceof Boolean)
+                        || !selector.optString("package").equals(pkg)
+                        || !selector.optString("resource_id").equals(first.getString("resource-id"))
+                        || !selector.optString("class_name").equals(first.getString("class"))
+                        || path.length() < 2 || targetSteps != 0 || expected.getBoolean("clickable_ancestor")
+                        || !showScrollShape(showScrollSelector, pkg)
+                        || !path.getJSONObject(path.length()-1).getString("class").equals("android.widget.ScrollView")
+                        || !path.getJSONObject(path.length()-1).getString("resource-id").equals(showScrollSelector.getString("resource_id"))) {
+                    throw new IllegalArgumentException();
+                }
+                for (int i=0;i<path.length()-1;i++) {
+                    if (path.getJSONObject(i).getString("class").equals("android.widget.ScrollView")) {
+                        throw new IllegalArgumentException();
+                    }
+                }
+                validateDescription(expected.getJSONObject("show_root"), pkg);
             }
             rowScoped = expected.has("row_target_selector");
             if (rowScoped) {
@@ -209,7 +256,7 @@ public final class Control extends Instrumentation {
                 validateDescription(expected.getJSONObject("row_root"),pkg);
             } else if (expected.has("row_checkables") || expected.has("row_root")) { throw new IllegalArgumentException(); }
             context = expected.getJSONArray("context");
-            if (rowScoped && context.length()!=0) { throw new IllegalArgumentException(); }
+            if ((rowScoped || showOnScreen) && context.length()!=0) { throw new IllegalArgumentException(); }
             contextNodes = new AccessibilityNodeInfo[context.length()];
             contextMatches = new int[context.length()];
             if (action.equals("set_text")) {
@@ -324,17 +371,18 @@ public final class Control extends Instrumentation {
             AccessibilityServiceInfo info = automation.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                     | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-            if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick || rowScoped) {
+            if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick || rowScoped || showOnScreen) {
                 info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             }
             automation.setServiceInfo(info);
             if (Build.VERSION.SDK_INT >= 34) {
                 boolean cleared = automation.clearCache();
-                if (action.equals("set_text") || rowScoped || checkedContextClick) {
+                if (action.equals("set_text") || rowScoped || checkedContextClick || showOnScreen) {
                     if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
                     if (action.equals("set_text")) { setTextCacheClearCount++; }
                     if (rowScoped) { rowCacheClearCount++; }
                     if (checkedContextClick) { checkedContextCacheClearCount++; }
+                    if (showOnScreen) { showCacheClearCount++; }
                 }
             }
             AccessibilityNodeInfo root;
@@ -363,7 +411,8 @@ public final class Control extends Instrumentation {
             for (int i = 0; i < path.length(); i++) {
                 checkDeadline();
                 AccessibilityNodeInfo node = ancestors.get(i);
-                validateNode(node, path.getJSONObject(i), windowId);
+                if (showOnScreen && i < path.length()-1) { validateShowLogicalNode(node, path.getJSONObject(i), windowId); }
+                else { validateNode(node, path.getJSONObject(i), windowId); }
                 if (i < targetSteps && expected.getBoolean("clickable_ancestor")
                         && (action.equals("long_click") ? node.isLongClickable() : node.isClickable())) {
                     throw new ControlFailure("ancestor_relationship_changed");
@@ -377,6 +426,7 @@ public final class Control extends Instrumentation {
                 }
             }
             target = ancestors.get(targetSteps);
+            if (showOnScreen) { validateShowScope(automation, windowId, false); }
             if (rowScoped) { validateRowScope(automation, windowId, false); }
             else if (guardSteps >= 0) {
                 for (int i = 0; i <= guardSteps; i++) {
@@ -413,11 +463,12 @@ public final class Control extends Instrumentation {
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 boolean cleared = automation.clearCache();
-                if (action.equals("set_text") || rowScoped || checkedContextClick) {
+                if (action.equals("set_text") || rowScoped || checkedContextClick || showOnScreen) {
                     if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
                     if (action.equals("set_text")) { setTextCacheClearCount++; }
                     if (rowScoped) { rowCacheClearCount++; }
                     if (checkedContextClick) { checkedContextCacheClearCount++; }
+                    if (showOnScreen) { showCacheClearCount++; }
                 }
             }
             root = automation.getRootInActiveWindow();
@@ -432,9 +483,11 @@ public final class Control extends Instrumentation {
             }
             // Refresh state after window checks and immediately before the single input.
             for (int i = 0; i < ancestors.size(); i++) {
-                validateNode(ancestors.get(i), path.getJSONObject(i), windowId);
+                if (showOnScreen && i < path.length()-1) { validateShowLogicalNode(ancestors.get(i), path.getJSONObject(i), windowId); }
+                else { validateNode(ancestors.get(i), path.getJSONObject(i), windowId); }
             }
             if (!matchesSelector(anchor)) { throw new ControlFailure("target_changed"); }
+            if (showOnScreen) { validateShowScope(automation, windowId, true); }
             if (rowScoped) { validateRowScope(automation, windowId, true); }
             if (action.equals("validated_touch")) { validateChoiceContext(windowId); }
             if (action.equals("validated_area_double_tap")) { validateAreaContext(automation, windowId); }
@@ -546,7 +599,10 @@ public final class Control extends Instrumentation {
             if (item.getId() == actionId) { supported = true; }
         }
         targetActions = actions.toString();
-        if ((action.equals("click") && (!node.isClickable() || (positiveContextClick && !supported)
+        if ((showOnScreen && !ShowOnScreenPolicy.target(Build.VERSION.SDK_INT, string(node.getClassName()),
+                node.isEnabled(), node.isCheckable(), node.isChecked(), expected.getBoolean("expected_checked"),
+                node.isPassword(), supported))
+                || (action.equals("click") && (!node.isClickable() || (positiveContextClick && !supported)
                 || (expected.getBoolean("checkable_target") && (!node.isCheckable() || !supported))))
                 || (action.equals("long_click") && (!node.isLongClickable()
                     || (expected.getBoolean("clickable_ancestor") && !supported)))
@@ -574,6 +630,110 @@ public final class Control extends Instrumentation {
 
     private static boolean sameFloat(float actual, double expected) {
         return Float.isFinite(actual) && Double.compare(Double.parseDouble(Float.toString(actual)), expected) == 0;
+    }
+
+    private static boolean showScrollShape(JSONObject selected, String pkg) throws Exception {
+        return selected.length() == 6 && selected.optString("package").equals(pkg)
+                && selected.optString("resource_id").matches("[A-Za-z][A-Za-z0-9_.]*:id/[A-Za-z0-9_]+")
+                && selected.optString("class_name").equals("android.widget.ScrollView")
+                && selected.opt("visible") instanceof Boolean && selected.getBoolean("visible")
+                && selected.opt("enabled") instanceof Boolean && selected.getBoolean("enabled")
+                && selected.opt("scrollable") instanceof Boolean && selected.getBoolean("scrollable");
+    }
+
+    private boolean matchesShowScroll(AccessibilityNodeInfo node) throws Exception {
+        return showLogicalIdentity(node, showScrollSelector)
+                && node.isVisibleToUser() && node.isEnabled() && node.isScrollable();
+    }
+
+    private static boolean showLogicalIdentity(AccessibilityNodeInfo node, JSONObject selected) throws Exception {
+        return string(node.getPackageName()).equals(selected.getString("package"))
+                && string(node.getViewIdResourceName()).equals(selected.getString("resource_id"))
+                && string(node.getClassName()).equals(selected.getString("class_name"));
+    }
+
+    private void validateShowLogicalNode(AccessibilityNodeInfo node, JSONObject description, int windowId) throws Exception {
+        checkDeadline();
+        // Only this explicit layout action admits nonvisible or clipped descendants.
+        // Their exact identity/description/window must still survive a native refresh.
+        if (!ShowOnScreenPolicy.logical(node.refresh(), node.getWindowId() == windowId,
+                matches(node, description), node.isEnabled(), node.isPassword())) {
+            throw new ControlFailure("show_target_changed");
+        }
+    }
+
+    private int countShowMatches(AccessibilityNodeInfo node, int depth, boolean scroll) throws Exception {
+        visit(depth);
+        // Count logical IDs independently of bounds/state: a newly duplicated ID
+        // cannot hide behind different clipping, visibility or checked values.
+        int found = showLogicalIdentity(node, scroll ? showScrollSelector : selector) ? 1 : 0;
+        int children = node.getChildCount();
+        for (int i=0;i<children;i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) { throw new ControlFailure("hierarchy_changed"); }
+            try { found += countShowMatches(child, depth+1, scroll); }
+            finally { recycle(child); }
+        }
+        if (children != node.getChildCount()) { throw new ControlFailure("hierarchy_changed"); }
+        return found;
+    }
+
+    private void validateShowScope(UiAutomation automation, int windowId, boolean finalPass) throws Exception {
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        AccessibilityNodeInfo scroll = ancestors.get(ancestors.size()-1);
+        AccessibilityWindowInfo window = null;
+        AccessibilityNodeInfo current = null;
+        try {
+            if (root == null) { throw new ControlFailure("foreground_window_changed"); }
+            validateNode(root, expected.getJSONObject("show_root"), windowId);
+            validateNode(scroll, path.getJSONObject(path.length()-1), windowId);
+            if (!matchesShowScroll(scroll) || countShowMatches(root, 0, false) != 1
+                    || countShowMatches(root, 0, true) != 1) {
+                throw new ControlFailure("show_scope_changed");
+            }
+            for (int i=0;i<ancestors.size()-1;i++) {
+                AccessibilityNodeInfo parent = ancestors.get(i).getParent();
+                try {
+                    if (parent == null || !parent.equals(ancestors.get(i+1))) {
+                        throw new ControlFailure("show_ancestry_changed");
+                    }
+                } finally { if (parent != null) { recycle(parent); } }
+            }
+            current = copy(scroll);
+            boolean reachedRoot = false;
+            for (int step=0;step<128;step++) {
+                checkDeadline();
+                if (!current.refresh() || current.getWindowId() != windowId
+                        || !string(current.getPackageName()).equals(path.getJSONObject(0).getString("package"))
+                        || !current.isEnabled() || !current.isVisibleToUser() || current.isPassword()) {
+                    throw new ControlFailure("show_ancestry_changed");
+                }
+                if (current.equals(root)) { reachedRoot = true; break; }
+                AccessibilityNodeInfo parent = current.getParent();
+                recycle(current); current = parent;
+                if (current == null) { break; }
+            }
+            Rect rootBounds = new Rect(), scrollBounds = new Rect(), windowBounds = new Rect();
+            root.getBoundsInScreen(rootBounds); scroll.getBoundsInScreen(scrollBounds);
+            window = root.getWindow();
+            if (window != null) { window.getBoundsInScreen(windowBounds); }
+            if (!reachedRoot || window == null || !ShowOnScreenPolicy.window(Build.VERSION.SDK_INT,
+                    window.getId() == windowId, window.getDisplayId(), window.isActive(), window.isFocused(),
+                    window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION,
+                    windowBounds.contains(rootBounds) && rootBounds.contains(scrollBounds))) {
+                throw new ControlFailure("show_window_changed");
+            }
+            displayId = window.getDisplayId();
+            showRootBounds = expected.getJSONObject("show_root").getString("bounds");
+            if (finalPass) {
+                if (showCacheClearCount != 2) { throw new ControlFailure("cache_clear_failed"); }
+                showScopeValidated = true;
+            }
+        } finally {
+            if (current != null) { recycle(current); }
+            if (window != null) { window.recycle(); }
+            if (root != null) { recycle(root); }
+        }
     }
 
     private void validateAreaContext(UiAutomation automation, int windowId) throws Exception {
@@ -998,10 +1158,17 @@ public final class Control extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("control_protocol", "4");
-        result.putString("control_version", "1.14");
+        result.putString("control_version", "1.15");
         result.putString("control_action", action);
         result.putString("action_id", Integer.toString(actionId));
         result.putString("target_role", targetRole);
+        if (showOnScreen) {
+            result.putString("show_scope_validated", Boolean.toString(showScopeValidated));
+            result.putString("show_cache_clear_count", Integer.toString(showCacheClearCount));
+            result.putString("show_scroll_steps", Integer.toString(path == null ? -1 : path.length()-1));
+            result.putString("show_root_bounds", showRootBounds);
+            result.putString("display_id", Integer.toString(displayId));
+        }
         if (positiveContextClick) {
             result.putString("context_mode", checkedContextClick ? "checked_context" : "positive_context");
             result.putString("context_validated", Boolean.toString(contextValidated));

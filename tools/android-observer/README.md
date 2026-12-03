@@ -40,7 +40,8 @@ and [`UiAutomation.getRootInActiveWindow`](https://developer.android.com/referen
 to inspect the active window across application boundaries. It preserves existing
 accessibility services. Traversal has deadline, node, depth and output limits;
 missing children or exceeded limits produce an error instead of a partial tree.
-Password text is omitted. Hidden nodes are marked and cannot receive adapter input.
+Password text is omitted. Hidden nodes are marked and cannot receive click or
+value input. The explicit layout-only reveal below is the sole exception.
 
 `device.long_press(selector, duration_ms=900)` remains an explicit ADB gesture
 route. It resolves fresh semantic bounds, pins boot/foreground/helper identity,
@@ -175,6 +176,21 @@ range, integral for an integer range, and representable by the action's float
 argument. The controller verifies the same range and current value immediately
 before one call. `semantic_scroll(selector, direction="forward" | "backward")`
 requires a scrollable node advertising the selected action and invokes it once.
+
+`semantic_show_on_screen(selector, scroll_ancestor=...)` requires helper1.15 and
+Android API34 or newer. It requests one advertised ACTION_SHOW_ON_SCREEN on an
+exact CheckBox or RadioButton, using its observed checked state and nearest
+visible, enabled ScrollView. Only this layout action permits a hidden or clipped
+target and its logical descendants below the scroller. The helper revalidates
+the entire path, root, focused default-display application window and checked
+target after two acknowledged cache clears. It never clicks, toggles or falls
+back to a gesture. The adapter then requires a fresh visible target inside that
+same scroller and an unchanged complete checked-state inventory within the same
+boot, helper and activity, under the original deadline. `ActionResult.after_snapshot`
+retains that readback; the JBV1 driver stores both XML captures and the raw reply,
+including unadmitted readback evidence on failure when available. Controller
+acceptance alone does not qualify a reveal. This action does not relax the
+visibility/context requirements of a later click or Save operation.
 The caller independently observes the result and owns bounded navigation.
 
 `semantic_set_text(selector, text, context=(...))` replaces one directly observed

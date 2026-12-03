@@ -264,7 +264,7 @@ public final class Stream extends Instrumentation {
         value.put("kind", kind);
         value.put("request", request);
         value.put("stream_protocol", 1);
-        value.put("helper_version", "1.14");
+        value.put("helper_version", "1.15");
         value.put("helper_apk_sha256", apkHash);
         return value;
     }

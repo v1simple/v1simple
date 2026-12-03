@@ -25,8 +25,8 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.14"
-OBSERVER_VERSION_CODE = "15"
+OBSERVER_VERSION = "1.15"
+OBSERVER_VERSION_CODE = "16"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
 STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
@@ -249,6 +249,7 @@ class ActionResult:
     raw_popup_xml: str | None = None
     raw_popup_observer_response: str | None = None
     raw_control_response: str | None = None
+    after_snapshot: UiSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -1082,6 +1083,57 @@ class AndroidDevice:
             raise ValueError("Android scroll direction must be forward or backward")
         return self._semantic_action(selector, "scroll_" + direction)
 
+    def semantic_show_on_screen(self, selector: Selector, *, scroll_ancestor: Selector) -> ActionResult:
+        """Request one logical checkable node's reveal, then verify unchanged state.
+
+        This layout action never clicks or changes a value. Its result requires
+        a fresh visible target and the complete original checked-state inventory.
+        """
+        if (not isinstance(selector, Selector) or not selector.package or not selector.resource_id
+                or not selector.resource_id.startswith(selector.package + ":id/")
+                or selector.class_name not in {"android.widget.CheckBox", "android.widget.RadioButton"}
+                or type(selector.checked) is not bool or type(selector.visible) is not bool
+                or selector.enabled is not True or not isinstance(scroll_ancestor, Selector)
+                or scroll_ancestor.package != selector.package or not scroll_ancestor.resource_id
+                or not scroll_ancestor.resource_id.startswith(selector.package + ":id/")
+                or scroll_ancestor.class_name != "android.widget.ScrollView"
+                or scroll_ancestor.visible is not True or scroll_ancestor.enabled is not True
+                or {key for key, item in vars(scroll_ancestor).items() if item is not None}
+                    != {"package", "resource_id", "class_name", "visible", "enabled"}):
+            raise ValueError("show on screen requires an exact checked node and visible owned ScrollView")
+        return self._semantic_action(selector, "show_on_screen", expected_checked=selector.checked,
+                                     show_scroll_ancestor=scroll_ancestor)
+
+    @staticmethod
+    def _checked_inventory(snapshot: UiSnapshot, package: str) -> tuple:
+        values = []
+        for node in snapshot.nodes:
+            if not node.checkable:
+                continue
+            if (node.package != package or not node.resource_id or not node.class_name
+                    or node.attributes.get("checked") not in {"true", "false"}):
+                raise AndroidError("show on screen has an unreadable checked-state inventory")
+            values.append((node.package, node.resource_id, node.class_name, node.checked))
+        if not values or len({item[:3] for item in values}) != len(values):
+            raise AndroidError("show on screen has an ambiguous checked-state inventory")
+        return tuple(sorted(values))
+
+    @staticmethod
+    def _show_path(snapshot: UiSnapshot, anchor: UiNode, scroller: UiNode) -> list[UiNode]:
+        path, seen = [anchor], {id(anchor)}
+        while path[-1] is not scroller:
+            current = path[-1]
+            if (len(path) >= 16 or current.parent_index is None
+                    or current is not anchor and current.class_name == "android.widget.ScrollView"):
+                raise AndroidError("show on screen must use its bounded nearest ScrollView")
+            parent = snapshot.nodes[current.parent_index]
+            if (id(parent) in seen or parent.package != anchor.package or not parent.enabled
+                    or parent.attributes.get("password") != "false"):
+                raise AndroidError("show on screen logical ancestry changed")
+            path.append(parent)
+            seen.add(id(parent))
+        return path
+
     @staticmethod
     def _control_description(node: UiNode) -> dict[str, str]:
         return {key: node.attributes.get(key, "") for key in
@@ -1091,14 +1143,19 @@ class AndroidDevice:
                          expected_checked: bool | None = None, value: float | None = None,
                          checkable_target: bool = False, context: tuple[Selector, ...] = (),
                          replacement_text: str | None = None, checkable_selector: Selector | None = None,
-                         context_mode: str = "positive_context") -> ActionResult:
+                         context_mode: str = "positive_context", show_scroll_ancestor: Selector | None = None) -> ActionResult:
         """One explicit semantic action, with no retries after dispatch."""
         action_id = {"click": 16, "long_click": 32, "set_progress": 16908349, "set_text": 2097152,
-                     "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0,
+                     "scroll_forward": 4096, "scroll_backward": 8192, "show_on_screen": 16908342, "validated_touch": 0,
                      "validated_area_double_tap": 0}.get(action)
         if action_id is None or (clickable_ancestor and action not in {"click", "long_click"}):
             raise ValueError("unsupported Android semantic action")
-        if expected_checked is not None and (type(expected_checked) is not bool or action not in {"click", "validated_touch"}):
+        show_on_screen = action == "show_on_screen"
+        if (show_on_screen != (show_scroll_ancestor is not None)
+                or show_on_screen and (clickable_ancestor or checkable_target or context or checkable_selector is not None
+                                      or replacement_text is not None or value is not None or context_mode != "positive_context")):
+            raise ValueError("show on screen has no value, click, context or alternate target")
+        if expected_checked is not None and (type(expected_checked) is not bool or action not in {"click", "validated_touch", "show_on_screen"}):
             raise ValueError("a checked guard requires a boolean and a click or validated touch")
         if type(checkable_target) is not bool or (checkable_target and (action != "click" or expected_checked is None)):
             raise ValueError("a checkable action target requires an explicit click and expected checked state")
@@ -1146,7 +1203,7 @@ class AndroidDevice:
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
-        if action == "set_text" or row_checked or checked_context:
+        if action == "set_text" or row_checked or checked_context or show_on_screen:
             try:
                 sdk = int(self._text(["shell", "getprop", "ro.build.version.sdk"], deadline))
             except ValueError as exc:
@@ -1172,13 +1229,29 @@ class AndroidDevice:
                 raise AndroidError("semantic target ancestor is invalid")
             path.append(parent)
 
-        if not anchor.package or not anchor.resource_id or not valid_node(anchor):
+        if not anchor.package or not anchor.resource_id or not show_on_screen and not valid_node(anchor):
             raise AndroidError("selected UI node is not a visible enabled semantic action target")
+        show_root = None
+        checked_before = None
+        if show_on_screen:
+            if (not anchor.enabled or not anchor.checkable or anchor.checked is not expected_checked
+                    or anchor.attributes.get("checked") not in {"true", "false"}
+                    or 16908342 not in anchor.action_ids or anchor.attributes.get("password") != "false"):
+                raise AndroidError("show on screen target is not the exact advertised checkable node")
+            scroller = snapshot.select_unique(show_scroll_ancestor)
+            if not valid_node(scroller) or not scroller.scrollable:
+                raise AndroidError("show on screen has no visible owned scroll ancestor")
+            path = self._show_path(snapshot, anchor, scroller)
+            roots = [item for item in snapshot.nodes if item.parent_index is None]
+            if len(roots) != 1 or not valid_node(roots[0]):
+                raise AndroidError("show on screen requires one visible foreground root")
+            show_root = self._control_description(roots[0])
+            checked_before = self._checked_inventory(snapshot, anchor.package)
         required_flag = "clickable" if action == "click" else "long_clickable"
         while clickable_ancestor and not getattr(path[-1], required_flag):
             append_parent()
-        node = path[-1]
-        target_steps = len(path) - 1
+        node = anchor if show_on_screen else path[-1]
+        target_steps = 0 if show_on_screen else len(path) - 1
         if action in {"click", "long_click"} and not checkable_target and not getattr(node, required_flag):
             raise AndroidError("selected UI node is not an enabled semantic action target")
         if action == "long_click" and clickable_ancestor and 32 not in node.action_ids:
@@ -1246,7 +1319,7 @@ class AndroidDevice:
             if not valid_node(root):
                 raise AndroidError("same-row foreground root is invalid")
             row_root = self._control_description(root)
-        elif expected_checked is not None:
+        elif expected_checked is not None and not show_on_screen:
             # Search the nearest subtree, not an arbitrary same-ID switch elsewhere.
             for depth in range(17):
                 while len(path) <= depth:
@@ -1357,6 +1430,11 @@ class AndroidDevice:
                    "guard": self._control_description(guard) if guard is not None else None,
                    "value": value, "range": range_info if action == "set_progress" else None,
                    "checkable_target": checkable_target, "context": context_records, "choice_parent": choice_parent}
+        if show_on_screen:
+            payload["guard_steps"] = -1
+            payload["show_scroll_selector"] = {key: item for key, item in vars(show_scroll_ancestor).items() if item is not None}
+            payload["show_scroll_selector"]["scrollable"] = True
+            payload["show_root"] = show_root
         if row_checked:
             payload["row_target_selector"] = {key: val for key,val in vars(checkable_selector).items() if val is not None}
             payload["row_checkables"] = row_records
@@ -1448,7 +1526,7 @@ class AndroidDevice:
             data = base64.b64decode(fields["target_base64"], validate=True)
             if len(data) > 65536 or json.loads(data) != payload:
                 raise ValueError()
-            required = ["enabled", "visible"]
+            required = ["enabled"] if show_on_screen else ["enabled", "visible"]
             if action in {"click", "long_click"}:
                 required.append(required_flag)
             if (fields.get("action_attempted") != "true" or fields.get("accepted") not in {"true", "false"}
@@ -1457,7 +1535,16 @@ class AndroidDevice:
                     or any(fields.get("target_" + key) not in {"true", "false"}
                            for key in ("clickable", "long_clickable", "checkable", "checked", "scrollable"))):
                 raise ValueError()
-            if expected_checked is not None and fields.get("guard_checked") != str(expected_checked).lower():
+            if expected_checked is not None and not show_on_screen and fields.get("guard_checked") != str(expected_checked).lower():
+                raise ValueError()
+            if show_on_screen and (fields.get("show_scope_validated") != "true"
+                    or fields.get("show_cache_clear_count") != "2"
+                    or fields.get("show_scroll_steps") != str(len(path)-1)
+                    or fields.get("show_root_bounds") != show_root["bounds"] or fields.get("display_id") != "0"
+                    or fields.get("target_checkable") != "true"
+                    or fields.get("target_checked") != str(expected_checked).lower()
+                    or fields.get("target_visible") != str(anchor.visible).lower()
+                    or 16908342 not in tuple(int(item) for item in fields.get("target_actions", "").split(",") if item)):
                 raise ValueError()
             if fields.get("target_role") != target_role:
                 raise ValueError()
@@ -1552,8 +1639,43 @@ class AndroidDevice:
                           ("requested_value", payload["value"])):
             if item is not None:
                 receipt[key] = item
-        return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
-                            input_method, MappingProxyType(receipt), raw_control_response=output)
+        result = ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
+                              input_method, MappingProxyType(receipt), raw_control_response=output)
+        if show_on_screen:
+            after = None
+            try:
+                if receipt["accepted"] is not True:
+                    raise AndroidError("show on screen was refused")
+                after = self.snapshot(deadline_ns=deadline)
+                visible = after.select_unique(replace(selector, visible=True))
+                after_scroller = after.select_unique(show_scroll_ancestor)
+                after_roots = [item for item in after.nodes if item.parent_index is None]
+                if (after.host_start_ns < end or after.boot_id != snapshot.boot_id
+                        or after.observer_apk_sha256 != digest or after.foreground_activity != snapshot.foreground_activity
+                        or not visible.enabled or visible.bounds[0] < 0 or visible.bounds[1] < 0
+                        or visible.bounds[2] <= visible.bounds[0] or visible.bounds[3] <= visible.bounds[1]
+                        or not after_scroller.visible or not after_scroller.enabled or not after_scroller.scrollable
+                        or len(after_roots) != 1 or not valid_node(after_roots[0])
+                        or self._control_description(after_roots[0]) != show_root
+                        or not (after_scroller.bounds[0] <= visible.bounds[0] < visible.bounds[2] <= after_scroller.bounds[2]
+                                and after_scroller.bounds[1] <= visible.bounds[1] < visible.bounds[3] <= after_scroller.bounds[3])
+                        or self._checked_inventory(after, anchor.package) != checked_before):
+                    raise AndroidError("show on screen lacks visible unchanged-state readback")
+                self._show_path(after, visible, after_scroller)
+                if self._clock_ns() >= deadline or after.host_end_ns >= deadline:
+                    raise AndroidError("show on screen readback exceeded the original SDK deadline")
+            except AndroidError as exc:
+                error = failure("show_readback_unverified", receipt)
+                error.after_snapshot = after
+                error.raw_show_after_xml = getattr(exc, "raw_xml", None)
+                error.raw_show_after_observer_response = getattr(exc, "raw_observer_response", None)
+                error.show_after_observation_receipt = dict(getattr(exc, "observation_receipt", {}))
+                raise error from exc
+            receipt.update(show_readback_verified=True, show_checked_count=len(checked_before),
+                show_after_xml_sha256=hashlib.sha256(after.raw_xml.encode()).hexdigest(),
+                show_after_host_bounds_ns=[after.host_start_ns, after.host_end_ns])
+            result = replace(result, control_receipt=MappingProxyType(receipt), after_snapshot=after)
+        return result
 
     @staticmethod
     def _popup_selection(selector: Selector, context: tuple[Selector, ...]) -> dict:

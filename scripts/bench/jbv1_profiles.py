@@ -28,7 +28,7 @@ from jbv1 import (
 from jbv1 import RECOVERY_FILE as APP_RECOVERY_FILE
 from jbv1_controls import _command_valid
 from jbv1_profile_contract import CF_TARGET, _save_context, grade_profile_save
-from jbv1_profile_options import LASER, PHOTO_VERIFIER, record_matches, require_option, select_option
+from jbv1_profile_options import LASER, record_matches, require_option, select_option
 from jbv1_profile_editor import (
     CATALOG_ACTIVITY,
     EDITOR_ACTIVITY,
@@ -96,7 +96,7 @@ def load_detector_model(value, *, expected_sha256=None):
 SCOPE = "generated-profile front Laser Save/off/on; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
 def option_scope(option=LASER):
     option = require_option(option)
-    sequence = "Save/invert/original-return" if option is PHOTO_VERIFIER else "Save/off/on"
+    sequence = "Save/invert/original-return" if option.inverse else "Save/off/on"
     return "generated-profile " + option.label + " " + sequence + "; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
 
 

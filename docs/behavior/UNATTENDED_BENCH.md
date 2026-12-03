@@ -221,6 +221,14 @@ visible and captioned **Photo Verifier**; all other bytes, mode, sweeps and
 logical catalog preservation remain required. This qualifies programming only;
 Photo alert handling and filtering need their own observations.
 
+Select MRCT with `--jbv1-profile-option mrct`. Its visible, captioned **MRCT**
+checkbox uses inverted byte-2 bit-7 encoding. The suite observes the original
+value, inverts it and restores it through the same Save and cold-read route:
+`7FFFFFFFFFFF→7FFF7FFFFFFF→7FFFFFFFFFFF` for the selected original model.
+The distinct `jbv1_profile_mrct_write` check requires complete six-byte replies,
+unchanged mode and sweep association, and the same catalog preservation.
+This programming route adds no MRCT alert or filtering-effect qualification.
+
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
 Gen2 4.1038, Advanced Logic, user bytes `7FFFFFFFFFFF`, two sweep slots and

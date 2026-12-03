@@ -39,7 +39,9 @@ KA_BAND = ProfileOption("ka-band", "cbKaBand", "Ka", 0, 2, False, "ka_enabled", 
 PHOTO_VERIFIER = ProfileOption("photo-verifier", "cbPhotoVerifier", "Photo Verifier", 3, 7, True,
                                "photo_verifier_enabled", "Photo Verifier")
 MRCT = ProfileOption("mrct", "cbMRCT", "MRCT", 2, 7, True, "mrct_enabled", "MRCT")
-OPTIONS = MappingProxyType({option.key: option for option in (LASER, KA_BAND, PHOTO_VERIFIER, MRCT)})
+REDFLEX_HALO = ProfileOption("redflex-halo", "cbRedflexHalo", "Redflex Halo", 3, 4, True,
+                            "redflex_halo_enabled", "Redflex Halo")
+OPTIONS = MappingProxyType({option.key: option for option in (LASER, KA_BAND, PHOTO_VERIFIER, MRCT, REDFLEX_HALO)})
 
 
 def _bytes(values):

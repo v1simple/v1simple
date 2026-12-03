@@ -11,6 +11,7 @@ from copy import deepcopy
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -443,7 +444,24 @@ class Jbv1Driver:
             raise Incomplete("JBV1 is not the foreground app")
         number = len(self.observations) + 1
         source = f"ui-{number:05d}"
-        fields = self.read_fields(snapshot)
+        try:
+            fields = self.read_fields(snapshot)
+        except BaseException as exc:
+            source = f"observation-error-{len(self.observation_errors)+1:05d}"
+            record = observation_record(snapshot, session_id=self.session_id, source_id=source, fields={})
+            record.update(label=label, error=type(exc).__name__, reason=str(exc), ui_admitted=False,
+                          phase="field_projection")
+            raw = snapshot.raw_xml.encode() if isinstance(snapshot.raw_xml, str) else snapshot.raw_xml
+            path = self.directory / (source + ".xml")
+            with path.open("xb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            path.chmod(0o600)
+            record["raw_xml"] = {"path":path.name,"sha256":hashlib.sha256(raw).hexdigest()}
+            atomic_json(self.directory / (source + ".json"), record)
+            self.observation_errors.append(record)
+            raise
         record = observation_record(snapshot, session_id=self.session_id,
                                     source_id=source, fields=fields)
         record["label"] = label

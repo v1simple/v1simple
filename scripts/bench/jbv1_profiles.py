@@ -27,7 +27,7 @@ from jbv1 import (
 )
 from jbv1 import RECOVERY_FILE as APP_RECOVERY_FILE
 from jbv1_controls import _command_valid
-from jbv1_profile_contract import CF_TARGET, _save_context, grade_profile_save
+from jbv1_profile_contract import CF_TARGET, _association, _save_context, grade_profile_save
 from jbv1_profile_options import LASER, record_matches, require_option, select_option
 from jbv1_profile_editor import (
     CATALOG_ACTIVITY,
@@ -158,9 +158,9 @@ def owned_save_source(intent, observations, *, option=LASER):
     return source
 
 
-def read_fields(snapshot, *, option=LASER):
+def read_fields(snapshot, *, option=LASER, association_peek=False):
     if snapshot.foreground_activity == EDITOR_ACTIVITY:
-        return read_profile_editor(snapshot, option=option)
+        return read_profile_editor(snapshot, option=option, association_peek=association_peek)
     if snapshot.foreground_activity == CATALOG_ACTIVITY:
         return {"screen": "profiles_catalog", "catalog": read_profile_catalog(snapshot)}
     fields = read_v1_fields(snapshot)
@@ -227,16 +227,21 @@ class Navigation(SharedNavigation):
             return {"witness": before, "fields": before["fields"], "association_witness": None}
         if before["fields"]["checked"]["cbCustomFrequencies"] is not False:
             raise Incomplete("association reveal requires original CF disabled")
-        checkbox = Selector(**CF_TARGET)
-        action = self.driver.semantic_click("reveal_profile_association", checkbox, expected_checked=False, checkable_target=True, value=True)
-        reveal_action = deepcopy(action)
-        self.save()
-        revealed = self.wait({"screen": "programming", "sweep_association": "Current"}, "profile_association_visible",
-                             start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
-        action = self.driver.semantic_click("revert_profile_association_reveal", checkbox, expected_checked=True, checkable_target=True, value=False)
-        self.save()
-        restored = self.wait({"screen": "programming", "user_bytes": before["fields"]["user_bytes"]}, "profile_association_reverted",
-                             start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
+        original_reader = self.driver.read_fields
+        self.driver.read_fields = lambda snapshot: read_fields(snapshot, option=self.option, association_peek=True)
+        try:
+            checkbox = Selector(**CF_TARGET)
+            action = self.driver.semantic_click("reveal_profile_association", checkbox, expected_checked=False, checkable_target=True, value=True)
+            reveal_action = deepcopy(action)
+            self.save()
+            revealed = self.wait({"screen": "programming", "sweep_association": "Current"}, "profile_association_visible",
+                                 start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
+            action = self.driver.semantic_click("revert_profile_association_reveal", checkbox, expected_checked=True, checkable_target=True, value=False)
+            self.save()
+            restored = self.wait({"screen": "programming", "user_bytes": before["fields"]["user_bytes"]}, "profile_association_reverted",
+                                 start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
+        finally:
+            self.driver.read_fields = original_reader
         fields = complete_association(before["fields"], revealed["fields"], restored["fields"])
         return {"witness": before, "restored_witness": restored, "fields": fields,
                 "association_witness": [deepcopy(row) for row in (before, revealed, restored)],
@@ -482,12 +487,32 @@ class Owner:
                 or events[-1].get("state") != "stopped" or not _exact(self.current(events[:stops[0]]), self.original)):
             raise Incomplete("profile final source lacks its unchanged live ownership or graceful boundary")
         self.data["final_source"] = {"sha256": replay_hash, "pre_stopping_end_index": stops[0]}
+        peeks = [(item.get("association_witness"), item.get("association_actions")) for item in self.data["intents"]]
+        logical_reads = [item.get("reopened", {}).get("editor", {}) for item in self.data["intents"]]
+        logical_reads.append(self.data.get("restoration_readback", {}).get("editor", {}))
+        peeks.extend((item.get("association_witness"), item.get("association_actions")) for item in logical_reads)
+        logical_sources = set()
+        for witness, actions in peeks:
+            if witness is None:
+                continue
+            first, last = witness[0], witness[-1]
+            _association(witness, actions, self.driver.observations,
+                identity={"session_id":first["session_id"],"boot_id":first["boot_id"],"package":PACKAGE},
+                helper_hash=first["observer_apk_sha256"], after_ns=first["host_bounds_ns"][0], before_ns=last["host_bounds_ns"][1])
+            revealed_sources = [row for row in self.driver.observations if row["source_id"] == witness[1]["source_id"]]
+            if (len(revealed_sources) == 1 and _exact(revealed_sources[0], witness[1])
+                    and revealed_sources[0].get("label") == "profile_association_visible"):
+                logical_sources.add(witness[1]["source_id"])
+            revert_sources = [row for row in self.driver.observations if row["source_id"] == actions[1]["source_id"]]
+            if len(revert_sources) == 1 and revert_sources[0].get("label") == "before_revert_profile_association_reveal":
+                logical_sources.add(revert_sources[0]["source_id"])
         for row in self.driver.observations:
             source = self.driver.directory/row["ui_xml_path"]
             raw_xml = source.read_bytes()
             if source.is_symlink() or hashlib.sha256(raw_xml).hexdigest() != row["ui_xml_sha256"]:
                 raise Incomplete("profile original XML changed")
-            actual = read_fields(SimpleNamespace(raw_xml=raw_xml, nodes=parse_ui(raw_xml), foreground_activity=row["foreground_activity"]), option=self.option)
+            actual = read_fields(SimpleNamespace(raw_xml=raw_xml, nodes=parse_ui(raw_xml), foreground_activity=row["foreground_activity"]),
+                                 option=self.option, association_peek=row["source_id"] in logical_sources)
             if not _exact(actual, row["fields"]):
                 raise Incomplete("profile derived projection changed")
         self.data["final_source_admission"] = "verified"

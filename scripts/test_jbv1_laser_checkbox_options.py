@@ -10,19 +10,22 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from android import AndroidDevice, AndroidError, CONTROL_COMPONENT
+from android import AndroidDevice, AndroidError, ActionResult, CONTROL_COMPONENT, parse_ui
 from behavior_state import Incomplete
-from jbv1 import Jbv1Driver
+from jbv1 import Jbv1Driver, observation_record
 from jbv1_profile_options import (REAR_LASER, FAST_LASER_DETECTION, STARTUP_SEQUENCE, KA_PRIORITY, CHECKED_CONTEXT_OPTIONS,
     LASER, KA_BAND, DRIVESAFE_3D, select_option)
 from jbv1_profile_editor import (CATALOG_ACTIVITY, GENERATED_KEY, PACKAGE, ProfileNavigation,
     admit_sorter_inventory, read_profile_catalog, read_profile_editor)
 from jbv1_profile_contract import _save_context, grade_profile_save
-from jbv1_profiles import SAVE_TARGET, change_and_restore_option, profile_checks
+from jbv1_profiles import Navigation, SAVE_TARGET, change_and_restore_option, profile_checks, read_fields
 from test_jbv1_profile_editor import catalog, find, snap
 from test_jbv1_programming_contract import MODEL
 from test_jbv1_redflex_halo import HaloFlow, fixture, halo_editor
 from test_jbv1_ka_priority import CheckedFake, sdk_editor
+from test_jbv1_profile_contract import cf_action
+from test_jbv1_profile_editor import editor
+from test_jbv1_bench import snapshot
 
 ON=(127,255,255,255,255,255)
 CASES=((REAR_LASER,(127,251,255,255,255,255)),
@@ -192,13 +195,13 @@ class DirectBlankCheckboxTests(unittest.TestCase):
     def test_actual_sdk_admits_visible_24px_Startup_and_refuses_hidden_positive_anchor_before_dispatch(self):
         option=STARTUP_SEQUENCE
         for checked in (False,True):
-            for operation,hidden in (('toggle',False),('save',False),('save',True)):
+            for operation,hidden in (('toggle',None),('save',None),('save','anchor'),('toggle','target'),('save','target')):
                 with self.subTest(checked=checked,operation=operation,hidden=hidden),TemporaryDirectory()as directory:
                     raw=ET.fromstring(sdk_editor(checked,option=option))
                     raw.find('node').set('bounds','[0,0][800,1340]')
                     find(raw,option.control).set('bounds','[479,1316][795,1340]')
                     visible_xml=ET.tostring(raw,encoding='unicode')
-                    if hidden:find(raw,'rbUSA').set('visible-to-user','false')
+                    if hidden:find(raw,'rbUSA'if hidden=='anchor'else option.control).set('visible-to-user','false')
                     fake=CheckedFake();fake.xml=ET.tostring(raw,encoding='unicode')
                     fake.foregrounds=['mResumedActivity: ActivityRecord{abc u0 '+PACKAGE+'/.V1SettingsActivity t10}']
                     fake.uptimes=['20.00 0','20.25 0','20.25 0','20.50 0']
@@ -209,7 +212,8 @@ class DirectBlankCheckboxTests(unittest.TestCase):
                     fields=read_profile_editor(SimpleNamespace(raw_xml=visible_xml,
                         foreground_activity=PACKAGE+'/.V1SettingsActivity'),option=option)
                     if hidden:
-                        with self.assertRaises(AndroidError):nav.save(fields)
+                        with self.assertRaises(AndroidError):
+                            nav.stage_option(checked)if operation=='toggle'else nav.save(fields)
                         self.assertFalse(any(call[0][-1:]==[CONTROL_COMPONENT]for call in fake.calls))
                         self.assertEqual(driver.actions,[])
                         continue
@@ -225,6 +229,87 @@ class DirectBlankCheckboxTests(unittest.TestCase):
                         self.assertEqual(payload['context'][1]['description']['bounds'],'[479,1316][795,1340]')
                         self.assertTrue(_save_context(record,checked,3,option=option))
                     self.assertEqual((driver.directory/record['raw_source']['path']).read_text(),fake.xml)
+
+    def test_association_projection_is_logical_only_for_actual_generated_Current_CF_panel(self):
+        option=STARTUP_SEQUENCE
+        raw=editor('Current');find(raw,'cbCustomFrequencies').set('checked','true')
+        find(raw,option.control).set('visible-to-user','false')
+        with self.assertRaises(Incomplete):read_profile_editor(snap(raw),option=option)
+        fields=read_profile_editor(snap(raw),option=option,association_peek=True)
+        self.assertIs(fields[option.field],True);self.assertIs(fields['visible_controls'][option.control],False)
+        for kind in ('CF_off','other_association','other_name','missing','duplicate','wrong_class','unknown_checked'):
+            bad=deepcopy(raw);target=find(bad,option.control)
+            if kind=='CF_off':find(bad,'cbCustomFrequencies').set('checked','false')
+            elif kind=='other_association':find(bad,'spSweepSet')[0].set('text','Other')
+            elif kind=='other_name':find(bad,'etName').set('text','Other')
+            elif kind=='missing':bad.remove(target)
+            elif kind=='duplicate':bad.append(deepcopy(target))
+            elif kind=='wrong_class':target.set('class','android.widget.RadioButton')
+            else:target.set('checked','unknown')
+            with self.subTest(kind=kind),self.assertRaises(Incomplete):
+                read_profile_editor(snap(bad),option=option,association_peek=True)
+
+    def test_actual_association_and_final_Owner_raw_grade_join_only_owned_hidden_peek_sources(self):
+        option=STARTUP_SEQUENCE
+        with TemporaryDirectory()as directory:
+            flow=HaloFlow(directory,original_enabled=True,option=option,on_bytes=ON,off_bytes=CASES[-1][1])
+            with patch('jbv1_profiles.time.monotonic_ns',side_effect=lambda:flow.now):
+                change_and_restore_option(flow.owner,flow.initial,
+                    {'witness':flow.off[1],'fields':flow.off[1]['fields'],'association_witness':None})
+                flow.owner.restore()
+            identity=flow.off[1]
+            class Device:
+                opened=False
+                missing=False
+                now=1_000_000
+                observation_backend='observer'
+                def snapshot(self,*,deadline_ns=None):
+                    self.now+=100
+                    raw=halo_editor(True,option=option)
+                    find(raw,'cbCustomFrequencies').set('checked',str(self.opened).lower())
+                    find(raw,'cbCustomFrequencies').set('bounds','[10,20][110,80]')
+                    if self.opened and self.missing:raw.remove(find(raw,option.control))
+                    elif self.opened:find(raw,option.control).set('visible-to-user','false')
+                    else:raw.remove(find(raw,'spSweepSet'))
+                    ui=snapshot(self.now,self.now+10,boot=identity['boot_id'],xml=snap(raw).raw_xml)
+                    ui.foreground_activity=PACKAGE+'/.V1SettingsActivity';ui.nodes=parse_ui(ui.raw_xml)
+                    ui.observer_apk_sha256=identity['observer_apk_sha256']
+                    ui.observation_backend='observer'
+                    return ui
+                def semantic_click(self,selector,**kwargs):
+                    if selector.resource_id!=PACKAGE+':id/cbCustomFrequencies' or kwargs['expected_checked']is not self.opened:
+                        raise AssertionError('unowned association input')
+                    ui=self.snapshot();when=ui.host_end_ns+10
+                    source=observation_record(ui,session_id=identity['session_id'],source_id='source',
+                        fields=read_fields(ui,option=option,association_peek=True))
+                    receipt=cf_action(source,not self.opened,when)['control_receipt']
+                    target=next(node for node in ui.nodes if node.resource_id==selector.resource_id)
+                    self.opened=not self.opened
+                    return ActionResult(when,when+10,ui,target,input_method='semantic_click',control_receipt=receipt)
+            driver=Jbv1Driver(Device(),Path(directory)/'peek',session_id=identity['session_id'],package=PACKAGE,
+                read_fields=lambda ui:read_fields(ui,option=option))
+            original_reader=driver.read_fields
+            nav=Navigation(flow.runner,driver,{},Path(directory)/'peek-proof.json',option=option)
+            before=driver.observe('before_peek')
+            logical=nav.association(before,deadline_ns=10**18)
+            self.assertIs(driver.read_fields,original_reader);self.assertFalse(driver.device.opened)
+            self.assertEqual([a['value']for a in driver.actions],[True,False])
+            self.assertEqual(logical['fields']['user_bytes'],list(ON))
+            for row in driver.observations:
+                source=driver.directory/row['ui_xml_path'];(flow.driver.directory/source.name).write_bytes(source.read_bytes())
+            flow.driver.observations.extend(deepcopy(driver.observations))
+            flow.owner.data['restoration_readback']['editor']=logical
+            self.assertEqual([x['result']for x in flow.seal()],['PASS','PASS'])
+            hidden=next(row for row in flow.driver.observations if row.get('label')=='profile_association_visible')
+            hidden['label']='unowned_hidden_editor'
+            with self.assertRaises(Incomplete):
+                flow.owner.seal(flow.owner.data['final_source']['sha256'])
+            driver.device.missing=True
+            with self.assertRaises(Incomplete):
+                nav.association(driver.observe('before_failed_peek'),deadline_ns=10**18)
+            self.assertIs(driver.read_fields,original_reader)
+            self.assertEqual(len(driver.actions),3)
+            self.assertIs(driver.observation_errors[-1]['ui_admitted'],False)
 
 
 if __name__=='__main__':unittest.main()

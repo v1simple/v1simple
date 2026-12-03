@@ -114,13 +114,15 @@ def read_profile_catalog(snapshot):
     return values
 
 
-def read_profile_editor(snapshot, *, option=LASER):
+def read_profile_editor(snapshot, *, option=LASER, association_peek=False):
     """Read captured checked state, including raw offscreen logical widgets.
 
     Offscreen values can describe the editor's complete logical payload. They
     never authorize input; the target checkbox and Save each require visibility.
     """
     option = require_option(option)
+    if type(association_peek) is not bool:
+        raise ValueError("association projection must be explicitly typed")
     nodes = _nodes(snapshot, EDITOR_ACTIVITY)
     name = _one(nodes, "etName", visible=True)
     save = _one(nodes, "btSave", visible=True)
@@ -168,7 +170,12 @@ def read_profile_editor(snapshot, *, option=LASER):
         imf = _one(nodes, "cbIntersectionMgmtFilter", visible=True)
         if checked["cbIntersectionMgmtFilter"] is not False or imf.text != "Intersection Mgmt Filter":
             raise Incomplete(option.label + " requires its actual visible IMF-off precondition")
-    target = _one(nodes, option.control, visible=True)
+    logical_peek = association_peek and checked["cbCustomFrequencies"] is True
+    if logical_peek and (name.text != GENERATED_NAME or association != "Current"):
+        raise Incomplete("logical association peek requires the actual generated Current sweep panel")
+    target = _one(nodes, option.control, visible=None if logical_peek else True)
+    if logical_peek and target.attributes.get("visible-to-user") not in {"true", "false"}:
+        raise Incomplete("logical association target has no actual visibility state")
     if (not target.enabled or not target.clickable or 16 not in target.action_ids
             or (option is not LASER and target.text != option.caption)):
         raise Incomplete("selected profile checkbox does not authorize a fresh captioned native click")

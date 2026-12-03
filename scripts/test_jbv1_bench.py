@@ -164,6 +164,83 @@ class SettingReadbackTests(unittest.TestCase):
 
 
 class DriverTests(unittest.TestCase):
+    def test_projection_error_retains_synced_raw_identity_without_admitting_or_consuming_a_ui_row(self):
+        import hashlib
+        import os
+        raw = b'<hierarchy><node text="captured &amp; ambiguous"/></hierarchy>'
+        ui = snapshot(NS, xml=raw)
+        ui.observation_backend, ui.observer_apk_sha256 = "observer", "a"*64
+        ui.observer_protocol, ui.observer_version = "1", subject.OBSERVER_VERSION
+        ui.device_observation_start_ns, ui.device_observation_end_ns = 5*NS, 5*NS+1_000_000
+        ui.observation_retries = ({"code":"root_unavailable", "host_start_ns":NS-2_000_000,
+                                   "host_end_ns":NS-1_000_000},)
+        error = RuntimeError("ambiguous captured projection")
+        reads = []
+        def read_fields(actual):
+            reads.append(actual)
+            if len(reads) == 1:
+                raise error
+            return {"screen":"synthetic"}
+        class Device:
+            captures, inputs = 0, 0
+            def snapshot(self):
+                self.captures += 1
+                return ui
+            def tap(self, *_args, **_kwargs):
+                self.inputs += 1
+                raise AssertionError("observation dispatched an input")
+            semantic_click = tap
+            semantic_long_click = tap
+        with tempfile.TemporaryDirectory() as temporary:
+            device = Device()
+            driver = subject.Jbv1Driver(device, Path(temporary)/"app", session_id="run-one",
+                package="example.jbv1", read_fields=read_fields)
+            raw_path = driver.directory/"observation-error-00001.xml"
+            metadata_path = driver.directory/"observation-error-00001.json"
+            synced_raw = []
+            fsync = os.fsync
+            def sync(fd):
+                fsync(fd)
+                if raw_path.exists() and os.fstat(fd).st_ino == raw_path.stat().st_ino:
+                    synced_raw.append(raw_path.read_bytes())
+            with patch.object(subject.os, "fsync", side_effect=sync):
+                with self.assertRaises(RuntimeError) as caught:
+                    driver.observe("projection_failure")
+            self.assertIs(caught.exception, error)
+            self.assertEqual(synced_raw, [raw])
+            self.assertEqual(raw_path.read_bytes(), raw)
+            self.assertEqual(raw_path.stat().st_mode & 0o777, 0o600)
+            saved = subject._load(metadata_path)
+            digest = hashlib.sha256(raw).hexdigest()
+            expected = {"session_id":"run-one", "source_id":"observation-error-00001",
+                "boot_id":"boot-one", "foreground_activity":"example.jbv1/.V1Screen", "package":"example.jbv1",
+                "host_bounds_ns":[NS, NS+10_000_000], "device_uptime_bounds_s":[1.0, 1.01],
+                "device_observation_bounds_ns":[5*NS, 5*NS+1_000_000], "observation_backend":"observer",
+                "observer_apk_sha256":"a"*64, "observer_protocol":"1", "observer_version":subject.OBSERVER_VERSION,
+                "observation_retries":list(ui.observation_retries), "label":"projection_failure",
+                "error":"RuntimeError", "reason":str(error), "phase":"field_projection",
+                "ui_xml_sha256":digest, "fields":{}, "field_errors":{},
+                "raw_xml":{"path":raw_path.name, "sha256":digest}}
+            for key, value in expected.items():
+                self.assertEqual(saved[key], value, key)
+            self.assertIs(saved["ui_admitted"], False)
+            self.assertEqual(driver.observation_errors, [saved])
+            self.assertEqual(driver.observations, [])
+            self.assertEqual(driver.actions, [])
+            self.assertEqual(list(driver.directory.glob("ui-*")), [])
+            self.assertEqual(list(driver.directory.glob("action-*")), [])
+            self.assertEqual(device.captures, 1)
+            self.assertEqual(device.inputs, 0)
+            self.assertEqual(len(reads), 1)
+            self.assertIs(reads[0], ui)
+            admitted = driver.observe("next_independent_read")
+            self.assertEqual(admitted["source_id"], "ui-00001")
+            self.assertEqual(driver.observations, [admitted])
+            self.assertEqual(driver.observation_errors, [saved])
+            self.assertEqual(raw_path.read_bytes(), raw)
+            self.assertEqual(subject._load(metadata_path), saved)
+            self.assertEqual((device.captures, device.inputs, len(reads)), (2, 0, 2))
+
     def test_real_adapter_calls_retain_original_ui_and_one_action_without_retry(self):
         before = snapshot(NS, xml='<hierarchy><node text="Unmuted"/></hierarchy>')
         retries = ({"code": "root_unavailable", "host_start_ns": NS-200_000_000,

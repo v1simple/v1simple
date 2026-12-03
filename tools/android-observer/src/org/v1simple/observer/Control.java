@@ -55,6 +55,12 @@ public final class Control extends Instrumentation {
     private int choiceCount;
     private int targetSteps;
     private int guardSteps = -1;
+    private boolean rowScoped;
+    private JSONObject rowTargetSelector;
+    private JSONArray rowCheckables;
+    private volatile boolean rowScopeValidated;
+    private volatile int rowCheckableCount;
+    private volatile int rowCacheClearCount;
     private int actionId;
     private volatile String observedBase64 = "";
     private volatile boolean actionAttempted;
@@ -110,7 +116,7 @@ public final class Control extends Instrumentation {
             expected = new JSONObject(new String(Base64.decode(encoded, Base64.NO_WRAP), StandardCharsets.UTF_8));
             positiveContextClick = (action.equals("click") || action.equals("set_text")) && expected.has("context_root");
             if (expected.length() != (action.equals("validated_area_double_tap") || positiveContextClick ? 13 : 12)
-                    + (action.equals("set_text") ? 1 : 0)) {
+                    + (action.equals("set_text") ? 1 : 0) + (expected.has("row_target_selector") ? 3 : 0)) {
                 throw new IllegalArgumentException();
             }
             selector = expected.getJSONObject("selector");
@@ -160,7 +166,39 @@ public final class Control extends Instrumentation {
             } else if (!expected.isNull("guard_steps") || !expected.isNull("guard")) {
                 throw new IllegalArgumentException();
             }
+            rowScoped = expected.has("row_target_selector");
+            if (rowScoped) {
+                rowTargetSelector = expected.getJSONObject("row_target_selector");
+                rowCheckables = expected.getJSONArray("row_checkables");
+                validateSelector(rowTargetSelector);
+                if (Build.VERSION.SDK_INT < 34 || !action.equals("click")
+                        || !expected.getBoolean("checkable_target") || expected.isNull("expected_checked")
+                        || expected.getBoolean("clickable_ancestor") || targetSteps != 0
+                        || guardSteps != path.length()-1 || guardSteps < 1
+                        || !path.getJSONObject(guardSteps).getString("class").equals("android.widget.TableRow")
+                        || !selector.optString("class_name").equals("android.widget.TextView")
+                        || selector.optString("text").trim().isEmpty() || !selector.optBoolean("visible") || !selector.optBoolean("enabled")
+                        || !rowTargetSelector.optString("package").equals(pkg) || rowTargetSelector.optString("resource_id").isEmpty()
+                        || !(rowTargetSelector.optString("class_name").equals("android.widget.Switch")
+                            || rowTargetSelector.optString("class_name").equals("android.widget.CheckBox"))
+                        || !rowTargetSelector.optBoolean("visible") || !rowTargetSelector.optBoolean("enabled")
+                        || !rowTargetSelector.optBoolean("clickable") || !(rowTargetSelector.opt("checked") instanceof Boolean)
+                        || rowTargetSelector.getBoolean("checked") != expected.getBoolean("expected_checked")
+                        || rowCheckables.length() < 1 || rowCheckables.length() > 8) {
+                    throw new IllegalArgumentException();
+                }
+                for (int i=0;i<guardSteps;i++) {
+                    if (path.getJSONObject(i).getString("class").equals("android.widget.TableRow")) { throw new IllegalArgumentException(); }
+                }
+                for (int i=0;i<rowCheckables.length();i++) {
+                    JSONObject item=rowCheckables.getJSONObject(i);
+                    if (item.length()!=2 || !(item.get("checked") instanceof Boolean)) { throw new IllegalArgumentException(); }
+                    validateDescription(item.getJSONObject("description"),pkg);
+                }
+                validateDescription(expected.getJSONObject("row_root"),pkg);
+            } else if (expected.has("row_checkables") || expected.has("row_root")) { throw new IllegalArgumentException(); }
             context = expected.getJSONArray("context");
+            if (rowScoped && context.length()!=0) { throw new IllegalArgumentException(); }
             contextNodes = new AccessibilityNodeInfo[context.length()];
             contextMatches = new int[context.length()];
             if (action.equals("set_text")) {
@@ -254,15 +292,16 @@ public final class Control extends Instrumentation {
             AccessibilityServiceInfo info = automation.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                     | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-            if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick) {
+            if (action.equals("validated_touch") || action.equals("validated_area_double_tap") || positiveContextClick || rowScoped) {
                 info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             }
             automation.setServiceInfo(info);
             if (Build.VERSION.SDK_INT >= 34) {
                 boolean cleared = automation.clearCache();
-                if (action.equals("set_text")) {
+                if (action.equals("set_text") || rowScoped) {
                     if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
-                    setTextCacheClearCount++;
+                    if (action.equals("set_text")) { setTextCacheClearCount++; }
+                    if (rowScoped) { rowCacheClearCount++; }
                 }
             }
             AccessibilityNodeInfo root;
@@ -305,7 +344,8 @@ public final class Control extends Instrumentation {
                 }
             }
             target = ancestors.get(targetSteps);
-            if (guardSteps >= 0) {
+            if (rowScoped) { validateRowScope(automation, windowId, false); }
+            else if (guardSteps >= 0) {
                 for (int i = 0; i <= guardSteps; i++) {
                     if (i > 0) {
                         AccessibilityNodeInfo parent = ancestors.get(i).getParent();
@@ -340,9 +380,10 @@ public final class Control extends Instrumentation {
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 boolean cleared = automation.clearCache();
-                if (action.equals("set_text")) {
+                if (action.equals("set_text") || rowScoped) {
                     if (!cleared) { throw new ControlFailure("cache_clear_failed"); }
-                    setTextCacheClearCount++;
+                    if (action.equals("set_text")) { setTextCacheClearCount++; }
+                    if (rowScoped) { rowCacheClearCount++; }
                 }
             }
             root = automation.getRootInActiveWindow();
@@ -360,6 +401,7 @@ public final class Control extends Instrumentation {
                 validateNode(ancestors.get(i), path.getJSONObject(i), windowId);
             }
             if (!matchesSelector(anchor)) { throw new ControlFailure("target_changed"); }
+            if (rowScoped) { validateRowScope(automation, windowId, true); }
             if (action.equals("validated_touch")) { validateChoiceContext(windowId); }
             if (action.equals("validated_area_double_tap")) { validateAreaContext(automation, windowId); }
             if (positiveContextClick) { validatePositiveContext(automation, windowId, "context_root"); }
@@ -508,6 +550,79 @@ public final class Control extends Instrumentation {
             throw new ControlFailure("area_target_not_supported");
         }
         validatePositiveContext(automation, windowId, "area_root");
+    }
+
+    private boolean nearestRow(AccessibilityNodeInfo node, AccessibilityNodeInfo row, int windowId) throws Exception {
+        AccessibilityNodeInfo current=copy(node);
+        try {
+            for (int step=0;step<17;step++) {
+                checkDeadline();
+                if (current==null || current.getWindowId()!=windowId || !current.isEnabled() || !current.isVisibleToUser()
+                        || current.isPassword() || !string(current.getPackageName()).equals(path.getJSONObject(0).getString("package"))) { return false; }
+                if (string(current.getClassName()).equals("android.widget.TableRow")) { return current.equals(row); }
+                if (current.isScrollable()) { return false; }
+                AccessibilityNodeInfo parent=current.getParent();recycle(current);current=parent;
+            }
+            return false;
+        } finally { if(current!=null) { recycle(current); } }
+    }
+
+    private void validateRowScope(UiAutomation automation, int windowId, boolean finalPass) throws Exception {
+        AccessibilityNodeInfo row=ancestors.get(guardSteps);
+        if (!string(row.getClassName()).equals("android.widget.TableRow")) { throw new ControlFailure("row_scope_changed"); }
+        for (int i=0;i<guardSteps;i++) {
+            AccessibilityNodeInfo node=ancestors.get(i);AccessibilityNodeInfo parent=node.getParent();
+            try {
+                if (string(node.getClassName()).equals("android.widget.TableRow") || node.isScrollable()
+                        || parent==null || !parent.equals(ancestors.get(i+1))) { throw new ControlFailure("row_scope_changed"); }
+            } finally { if(parent!=null) { recycle(parent); } }
+        }
+        List<AccessibilityNodeInfo> found=new ArrayList<>();AccessibilityNodeInfo picked=null;
+        try {
+            collectCheckable(row,0,found);rowCheckableCount=found.size();
+            if (found.size()!=rowCheckables.length()) { throw new ControlFailure("row_checkables_changed"); }
+            int selected=0;
+            for (int i=0;i<found.size();i++) {
+                AccessibilityNodeInfo node=found.get(i);JSONObject wanted=rowCheckables.getJSONObject(i);
+                validateNode(node,wanted.getJSONObject("description"),windowId);
+                if (!node.isCheckable() || node.isChecked()!=wanted.getBoolean("checked") || !nearestRow(node,row,windowId)) {
+                    throw new ControlFailure("row_checkables_changed");
+                }
+                if(matchesSelector(node,rowTargetSelector)) { selected++;picked=node; }
+            }
+            if (selected!=1 || picked==null || picked.isChecked()!=expected.getBoolean("expected_checked")) {
+                throw new ControlFailure("row_target_changed");
+            }
+            validateNode(picked,expected.getJSONObject("guard"),windowId);
+            if (finalPass) {
+                if (guard==null || !picked.equals(guard)) { throw new ControlFailure("row_target_changed"); }
+            } else { guard=copy(picked); }
+            AccessibilityNodeInfo root=automation.getRootInActiveWindow();
+            Rect rootBounds=new Rect(),rowBounds=new Rect(),targetBounds=new Rect(),anchorBounds=new Rect();
+            try {
+                if (root==null) { throw new ControlFailure("foreground_window_changed"); }
+                validateNode(root,expected.getJSONObject("row_root"),windowId);
+                root.getBoundsInScreen(rootBounds);row.getBoundsInScreen(rowBounds);
+                picked.getBoundsInScreen(targetBounds);anchor.getBoundsInScreen(anchorBounds);
+                if (rowBounds.isEmpty() || !rootBounds.contains(rowBounds) || !rowBounds.contains(targetBounds)
+                        || !rowBounds.contains(anchorBounds)) { throw new ControlFailure("row_scope_changed"); }
+            } finally { if(root!=null) { recycle(root); } }
+            AccessibilityWindowInfo window=picked.getWindow();
+            try {
+                Rect bounds=new Rect();
+                if (window==null || window.getId()!=windowId || window.getDisplayId()!=0
+                        || window.getType()!=AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive() || !window.isFocused()) {
+                    throw new ControlFailure("row_window_changed");
+                }
+                window.getBoundsInScreen(bounds);
+                if (!bounds.contains(rootBounds)) { throw new ControlFailure("row_window_changed"); }
+                displayId=window.getDisplayId();
+            } finally { if(window!=null) { window.recycle(); } }
+            if (finalPass) {
+                if(rowCacheClearCount!=2) { throw new ControlFailure("cache_clear_failed"); }
+                rowScopeValidated=true;
+            }
+        } finally { for(AccessibilityNodeInfo node:found) { recycle(node); } }
     }
 
     private void validatePositiveContext(UiAutomation automation, int windowId, String rootKey) throws Exception {
@@ -827,7 +942,7 @@ public final class Control extends Instrumentation {
         Bundle result = new Bundle();
         result.putString("request", request);
         result.putString("control_protocol", "4");
-        result.putString("control_version", "1.12");
+        result.putString("control_version", "1.13");
         result.putString("control_action", action);
         result.putString("action_id", Integer.toString(actionId));
         result.putString("target_role", targetRole);
@@ -898,6 +1013,12 @@ public final class Control extends Instrumentation {
             if (expected != null && expected.opt("replacement_text") instanceof String) {
                 result.putString("requested_text_base64", Base64.encodeToString(expected.optString("replacement_text").getBytes(StandardCharsets.US_ASCII), Base64.NO_WRAP));
             }
+        }
+        if(rowScoped) {
+            result.putString("row_scope_validated",Boolean.toString(rowScopeValidated));
+            result.putString("row_checkable_count",Integer.toString(rowCheckableCount));
+            result.putString("row_cache_clear_count",Integer.toString(rowCacheClearCount));
+            result.putString("display_id",Integer.toString(displayId));
         }
         result.putString("guard_checked", guardChecked);
         if (error != null) { result.putString("control_error", error); }

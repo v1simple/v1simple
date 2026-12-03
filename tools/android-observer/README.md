@@ -127,6 +127,25 @@ native action must be advertised by that actual node; the receipt identifies
 `target_role="checkable"`. This is a separately selected route, not an automatic
 retry after an ineffective title click.
 
+`semantic_click(anchor, expected_checked=False, checkable_target=True,
+checkable_selector=target)` is an explicit same-row route for a named table row
+containing several checkables. The anchor must be a unique visible enabled
+TextView with exact package/resource ID/text; the target selector must name its
+visible enabled clickable Switch or CheckBox and its actual original checked
+state. Selection stops at the anchor's nearest TableRow. A missing, duplicated,
+or nested target cannot select a checkable from another row.
+
+This route retains the exact row path, root and every same-row checkable's
+identity and checked state. Android API34 or later and both acknowledged native
+cache clears are required. The controller revalidates the nearest ancestor
+relation, full same-row checkable set, target identity, root bounds and focused
+application window on display zero before one advertised ACTION_CLICK. Native
+receipts report `row_scope_validated`, `row_checkable_count`, and
+`row_cache_clear_count=2`, with the complete request and raw response retained.
+The SDK does not decide which owned switch combinations the caller permits;
+the caller must guard its admitted catalog and independently verify the result.
+There is no coordinate fallback or automatic retry.
+
 `validated_touch(selector, expected_checked=False, context=(...))` is a separate
 operation for checkable choices that do not expose an accessibility click. The
 caller supplies selectors for the positive dialog title and every choice. The

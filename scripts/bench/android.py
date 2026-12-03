@@ -25,8 +25,8 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 OBSERVER_PACKAGE = "org.v1simple.observer"
-OBSERVER_VERSION = "1.12"
-OBSERVER_VERSION_CODE = "13"
+OBSERVER_VERSION = "1.13"
+OBSERVER_VERSION_CODE = "14"
 OBSERVER_COMPONENT = OBSERVER_PACKAGE + "/.Observer"
 CONTROL_COMPONENT = OBSERVER_PACKAGE + "/.Control"
 STREAM_COMPONENT = OBSERVER_PACKAGE + "/.Stream"
@@ -1031,7 +1031,7 @@ class AndroidDevice:
 
     def semantic_click(self, selector: Selector, *, clickable_ancestor: bool = False,
                        expected_checked: bool | None = None, checkable_target: bool = False,
-                       context: tuple[Selector, ...] = ()) -> ActionResult:
+                       context: tuple[Selector, ...] = (), checkable_selector: Selector | None = None) -> ActionResult:
         """Click once, optionally resolving an ancestor and a checked row guard.
 
         A checked guard is the sole checkable node in the nearest ancestor
@@ -1039,7 +1039,7 @@ class AndroidDevice:
         """
         return self._semantic_action(selector, "click", clickable_ancestor=clickable_ancestor,
                                      expected_checked=expected_checked, checkable_target=checkable_target,
-                                     context=context)
+                                     context=context, checkable_selector=checkable_selector)
 
     def validated_touch(self, selector: Selector, *, expected_checked: bool,
                         context: tuple[Selector, ...]) -> ActionResult:
@@ -1089,7 +1089,7 @@ class AndroidDevice:
     def _semantic_action(self, selector: Selector, action: str, *, clickable_ancestor: bool = False,
                          expected_checked: bool | None = None, value: float | None = None,
                          checkable_target: bool = False, context: tuple[Selector, ...] = (),
-                         replacement_text: str | None = None) -> ActionResult:
+                         replacement_text: str | None = None, checkable_selector: Selector | None = None) -> ActionResult:
         """One explicit semantic action, with no retries after dispatch."""
         action_id = {"click": 16, "long_click": 32, "set_progress": 16908349, "set_text": 2097152,
                      "scroll_forward": 4096, "scroll_backward": 8192, "validated_touch": 0,
@@ -1100,6 +1100,16 @@ class AndroidDevice:
             raise ValueError("a checked guard requires a boolean and a click or validated touch")
         if type(checkable_target) is not bool or (checkable_target and (action != "click" or expected_checked is None)):
             raise ValueError("a checkable action target requires an explicit click and expected checked state")
+        row_checked = checkable_selector is not None
+        if row_checked and (action != "click" or not checkable_target or expected_checked is None
+                or clickable_ancestor or context or not isinstance(selector, Selector)
+                or not selector.package or not selector.resource_id or not selector.text or not selector.text.strip()
+                or selector.class_name != "android.widget.TextView" or selector.visible is not True or selector.enabled is not True
+                or not isinstance(checkable_selector, Selector) or checkable_selector.package != selector.package
+                or not checkable_selector.resource_id or checkable_selector.class_name not in {"android.widget.Switch", "android.widget.CheckBox"}
+                or checkable_selector.checked is not expected_checked or checkable_selector.visible is not True
+                or checkable_selector.enabled is not True or checkable_selector.clickable is not True):
+            raise ValueError("same-row click requires a positive exact title and explicit checked target selector")
         if not isinstance(context, tuple):
             raise ValueError("semantic input context must be an explicit selector tuple")
         if action == "set_text" and (not isinstance(replacement_text, str)
@@ -1122,13 +1132,13 @@ class AndroidDevice:
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
-        if action == "set_text":
+        if action == "set_text" or row_checked:
             try:
                 sdk = int(self._text(["shell", "getprop", "ro.build.version.sdk"], deadline))
             except ValueError as exc:
-                raise AndroidError("set text needs an observed supported Android SDK") from exc
+                raise AndroidError("semantic operation needs an observed supported Android SDK") from exc
             if sdk < 34:
-                raise AndroidError("set text freshness requires Android API34 or later")
+                raise AndroidError("semantic freshness requires Android API34 or later")
         snapshot = self.snapshot(deadline_ns=deadline)
         anchor = snapshot.select_unique(selector)
         path = [anchor]
@@ -1178,7 +1188,51 @@ class AndroidDevice:
             raise AndroidError("Android progress is outside the current supported range")
         guard = None
         guard_steps = None
-        if expected_checked is not None:
+        row_records = []
+        row_root = None
+        if row_checked:
+            # An exact row name admits only its NEAREST TableRow; no target
+            # elsewhere in the table can compensate for a missing descendant.
+            while path[-1].class_name != "android.widget.TableRow":
+                if path[-1].scrollable or path[-1].parent_index is None:
+                    raise AndroidError("same-row target has no bounded nearest TableRow")
+                append_parent()
+            scope = path[-1]
+            guard_steps = len(path)-1
+            def nearest_row(item):
+                seen = set()
+                for _ in range(129):
+                    if item.class_name == "android.widget.TableRow":
+                        return item
+                    if id(item) in seen or item.parent_index is None or item.scrollable or not valid_node(item):
+                        return None
+                    seen.add(id(item)); item = snapshot.nodes[item.parent_index]
+                return None
+            guards = []
+            for item in snapshot.nodes:
+                if not item.checkable:
+                    continue
+                cursor = item
+                for _ in range(129):
+                    if cursor is scope:
+                        if (nearest_row(item) is not scope or not valid_node(item) or not item.resource_id
+                                or item.attributes.get("checked") not in {"true", "false"}):
+                            raise AndroidError("same-row checkable set is invalid, nested or changed")
+                        row_records.append({"description": self._control_description(item), "checked": item.checked})
+                        if checkable_selector.matches(item):
+                            guards.append(item)
+                        break
+                    if cursor.parent_index is None:
+                        break
+                    cursor = snapshot.nodes[cursor.parent_index]
+            if not 1 <= len(row_records) <= 8 or len(guards) != 1 or guards[0].checked is not expected_checked:
+                raise AndroidError("same-row target is absent, duplicated or changed")
+            guard = guards[0]
+            root = snapshot.nodes[0]
+            if not valid_node(root):
+                raise AndroidError("same-row foreground root is invalid")
+            row_root = self._control_description(root)
+        elif expected_checked is not None:
             # Search the nearest subtree, not an arbitrary same-ID switch elsewhere.
             for depth in range(17):
                 while len(path) <= depth:
@@ -1282,6 +1336,10 @@ class AndroidDevice:
                    "guard": self._control_description(guard) if guard is not None else None,
                    "value": value, "range": range_info if action == "set_progress" else None,
                    "checkable_target": checkable_target, "context": context_records, "choice_parent": choice_parent}
+        if row_checked:
+            payload["row_target_selector"] = {key: val for key,val in vars(checkable_selector).items() if val is not None}
+            payload["row_checkables"] = row_records
+            payload["row_root"] = row_root
         if area_root is not None:
             payload["area_root"] = area_root
         if context_root is not None:
@@ -1392,6 +1450,11 @@ class AndroidDevice:
                     or fields.get("context_root_bounds") != context_root["bounds"]
                     or fields.get("display_id") != "0"):
                 raise ValueError()
+            if row_checked and (fields.get("row_scope_validated") != "true"
+                    or fields.get("row_cache_clear_count") != "2"
+                    or int(fields.get("row_checkable_count", "-1")) != len(row_records)
+                    or fields.get("display_id") != "0"):
+                raise ValueError()
             if checkable_target and (fields.get("target_checkable") != "true"
                     or fields.get("target_checked") != str(expected_checked).lower()):
                 raise ValueError()
@@ -1457,6 +1520,8 @@ class AndroidDevice:
         receipt.update({"anchor_" + key.replace("-", "_"): value
                         for key, value in self._control_description(anchor).items()})
         receipt["target_steps"] = target_steps
+        if row_checked:
+            receipt.update(row_scope_validated=True, row_checkable_count=len(row_records), row_cache_clear_count=2, display_id=0)
         for key, item in (("guard_steps", guard_steps), ("expected_checked", expected_checked),
                           ("requested_value", payload["value"])):
             if item is not None:

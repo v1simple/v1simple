@@ -87,8 +87,8 @@ def main() -> None:
             raise RuntimeError("observer source changed while building")
         destination = output / "observer.apk"
         os.replace(signed, destination)
-    receipt = {"schemaVersion": 1, "package": "org.v1simple.observer", "versionName": "1.12",
-               "versionCode": 13, "apk_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+    receipt = {"schemaVersion": 1, "package": "org.v1simple.observer", "versionName": "1.13",
+               "versionCode": 14, "apk_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
                "source_sha256": source_hashes, "device_access": False}
     (output / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(f"Observer APK: {destination}\nSHA256: {receipt['apk_sha256']}")

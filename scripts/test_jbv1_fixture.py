@@ -44,7 +44,9 @@ class FixtureTests(unittest.TestCase):
 
 class SharedReturnGuardTests(unittest.TestCase):
     def test_unknown_source_or_startup_cannot_stop_app_but_timeout_restore_remains_independent(self):
-        for name,value in (("jbv1-background-recovery.json",{"schema":1,"restoration":"required"}),
+        for name,value in (("jbv1-dark-display-startup.json",{"state":"unverified"}),
+                           ("jbv1-dark-display-recovery.json",{"schema":1,"source_started":True,"restoration":"required"}),
+                           ("jbv1-background-recovery.json",{"schema":1,"restoration":"required"}),
                            ("jbv1-alerts-recovery.json",{"schema":1,"source_started":True,"restoration":"required"}),
                            ("jbv1-live-interruption-startup.json",{"state":"unverified"}),
                            ("jbv1-dut-reset-startup.json",{"state":"unverified"}),

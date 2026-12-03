@@ -15,6 +15,7 @@ from behavior_state import Incomplete
 from jbv1 import PACKAGE, _admit, _bounds, grade_state
 from jbv1_controls import _command_valid
 from jbv1_profile_editor import GENERATED_NAME, complete_association
+from jbv1_profile_options import LASER, require_option
 from jbv1_programming_contract import (
     MUTATIONS,
     _exact,
@@ -33,7 +34,10 @@ class _AssociationMismatch(Incomplete):
     pass
 
 
-def _save_context(action, value, profile_mode, *, require_native_admission=True):
+def _save_context(action, value, profile_mode, *, require_native_admission=True, option=LASER):
+    option = require_option(option)
+    if type(value) is not bool or type(profile_mode) is not int or profile_mode not in (1, 2, 3):
+        return False
     receipt = action.get("control_receipt") or {}
     if require_native_admission and (receipt.get("context_validated") != "true" or receipt.get("context_mode") != "positive_context"
             or str(receipt.get("context_count")) != "5"):
@@ -41,7 +45,7 @@ def _save_context(action, value, profile_mode, *, require_native_admission=True)
 
     try:
         payload = json.loads(base64.b64decode(receipt["request_target_base64"], validate=True))
-        expected = {"etName": ("Unknown", None), "cbLaser": ("Laser", value),
+        expected = {"etName": ("Unknown", None), option.control: (option.caption, value),
                     "rbV4": ("Gen2 (v4.1)", True), "rbUSA": ("USA", True),
                     ("rbAllBogeys", "rbLogic", "rbAdvLogic")[profile_mode - 1]:
                         (("All-Bogeys", "Logic", "Adv Logic")[profile_mode - 1], True)}
@@ -96,12 +100,13 @@ def _association(witness, actions, records, *, identity, helper_hash, after_ns, 
 def grade_profile_save(events, before, action, after, *, original_model, baseline_event_index,
                        receipt_deadline_ns, workflow_deadline_ns, save_target,
                        event_end_index=None, observed_until_ns=None, association_witness=None,
-                       association_actions=None, post_association_witness=None, post_association_actions=None):
-    """Prove staged Laser Save→13→11/12→fresh independent editor state.
+                       association_actions=None, post_association_witness=None, post_association_actions=None, option=LASER):
+    """Prove the selected staged checkbox Save→13→11/12→fresh independent editor state.
 
     Both deadlines are fixed before input from the same Save operation. A native
     Save receipt is not delivery; a returned 12 is not Android acknowledgement.
     """
+    option = require_option(option)
     model = _model(original_model)
     end = len(events) if event_end_index is None else event_end_index
     if (type(baseline_event_index) is not int or type(end) is not int or not 0 <= baseline_event_index < end <= len(events)
@@ -112,16 +117,16 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
                 or observed_until_ns < action["host_bounds_ns"][1]))):
         raise ValueError("profile Save requires its original clocks and closed source prefix")
     value = action.get("value")
-    if type(value) is not bool or value == bool(model["userBytes"][0] & 8):
-        raise ValueError("profile Save must change the one front-Laser bit")
-    target = deepcopy(model["userBytes"])
-    target[0] = (target[0] | 8) if value else (target[0] & ~8)
+    if type(value) is not bool or value == option.value(model["userBytes"]):
+        raise ValueError("profile Save must change the one selected checkbox bit")
+    target = option.target(model["userBytes"], value)
     expected_model = {**model, "userBytes": target}
     close = min(workflow_deadline_ns, observed_until_ns if observed_until_ns is not None else workflow_deadline_ns)
-    proof = {"check": CHECK, "result": "INCOMPLETE", "expected_user_bytes": target,
+    proof = {"check": CHECK if option is LASER else "jbv1_profile_ka_band_save", "result": "INCOMPLETE", "expected_user_bytes": target,
              "receipt_deadline_ns": receipt_deadline_ns, "workflow_deadline_ns": workflow_deadline_ns,
              "source_end_ns": close, "baseline_event_index": baseline_event_index, "event_end_index": end,
-             "scope": "one generated-profile front-Laser Save; original mode and sweeps; fresh independent six-byte reply and editor",
+             "scope": "one generated-profile " + option.label + " Save; original mode and sweeps; fresh independent six-byte reply and editor",
+             "option": option.record(),
              "cold_restart_qualified": False, "full_byte_app_database_restoration": False,
              "notification_acceptance_is_app_ack": False}
 
@@ -148,7 +153,7 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
             or not association or original_body["profile_mode"] is None
             or any(not _exact(before.get("fields", {}).get(key), val) for key, val in original_body.items())
             or before.get("fields", {}).get("screen") != "programming"
-            or before.get("fields", {}).get("laser_enabled") is not (not value)
+            or before.get("fields", {}).get(option.field) is not (not value)
             or before["host_bounds_ns"][1] > action["host_bounds_ns"][0]
             or before.get("observation_backend") != "observer"
             or not re.fullmatch(r"[a-f0-9]{64}", before.get("observer_apk_sha256", ""))
@@ -157,9 +162,9 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
         return result("INCOMPLETE", "profile Save lacks the original complete same-session editor body")
     source = _native_input(before, action, after, save_target)
     expected_body = {**original_body, "user_bytes": target}
-    if (source is None or source.get("fields", {}).get("laser_enabled") is not value
+    if (source is None or source.get("fields", {}).get(option.field) is not value
             or any(not _exact(source.get("fields", {}).get(key), val) for key, val in expected_body.items())
-            or not _save_context(action, value, original_body["profile_mode"])):
+            or not _save_context(action, value, original_body["profile_mode"], option=option)):
         return result("INCOMPLETE", "profile Save lacks its accepted native target and complete staged editor body")
     relevant = {"detector_command", "notification_requested", "notification_accepted", "notification_delayed",
                 "notification_dropped", "notification_skipped", "session_transport"}
@@ -248,7 +253,7 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
                 or row["host_bounds_ns"][1] > close or row.get("fields", {}).get("screen") != "programming"):
             continue
         fields = row["fields"]
-        if all(_exact(fields.get(key), val) for key, val in {"laser_enabled": value, **expected_body}.items()):
+        if all(_exact(fields.get(key), val) for key, val in {option.field: value, **expected_body}.items()):
             continue
         allowed_peek = False
         if post_joined is not None:
@@ -256,13 +261,13 @@ def grade_profile_save(events, before, action, after, *, original_model, baselin
             allowed_peek = (post_association_actions[0]["host_bounds_ns"][0] <= row["host_bounds_ns"][0]
                 and row["host_bounds_ns"][1] <= post_association_witness[-1]["host_bounds_ns"][1]
                 and all(_exact(fields.get(key), revealed.get(key)) for key in
-                    ("name", "user_bytes", "profile_mode", "sweep_association", "laser_enabled", "checked")))
+                    ("name", "user_bytes", "profile_mode", "sweep_association", option.field, "checked")))
         if not allowed_peek:
             return result("FAIL", "a later complete editor read contradicts the programmed body outside its guarded CF peek")
     ui = grade_state([row for row in after if row["host_bounds_ns"][1] <= close],
-        {"screen": "programming", "laser_enabled": value, **expected_body}, **identity,
+        {"screen": "programming", option.field: value, **expected_body}, **identity,
         start_ns=max(readback_ns, action["host_bounds_ns"][1]), deadline_ns=workflow_deadline_ns,
-        check=CHECK, observed_until_ns=observed_until_ns)
+        check=proof["check"], observed_until_ns=observed_until_ns)
     return result(ui["result"], ui.get("reason", "actual profile write, independent six-byte reply and fresh editor agree"),
                   upstream_write=write, unchanged_mode_commands=noop_modes,
                   baseline_readbacks=baseline, readbacks=returned, app_readback=ui,

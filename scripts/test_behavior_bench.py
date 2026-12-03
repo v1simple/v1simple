@@ -295,7 +295,8 @@ class Fixture:
                         "jbv1_timing_visual", "jbv1_android_restoration", "jbv1_settings_restoration",
                         "jbv1_soft_mute_visual", "jbv1_background_phone_indicator", "jbv1_alert_source", "jbv1_alert_android",
                         "jbv1_alert_visual", "jbv1_alert_topology", "jbv1_live_interruption_dut_warning", "jbv1_dut_reset_physical_warning",
-                        "jbv1_multiple_source", "jbv1_multiple_android", "jbv1_multiple_visual", "jbv1_multiple_topology"})]
+                        "jbv1_multiple_source", "jbv1_multiple_android", "jbv1_multiple_visual", "jbv1_multiple_topology",
+                        "jbv1_dark_display_dut_warning"})]
 
         def restore_jbv1(runner):
             self.events.append("jbv1_restore")
@@ -340,6 +341,7 @@ class Fixture:
                                    "jbv1_live_interruption.run_interruption" if self.suite == "jbv1-live-interruption" else
                                    "jbv1_dut_reset.run_reset" if self.suite == "jbv1-dut-reset" else
                                    "jbv1_multiple_alerts.run_multiple_alerts" if self.suite == "jbv1-multiple-alerts" else
+                                   "jbv1_dark_display.run_dark" if self.suite == "jbv1-dark-display" else
                                    "jbv1." + collector)
                 stack.enter_context(patch(collection_path, side_effect=collect_jbv1, create=True))
                 stack.enter_context(patch("jbv1.restore_android", side_effect=restore_jbv1, create=True))
@@ -348,14 +350,15 @@ class Fixture:
                         ("jbv1-alerts", "jbv1_alerts.analyze_alert_matrix"),
                         ("jbv1-live-interruption", "jbv1_live_interruption.analyze_interruption"),
                         ("jbv1-dut-reset", "jbv1_dut_reset.analyze_reset"),
-                        ("jbv1-multiple-alerts", "jbv1_multiple_alerts.analyze_multiple_alerts")):
+                        ("jbv1-multiple-alerts", "jbv1_multiple_alerts.analyze_multiple_alerts"),
+                        ("jbv1-dark-display", "jbv1_dark_display.analyze")):
                     if self.suite == selected:
                         stack.enter_context(patch(target, side_effect=lambda directory:
                             [{"check": name,"result":"PASS"} for name in sorted(bench.required_checks(self.suite))
                              if name in {"jbv1_background_phone_indicator", "jbv1_alert_source", "jbv1_alert_android",
                                  "jbv1_alert_visual", "jbv1_alert_topology", "jbv1_live_interruption_dut_warning",
                                  "jbv1_dut_reset_physical_warning", "jbv1_multiple_source", "jbv1_multiple_android",
-                                 "jbv1_multiple_visual", "jbv1_multiple_topology"}]))
+                                 "jbv1_multiple_visual", "jbv1_multiple_topology", "jbv1_dark_display_dut_warning"}]))
                 if self.suite in ("jbv1-controls","jbv1-soft-mute"):
                     stack.enter_context(patch("jbv1_soft_mute.analyze_soft_mute",return_value={
                         "check":"jbv1_soft_mute_visual","result":"PASS"}))
@@ -1037,7 +1040,7 @@ class CoordinatorTests(unittest.TestCase):
                 self.assertIn("usb_close", fixture.events)
 
     def test_new_observation_suites_keep_camera_and_independent_source_app_dut_recovery(self):
-        for suite in ("jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts"):
+        for suite in ("jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
             for failures in ((), ("jbv1_collection",), ("jbv1_restoration",)):
                 with self.subTest(suite=suite,failures=failures), tempfile.TemporaryDirectory() as temporary:
                     fixture=Fixture(Path(temporary),failures,suite=suite)
@@ -1052,7 +1055,7 @@ class CoordinatorTests(unittest.TestCase):
                         self.assertEqual({r["check"] for r in result["checks"]},bench.required_checks(suite))
 
     def test_new_model_suites_refuse_missing_input_before_output_or_device_lease(self):
-        for suite in ("jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts"):
+        for suite in ("jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
             target=self.directory/suite
             with self.subTest(suite=suite),patch.object(bench,"Runner") as runner,patch.object(bench,"DutLease") as lease,redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
@@ -1150,7 +1153,7 @@ class CoordinatorTests(unittest.TestCase):
         six.update(mainVolume=4, mutedVolume=0, savedMainVolume=4, savedMutedVolume=0)
         two = {**six, "sweepDefinitions": six["sweepDefinitions"][:2]}
         cases = [("jbv1-sweep-writes", two), *[(suite, six) for suite in
-            ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts")]]
+            ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")]]
         for index, (suite, model) in enumerate(cases):
             with self.subTest(suite=suite), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -1179,7 +1182,7 @@ class CoordinatorTests(unittest.TestCase):
         replay.write_bytes(b"fixture executable")
         source=self.directory/"two-slots.json";source.write_text(json.dumps(MODEL))
         for suite in ("jbv1-quiet-handoff", "jbv1-background", "jbv1-live-interruption",
-                      "jbv1-dut-reset", "jbv1-multiple-alerts"):
+                      "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
             with self.subTest(suite=suite), patch.object(bench,"ROOT",root), patch.object(bench,"require_space") as space, \
                     patch.object(bench,"Runner") as runner, patch.object(bench,"DutLease",return_value=nullcontext()), \
                     patch.object(bench.signal,"signal"), redirect_stdout(io.StringIO()):
@@ -1195,6 +1198,8 @@ class CoordinatorTests(unittest.TestCase):
                 self.assertEqual(runner.call_args.args[0].detector_model_sha256,hashlib.sha256(source.read_bytes()).hexdigest())
                 if suite in ("jbv1-dut-reset", "jbv1-multiple-alerts"):
                     self.assertEqual(len(bench.required_checks(suite)),6)
+                elif suite == "jbv1-dark-display":
+                    self.assertEqual(len(bench.required_checks(suite)),5)
 
     def test_sweep_cli_admits_default_space_before_runner(self):
         root=self.directory/"repo"

@@ -32,7 +32,7 @@ from behavior_audio_runner import audio_check_names
 from behavior_capture import (CaptureError, CaptureSession, ReplaySession, RecordedFrames, verified_replay_delivery,
                               warning_scenario, accepted_capture_replies, terminal_clear_bundle, is_idle_notification)
 from behavior_state import (BehaviorFailure, DeviceHttpError, HttpDevice, Incomplete, RecoveryJournal,
-                            atomic_json, differences, result_status, semantic_snapshot, verify_identity)
+                            atomic_json, differences, result_status, semantic_snapshot as semantic_snapshot, verify_identity)
 from behavior_visual import (observe_frame, evaluate_palette, evaluate_clearance,
                              evaluate_card_clearance, evaluate_takeover)
 from run_window import DutLease as ManagedDutLease, try_join_maintenance_wifi
@@ -46,12 +46,12 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
-JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts")
+JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 AUDIO_CHECKS = audio_check_names("audio")
 
 
-def required_checks(suite: str) -> set[str]:
+def required_checks(suite: str, *, profile_option="laser") -> set[str]:
     checks = set()
     if suite in ("all", "colors", "acceptance"):
         checks.update(name + suffix for name in ("custom_a", "custom_b", "band_colors")
@@ -81,6 +81,9 @@ def required_checks(suite: str) -> set[str]:
     if suite == "jbv1-live-interruption":
         from jbv1_live_interruption import CHECKS
         checks.update(CHECKS)
+    if suite == "jbv1-dark-display":
+        from jbv1_dark_display import CHECKS
+        checks.update(CHECKS)
     if suite == "jbv1-dut-reset":
         from jbv1_dut_reset import CHECKS
         checks.update(CHECKS)
@@ -96,8 +99,9 @@ def required_checks(suite: str) -> set[str]:
         from jbv1_programming import CHECKS
         checks.update(CHECKS)
     if suite == "jbv1-profiles":
-        from jbv1_profiles import CHECKS
-        checks.update(CHECKS)
+        from jbv1_profiles import profile_checks
+        from jbv1_profile_options import select_option
+        checks.update(profile_checks(select_option(profile_option)))
     if suite == "jbv1-sweep-writes":
         from jbv1_sweep_write_recipe import CHECKS
         checks.update(CHECKS)
@@ -111,6 +115,14 @@ def required_checks(suite: str) -> set[str]:
         from jbv1 import SOFT_MUTE_CHECKS
         checks.update(SOFT_MUTE_CHECKS)
     return checks
+
+
+def selected_required_checks(args) -> set[str]:
+    """Keep the default one-argument recipe seam; select extra profile options explicitly."""
+    option = getattr(args, "jbv1_profile_option", "laser")
+    if args.suite == "jbv1-profiles" and option != "laser":
+        return required_checks(args.suite, profile_option=option)
+    return required_checks(args.suite)
 
 
 class DutLease(ManagedDutLease):
@@ -642,7 +654,8 @@ class Runner:
                 "jbv1-programming-recovery.json", "jbv1-sweeps-recovery.json", "jbv1-profiles-recovery.json", "jbv1-quiet-recovery.json", "jbv1-background-recovery.json",
                 "jbv1-alerts-recovery.json", "jbv1-live-interruption-recovery.json", "jbv1-live-interruption-startup.json",
                 "jbv1-sweep-write-recovery.json", "jbv1-dut-reset-recovery.json",
-                "jbv1-dut-reset-startup.json", "jbv1-multiple-alerts-recovery.json")):
+                "jbv1-dut-reset-startup.json", "jbv1-multiple-alerts-recovery.json",
+                "jbv1-dark-display-recovery.json", "jbv1-dark-display-startup.json")):
             try:
                 from jbv1 import restore_android
                 restore_android(self)
@@ -811,6 +824,9 @@ class Runner:
                 if self.args.suite == "jbv1-live-interruption":
                     from jbv1_live_interruption import run_interruption
                     self.checks.extend(run_interruption(self))
+                if self.args.suite == "jbv1-dark-display":
+                    from jbv1_dark_display import run_dark
+                    self.checks.extend(run_dark(self))
                 if self.args.suite == "jbv1-dut-reset":
                     from jbv1_dut_reset import run_reset
                     self.checks.extend(run_reset(self))
@@ -888,6 +904,9 @@ class Runner:
                 if self.args.suite == "jbv1-live-interruption":
                     from jbv1_live_interruption import analyze_interruption
                     self.checks.extend(analyze_interruption(self.directory))
+                if self.args.suite == "jbv1-dark-display":
+                    from jbv1_dark_display import analyze as analyze_dark
+                    self.checks.extend(analyze_dark(self.directory))
                 if self.args.suite == "jbv1-dut-reset":
                     from jbv1_dut_reset import analyze_reset
                     self.checks.extend(analyze_reset(self.directory))
@@ -900,7 +919,7 @@ class Runner:
             except Exception as exc:
                 error = error or f"Visual analysis incomplete: {exc}"
         if self.args.command == "run":
-            expected = required_checks(self.args.suite)
+            expected = selected_required_checks(self.args)
             names = [row.get("check") for row in self.checks if row.get("check") in expected]
             if set(names) != expected or len(names) != len(expected):
                 error = error or "The selected suite's complete, unique checks are required"
@@ -912,7 +931,7 @@ class Runner:
                   "firmware_changed": False, "no_device_receipt_latency_claim": True}
         if self.args.command == "run":
             report["scope"] = self.args.suite
-            report["required_checks"] = sorted(required_checks(self.args.suite))
+            report["required_checks"] = sorted(selected_required_checks(self.args))
             report["full_hardware_coverage"] = False
             report["not_exercised"] = ["physical_touch_and_boot_actuation", "power_supply_faults",
                                        "real_v1_apply", "physical_alp_gps_obd_transports"]
@@ -1209,7 +1228,7 @@ def analyze(directory: Path, *, tolerance: float = .35, checks: list[dict] | Non
 def run_cycles(args, directory: Path, runner_factory=Runner) -> dict:
     """Fixed complete suite cycles; never resume an interrupted mutation phase."""
     manifest = {"schema": 1, "suite": args.suite, "requested_cycles": args.cycles,
-                "required_checks": sorted(required_checks(args.suite)), "cycles": [],
+                "required_checks": sorted(selected_required_checks(args)), "cycles": [],
                 "active_cycle": None, "result": "INCOMPLETE"}
     atomic_json(directory / "campaign.json", manifest)
     error = None
@@ -1223,7 +1242,7 @@ def run_cycles(args, directory: Path, runner_factory=Runner) -> dict:
             options.campaign_baseline = str(directory / "cycle-0001") if number > 1 else None
             result = runner_factory(options, child).execute()
             if result["result"] == "PASS":
-                expected = required_checks(args.suite)
+                expected = selected_required_checks(args)
                 names = [row.get("check") for row in result.get("checks", [])]
                 if (result.get("scope") != args.suite or set(names) != expected
                         or len(names) != len(expected)
@@ -1284,6 +1303,9 @@ def main(argv=None):
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
     parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", *JBV1_SUITES), default="all")
+    from jbv1_profile_options import OPTIONS
+    parser.add_argument("--jbv1-profile-option", choices=tuple(OPTIONS), action="append",
+                        help="selected generated-profile checkbox for jbv1-profiles run (default: laser)")
     parser.add_argument("--detector-model", help="explicit canonical detector model or owned original_model JSON envelope for explicit-model JBV1 suites")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
@@ -1299,6 +1321,12 @@ def main(argv=None):
     parser.add_argument("--tolerance", type=float, default=.35,
                         help="predeclared optical observation allowance, not a device latency guarantee")
     args = parser.parse_args(argv)
+    if args.jbv1_profile_option is not None:
+        if args.command != "run" or args.suite != "jbv1-profiles" or len(args.jbv1_profile_option) != 1:
+            parser.error("jbv1-profile-option is a single jbv1-profiles run-only selection")
+        args.jbv1_profile_option = args.jbv1_profile_option[0]
+    else:
+        args.jbv1_profile_option = "laser"
     os.umask(0o077)
     if not .1 <= args.tolerance <= .5:
         parser.error("observation tolerance must be 0.1 through 0.5 seconds")
@@ -1328,7 +1356,7 @@ def main(argv=None):
             args.android_observer_apk_sha256 = hashlib.sha256(helper.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", args.android_observer_apk_sha256):
             parser.error("android-observer-apk-sha256 requires a lowercase SHA-256 digest")
-    if args.command == "run" and args.suite in ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts"):
+    if args.command == "run" and args.suite in ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
         if not args.detector_model:
             parser.error(args.suite + " requires an explicit --detector-model")
         if args.suite == "jbv1-sweep-writes":
@@ -1341,6 +1369,8 @@ def main(argv=None):
             from jbv1_alerts import load_alert_model as load_detector_model
         elif args.suite == "jbv1-live-interruption":
             from jbv1_live_interruption import load_interruption_model as load_detector_model
+        elif args.suite == "jbv1-dark-display":
+            from jbv1_dark_display import load_dark_model as load_detector_model
         elif args.suite == "jbv1-dut-reset":
             from jbv1_dut_reset import load_reset_model as load_detector_model
         elif args.suite == "jbv1-multiple-alerts":
@@ -1404,7 +1434,7 @@ def main(argv=None):
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")

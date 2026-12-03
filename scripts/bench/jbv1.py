@@ -217,7 +217,9 @@ def _restore_app(runner, path):
         from jbv1_quiet import assert_restored
         assert_restored(runner)
     guarded_modules = set()
-    for filename, module in (("jbv1-dut-reset-recovery.json", "jbv1_dut_reset"),
+    for filename, module in (("jbv1-dark-display-recovery.json", "jbv1_dark_display"),
+            ("jbv1-dark-display-startup.json", "jbv1_dark_display"),
+            ("jbv1-dut-reset-recovery.json", "jbv1_dut_reset"),
             ("jbv1-dut-reset-startup.json", "jbv1_dut_reset"),
             ("jbv1-multiple-alerts-recovery.json", "jbv1_multiple_alerts"),
             ("jbv1-background-recovery.json", "jbv1_background"),

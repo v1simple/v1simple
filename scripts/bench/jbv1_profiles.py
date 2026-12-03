@@ -28,6 +28,7 @@ from jbv1 import (
 from jbv1 import RECOVERY_FILE as APP_RECOVERY_FILE
 from jbv1_controls import _command_valid
 from jbv1_profile_contract import CF_TARGET, _save_context, grade_profile_save
+from jbv1_profile_options import LASER, record_matches, require_option, select_option
 from jbv1_profile_editor import (
     CATALOG_ACTIVITY,
     EDITOR_ACTIVITY,
@@ -93,11 +94,25 @@ def load_detector_model(value, *, expected_sha256=None):
 
 
 SCOPE = "generated-profile front Laser Save/off/on; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
+def option_scope(option=LASER):
+    option = require_option(option)
+    return "generated-profile " + option.label + " Save/off/on; original six bytes/mode/sweep association and named profiles; generated usage/selection metadata may change"
+
+
+def profile_checks(option=LASER):
+    option = require_option(option)
+    return (SNAPSHOT_CHECK, CHECK if option is LASER else "jbv1_profile_ka_band_write",
+            RESTORATION_CHECK, LIFECYCLE_CHECK, "jbv1_android_restoration")
+
+
 SAVE_TARGET = {"package": PACKAGE, "resource_id": PACKAGE+":id/btSave", "text": "SAVE",
                "class_name": "android.widget.Button", "visible": True}
 
 
-def owned_save_source(intent, observations):
+def owned_save_source(intent, observations, *, option=LASER):
+    option = require_option(option)
+    if ("option" in intent and not record_matches(intent["option"], option)) or ("option" not in intent and option is not LASER):
+        return None
     action = intent.get("action", {})
     before = intent["before_ui"]
     if (not _bounds(action.get("host_bounds_ns"))
@@ -133,18 +148,18 @@ def owned_save_source(intent, observations):
             or source.get("foreground_activity") != EDITOR_ACTIVITY
             or source.get("fields", {}).get("screen") != "programming"
             or source.get("fields", {}).get("name") != "Unknown"
-            or source["fields"].get("laser_enabled") is not intent["enabled"]
+            or source["fields"].get(option.field) is not intent["enabled"]
             or not _exact(source["fields"].get("user_bytes"), intent["target_user_bytes"])
             or source["fields"].get("profile_mode") != 3 or original.get("mode") != 56
             or not _save_context(action, intent["enabled"], 3,
-                require_native_admission=action.get("outcome") != "error")):
+                require_native_admission=action.get("outcome") != "error", option=option)):
         return None
     return source
 
 
-def read_fields(snapshot):
+def read_fields(snapshot, *, option=LASER):
     if snapshot.foreground_activity == EDITOR_ACTIVITY:
-        return read_profile_editor(snapshot)
+        return read_profile_editor(snapshot, option=option)
     if snapshot.foreground_activity == CATALOG_ACTIVITY:
         return {"screen": "profiles_catalog", "catalog": read_profile_catalog(snapshot)}
     fields = read_v1_fields(snapshot)
@@ -160,6 +175,10 @@ def read_fields(snapshot):
 
 
 class Navigation(SharedNavigation):
+    def __init__(self, runner, driver, proof, path, *, option=LASER):
+        super().__init__(runner, driver, proof, path)
+        self.option = require_option(option)
+
     def catalog(self, *, deadline_ns):
         row = self.driver.observe("before_profiles_navigation", deadline_ns=deadline_ns)
         if row["fields"].get("screen") == "profiles_catalog":
@@ -200,7 +219,7 @@ class Navigation(SharedNavigation):
                 observed = self.editor(deadline_ns=deadline_ns, key=row["name"])
                 entries.append({"catalog_name": row["name"], "witness": deepcopy(observed)})
         after = self.catalog(deadline_ns=deadline_ns)["fields"]["catalog"]
-        return admit_sorter_inventory(before, entries, model, after_catalog=after)
+        return admit_sorter_inventory(before, entries, model, after_catalog=after, option=self.option)
 
     def association(self, before, *, deadline_ns):
         if before["fields"].get("sweep_association"):
@@ -230,13 +249,25 @@ class Navigation(SharedNavigation):
 
 
 class Owner:
-    def __init__(self, runner, navigation, initial, catalog, logical, binding):
+    def __init__(self, runner, navigation, initial, catalog, logical, binding, *, option=LASER):
+        self.option = require_option(option)
         self.runner, self.navigation, self.driver = runner, navigation, navigation.driver
+        if getattr(navigation, "option", LASER) is not option:
+            raise Incomplete("profile navigation and recovery option disagree")
+        inventory = navigation.proof.get("sorter_inventory")
+        if option is not LASER and (not isinstance(inventory, dict) or not record_matches(inventory.get("option"), option)):
+            raise Incomplete("selected option lacks its complete future-target matcher inventory")
         self.original = deepcopy(initial["model"])
+        if option is not LASER:
+            admitted = admit_sorter_inventory(inventory["catalog"], inventory["entries"], self.original,
+                after_catalog=catalog, option=option)
+            if not _exact(admitted, inventory):
+                raise Incomplete("selected option inventory projection changed before ownership")
         self.path = Path(runner.directory)/RECOVERY_FILE
         if self.path.exists():
             raise Incomplete("programming recovery owner already exists")
-        self.data = {"schema": 1, "binding": binding, "scope": SCOPE, "original_model": self.original,
+        self.data = {"schema": 1, "binding": binding, "scope": option_scope(option),
+            "option": option.record(), "original_model": self.original,
             "baseline": deepcopy(initial), "catalog_baseline": deepcopy(catalog),
             "profile_baseline": admit_profile_baseline(catalog, logical["fields"], self.original),
             "sorter_inventory": deepcopy(navigation.proof.get("sorter_inventory")),
@@ -252,6 +283,8 @@ class Owner:
         self.navigation.save()
 
     def current(self, events=None):
+        if not record_matches(self.data.get("option"), self.option):
+            raise Incomplete("profile recovery descriptor changed")
         if events is None:
             _pump(self.runner)
             events = self.runner.replay.events
@@ -270,7 +303,7 @@ class Owner:
                 matches = []
                 for intent in self.data["intents"]:
                     action = intent.get("action", {})
-                    if (intent["event_start_index"] <= index and owned_save_source(intent, self.driver.observations) is not None
+                    if (intent["event_start_index"] <= index and owned_save_source(intent, self.driver.observations, option=self.option) is not None
                             and action.get("input_method") == "semantic_click"
                             and action.get("target", {}).get("resource_id") == PACKAGE+":id/btSave"
                             and action.get("value") is intent["enabled"]
@@ -300,19 +333,20 @@ class Owner:
             observed_until_ns=intent["closed_ns"], association_witness=intent["association_witness"],
             association_actions=intent.get("association_actions"),
             post_association_witness=intent.get("reopened", {}).get("editor", {}).get("association_witness"),
-            post_association_actions=intent.get("reopened", {}).get("editor", {}).get("association_actions"))
+            post_association_actions=intent.get("reopened", {}).get("editor", {}).get("association_actions"), option=self.option)
 
     def change(self, initial, logical, enabled, *, restoring=False, body_only=False):
+        if type(enabled) is not bool:
+            raise Incomplete("profile Save requires a typed selected checkbox state")
         before_model = self.current()
-        if not _exact(before_model, initial["model"]) or logical["fields"]["laser_enabled"] is not (not enabled):
+        if not _exact(before_model, initial["model"]) or logical["fields"].get(self.option.field) is not (not enabled):
             raise Incomplete("profile Save lacks an independently read opposite state")
         original_body = self.data["profile_baseline"]["body"]
-        expected = deepcopy(original_body["user_bytes"])
-        expected[0] = (expected[0] | 8) if enabled else (expected[0] & ~8)
+        expected = self.option.target(original_body["user_bytes"], enabled)
         before_body = {key: logical["fields"][key] for key in original_body}
         known_bodies = [{**original_body, "user_bytes": intent["target_user_bytes"]}
                        for intent in self.data["intents"]
-                       if owned_save_source(intent, self.driver.observations) is not None]
+                       if owned_save_source(intent, self.driver.observations, option=self.option) is not None]
         if body_only and (not restoring or not _exact(before_model, self.original)
                           or not any(_exact(before_body, body) for body in known_bodies)
                           or _exact(before_body, original_body)):
@@ -321,12 +355,13 @@ class Owner:
             raise Incomplete("profile editor differs from its original or owned logical body")
         if restoring and expected != self.original["userBytes"]:
             raise Incomplete("profile compensation may target only original full bytes")
-        action = ProfileNavigation(self.driver).stage_laser(not enabled)
+        action = ProfileNavigation(self.driver, option=self.option).stage_option(not enabled)
         self.navigation.save()
-        staged = self.navigation.wait({"screen": "programming", "laser_enabled": enabled, "user_bytes": expected},
-            "profile_laser_staged", start_ns=action["host_bounds_ns"][1], deadline_ns=time.monotonic_ns()+15_000_000_000)
+        staged = self.navigation.wait({"screen": "programming", self.option.field: enabled, "user_bytes": expected},
+            "profile_" + self.option.key + "_staged", start_ns=action["host_bounds_ns"][1], deadline_ns=time.monotonic_ns()+15_000_000_000)
         pending = time.monotonic_ns()
         intent = {"id": len(self.data["intents"])+1, "restoring": restoring, "enabled": enabled,
+            "option": self.option.record(),
             "body_only_compensation": body_only,
             "before_ui": deepcopy(logical["witness"]), "before_model": deepcopy(before_model),
             "association_witness": deepcopy(logical["association_witness"]), "baseline": deepcopy(initial["wire"]),
@@ -339,7 +374,7 @@ class Owner:
         self.save()
         action_count = len(self.driver.actions)
         try:
-            intent["action"] = deepcopy(ProfileNavigation(self.driver).save(staged["fields"]))
+            intent["action"] = deepcopy(ProfileNavigation(self.driver, option=self.option).save(staged["fields"]))
             self.save()
             self.navigation.wait({"screen": "profiles_catalog"}, "profile_saved_catalog",
                 start_ns=intent["action"]["host_bounds_ns"][1], deadline_ns=intent["workflow_deadline_ns"])
@@ -400,7 +435,7 @@ class Owner:
         if not _exact(current, self.original) or not _exact(current_body, original_body):
             if any(row["restoring"] for row in self.data["intents"]):
                 raise Incomplete("an original-profile Save was already attempted; no input retry is authorized")
-            read = self.change(read["wire"], read["editor"], bool(self.original["userBytes"][0]&8), restoring=True,
+            read = self.change(read["wire"], read["editor"], self.option.value(self.original["userBytes"]), restoring=True,
                                body_only=_exact(current, self.original))
             current, fields = self.current(), read["editor"]["fields"]
         if not _exact(current, self.original):
@@ -451,7 +486,7 @@ class Owner:
             raw_xml = source.read_bytes()
             if source.is_symlink() or hashlib.sha256(raw_xml).hexdigest() != row["ui_xml_sha256"]:
                 raise Incomplete("profile original XML changed")
-            actual = read_fields(SimpleNamespace(raw_xml=raw_xml, nodes=parse_ui(raw_xml), foreground_activity=row["foreground_activity"]))
+            actual = read_fields(SimpleNamespace(raw_xml=raw_xml, nodes=parse_ui(raw_xml), foreground_activity=row["foreground_activity"]), option=self.option)
             if not _exact(actual, row["fields"]):
                 raise Incomplete("profile derived projection changed")
         self.data["final_source_admission"] = "verified"
@@ -481,6 +516,10 @@ class Owner:
 def run_profiles(runner):
     """Run through the existing programming suite lifecycle, without a camera."""
     from behavior_capture import ReplaySession, jbv1_programming_scenario
+    option = select_option(getattr(runner.args, "jbv1_profile_option", LASER.key))
+    scope = option_scope(option)
+    checks = profile_checks(option)
+    write_check = checks[1]
     if runner.journal is None:
         raise Incomplete("profile recipe requires the existing DUT recovery owner")
     saved = runner.journal.value["baseline"]
@@ -516,14 +555,14 @@ def run_profiles(runner):
     atomic_json(fixture_path, seed)
     fixture["selected_model_path"] = "jbv1/fixture-original.json"
     fixture["selected_model_sha256"] = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
-    proof = {"schema": 1, "scope": SCOPE, "identity": _identity(runner.expected), "checks": [],
+    proof = {"schema": 1, "scope": scope, "option": option.record(), "identity": _identity(runner.expected), "checks": [],
              "app_lifecycle": [], "collection_completed": False, "fixture_source": deepcopy(fixture)}
     path = directory/"profiles.json"
     driver = Jbv1Driver(device, directory/"android", session_id="profile-"+str(time.monotonic_ns()),
-                        package=PACKAGE, read_fields=read_fields)
+                        package=PACKAGE, read_fields=lambda snapshot: read_fields(snapshot, option=option))
     driver._record(initial, "original_disconnected_main")
-    navigation = Navigation(runner, driver, proof, path)
-    runner.plan["jbv1"] = {"proof_file": "jbv1/profiles.json", "scope": SCOPE}
+    navigation = Navigation(runner, driver, proof, path, option=option)
+    runner.plan["jbv1"] = {"proof_file": "jbv1/profiles.json", "scope": scope, "option": option.record()}
     atomic_json(Path(runner.directory)/"observations.json", runner.plan)
     owner, failure, normal, replay = None, None, None, None
     try:
@@ -561,9 +600,9 @@ def run_profiles(runner):
         binding = {"identity": _identity(runner.expected), "serial": info.serial, "boot_id": info.boot_id,
                    "package": PACKAGE, "version_name": app.version_name, "version_code": app.version_code,
                    "observer_apk_sha256": initial_read["witness"]["observer_apk_sha256"]}
-        owner = Owner(runner, navigation, initial_read, catalog, logical, binding)
+        owner = Owner(runner, navigation, initial_read, catalog, logical, binding, option=option)
         owner.current()
-        proof["checks"].append({"check": SNAPSHOT_CHECK, "result": "PASS", "scope": SCOPE,
+        proof["checks"].append({"check": SNAPSHOT_CHECK, "result": "PASS", "scope": scope,
                                  "baseline": deepcopy(initial_read), "profile_editor": deepcopy(logical)})
         changed = owner.change(initial_read, logical, False)
         owner.change(changed["wire"], changed["editor"], True, restoring=True)
@@ -592,7 +631,7 @@ def run_profiles(runner):
                 proof["checks"].append({"check": LIFECYCLE_CHECK, "result": "PASS", "scope": "finite clear source; graceful original modeled fixture flushed"})
                 sealed = owner.seal(digest)
                 proof["checks"].extend([
-                    {**sealed[0], "check": CHECK}, {**sealed[1], "check": RESTORATION_CHECK}])
+                    {**sealed[0], "check": write_check}, {**sealed[1], "check": RESTORATION_CHECK}])
             except BaseException as exc:  # noqa: BLE001 - independent preservation must run on interruption
                 failure = failure or exc
                 proof.update(final_evidence_error=str(exc), collection_completed=False)
@@ -608,7 +647,7 @@ def run_profiles(runner):
             except BaseException as exc:  # noqa: BLE001 - independent preservation must run on interruption
                 failure = failure or exc
                 proof.update(target_admission_error=str(exc), collection_completed=False)
-        for check in CHECKS[:-1]:
+        for check in checks[:-1]:
             if not any(row.get("check") == check for row in proof["checks"]):
                 proof["checks"].append({"check": check, "result": "FAIL" if isinstance(failure, BehaviorFailure) else "INCOMPLETE",
                                          "reason": str(failure) if failure else "required profile evidence absent"})

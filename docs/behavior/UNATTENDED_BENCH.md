@@ -182,8 +182,8 @@ needs 1 GB, records original XML and command/readback evidence, and starts no
 camera. It qualifies programming through the real app and physical proxy with
 the controlled detector model, rather than physical RF behavior.
 
-`--suite jbv1-profiles` tests front Laser through the full profile editor's
-**Save** route. It is separate from the three-case Quick Change aggregate;
+`--suite jbv1-profiles` tests a selected detector checkbox through the full profile
+editor's **Save** route. Front Laser is the default. It is separate from the three-case Quick Change aggregate;
 an accepted Quick Change input that sends no write cannot pass either recipe.
 Supply `--detector-model <JSON>` explicitly, using a complete canonical detector
 model or an owned recovery document's `original_model`. The selected model is
@@ -194,7 +194,7 @@ fresh independent settings replies to agree. There is no implicit saved model.
 
 This route requires the preexisting generated `Unknown.G2` profile. It inventories
 every Gen2 profile before Connect, excludes possible matching ties for both the
-original and Laser-off bodies, and reads the hidden **Current** sweep association
+original and selected-off bodies, and reads the hidden **Current** sweep association
 through an unsaved reveal/revert. Each Save needs a native receipt, the actual
 complete settings write, a subsequent independent six-byte reply and the reopened
 editor. It restores the complete original model and logical profile body, then
@@ -204,6 +204,14 @@ logical preservation with matching effects excluded for the unchanged catalog,
 not a complete app-database backup. Unresolved ownership blocks verified app
 shutdown. The suite uses the shared DUT lease and recovery journal, needs 1 GB,
 and starts no camera. It does not qualify the main-screen Laser glyph or RF.
+
+Select Ka Band with `--jbv1-profile-option ka-band`. It exercises the visible
+**Ka** checkbox and the exact `7F→7B→7F` first-byte round trip while preserving
+the other five bytes, mode, sweeps and catalog. The option is a single selection
+for a `jbv1-profiles` run; `laser` retains the default check set and `ka-band`
+requires its own write check. Other checkboxes and radio groups require their
+own admitted input and preservation cases. This setting route adds no optical
+Ka alert, detector-speaker or RF qualification.
 
 `--suite jbv1-quiet-handoff` checks one local/phone/local volume-ownership
 sequence through the shared Runner. Supply `--detector-model <JSON>` explicitly:
@@ -286,6 +294,55 @@ model admission and 12 GB camera reservation:
   show the expected physical primary, secondary cards and proxy rune. App ranking
   is observed; matching the source priority is not imposed on the app. This does
   not qualify track IDs, ranking preferences, short-alert timing, RF or audio.
+
+The explicit `--suite jbv1-dark-display` recipe uses that same two-slot model,
+12 GB camera reservation, and existing Runner:
+
+```sh
+./behavior-bench.sh run --suite jbv1-dark-display \
+  --git <installed-firmware-git> --image <installed-image> \
+  --android-serial <selected-device> --android-observation observer \
+  --android-observer-apk-sha256 <installed-helper-sha256> \
+  --detector-model <absolute-controlled-model.json> \
+  --out-dir <absolute-new-private-run-directory>
+```
+
+It requires the supported JBV1 `2026.11.04` / `2026110400` package and the current
+observer-backed tablet contract, saved proxy on with OBD/AutoPush off, existing
+quiet policies off, and a fresh native **V1 display mode: NO ACTION** value.
+It preserves the complete visible display-policy rows; partial and unseen rows
+remain explicitly unobserved. No app preference is changed to prepare the case.
+During one continuous eligible Ka warning it opens the actual display popup,
+sends detector-display OFF (`0x32`), observes fresh returned display-power bit
+`0x08` clear, then sends ON (`0x33`) and observes that bit set. The ON route first
+observes the old popup expire to actual Main, opens one fresh popup, and acts
+within the original response deadline. A uniquely authenticated native refusal
+that proves zero input may admit one fresh ON controller request; an attempted
+or uncertain input is terminal and cannot be repeated.
+
+App state is independently decoded from XML/PNG/XML brackets against all seven
+competing display drawables extracted from the exact owned installed APK. The
+run privately retains the pulled APK, its remote and local hashes, package tuple,
+asset hashes and extraction receipt. Unknown, partial, decorated or ambiguous
+pixels stay INCOMPLETE; source commands and returned bits never fill a UI value.
+No proprietary reference raster is included in the repository.
+
+Every original camera exposure from the settled pre-OFF warning through settled
+post-ON warning, including both controls and popup expiry, must show the complete
+Ka warning and green proxy indicator. Decoder jobs are bounded to at most 300
+original exposures; their frame identities and clocks must exactly cover the
+selected interval without omissions, duplicates or retiming. This verifies the
+intentional V1Simple behavior: detector-display power can be off while V1Simple
+continues showing the warning. It does not require DUT blanking or establish RF,
+audio, HCI, events between exposures or panel-only latency.
+
+The five required checks cover actual command/feedback, independent current app
+drawables, continued physical warning plus indicator, complete source/settings
+return and Android restoration. A failure first closes qualification, positively
+stops the owned app, and may use one durable recovery-only source toggle to
+restore a freshly proven OFF state. Such compensation cannot qualify app ON.
+Unresolved source, process, transient power or preference ownership blocks the
+default app stop; Android timeout and DUT recovery still run independently.
 
 These camera suites reserve 12 GB per cycle. Background and live interruption
 change no app preferences; broader alerts temporarily use journaled display and

@@ -5,6 +5,8 @@ It does not rename/delete profiles or claim app-database timestamp restoration.
 """
 from __future__ import annotations
 
+from jbv1_profile_options import LASER, require_option
+
 import re
 from copy import deepcopy
 
@@ -112,12 +114,13 @@ def read_profile_catalog(snapshot):
     return values
 
 
-def read_profile_editor(snapshot):
+def read_profile_editor(snapshot, *, option=LASER):
     """Read captured checked state, including raw offscreen logical widgets.
 
     Offscreen values can describe the editor's complete logical payload. They
     never authorize input; the target checkbox and Save each require visibility.
     """
+    option = require_option(option)
     nodes = _nodes(snapshot, EDITOR_ACTIVITY)
     name = _one(nodes, "etName", visible=True)
     save = _one(nodes, "btSave", visible=True)
@@ -161,11 +164,12 @@ def read_profile_editor(snapshot):
         if len(labels) != 1 or not labels[0].text:
             raise Incomplete("profile sweep association has no actual selected label")
         association = labels[0].text
-    laser = _one(nodes, "cbLaser", visible=True)
-    if not laser.enabled or not laser.clickable or 16 not in laser.action_ids:
-        raise Incomplete("profile Laser checkbox does not authorize a fresh native click")
+    target = _one(nodes, option.control, visible=True)
+    if (not target.enabled or not target.clickable or 16 not in target.action_ids
+            or (option is not LASER and target.text != option.caption)):
+        raise Incomplete("selected profile checkbox does not authorize a fresh captioned native click")
     return {"screen": "programming", "profile_editor": True, "name": name.text,
-            "laser_enabled": checked["cbLaser"], "user_bytes": payload,
+            "laser_enabled": checked["cbLaser"], "ka_enabled": checked["cbKaBand"], "user_bytes": payload,
             "profile_mode": RADIO_GROUPS["mode"].index(selected["mode"]) + 1,
             "sweep_association": association, "checked": checked,
             "visible_controls": visible, "full_byte_app_database_restoration": False}
@@ -222,13 +226,14 @@ def verify_profile_return(baseline, catalog, editor):
             "full_byte_app_database_restoration": False}
 
 
-def admit_sorter_inventory(catalog, entries, original_model, *, after_catalog):
+def admit_sorter_inventory(catalog, entries, original_model, *, after_catalog, option=LASER):
     """Prove profile sort/cache priority cannot break a current-catalog tie.
 
     Mode is deliberately ignored because the matcher has a mode-free pass.
     Clearing K conservatively covers its Euro-only K-bit comparison exception.
     At most one Gen1 entry is supported, so it has no Gen1 tie either.
     """
+    option = require_option(option)
     if not _exact(catalog, after_catalog):
         raise Incomplete("read-only profile inventory changed the catalog")
     names = [row["name"] for row in catalog if row["name"].endswith(".G2")]
@@ -253,13 +258,14 @@ def admit_sorter_inventory(catalog, entries, original_model, *, after_catalog):
             ("name", "user_bytes", "profile_mode", "sweep_association", "checked")}
     if not _exact(bodies[GENERATED_KEY]["user_bytes"], original_model.get("userBytes")):
         raise Incomplete("generated profile inventory does not contain the independently saved original bytes")
-    target = deepcopy(bodies[GENERATED_KEY]["user_bytes"])
-    target[0] &= ~8
+    original_bytes = bodies[GENERATED_KEY]["user_bytes"]
+    target = option.target(original_bytes, not option.value(original_bytes))
     target_key = (target[0] & ~2, *target[1:])
     if any((body["user_bytes"][0] & ~2, *body["user_bytes"][1:]) == target_key
            for name, body in bodies.items() if name != GENERATED_KEY):
-        raise Incomplete("the owned Laser-off profile would create a matcher tie with a named profile")
+        raise Incomplete("the selected option target would create a matcher tie with a named profile")
     return {"catalog": deepcopy(catalog), "entries": deepcopy(entries), "bodies": bodies,
+            "option": option.record(),
             "normalized_keys": [list(key) for key in normalized],
             "target_normalized_key": list(target_key),
             "selection_effect": "none for the unchanged captured catalog; all possible matcher ties excluded",
@@ -285,8 +291,9 @@ def _exact(left, right):
 
 class ProfileNavigation:
     """Small UI route for the existing driver; no source/replay ownership."""
-    def __init__(self, driver):
+    def __init__(self, driver, *, option=LASER):
         self.driver = driver
+        self.option = require_option(option)
 
     def open_generated(self):
         return self.open_profile(GENERATED_KEY)
@@ -299,22 +306,28 @@ class ProfileNavigation:
             clickable_ancestor=True)
 
     def stage_laser(self, original):
+        if self.option is not LASER:
+            raise Incomplete("stage_laser is reserved for the default Laser route")
+        return self.stage_option(original)
+
+    def stage_option(self, original):
         if type(original) is not bool:
             raise Incomplete("profile checkbox input requires its actual original state")
-        return self.driver.semantic_click("stage_profile_laser",
-            Selector(package=PACKAGE, resource_id=PACKAGE + ":id/cbLaser", text="Laser", visible=True),
+        return self.driver.semantic_click("stage_profile_" + self.option.key,
+            Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control, text=self.option.caption, visible=True),
             expected_checked=original, checkable_target=True, value=not original)
 
     def save(self, editor):
-        if (editor.get("name") != GENERATED_NAME or type(editor.get("laser_enabled")) is not bool
-                or editor.get("profile_mode") not in (1, 2, 3)):
+        if (editor.get("name") != GENERATED_NAME or type(editor.get(self.option.field)) is not bool
+                or type(editor.get("profile_mode")) is not int or editor.get("profile_mode") not in (1, 2, 3)):
             raise Incomplete("Save requires the actual selected generated editor state")
-        value = editor["laser_enabled"]
+        value = editor[self.option.field]
         mode_id, mode_text = (("rbAllBogeys", "All-Bogeys"), ("rbLogic", "Logic"),
                               ("rbAdvLogic", "Adv Logic"))[editor["profile_mode"] - 1]
         context = (
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/etName", text=GENERATED_NAME, visible=True),
-            Selector(package=PACKAGE, resource_id=PACKAGE + ":id/cbLaser", text="Laser", checked=value, visible=True),
+            Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + self.option.control,
+                     text=self.option.caption, checked=value, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/rbV4", text="Gen2 (v4.1)", checked=True, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/rbUSA", text="USA", checked=True, visible=True),
             Selector(package=PACKAGE, resource_id=PACKAGE + ":id/" + mode_id, text=mode_text, checked=True, visible=True),

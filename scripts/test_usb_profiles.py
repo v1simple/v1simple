@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import struct
 from types import SimpleNamespace
 import sys
 import tempfile
@@ -917,13 +918,13 @@ class USBProfilesTests(unittest.TestCase):
             with self.assertRaises(usb.ProfileError):
                 usb.encode_bundle(document)
 
-    def test_serial_controls_are_false_before_open_and_reenumeration_keeps_identity(self):
+    def test_serial_open_releases_rts_before_dtr_and_reenumeration_keeps_identity(self):
         events = []
         class Port:
             def open(self):
                 events.append((self.port, self.dtr, self.rts))
             def close(self):
-                pass
+                events.append(("close", self.dtr, self.rts))
         first = SimpleNamespace(device="/fixture/one", vid=0x303A, pid=0x1001,
                                 serial_number="fixture-serial", location="fixture-location")
         current = [first]
@@ -936,7 +937,106 @@ class USBProfilesTests(unittest.TestCase):
             current[:] = [SimpleNamespace(**{**vars(first), "device": "/fixture/two"})]
             link.open()
             link.close()
-        self.assertEqual(events, [("/fixture/one", False, False), ("/fixture/two", False, False)])
+        self.assertEqual(events, [("/fixture/one", True, True), ("close", False, False),
+                                  ("/fixture/two", True, True), ("close", False, False)])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX pyserial opening-order regression")
+    def test_real_posix_open_avoids_native_usb_reset_combination(self):
+        try:
+            import serial
+            import serial.serialposix as posix
+            from serial.tools import list_ports
+        except ImportError:
+            self.skipTest("pyserial is an optional USB transport dependency")
+        if not isinstance(serial.Serial(), posix.Serial):
+            self.skipTest("serial.Serial does not use the POSIX backend")
+        item = SimpleNamespace(device="/fixture/native-usb", vid=0x303A, pid=0x1001,
+                               serial_number="fixture-serial", location="fixture-location")
+
+        def exercise(previous_opening):
+            state = {"dtr": True, "rts": True}
+            transitions = []
+
+            def open_descriptor(path, flags):
+                self.assertEqual(path, item.device)
+                state.update(dtr=True, rts=True)  # Driver's asserted open state.
+                return 100
+
+            def modem_ioctl(descriptor, command, argument, *unused):
+                self.assertEqual(descriptor, 100)
+                self.assertIn(command, (posix.TIOCMBIS, posix.TIOCMBIC))
+                mask = struct.unpack("I", argument)[0]
+                for name, bit in (("dtr", posix.TIOCM_DTR), ("rts", posix.TIOCM_RTS)):
+                    if mask & bit:
+                        state[name] = command == posix.TIOCMBIS
+                transitions.append((state["dtr"], state["rts"]))
+                return 0
+
+            # Keep the real pyserial open() and modem-state methods. Only OS
+            # descriptor operations and unrelated termios setup are replaced.
+            with patch.object(list_ports, "comports", return_value=[item]), \
+                    patch.object(posix.os, "open", side_effect=open_descriptor), \
+                    patch.object(posix.os, "pipe", side_effect=[(200, 201), (202, 203)]), \
+                    patch.object(posix.os, "close"), patch.object(posix.fcntl, "fcntl"), \
+                    patch.object(posix.fcntl, "ioctl", side_effect=modem_ioctl), \
+                    patch.object(posix.Serial, "_reconfigure_port"), \
+                    patch.object(posix.Serial, "_reset_input_buffer"):
+                if previous_opening:
+                    port = serial.Serial()
+                    port.port = item.device
+                    port.dtr = False
+                    port.rts = False
+                    port.open()
+                    port.close()
+                else:
+                    link = usb.SerialLink()
+                    link.open()
+                    self.assertEqual((link.serial.dtr, link.serial.rts), (False, False))
+                    link.close()
+            return transitions
+
+        # False/True is the native USB reset combination. The negative control
+        # proves this fixture distinguishes the previous DTR-first opening.
+        self.assertIn((False, True), exercise(previous_opening=True))
+        self.assertNotIn((False, True), exercise(previous_opening=False))
+
+    def test_serial_open_and_line_setter_failures_close_the_unpublished_handle(self):
+        for failure in ("pre_dtr", "pre_rts", "open", "release_rts", "release_dtr", "cancel"):
+            with self.subTest(failure=failure):
+                instances = []
+
+                class Port:
+                    def __init__(self):
+                        self.opened = False
+                        self.closes = 0
+                        instances.append(self)
+
+                    def __setattr__(self, name, value):
+                        stage = ("release_" if self.__dict__.get("opened") else "pre_") + name
+                        if name in ("dtr", "rts") and stage == failure:
+                            raise OSError("line setter failed")
+                        if name == "rts" and stage == "release_rts" and failure == "cancel":
+                            raise KeyboardInterrupt("cancelled after open")
+                        object.__setattr__(self, name, value)
+
+                    def open(self):
+                        self.opened = True
+                        if failure == "open":
+                            raise OSError("partial open failed")
+
+                    def close(self):
+                        self.closes += 1
+                        self.opened = False
+
+                ports = SimpleNamespace(comports=lambda: [])
+                with patch.dict(sys.modules, {"serial": SimpleNamespace(Serial=Port),
+                                              "serial.tools": SimpleNamespace(list_ports=ports)}):
+                    link = usb.SerialLink("/fixture/native-usb")
+                    with self.assertRaises(KeyboardInterrupt if failure == "cancel" else OSError):
+                        link.open()
+                self.assertIsNone(link.serial)
+                self.assertEqual(len(instances), 1)
+                self.assertEqual(instances[0].closes, 1)
 
 
 if __name__ == "__main__":

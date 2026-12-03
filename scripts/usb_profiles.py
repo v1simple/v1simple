@@ -472,12 +472,17 @@ class SerialLink:
         port.baudrate = 115200
         port.timeout = 0.1
         port.write_timeout = 1
-        port.dtr = False
-        port.rts = False
         if os.name == "posix":
             port.exclusive = True
         try:
+            # Match Espressif's no-reset monitor opening sequence. POSIX
+            # pyserial applies DTR before RTS after the driver's initial open;
+            # deasserting DTR first can reset a native USB Serial/JTAG device.
+            port.dtr = True
+            port.rts = True
             port.open()
+            port.rts = False
+            port.dtr = False
         except BaseException:
             port.close()
             raise

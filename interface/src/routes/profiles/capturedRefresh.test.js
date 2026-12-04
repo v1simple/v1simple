@@ -108,7 +108,7 @@ async function nameAndSubmit(name) {
 }
 
 describe('deliberate detector capture and save', () => {
-    it('reviews fresh X off with missing volume and verifies the reopened profile against fresh bytes', async () => {
+    it('reviews fresh X off with missing volume and verifies fresh bytes after a busy reopen', async () => {
         const name = 'Fresh capture';
         const observed = requestedSnapshot(false);
         observed.observations.savedVolume = { available: false, main: null, muted: null };
@@ -124,6 +124,7 @@ describe('deliberate detector capture and save', () => {
             } },
             { method: 'GET', match: '/api/v1/profile?name=Fresh%20capture', respond: () => {
                 readbacks += 1;
+                if (readbacks === 1) return jsonResponse({ error: 'Profile storage busy; retry' }, 409);
                 return jsonResponse({ ...saved, editRevision: '0000000000000001',
                     settings: { ...observed.settings, bytes: saved.settings.bytes } });
             } }
@@ -147,7 +148,7 @@ describe('deliberate detector capture and save', () => {
             await screen.findByText('Profile "Fresh capture" saved and verified');
             expect(saved).toMatchObject({ name, createOnly: true, settings: { bytes: [254, 255, 255, 255, 255, 255] },
                 detector: { volume: { policy: 'unchanged' } } });
-            expect(readbacks).toBe(1);
+            expect(readbacks).toBe(2);
             expect(screen.queryByRole('region', { name: 'Review fresh detector capture' })).not.toBeInTheDocument();
         } finally { unmount(); }
     });

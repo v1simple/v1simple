@@ -295,8 +295,17 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             let verificationWarning = null;
             if (exactCapture) {
                 try {
-                    const result = await fetchJsonWithTimeout(
-                        `/api/v1/profile?name=${encodeURIComponent(name)}`, { cache: 'no-store' });
+                    const url = `/api/v1/profile?name=${encodeURIComponent(name)}`;
+                    const options = { cache: 'no-store' };
+                    let result = await fetchJsonWithTimeout(url, options);
+                    // Profile Save can start an SD backup. Its read lock can
+                    // briefly make the new profile unavailable to a GET.
+                    for (const delay of [150, 400, 800, 1400]) {
+                        if (result.status !== 409 || disposed) break;
+                        await new Promise((resolve) => setTimeout(resolve, delay));
+                        if (disposed) return;
+                        result = await fetchJsonWithTimeout(url, options, 1500);
+                    }
                     const saved = result.ok && result.data?.name === name && validEditRevision(result.data.editRevision)
                         ? decodedProfile(result.data) : null;
                     if (!saved || JSON.stringify(saved.settings.baseBytes) !== JSON.stringify(payload.settings.bytes) ||

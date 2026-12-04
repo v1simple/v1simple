@@ -154,6 +154,60 @@ describe('deliberate detector capture and save', () => {
     });
 
     it.each([
+        ['preserves the empty sweep slot on save and reopen', false],
+        ['warns when readback shifts Ka into the empty sweep slot', true]
+    ])('%s', async (_description, shiftReadback) => {
+        const observed = requestedSnapshot(false);
+        const slots = [
+            { index: 0, lowerMHz: 23910, upperMHz: 24250 },
+            { index: 1, lowerMHz: 0, upperMHz: 0 },
+            { index: 2, lowerMHz: 33800, upperMHz: 33900 }
+        ];
+        observed.observations.customFrequencies = {
+            definitionsAvailable: true, sectionsAvailable: true, maxIndexAvailable: true,
+            maxIndex: 2, effectiveDefinitions: slots,
+            sections: [
+                { index: 0, lowerMHz: 23908, upperMHz: 24252 },
+                { index: 1, lowerMHz: 33398, upperMHz: 36002 }
+            ]
+        };
+        let posted;
+        let reopened;
+        installProfiles([
+            ...captureRoutes(captureStatus('succeeded'), observed),
+            { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
+                posted = JSON.parse(init.body);
+                return jsonResponse({ success: true, editRevision: '0000000000000001' });
+            } },
+            { method: 'GET', match: '/api/v1/profile?name=Sweeps', respond: () => {
+                reopened = structuredClone(posted);
+                if (shiftReadback) {
+                    reopened.detector.customFrequencies.definitions = [
+                        slots[0], { ...slots[2], index: 1 }, { ...slots[1], index: 2 }
+                    ];
+                }
+                return jsonResponse({ ...reopened, editRevision: '0000000000000001',
+                    settings: { ...observed.settings, bytes: reopened.settings.bytes } });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await requestCapture();
+            await screen.findByRole('region', { name: 'Review fresh detector capture' });
+            await nameAndSubmit('Sweeps');
+            const message = await screen.findByText(/^Profile "Sweeps" (was saved|saved and verified)/);
+            if (shiftReadback) {
+                expect(message).toHaveTextContent('Its values could not be confirmed on reopening');
+                expect(screen.queryByText(/saved and verified/)).not.toBeInTheDocument();
+            } else {
+                expect(posted.detector.customFrequencies.definitions).toEqual(slots);
+                expect(reopened.detector.customFrequencies.definitions).toEqual(slots);
+                expect(message).toHaveTextContent('saved and verified');
+            }
+        } finally { unmount(); }
+    });
+
+    it.each([
         ['companion_owns_detector', /still controlled the detector/],
         ['wrong_detector', /did not match the captured detector/],
         ['interrupted', /interrupted before it finished/]

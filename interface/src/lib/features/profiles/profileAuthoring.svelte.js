@@ -61,6 +61,12 @@ function detectorConfigurationsEqual(left, right) {
         JSON.stringify(toApiDetectorConfiguration(right));
 }
 
+function sweepSlotsEqual(expected, actual) {
+    return Array.isArray(actual) && actual.length === expected.length &&
+        expected.every((slot, i) => actual[i]?.index === slot.index &&
+            actual[i].lowerMHz === slot.lowerMHz && actual[i].upperMHz === slot.upperMHz);
+}
+
 function inTheBoxConfigurationsEqual(left, right) {
     return JSON.stringify(toApiInTheBoxSettings(left)) === JSON.stringify(toApiInTheBoxSettings(right));
 }
@@ -102,6 +108,9 @@ async function postProfileSave(name, prepared, { createOnly, editRevision, exact
         inTheBox: toApiInTheBoxSettings(prepared.savedInTheBox),
         settings: exactCapture ? { bytes: prepared.savedSettings.baseBytes } : toApiSettings(prepared.savedSettings)
     };
+    if (prepared.capturedSweepSlots) {
+        payload.detector.customFrequencies.definitions = prepared.capturedSweepSlots;
+    }
     const result = await fetchWithTimeout('/api/v1/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -263,6 +272,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         const prepared = {
             description: description.description,
             savedSettings: cloneSettings(settings),
+            capturedSweepSlots: exactCapture ? source.capturedSweepSlots : null,
             savedDetector: cloneDetectorConfiguration(detector),
             savedInTheBox: cloneInTheBoxSettings(inTheBox)
         };
@@ -310,6 +320,8 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                         ? decodedProfile(result.data) : null;
                     if (!saved || JSON.stringify(saved.settings.baseBytes) !== JSON.stringify(payload.settings.bytes) ||
                         saved.description !== payload.description ||
+                        (prepared.capturedSweepSlots && !sweepSlotsEqual(prepared.capturedSweepSlots,
+                            result.data.detector?.customFrequencies?.definitions)) ||
                         !detectorConfigurationsEqual(saved.detector, prepared.savedDetector) ||
                         !inTheBoxConfigurationsEqual(saved.inTheBox, prepared.savedInTheBox)) {
                         throw new Error('Saved settings differ or are unavailable');
@@ -380,8 +392,13 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 inTheBox: createDefaultInTheBoxSettings() }, 'captured');
         },
         beginFreshCapture(snapshot, detector) {
+            // The editor lists active ranges. An exact capture also owns the empty slots between them.
+            const capturedSweepSlots = detector.customFrequencyPolicy === 'value'
+                ? snapshot.observations.customFrequencies.effectiveDefinitions.map(({ index, lowerMHz, upperMHz }) =>
+                    ({ index, lowerMHz, upperMHz }))
+                : null;
             begin({ available: true, draft: true, name: '', description: '',
-                settings: fromApiSettings(snapshot.settings), detector,
+                settings: fromApiSettings(snapshot.settings), detector, capturedSweepSlots,
                 inTheBox: createDefaultInTheBoxSettings() }, 'fresh-capture');
             openNamingDialog();
         },

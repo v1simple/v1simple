@@ -181,7 +181,12 @@ void journalOwnerBoundary(unsigned occurrence, bool failCommit = false) {
 void restoreCommitOrCleanup(bool cleanup, bool failCleanup) {
     Fixture fixture;
     bool reset = false, acknowledged = false;
+    bool journalRemovalFailed = false;
     if (failCleanup) {
+        mock_fs_detail::g_after_file_operation = [&](const char* event, const std::string& fullPath) {
+            if (std::strcmp(event, "remove_failed") == 0 && fullPath == fixture.sd.mockResolve(RESTORE_TRANSACTION_PATH))
+                journalRemovalFailed = true;
+        };
         mock_preferences::afterWrite() = [&](const char* key) {
             if (std::strcmp(key, kNvsCommittedGeneration) == 0)
                 fs::mock_fail_next_remove_for_full_path(fixture.sd.mockResolve(RESTORE_TRANSACTION_PATH).c_str());
@@ -200,6 +205,8 @@ void restoreCommitOrCleanup(bool cleanup, bool failCleanup) {
         clearFaults();
         if (reset) heap.reclaimAfterReset();
     }
+    if (failCleanup)
+        TEST_ASSERT_TRUE_MESSAGE(journalRemovalFailed, "Expected the SD restore journal removal to fail during apply");
     TEST_ASSERT_EQUAL(failCleanup, acknowledged); // Cleanup may follow durable commit.
     TEST_ASSERT_EQUAL(!failCleanup, reset);
     fixture.readBack(true);

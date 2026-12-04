@@ -570,6 +570,8 @@ public:
     bool remove(const char* path) {
         if (path && resolve(path).string() == mock_fs_detail::g_fail_next_remove_full_path) {
             mock_fs_detail::g_fail_next_remove_full_path.clear();
+            if (mock_fs_detail::g_after_file_operation)
+                mock_fs_detail::g_after_file_operation("remove_failed", resolve(path).string());
             return false;
         }
         if (path && mock_fs_detail::g_fail_next_remove_path == path) {

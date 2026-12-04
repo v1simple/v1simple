@@ -20,6 +20,11 @@ const previewCapture = {
     settings: { ...capturedV1.settings, euro: false, customFreqs: false }
 };
 const kaRange = { index: 0, lowerMHz: 33800, upperMHz: 33900 };
+const matchingSweepCapture = {
+    sectionsAvailable: true, maxIndexAvailable: true, definitionsAvailable: true, maxIndex: 1,
+    sections: [{ lowerMHz: 23908, upperMHz: 24252 }, { lowerMHz: 33398, upperMHz: 36002 }],
+    effectiveDefinitions: [kaRange, { index: 1, lowerMHz: 23910, upperMHz: 24250 }]
+};
 
 function previewResponses({ settings, detector, snapshot = previewCapture }) {
     return [
@@ -1286,6 +1291,58 @@ describe('profiles route page', () => {
     });
 
     it.each([
+        {
+            title: 'recognizes already-matching sweep slots',
+            detector: {
+                userSettings: 'unchanged', customFrequencies: { policy: 'value', definitions: [kaRange] }
+            },
+            snapshot: { ...previewCapture, observations: { ...previewCapture.observations,
+                customFrequencies: matchingSweepCapture
+            } },
+            expected: ['33800–33900 MHz already matches the captured sweep table.']
+        },
+        {
+            title: 'recognizes already-matching current and saved volume',
+            detector: { volume: { policy: 'saved', main: 7, muted: 2, feedback: 'none' } },
+            snapshot: { ...previewCapture, observations: { ...previewCapture.observations,
+                savedVolume: { available: true, main: 7, muted: 2 }
+            } },
+            expected: ['Current and saved volume already match the profile (main 7, muted 2).']
+        },
+        {
+            title: 'requires a fresh user-settings read for a sweeps-only profile with missing bytes',
+            detector: { userSettings: 'unchanged', customFrequencies: { policy: 'value', definitions: [kaRange] } },
+            snapshot: { ...previewCapture, settings: undefined, observations: { ...previewCapture.observations,
+                userBytes: { available: false }, customFrequencies: matchingSweepCapture
+            } },
+            expected: ['The capture is missing user settings. Apply must read them before it can apply custom ranges.']
+        },
+        {
+            title: 'preserves an unowned K slot when the saved Ka slot is occupied',
+            detector: { userSettings: 'unchanged', customFrequencies: { policy: 'value', definitions: [kaRange] } },
+            snapshot: { ...previewCapture, observations: { ...previewCapture.observations,
+                customFrequencies: { ...matchingSweepCapture, effectiveDefinitions: [
+                    { index: 0, lowerMHz: 23910, upperMHz: 24250 }, { ...kaRange, index: 1 }
+                ] }
+            } },
+            expected: ['33800–33900 MHz already matches the captured sweep table.']
+        },
+        {
+            title: 'predicts a slot move and an always-feedback command despite matching numeric values',
+            detector: { userSettings: 'unchanged',
+                customFrequencies: { policy: 'value', definitions: [
+                    { index: 0, lowerMHz: 0, upperMHz: 0 }, { ...kaRange, index: 1 }
+                ] },
+                volume: { policy: 'saved', main: 7, muted: 2, feedback: 'always' }
+            },
+            snapshot: { ...previewCapture, observations: { ...previewCapture.observations,
+                customFrequencies: { ...matchingSweepCapture, maxIndex: 2, effectiveDefinitions: [
+                    kaRange, { index: 1, lowerMHz: 0, upperMHz: 0 }, { index: 2, lowerMHz: 23910, upperMHz: 24250 }
+                ] },
+                savedVolume: { available: true, main: 7, muted: 2 }
+            } },
+            expected: ['Replace with 33800–33900 MHz from the saved profile.', 'Set and save main 7, muted 2 on the V1.']
+        },
         {
             title: 'keeps both ranges and the scan setting with empty ranges and temporary volume',
             detector: { userSettings: 'unchanged', volume: { policy: 'temporary', main: 3, muted: 1 } },

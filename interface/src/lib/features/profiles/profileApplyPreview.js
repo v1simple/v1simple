@@ -9,13 +9,21 @@ export async function readProfileForApply(name) {
     return {
         settings: fromApiSettings(response.data.settings),
         detector: fromApiDetectorConfiguration(response.data.detector),
-        storedRangeCount: response.data.detector.customFrequencies?.definitions?.length ?? 0
+        // Apply uses stored slot indices, including holes that the editor compacts.
+        storedRanges: response.data.detector.customFrequencies?.definitions ?? []
     };
 }
 
-function describeVolume(detector) {
+function describeVolume(detector, observations) {
     const pair = `main ${detector.mainVolume}, muted ${detector.mutedVolume}`;
-    if (detector.volumePolicy === 'saved') return `Set and save ${pair} on the V1.`;
+    if (detector.volumePolicy === 'saved') {
+        const matches = (reading) => reading?.available &&
+            reading.main === detector.mainVolume && reading.muted === detector.mutedVolume;
+        if (detector.volumeFeedback !== 'always' && matches(observations?.currentVolume) && matches(observations?.savedVolume)) {
+            return `Current and saved volume already match the profile (${pair}).`;
+        }
+        return `Set and save ${pair} on the V1.`;
+    }
     if (detector.volumePolicy === 'temporary') {
         const disconnect = detector.volumeDisconnect === 'keep_current'
             ? 'Keep the temporary levels after Bluetooth disconnects.'
@@ -25,27 +33,38 @@ function describeVolume(detector) {
     return 'Keep current and saved volume levels.';
 }
 
-function rangeConflict(storedRangeCount, authoredBands, sweeps, sections) {
+function compareSweepTable(authored, authoredBands, storedCount, sweeps, sections) {
     if (sections.length < 2 || authoredBands.includes(null)) {
-        return 'The profile needs K/Ka ranges that fit the captured sweep sections.';
+        return { conflict: 'The profile needs K/Ka ranges that fit the captured sweep sections.' };
     }
-    const preserved = sweeps.effectiveDefinitions
-        .filter(({ lowerMHz, upperMHz }) => lowerMHz !== 0 || upperMHz !== 0)
-        .map((definition) => customFrequencyBand(definition, sections))
-        .filter((band) => !authoredBands.includes(band));
-    if (preserved.includes(null)) return 'The captured sweep table contains a range outside its valid sections.';
-    if (Math.max(storedRangeCount, authoredBands.length + preserved.length) > sweeps.maxIndex + 1) {
-        return 'The profile ranges and the ranges it would keep exceed the detector’s captured sweep capacity.';
+    // Apply reserves the slots of unowned bands. An authored range whose
+    // preferred slot is occupied takes the first free slot in the table.
+    const resultingBands = new Set(authoredBands);
+    const slots = [];
+    for (const range of sweeps.effectiveDefinitions) {
+        const used = range.lowerMHz !== 0 || range.upperMHz !== 0;
+        const band = used && customFrequencyBand(range, sections);
+        if (used && !band) return { conflict: 'The captured sweep table contains a range outside its valid sections.' };
+        if (used) resultingBands.add(band);
+        slots.push(used && !authoredBands.includes(band) ? range : null);
     }
-    if (new Set([...authoredBands, ...preserved]).size < 2) {
-        return 'The resulting sweep table needs at least one K range and one Ka range, even with custom-frequency scanning off.';
+    const capacityConflict = 'The profile ranges and the ranges it would keep exceed the detector’s captured sweep capacity.';
+    if (storedCount > slots.length) return { conflict: capacityConflict };
+    for (const range of authored) {
+        const index = slots[range.index] === null ? range.index : slots.indexOf(null);
+        if (index < 0) return { conflict: capacityConflict };
+        slots[index] = range;
     }
-    return null;
+    if (!resultingBands.has('K') || !resultingBands.has('Ka')) {
+        return { conflict: 'The resulting sweep table needs at least one K range and one Ka range, even with custom-frequency scanning off.' };
+    }
+    return { matches: sweeps.effectiveDefinitions.every((range, i) =>
+        range.lowerMHz === (slots[i]?.lowerMHz ?? 0) && range.upperMHz === (slots[i]?.upperMHz ?? 0)) };
 }
 
 // This describes a saved profile against the maintenance capture. The executor
 // still owns admission and compilation against fresh detector observations.
-export function describeProfileApply({ settings, detector, storedRangeCount }, snapshot) {
+export function describeProfileApply({ settings, detector, storedRanges }, snapshot) {
     const { capabilities, observations } = snapshot;
     if (!capabilities?.versionKnown) {
         return { unknown: 'The capture has no firmware version. Sweep and volume compatibility is unknown. Apply needs to read the firmware before any changes can start.' };
@@ -86,10 +105,12 @@ export function describeProfileApply({ settings, detector, storedRangeCount }, s
     }
 
     const notes = [];
-    const definitions = writesRanges ? detector.customFrequencyDefinitions : [];
+    const definitions = writesRanges ? storedRanges.filter((range) => range.lowerMHz !== 0 || range.upperMHz !== 0) : [];
     let sections;
     if (writesSettings && !before) {
         notes.push('The capture is missing user settings. A region reset or a scanning conflict cannot be predicted.');
+    } else if (writesRanges && !observations?.userBytes?.available) {
+        notes.push('The capture is missing user settings. Apply must read them before it can apply custom ranges.');
     }
     if (regionChanged && settings.euroMode && !observations?.mode?.available) {
         notes.push('The captured operating mode is missing. Apply must check for an Advanced Logic conflict before switching to Euro mode.');
@@ -99,7 +120,9 @@ export function describeProfileApply({ settings, detector, storedRangeCount }, s
         const missing = [
             (!sweeps?.sectionsAvailable || !Array.isArray(sweeps.sections)) && 'sweep sections',
             (!sweeps?.maxIndexAvailable || !Number.isInteger(sweeps.maxIndex)) && 'sweep capacity',
-            (!sweeps?.definitionsAvailable || !Array.isArray(sweeps.effectiveDefinitions)) && 'range data'
+            (!sweeps?.definitionsAvailable || !Array.isArray(sweeps.effectiveDefinitions) ||
+                (sweeps.maxIndexAvailable && sweeps.effectiveDefinitions.length !== sweeps.maxIndex + 1) ||
+                sweeps.effectiveDefinitions.some((range, i) => range.index !== i)) && 'range data'
         ].filter(Boolean);
         if (missing.length) notes.push(`Missing from the capture: ${missing.join(', ')}. Apply needs a complete sweep table to check whether the ranges fit.`);
         if (regionChanged) {
@@ -121,15 +144,18 @@ export function describeProfileApply({ settings, detector, storedRangeCount }, s
     }
 
     const authoredBands = definitions.map((definition) => customFrequencyBand(definition, sections));
-    if (sections) {
-        const conflict = rangeConflict(storedRangeCount, authoredBands, observations.customFrequencies, sections);
-        if (conflict) return { conflict };
-    }
+    const table = sections && compareSweepTable(
+        definitions, authoredBands, storedRanges.length, observations.customFrequencies, sections);
+    if (table?.conflict) return table;
     function describeRanges(band) {
         const authored = definitions.filter((_, index) => authoredBands[index] === band);
         if (authoredBands.includes(null)) return 'Range ownership depends on the detector’s sweep sections.';
         if (authored.length) {
             const frequencies = authored.map(({ lowerMHz, upperMHz }) => `${lowerMHz}–${upperMHz}`).join(', ');
+            if (table?.matches) {
+                const verb = authored.length === 1 ? 'matches' : 'match';
+                return `${frequencies} MHz already ${verb} the captured sweep table.`;
+            }
             return `Replace with ${frequencies} MHz from the saved profile.`;
         }
         if (regionChanged) return 'Use the new region’s default ranges.';
@@ -149,7 +175,7 @@ export function describeProfileApply({ settings, detector, storedRangeCount }, s
             'K ranges': describeRanges('K'),
             'Ka ranges': describeRanges('Ka'),
             'Custom-frequency scanning': scanning,
-            Volume: describeVolume(detector)
+            Volume: describeVolume(detector, observations)
         },
         notes
     };

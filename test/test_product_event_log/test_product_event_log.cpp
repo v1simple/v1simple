@@ -579,11 +579,20 @@ void test_boot_retention_reclaims_oldest_files_until_records_fit() {
     TEST_ASSERT_LESS_OR_EQUAL_UINT64(ProductEventLog::kMaxTotalBytes, retainedFileBytes());
 }
 
-void test_boot_retention_removal_failure_preserves_newer_files() {
+void test_boot_retention_removal_failure_preserves_newer_files_when_seen_first() {
     writeSizedPriorFile(ProductEventLog::kMaxTotalBytes / 2, 20);
     writeSizedPriorFile(ProductEventLog::kMaxTotalBytes / 2, 3);
-    fs::mock_fail_next_remove("/events/events_3.csv");
     fs::FS filesystem(root);
+    // Force the adverse order while still reading real files and metadata.
+    StorageDirectoryTest::lastEntry = "events_3.csv";
+    {
+        StorageDirectory order(filesystem, "/events");
+        TEST_ASSERT_EQUAL_STRING("events_20.csv", order.next());
+        TEST_ASSERT_EQUAL_STRING("events_3.csv", order.next());
+        TEST_ASSERT_NULL(order.next());
+        TEST_ASSERT_TRUE(order.complete());
+    }
+    fs::mock_fail_next_remove("/events/events_3.csv");
     StorageManager storage = makeStorage(filesystem);
     ProductEventLog log;
     TEST_ASSERT_FALSE(log.begin(40, storage));
@@ -971,6 +980,6 @@ int main() {
     RUN_TEST(test_naturally_exhausted_log_recovers_on_following_boots);
     RUN_TEST(test_boot_reclaims_space_for_full_table_and_pending_gap);
     RUN_TEST(test_boot_retention_reclaims_oldest_files_until_records_fit);
-    RUN_TEST(test_boot_retention_removal_failure_preserves_newer_files);
+    RUN_TEST(test_boot_retention_removal_failure_preserves_newer_files_when_seen_first);
     return UNITY_END();
 }

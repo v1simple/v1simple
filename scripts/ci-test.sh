@@ -61,21 +61,6 @@ run_step() {
   echo -e "${GREEN}[pass] ${label}${NC}"
 }
 
-run_v1replay_swift_tests() {
-  local swift_driver=(xcrun swift)
-  local module_cache="$ROOT_DIR/tools/v1replay/.build/module-cache"
-
-  if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
-    swift_driver=(env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift)
-  fi
-
-  mkdir -p "$module_cache"
-  CLANG_MODULE_CACHE_PATH="$module_cache" \
-    SWIFTPM_MODULECACHE_OVERRIDE="$module_cache" \
-    "${swift_driver[@]}" test \
-    --package-path "$ROOT_DIR/tools/v1replay"
-}
-
 run_camera_recorder_checks() {
   local module_cache="$ROOT_DIR/tools/v1replay/.build/camera-module-cache"
   local recorder="$ROOT_DIR/scripts/bench/camera_recorder.swift"
@@ -95,14 +80,6 @@ run_camera_recorder_checks() {
   "${xcrun_driver[@]}" swiftc -warnings-as-errors -module-cache-path "$module_cache" \
     -typecheck "$recorder"
   "${xcrun_driver[@]}" swift -module-cache-path "$module_cache" "$recorder" --self-test
-}
-
-run_peripheral_lifecycle_checks() {
-  local python_driver=(python3)
-  if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
-    python_driver=(env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3)
-  fi
-  "${python_driver[@]}" "$ROOT_DIR/tools/v1replay/Tests/test_peripheral_lifecycle.py"
 }
 
 run_tracked_shellcheck() {
@@ -192,6 +169,8 @@ run_step "Replay visual field reader regression suite" env PYTHONPATH=scripts \
 run_step "Unattended behavior bench regression suite" "$VISUAL_PYTHON" \
   -m unittest discover -s scripts -p 'test_behavior_*.py'
 run_step "Android bench adapter regression suite" "$BENCH_PYTHON" scripts/test_bench_android.py
+run_step "Offline Android policy regression suites" env PYTHONPATH=scripts/bench:scripts \
+  "$VISUAL_PYTHON" scripts/run_android_host_tests.py
 run_step "JBV1 app and proxy evidence regression suite" "$VISUAL_PYTHON" \
   -m unittest discover -s scripts -p 'test_jbv1_*.py'
 run_step "LittleFS compatibility regression suite" python3 scripts/test_check_littlefs_image_compatibility.py
@@ -213,8 +192,7 @@ run_step "Maintenance WiFi reconnect ownership" python3 scripts/test_wifi_client
 section "Host Tools"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   run_step "v1replay bench executable build" ./tools/v1replay/scripts/build.sh
-  run_step "v1replay Swift package tests" run_v1replay_swift_tests
-  run_step "v1replay peripheral lifecycle regression suite" run_peripheral_lifecycle_checks
+  run_step "v1replay Swift and peripheral lifecycle tests" ./scripts/run_macos_replay_tests.sh
   run_step "Native camera and microphone recorder checks" run_camera_recorder_checks
 else
   echo -e "${YELLOW}[skip] v1replay bench executable build requires macOS CoreBluetooth${NC}"

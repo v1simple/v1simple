@@ -36,14 +36,12 @@ jobs:
       - name: Run v1replay Swift tests
         env:
           DEVELOPER_DIR: ${{ steps.host_tools.outputs.macos_developer_dir }}
-          CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/tools/v1replay/.build/module-cache
-          SWIFTPM_MODULECACHE_OVERRIDE: ${{ github.workspace }}/tools/v1replay/.build/module-cache
-        run: swift test --package-path tools/v1replay
+        run: ./scripts/run_macos_replay_tests.sh swift
 
       - name: Run v1replay peripheral lifecycle tests
         env:
           DEVELOPER_DIR: ${{ steps.host_tools.outputs.macos_developer_dir }}
-        run: python3 tools/v1replay/Tests/test_peripheral_lifecycle.py
+        run: ./scripts/run_macos_replay_tests.sh lifecycle
 
       - name: Check native camera and microphone recorders
         env:
@@ -112,7 +110,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-test-log-${{ github.sha }}
+          name: ci-test-log-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: |
             linux-bootstrap.log
             ci-test.log

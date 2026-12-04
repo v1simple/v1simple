@@ -169,6 +169,8 @@ def test_linux_failure_bundle_retains_environment_and_build_reports() -> None:
         failure_bundle.count("include-hidden-files: true") == 1,
         "artifact upload must include the explicitly selected .artifacts paths",
     )
+    require('ci-test-log-${{ github.sha }}-attempt-${{ github.run_attempt }}' in failure_bundle,
+            "a retry must use a separate failure artifact for the same SHA")
 
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_validation.sh").read_text(
         encoding="utf-8"
@@ -215,8 +217,8 @@ def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:
     )[0]
     require("runs-on: macos-15" in macos_job, "Swift suites require a macOS runner")
     for invocation in (
-        "run: swift test --package-path tools/v1replay",
-        "run: python3 tools/v1replay/Tests/test_peripheral_lifecycle.py",
+        "run: ./scripts/run_macos_replay_tests.sh swift",
+        "run: ./scripts/run_macos_replay_tests.sh lifecycle",
     ):
         require(macos_job.count(invocation) == 1, f"macOS CI must run {invocation} once")
         step = next(step for step in macos_job.split("      - name:") if invocation in step)
@@ -229,13 +231,13 @@ def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:
     host_tools = gate.split('section "Host Tools"', maxsplit=1)[1].split("\nelse", maxsplit=1)[0]
     require('if [[ "$(uname -s)" == "Darwin" ]]' in host_tools,
             "local Swift suites require macOS")
-    for invocation in (
-        'run_step "v1replay Swift package tests" run_v1replay_swift_tests',
-        'run_step "v1replay peripheral lifecycle regression suite" run_peripheral_lifecycle_checks',
-    ):
-        require(host_tools.count(invocation) == 1, f"local macOS gate must run {invocation} once")
-    require(gate.count('"${python_driver[@]}" "$ROOT_DIR/tools/v1replay/Tests/test_peripheral_lifecycle.py"') == 1,
-            "local lifecycle helper must invoke the standalone regression runner")
+    require(host_tools.count('./scripts/run_macos_replay_tests.sh') == 1,
+            "local macOS gate must run the shared timing checks once")
+    replay = (ROOT / "scripts/run_macos_replay_tests.sh").read_text(encoding="utf-8")
+    require('all) swift_tests; lifecycle_tests ;;' in replay
+            and 'xcrun swift test --package-path tools/v1replay' in replay
+            and 'python3 tools/v1replay/Tests/test_peripheral_lifecycle.py' in replay,
+            "the focused command and native gate must run both actual suites")
 
 
 def test_hosted_macos_checks_the_native_microphone_recorder() -> None:

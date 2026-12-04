@@ -65,6 +65,9 @@ if [[ "$EUID" -ne 0 ]]; then
 fi
 
 SYSTEM_PACKAGES=()
+if [[ "$PROFILE" == "ci" ]]; then
+  SYSTEM_PACKAGES+=(openjdk-17-jdk-headless)
+fi
 for package in ffmpeg libpcre3; do
   if host_tool requires "$PROFILE" "$package"; then
     SYSTEM_PACKAGES+=("$package")

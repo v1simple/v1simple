@@ -134,6 +134,42 @@ in this repository.
 
 ### Local checks
 
+Before the release window, run the focused checks in parallel from a clean
+checkout. Run the Linux command with Docker or Podman and the replay command on
+native macOS.
+
+```sh
+./scripts/run_clean_linux_ci.sh --engine docker --preflight-only
+./scripts/run_macos_replay_tests.sh
+```
+
+Linux starts with the pinned Ubuntu amd64 image and the CI bootstrap. It
+acquires cold PlatformIO packages, checks the selected interpreter after that
+install, exercises the three-attempt retry bound, installs and audits npm
+dependencies, and runs the audio-grader, newer-first event-log retention and
+offline Android suites. The console reports exit codes and elapsed time for
+each completed stage. Keep the printed `.artifacts/clean-linux-*` directory
+with its checkout SHA, environment, stage logs and exit status. A cold failure
+stops subsequent stages. Use its stage command for diagnosis in the equivalent
+bootstrapped Ubuntu environment, then repeat the cold command if bootstrap,
+acquisition, the lockfile or the selected toolchain changed.
+
+The macOS command reports separate Swift replay and peripheral lifecycle
+results. Use `./scripts/run_macos_replay_tests.sh swift` or
+`./scripts/run_macos_replay_tests.sh lifecycle` to repeat one suite. It uses the
+hosted Xcode from `config/host_tools.json` when installed, then the local Xcode or
+selected developer tools. Set `DEVELOPER_DIR` to select a particular Xcode.
+
+The offline Android policy checks use a host JDK (17 or later), without an
+Android SDK, emulator or device. The Linux CI bootstrap installs the JDK. On
+macOS, set `JAVA_HOME` to an installed JDK if `java` and `javac` on `PATH` do not
+work. Run the same five-module block used by the normal gate with:
+
+```sh
+bench_python="$(./scripts/bench_python.sh --visual)"
+PYTHONPATH=scripts/bench:scripts "$bench_python" scripts/run_android_host_tests.py
+```
+
 To reproduce GitHub's Ubuntu gate, start Docker and run this from a clean
 checkout:
 
@@ -143,9 +179,8 @@ checkout:
 
 The script uses the declared Ubuntu x86-64 image and tool versions, tests the
 exact commit in an isolated clone, and checks the built web interface pages. Keep
-the native macOS gate for the Swift, Bluetooth and recorder checks. Package
-acquisition gets at most three attempts for recognized transient download
-failures; tests and analysis failures stop the gate.
+the native macOS gate for the Swift, Bluetooth and recorder checks. Tests and
+analysis failures stop the gate.
 
 ```sh
 ./scripts/ci-test.sh  # complete pre-push/release code, test, and build gate
@@ -212,10 +247,42 @@ tests, with explicit limits on what each fix proves and a bounded agent prompt.
 ## Releases
 
 Successful push CI for the current public `main` qualifies a release.
-Ordinary pushes and IDE Sync use the same verified privacy gate. Patch is the
-default and is derived from the newest strict semantic-version tag. To select
-the next minor or major, change `FIRMWARE_VERSION` in the reviewed product
-change to exactly that next version. Arbitrary version jumps are rejected.
+After the early checks, freeze the reviewed commit. Use the native privacy
+check, then run `./scripts/ci-test.sh` from the clean checkout. The normal push
+hook requires the full gate marker for the exact SHA, including after a
+docs-only amendment. For an authorized push, review the Linux and macOS CI
+results and the CodeQL and Code Quality analyses for that SHA. Release accepts
+successful push-origin CI for its own repository and current `main`. A local
+run or workflow dispatch is diagnostic evidence. Additional versioned local
+standard and car package audits can overlap hosted CI after the exact native
+gate. Use separate package destinations for each edition.
+
+For a transient failure with unchanged SHA and inputs, save the original
+attempt's logs and job IDs before retrying. Set `run`, `attempt` and `sha` to
+the failing run ID, attempt number and full commit. Store the logs outside the
+checkout. The Linux failure artifact includes the attempt number.
+
+```sh
+gh run view "$run" --attempt "$attempt" --json headSha,event,conclusion,jobs
+gh run view "$run" --attempt "$attempt" --log-failed > "run-$run-attempt-$attempt.log"
+gh run download "$run" --name "ci-test-log-$sha-attempt-$attempt" \
+  --dir "run-$run-attempt-$attempt"
+```
+
+Download the artifact if the Linux job produced one. When retry is authorized,
+`gh run rerun "$run" --job "$job"` uses the failed job's `databaseId` and
+includes its dependents. Use `gh run rerun "$run" --failed` when several jobs
+need retry. Retain independent successes on the same inputs. If a managed scan
+cannot be restarted or a run was deleted, keep the required check open until
+an authoritative run supplies it. For a source, fixture or toolchain fix,
+pass the focused regression first, then qualify the new SHA with the exact
+native gate and its own push-origin hosted results. Retry an interrupted
+publication from its original Release run to retain its release identity.
+
+Patch is the default and is derived from the newest strict semantic-version
+tag. To select the next minor or major, change `FIRMWARE_VERSION` in the
+reviewed product change to exactly that next version. Arbitrary version jumps
+are rejected.
 
 Release builds inject the selected version, verify it in the firmware binary,
 and reserve an annotated tag on the exact commit that passed CI. Release and
@@ -228,3 +295,15 @@ original run may repair assets for an already public Release at its own tag.
 New commits may still arrive after the last remote check while a hosted action
 is underway. [CHANGELOG.md](../CHANGELOG.md) is the curated summary. Generated
 notes and history live in GitHub Releases.
+
+After Release and Pages finish, verify public downloads in a separate read-only
+run. Resolve the annotated tag to the candidate and confirm the expected stable
+release and latest status. Download every expected asset, compare published
+sizes and digests, and record SHA-256 for each. Download the canonical Pages
+manifests and binaries and compare them with GitHub and the committed installer
+files. The fresh manifest must start the merged image at offset `0`. The
+preserving manifest must declare the app at `131072` with its actual length
+and SHA-256, and the merged image must contain those exact app bytes at that
+offset. Verify the corresponding-source receipt against the tag, commit and app
+hash, then recheck public release identity. Repeat the public check if the
+served bytes change. Local car packages have their own build and audit records.

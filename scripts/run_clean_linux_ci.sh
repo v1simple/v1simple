@@ -17,7 +17,7 @@ Usage: scripts/run_clean_linux_ci.sh [options]
 
   --engine docker|podman  Select the available container engine.
   --image IMAGE           Override the declared Ubuntu image.
-  --preflight-only        Bootstrap and verify prerequisites without the full gate.
+  --preflight-only        Run the focused release preflight without the full gate.
   --help                  Show this message.
 EOF
 }
@@ -75,15 +75,17 @@ fi
 SOURCE_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 SOURCE_ORIGIN="$(git -C "$ROOT_DIR" remote get-url origin)"
 RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUTPUT_DIR="$ROOT_DIR/.artifacts/clean-linux-${SOURCE_SHA:0:12}-$RUN_STAMP"
-mkdir -p "$OUTPUT_DIR"
-printf 'source_commit=%s\ncontainer_image=%s\nengine=%s\n' \
-  "$SOURCE_SHA" "$IMAGE" "$ENGINE" > "$OUTPUT_DIR/launch.txt"
+mkdir -p "$ROOT_DIR/.artifacts"
+OUTPUT_DIR="$(mktemp -d "$ROOT_DIR/.artifacts/clean-linux-${SOURCE_SHA:0:12}-$RUN_STAMP-XXXXXX")"
+printf 'source_commit=%s\ncontainer_image=%s\nengine=%s\nfull_gate=%s\n' \
+  "$SOURCE_SHA" "$IMAGE" "$ENGINE" "$RUN_FULL_GATE" > "$OUTPUT_DIR/launch.txt"
 
 echo "[clean-linux] source: $SOURCE_SHA"
 echo "[clean-linux] image:  $IMAGE"
 echo "[clean-linux] output: $OUTPUT_DIR"
 
+start="$SECONDS"
+result=0
 "$ENGINE" run --rm --platform linux/amd64 --pull=always \
   -e "SOURCE_SHA=$SOURCE_SHA" \
   -e "SOURCE_ORIGIN=$SOURCE_ORIGIN" \
@@ -118,13 +120,33 @@ echo "[clean-linux] output: $OUTPUT_DIR"
     export V1_VALIDATION_MANIFEST=/host-artifacts/linux-validation-environment.txt
     export V1_PIO_VENV=/opt/v1-pio-venv
     export V1_SWIFT_ROOT="/opt/swift-$(python3 scripts/host_tools.py get swift)"
-    set -o pipefail
-    ./scripts/bootstrap_linux_validation.sh ci 2>&1 | tee /host-artifacts/bootstrap.log
+    stage() {
+      local name="$1" start="$SECONDS" result=0
+      shift
+      printf "[clean-linux] Running %s:" "$name"
+      printf " %q" "$@"
+      printf "\n"
+      "$@" 2>&1 | tee "/host-artifacts/$name.log" || result=$?
+      printf "[clean-linux] %s exit=%s elapsed=%ss\n" "$name" "$result" "$((SECONDS - start))"
+      return "$result"
+    }
+    stage bootstrap ./scripts/bootstrap_linux_validation.sh ci
+    export PATH="$V1_SWIFT_ROOT/usr/bin:$V1_PIO_VENV/bin:$PATH"
     if [[ "$RUN_FULL_GATE" == "true" ]]; then
-      export PATH="$V1_SWIFT_ROOT/usr/bin:$V1_PIO_VENV/bin:$PATH"
       PLATFORMIO_RUN_JOBS=1 ./scripts/ci-test.sh 2>&1 | tee /host-artifacts/ci-test.log
       ./scripts/test_built_pages.sh 2>&1 | tee /host-artifacts/browser.log
+    else
+      stage platformio-retry python3 scripts/test_bootstrap_platformio_packages.py
+      stage validation-interpreter python3 scripts/test_linux_validation_environment.py
+      stage npm-install npm --prefix interface ci
+      stage npm-audit npm --prefix interface audit --audit-level=high
+      visual_python="$(./scripts/bench_python.sh --visual)"
+      stage audio-grader "$visual_python" -m unittest discover -v -s scripts -p "test_behavior_audio_reanalysis.py"
+      stage product-event-log python3 scripts/run_native_tests_serial.py --env native-sanitized test_product_event_log
+      stage android-host env PYTHONPATH=scripts/bench:scripts "$visual_python" scripts/run_android_host_tests.py
     fi
-  '
+  ' 2>&1 | tee "$OUTPUT_DIR/run.log" || result=$?
 
-echo "[clean-linux] completed for $SOURCE_SHA"
+printf '[clean-linux] source=%s exit=%s elapsed=%ss\n' \
+  "$SOURCE_SHA" "$result" "$((SECONDS - start))" | tee -a "$OUTPUT_DIR/launch.txt"
+exit "$result"

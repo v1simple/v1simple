@@ -12,6 +12,7 @@
 namespace StorageDirectoryTest {
 inline size_t failAfterEntries = std::numeric_limits<size_t>::max();
 inline size_t failOnOpen = 0;
+inline std::string lastEntry;
 inline void failRead(size_t entries, size_t openOccurrence = 1) {
     failAfterEntries = entries;
     failOnOpen = openOccurrence;
@@ -19,6 +20,7 @@ inline void failRead(size_t entries, size_t openOccurrence = 1) {
 inline void reset() {
     failAfterEntries = std::numeric_limits<size_t>::max();
     failOnOpen = 0;
+    lastEntry.clear();
 }
 }  // namespace StorageDirectoryTest
 #endif
@@ -74,17 +76,27 @@ public:
             if (!entry) {
                 complete_ = errno == 0;
                 finished_ = true;
+#ifdef UNIT_TEST
+                if (complete_ && !deferredName_.empty()) return deferredName_.c_str();
+#endif
                 return nullptr;
             }
             if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) continue;
 #ifdef UNIT_TEST
-            ++returnedEntries_;
+            const char* name = entry->d_name;
             if (filesystem_->mockEncodedNames()) {
                 decodedName_ = filesystem_->mockDirectoryName(entry->d_name);
-                return decodedName_.c_str();
+                name = decodedName_.c_str();
             }
-#endif
+            if (StorageDirectoryTest::lastEntry == name) {
+                deferredName_ = name;
+                continue;
+            }
+            ++returnedEntries_;
+            return name;
+#else
             return entry->d_name;
+#endif
         }
     }
 
@@ -101,6 +113,7 @@ private:
 #ifdef UNIT_TEST
     fs::FS* filesystem_ = nullptr;
     std::string decodedName_;
+    std::string deferredName_;
     size_t returnedEntries_ = 0;
     size_t failAfterEntries_ = std::numeric_limits<size_t>::max();
 #endif

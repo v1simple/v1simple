@@ -459,6 +459,7 @@
         <ProfileSettingsPanel
             {authoring}
             {capturedSnapshot}
+            {snapshotLoading}
             canApply={!!authoring.acceptedProfile?.name && profiles.some((profile) => profile.name === authoring.acceptedProfile.name)}
             applyDisabled={operationBusy || !capturedSnapshot?.address || deletingProfile === authoring.acceptedProfile?.name ||
                 unresolvedDeletion?.name === authoring.acceptedProfile?.name}

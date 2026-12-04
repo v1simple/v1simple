@@ -74,7 +74,7 @@ def profile_server(mode="normal"):
     fixtures = json.loads((ROOT / "interface/src/test/fixtures/wifi-api.json").read_text())["scenarios"]
     capture = fixtures["v1_profile_routes"]["GET /api/v1/snapshot"][0]["body"]
     original = profile_storage_document("Original", "Preserve this profile")
-    state = {"profiles": {"Original": original}, "posts": []}
+    state = {"profiles": {"Original": original}, "posts": [], "capture": capture}
 
     class Handler(SimpleHTTPRequestHandler):
         def log_message(self, *_):
@@ -113,7 +113,7 @@ def profile_server(mode="normal"):
                     document = state["profiles"][name]
                     self.send_json({**document, "editRevision": profile_revision(document)})
             elif parsed.path == "/api/v1/snapshot":
-                self.send_json(capture)
+                self.send_json(state["capture"])
             elif parsed.path == "/api/status":
                 self.send_json({"maintenanceBoot": True, "maintenanceBootUptimeMs": 10000,
                                 "device": {"hostname": "Fixture", "uptime": 10}})
@@ -158,6 +158,9 @@ def profile_server(mode="normal"):
             elif self.path == "/api/v1/profile/delete":
                 del state["profiles"][json.loads(raw)["name"]]
                 self.send_json({"success": True})
+            elif self.path == "/api/v1/apply" and mode == "apply_preview":
+                self.send_json({"success": True, "queued": True, "operationId": 42,
+                                "state": "pending_normal_boot", "rebooting": True, "target": "normal"}, 202)
             else:
                 self.send_json({"error": "unexpected"}, 400)
 
@@ -188,6 +191,75 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
             with BrowserDriver(url, directory, timeout_ms=15000,
                                channel=os.environ.get("BEHAVIOR_BROWSER_CHANNEL", "chrome")) as driver:
                 yield driver, state
+
+    def test_apply_preview_reads_saved_profile_and_only_apply_sends_a_write(self):
+        from playwright.sync_api import expect
+        with self.driver("apply_preview") as (driver, state):
+            original = state["profiles"]["Original"]
+            original["detector"]["customFrequencies"] = {"policy": "value", "definitions": [
+                {"index": 0, "lowerMHz": 33800, "upperMHz": 33900}]}
+            original["detector"]["volume"] = {"policy": "saved", "main": 7, "muted": 2}
+            capture = state["capture"]
+            capture["settings"].update(euro=False, customFreqs=False)
+            capture["capabilities"].update(customSweeps=True, keepCurrentVolumeOnDisconnect=True)
+            capture["observations"]["customFrequencies"] = {
+                "sectionsAvailable": True, "maxIndexAvailable": True, "definitionsAvailable": True,
+                "sections": [{"lowerMHz": 23908, "upperMHz": 24252}, {"lowerMHz": 33398, "upperMHz": 36002}],
+                "maxIndex": 1, "effectiveDefinitions": [
+                    {"index": 0, "lowerMHz": 23910, "upperMHz": 24250},
+                    {"index": 1, "lowerMHz": 33400, "upperMHz": 36002}]}
+
+            context = driver._browser.new_context(service_workers="block")
+            try:
+                page = context.new_page()
+                page.set_default_timeout(driver.timeout_ms)
+                writes = []
+                page.on("request", lambda request: writes.append((request.method, urlsplit(request.url).path))
+                        if request.method not in ("GET", "HEAD") else None)
+                page.goto(driver.base_url + "/profiles", wait_until="domcontentloaded")
+                row = page.locator(".surface-panel").filter(has=page.get_by_text("Original", exact=True)).first
+                row.get_by_role("button", name="Edit", exact=True).click()
+                editor = page.locator("#profile-editor")
+                editor.get_by_role("button", name="Show all settings", exact=True).click()
+                editor.get_by_label("Enable Custom Frequencies", exact=True).check()
+                editor.get_by_label("Custom 0 lower MHz", exact=True).fill("33850")
+                volume = editor.get_by_label("Detector volume")
+                volume.select_option("temporary")
+                editor.get_by_label("Main volume (0–9)", exact=True).fill("3")
+
+                toggle = editor.get_by_role("button", name="Preview Apply", exact=True)
+                preview = editor.get_by_role("region", name="Apply preview")
+                expect(preview).to_be_hidden()
+                toggle.click()
+                expect(preview.get_by_text("Replace with 33800–33900 MHz from the saved profile.")).to_be_visible()
+                expect(preview.get_by_text("Keep the detector’s existing ranges.")).to_be_visible()
+                expect(preview.get_by_text("Set scanning to off.")).to_be_visible()
+                expect(preview.get_by_text("Set and save main 7, muted 2 on the V1.")).to_be_visible()
+                expect(preview.get_by_text("Current detector settings may differ.", exact=False)).to_be_visible()
+
+                # An external save can advance what Apply will read without changing this draft.
+                original["settings"]["customFreqs"] = True
+                original["settings"]["bytes"][1] &= ~0x08
+                original["detector"]["volume"] = {"policy": "temporary", "main": 6, "muted": 1}
+                toggle.click()
+                expect(preview).to_be_hidden()
+                toggle.click()
+                expect(preview.get_by_text("Set scanning to on.", exact=False)).to_be_visible()
+                expect(preview.get_by_text("Temporarily set main 6, muted 1.", exact=False)).to_be_visible()
+                expect(editor.get_by_label("Main volume (0–9)", exact=True)).to_have_value("3")
+                expect(editor.get_by_label("Custom 0 lower MHz", exact=True)).to_have_value("33850")
+                self.assertEqual(writes, [])
+                self.assertEqual(state["posts"], [])
+
+                editor.get_by_role("button", name="Apply saved profile to V1", exact=True).click()
+                expect(page.get_by_text("queued as operation 42", exact=False)).to_be_visible()
+                self.assertEqual(writes, [("POST", "/api/v1/apply")])
+                self.assertEqual(len(state["posts"]), 1)
+                post, = state["posts"]
+                self.assertEqual(post["ui_header"], "maintenance-ui")
+                self.assertEqual(parse_qs(post["body"]), {"profile": ["Original"], "address": [capture["address"]]})
+            finally:
+                context.close()
 
     def test_complete_real_page_storage_roundtrip_preserves_original(self):
         with self.driver() as (driver, state):

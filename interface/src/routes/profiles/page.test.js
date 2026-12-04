@@ -13,6 +13,29 @@ import wifiApiFixtures from '../../test/fixtures/wifi-api.json';
 
 const EDIT_REVISION = savedProfileBody().editRevision;
 const NEXT_REVISION = '0123456789abcde0';
+const capturedV1 = wifiApiFixtures.scenarios.v1_profile_routes['GET /api/v1/snapshot'][0].body;
+const previewCapture = {
+    ...capturedV1,
+    capabilities: { ...capturedV1.capabilities, customSweeps: true, keepCurrentVolumeOnDisconnect: true },
+    settings: { ...capturedV1.settings, euro: false, customFreqs: false }
+};
+const kaRange = { index: 0, lowerMHz: 33800, upperMHz: 33900 };
+
+function previewResponses({ settings, detector, snapshot = previewCapture }) {
+    return [
+        { method: 'GET', match: '/api/v1/snapshot', respond: jsonResponse(snapshot) },
+        { method: 'GET', match: '/api/v1/profile?name=Daily%20Drive', respond: jsonResponse(savedProfileBody({
+            name: 'Daily Drive', settings: { kBand: true, kaBand: true, ...settings }, detector
+        })) }
+    ];
+}
+
+async function openApplyPreview() {
+    const row = (await screen.findByText('Daily Drive')).closest('.surface-panel');
+    await fireEvent.click(within(row).getByRole('button', { name: /^edit$/i }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Preview Apply' }));
+    return within(await screen.findByRole('region', { name: 'Apply preview' }));
+}
 
 function installDefaultFetch(overrides = []) {
     return installFixtureFetchMock(['frontend_core_routes', 'v1_profile_routes'], [
@@ -1221,10 +1244,10 @@ describe('profiles route page', () => {
     it('queues the saved profile for the exact captured detector and retains its operation id', async () => {
         let submitted;
         const fetchMock = installDefaultFetch([
-            {
-                method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
-                respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } }))
-            },
+            ...previewResponses({ detector: {
+                customFrequencies: { policy: 'value', definitions: [kaRange] },
+                volume: { policy: 'saved', main: 7, muted: 2 }
+            } }),
             {
                 method: 'POST', match: '/api/v1/apply', respond: ({ init }) => {
                     submitted = init;
@@ -1236,9 +1259,18 @@ describe('profiles route page', () => {
             }
         ]);
         const { unmount } = render(Page);
-        const row = (await screen.findByText('Daily Drive')).closest('.surface-panel');
-        await fireEvent.click(within(row).getByRole('button', { name: /^edit$/i }));
-        await screen.findByText('Editing profile: Daily Drive');
+        const preview = await openApplyPreview();
+        const kaOutcome = await preview.findByText('Replace with 33800–33900 MHz from the saved profile.');
+        expect(within(kaOutcome.parentElement).getByText('Ka ranges')).toBeVisible();
+        const kOutcome = preview.getByText('Keep the detector’s existing ranges.');
+        expect(within(kOutcome.parentElement).getByText('K ranges')).toBeVisible();
+        expect(preview.getByText('Set scanning to off.')).toBeVisible();
+        await fireEvent.change(screen.getByLabelText('Detector volume'), { target: { value: 'temporary' } });
+        await fireEvent.input(screen.getByLabelText('Main volume (0–9)'), { target: { value: '3' } });
+        expect(preview.getByText('Set and save main 7, muted 2 on the V1.')).toBeVisible();
+        expect(preview.getByText(/Unsaved edits are excluded/)).toBeVisible();
+        expect(preview.getByText(/Current detector settings may differ/)).toBeVisible();
+        expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
         await fireEvent.click(screen.getByRole('button', {
             name: /apply saved profile to v1/i
         }));
@@ -1250,6 +1282,127 @@ describe('profiles route page', () => {
         expect(submitted.headers['X-V1Simple-Request']).toBe('maintenance-ui');
         expect(window.localStorage.getItem('v1simple.detectorSettingsOperationId')).toBe('42');
         expect(fetchMock).toHaveBeenCalled();
+        unmount();
+    });
+
+    it.each([
+        {
+            title: 'keeps both ranges and the scan setting with empty ranges and temporary volume',
+            detector: { userSettings: 'unchanged', volume: { policy: 'temporary', main: 3, muted: 1 } },
+            expected: [
+                'Keep the detector’s scanning setting.',
+                'Temporarily set main 3, muted 1. Restore the saved levels when Bluetooth disconnects.'
+            ],
+            kept: 2
+        },
+        {
+            title: 'keeps the legacy sweep setup when scanning is already on with matching coverage',
+            settings: { customFreqs: true },
+            detector: {},
+            snapshot: { ...previewCapture, settings: { ...previewCapture.settings, customFreqs: true } },
+            expected: ['Keep scanning on if the detector already has the same region and K/Ka coverage with scanning on.'],
+            kept: 2
+        },
+        {
+            title: 'uses the new region defaults for the unowned band before enabling scanning',
+            settings: { euro: true, customFreqs: true },
+            detector: { customFrequencies: { policy: 'value', definitions: [kaRange] } },
+            expected: [
+                'Use the new region’s default ranges.',
+                'Replace with 33800–33900 MHz from the saved profile.',
+                'Changing to Euro mode resets both bands to that region’s defaults before any profile ranges are installed.',
+                /Set scanning to on.*checks the new table first/,
+                'Keep current and saved volume levels.'
+            ]
+        },
+        {
+            title: 'shows both bands resetting when the region changes without profile ranges',
+            settings: { euro: true },
+            detector: {},
+            expected: ['Set scanning to off.', 'Use the new region’s default ranges.']
+        },
+        {
+            title: 'makes a region change with enabled scanning and no ranges a conflict',
+            settings: { euro: true, customFreqs: true },
+            detector: {},
+            expected: [/Apply would be blocked/, /requires profile ranges/],
+            blocked: true
+        },
+        {
+            title: 'makes a captured Advanced Logic conflict visible before a region reset',
+            settings: { euro: true },
+            detector: {},
+            snapshot: { ...previewCapture, observations: { ...previewCapture.observations, mode: { available: true, value: 'L' } } },
+            expected: [/requires the saved profile to choose All Bogeys or Logic/],
+            blocked: true
+        },
+        {
+            title: 'reports when kept and replacement ranges exceed the captured sweep capacity',
+            detector: { customFrequencies: { policy: 'value', definitions: [
+                kaRange, { index: 1, lowerMHz: 34300, upperMHz: 34400 }
+            ] } },
+            snapshot: { ...previewCapture, observations: { ...previewCapture.observations, customFrequencies: {
+                sectionsAvailable: true, maxIndexAvailable: true, definitionsAvailable: true, maxIndex: 1,
+                sections: [{ lowerMHz: 23908, upperMHz: 24252 }, { lowerMHz: 33398, upperMHz: 36002 }],
+                effectiveDefinitions: [{ index: 0, lowerMHz: 23910, upperMHz: 24250 }, { ...kaRange, index: 1 }]
+            } } },
+            expected: [/exceed the detector’s captured sweep capacity/],
+            blocked: true
+        },
+        {
+            title: 'withholds a prediction when captured firmware is unknown',
+            detector: { volume: { policy: 'saved', main: 7, muted: 2 } },
+            snapshot: { ...previewCapture, firmware: { available: false }, capabilities: { versionKnown: false } },
+            expected: [/Sweep and volume compatibility is unknown/],
+            blocked: true
+        },
+        {
+            title: 'reports the unsupported volume policy on firmware that can write legacy volume',
+            detector: { volume: { policy: 'temporary', main: 3, muted: 1 } },
+            snapshot: {
+                ...previewCapture, firmware: { available: true, value: 41036 },
+                capabilities: { ...previewCapture.capabilities, volumeChange: true, savedVolume: false }
+            },
+            expected: [/temporary or saved volume requires V1 firmware 4.1037/],
+            blocked: true
+        },
+        {
+            title: 'reports unsupported keep-current behavior separately from temporary volume',
+            detector: { volume: { policy: 'temporary', main: 3, muted: 1, disconnect: 'keep_current' } },
+            snapshot: {
+                ...previewCapture, firmware: { available: true, value: 41037 },
+                capabilities: { ...previewCapture.capabilities, keepCurrentVolumeOnDisconnect: false }
+            },
+            expected: [/Keeping temporary volume after Bluetooth disconnects requires V1 firmware 4.1038/],
+            blocked: true
+        },
+        {
+            title: 'identifies which observations are missing from a timed-out capture',
+            detector: {
+                volume: { policy: 'saved', main: 7, muted: 2 },
+                customFrequencies: { policy: 'value', definitions: [kaRange] }
+            },
+            snapshot: {
+                ...previewCapture,
+                provenance: { captureTimedOut: true },
+                observations: { userBytes: { available: false }, savedVolume: { available: true } }
+            },
+            expected: [
+                /missing user settings/, /Missing from the capture: sweep sections, sweep capacity, range data/,
+                /Missing from the capture: current volume\./,
+                'Keep existing ranges unless the region changes.'
+            ]
+        }
+    ])('$title in the Apply preview', async ({ expected, kept, blocked, ...fixture }) => {
+        const fetchMock = installDefaultFetch(previewResponses(fixture));
+        const { unmount } = render(Page);
+        const preview = await openApplyPreview();
+        for (const text of expected) {
+            expect((await preview.findAllByText(text))[0]).toBeVisible();
+        }
+        if (kept) expect(preview.getAllByText('Keep the detector’s existing ranges.')).toHaveLength(kept);
+        if (blocked) expect(preview.queryByText('K ranges')).not.toBeInTheDocument();
+        expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
         unmount();
     });
 

@@ -65,19 +65,20 @@ export function createDefaultCustomFrequencyDefinitions() {
 // Published Gen2 sweep-section bounds provide a truthful offline check. Apply
 // still revalidates every range against the fresh section table read from the
 // connected detector, which remains authoritative.
-const GEN2_K_SWEEP_SECTION = Object.freeze({ lowerMHz: 23908, upperMHz: 24252 });
-const GEN2_KA_SWEEP_SECTION = Object.freeze({ lowerMHz: 33398, upperMHz: 36002 });
+const GEN2_SWEEP_SECTIONS = [
+    { lowerMHz: 23908, upperMHz: 24252 },
+    { lowerMHz: 33398, upperMHz: 36002 }
+];
 
-export function customFrequencyBand(definition) {
+export function customFrequencyBand(definition, sections = GEN2_SWEEP_SECTIONS) {
     const lowerMHz = Number(definition?.lowerMHz);
     const upperMHz = Number(definition?.upperMHz);
     if (!Number.isInteger(lowerMHz) || !Number.isInteger(upperMHz) ||
         lowerMHz <= 0 || upperMHz <= lowerMHz || upperMHz > 65535) return null;
-    if (lowerMHz >= GEN2_K_SWEEP_SECTION.lowerMHz &&
-        upperMHz <= GEN2_K_SWEEP_SECTION.upperMHz) return 'K';
-    if (lowerMHz >= GEN2_KA_SWEEP_SECTION.lowerMHz &&
-        upperMHz <= GEN2_KA_SWEEP_SECTION.upperMHz) return 'Ka';
-    return null;
+    // Sections are ordered from low to high with unused entries removed.
+    const matches = sections.filter((section) => lowerMHz >= section.lowerMHz && upperMHz <= section.upperMHz);
+    if (matches.length !== 1) return null;
+    return matches[0] === sections[0] ? 'K' : 'Ka';
 }
 
 export function createProfileDetectorConfiguration() {

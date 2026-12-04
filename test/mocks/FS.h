@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <limits>
 #include <string>
@@ -49,6 +50,10 @@ inline std::string g_fail_directory_entry_open;
 inline std::string g_fail_next_remove_path;
 inline std::string g_fail_next_remove_full_path;
 inline std::string g_reset_after_remove_path;
+// Target one participant without imposing a short-write budget on its peer.
+inline std::string g_fail_write_full_path;
+inline size_t g_failed_write_calls = 0;
+inline std::function<void(const char*, const std::string&)> g_after_file_operation;
 inline bool g_require_existing_write_parent = false;
 inline bool g_exists_uses_read_open = false;
 
@@ -134,6 +139,10 @@ public:
         if (!state_ || state_->directory || !state_->writable || !state_->stream.is_open()) {
             return 0;
         }
+        if (state_->path.string() == mock_fs_detail::g_fail_write_full_path) {
+            ++mock_fs_detail::g_failed_write_calls;
+            return 0;
+        }
         if (mock_fs_detail::g_file_writes) {
             mock_fs_detail::g_file_writes->push_back({state_->path, length});
         }
@@ -150,6 +159,12 @@ public:
         }
         if (state_->writeBudgetRemaining != mock_fs_detail::kUnlimitedWriteBudget) {
             state_->writeBudgetRemaining -= bytesToWrite;
+        }
+        if (mock_fs_detail::g_after_file_operation) {
+            // The host model retains completed writes; this is not a physical
+            // controller/cache power-loss model. Flush before the reset hook.
+            state_->stream.flush();
+            mock_fs_detail::g_after_file_operation("write", state_->path.string());
         }
         return bytesToWrite;
     }
@@ -251,6 +266,8 @@ public:
     void flush() {
         if (state_ && !state_->directory && state_->stream.is_open()) {
             state_->stream.flush();
+            if (state_->writable && mock_fs_detail::g_after_file_operation)
+                mock_fs_detail::g_after_file_operation("flush", state_->path.string());
         }
     }
 
@@ -278,6 +295,8 @@ public:
     void close() {
         if (state_ && !state_->directory && state_->stream.is_open()) {
             state_->stream.close();
+            if (state_->writable && mock_fs_detail::g_after_file_operation)
+                mock_fs_detail::g_after_file_operation("close", state_->path.string());
         }
     }
 
@@ -449,6 +468,9 @@ inline void mock_fail_next_directory_entry_open(const char* filename) {
 
 inline void mock_reset_fs_open_state() {
     mock_fs_detail::g_file_writes = nullptr;
+    mock_fs_detail::g_fail_write_full_path.clear();
+    mock_fs_detail::g_failed_write_calls = 0;
+    mock_fs_detail::g_after_file_operation = {};
     mock_fs_detail::g_fail_next_read_path.clear();
     mock_fs_detail::g_fail_read_full_path.clear();
     mock_fs_detail::g_read_budget_full_path.clear();

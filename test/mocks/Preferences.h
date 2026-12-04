@@ -48,6 +48,22 @@ inline std::function<void(const char*)>& afterWrite() {
     return g_observer;
 }
 
+// Erase and blob transitions are separate durability boundaries from scalar
+// puts. Observers run after the retained store changes, before owner cleanup.
+inline std::function<void(const char*, const char*, const char*)>& afterMutation() {
+    static std::function<void(const char*, const char*, const char*)> observer;
+    return observer;
+}
+inline std::string& failClearNamespace() {
+    static std::string name;
+    return name;
+}
+
+inline size_t& failedClearCalls() {
+    static size_t count = 0;
+    return count;
+}
+
 inline bool& failWrites() {
     static bool g_failWrites = false;
     return g_failWrites;
@@ -160,6 +176,9 @@ inline std::unordered_map<std::string, size_t>& readOnlyBeginCounts() {
 inline void reset() {
     store().clear();
     afterWrite() = {};
+    afterMutation() = {};
+    failClearNamespace().clear();
+    failedClearCalls() = 0;
     failWrites() = false;
     failWriteKey().clear();
     failBeginNamespace().clear();
@@ -372,7 +391,12 @@ public:
         if (!started_ || readOnly_) {
             return false;
         }
+        if (mock_preferences::failClearNamespace() == namespaceName_) {
+            ++mock_preferences::failedClearCalls();
+            return false;
+        }
         mock_preferences::ensureNamespace(namespaceName_).clear();
+        if (mock_preferences::afterMutation()) mock_preferences::afterMutation()("clear", namespaceName_.c_str(), "");
         return true;
     }
 
@@ -384,6 +408,8 @@ public:
         if (!removed) {
             ++mock_preferences::missingRemoveCounts()[key];
         }
+        if (removed && mock_preferences::afterMutation())
+            mock_preferences::afterMutation()("remove", namespaceName_.c_str(), key);
         return removed;
     }
 
@@ -554,6 +580,8 @@ public:
         const uint8_t* bytes = static_cast<const uint8_t*>(value);
         entry.value = std::vector<uint8_t>(bytes, bytes + len);
         mock_preferences::ensureNamespace(namespaceName_)[key] = std::move(entry);
+        if (mock_preferences::afterMutation())
+            mock_preferences::afterMutation()("blob", namespaceName_.c_str(), key);
         return len;
     }
 

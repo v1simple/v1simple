@@ -8809,9 +8809,34 @@ void test_settings_backup_replacement_preserves_valid_previous_across_errors_and
 #include "transaction_participant_tests.h"
 
 #include "display_contract_tests.h"
+#include "fault_boundary_tests.h"
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_duplicate_ssid_wins_ranking_refuses_apply_without_fallback);
+    RUN_TEST(test_reset_after_staging_valid_erase);
+    RUN_TEST(test_reset_after_staging_commit_erase);
+    RUN_TEST(test_reset_after_staging_clear);
+    RUN_TEST(test_failed_staging_erase_and_clear_preserve_authority);
+    RUN_TEST(test_reset_after_restore_preparing_blob);
+    RUN_TEST(test_reset_after_restore_pending_blob);
+    RUN_TEST(test_reset_after_restore_rolled_back_blob);
+    RUN_TEST(test_restore_commit_reset_retains_new_cross_store_state);
+    RUN_TEST(test_restore_journal_remove_reset_is_cleanup_only);
+    RUN_TEST(test_restore_journal_remove_failure_acknowledges_durable_commit);
+    RUN_TEST(test_forget_reset_after_first_password_erase_restores_all_slots);
+    RUN_TEST(test_forget_reset_after_ready_erase_keeps_committed_forget);
+    RUN_TEST(test_restore_sd_witness_write_failure);
+    RUN_TEST(test_restore_sd_journal_write_failure);
+    RUN_TEST(test_restore_littlefs_journal_write_failure);
+    RUN_TEST(test_reset_after_sd_witness_write);
+    RUN_TEST(test_reset_after_sd_journal_write);
+    RUN_TEST(test_reset_after_littlefs_journal_write);
+    RUN_TEST(test_reset_after_sd_journal_flush);
+    RUN_TEST(test_reset_after_littlefs_journal_close);
+
+    RUN_TEST(test_promoted_backup_failed_receipt_reboots_pending_and_converges_on_card_return);
+    RUN_TEST(test_promoted_backup_receipt_reset_reboots_complete_without_rewrite);
     RUN_TEST(test_mirrored_restore_waits_for_original_card_and_retires_before_cleanup);
     RUN_TEST(test_sd_only_restore_keeps_recovery_authority_when_card_is_absent);
     RUN_TEST(test_pending_catalog_restore_requires_its_mirrors_before_later_profile_edits);

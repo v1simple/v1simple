@@ -220,6 +220,32 @@ networks. Tests cover missing and wrong media, interrupted preparation and
 cleanup, NVS read failure and successful retry through fresh owners. These
 checks model the stores and reboot boundaries.
 
+The host fault cases in `test_settings_persistence/fault_boundary_tests.h`
+recreate storage, settings and profile owners over retained NVS, SD and LittleFS
+stores. They cover staging erase/clear, transaction owner blobs, partial journal
+writes and completed flush/close boundaries, the cross-store settings commit,
+journal cleanup, forget-all erases, and reboot around a promoted backup's
+completion receipt. Readback checks settings, raw credentials, sidecars and
+both profile payloads separately from acknowledgement. These are host storage
+models; they do not qualify physical power-loss durability.
+
+A focused backup regression records the current duplicate-SSID behavior. A
+CRC-valid higher-ranked primary with the same SSID at distinct valid indices
+and a correct primary alias wins candidate ranking, then fails transaction
+admission. `restoreFromSD()` reports failure without applying the previous
+candidate. Durable settings and the usable previous file survive the refusal.
+The test characterizes this behavior without imposing an automatic fallback
+policy.
+
+Run the persistence regressions unattended with named case results:
+
+```sh
+python3 scripts/run_native_tests_serial.py --env native-sanitized \
+  test_settings_persistence test_v1_profiles test_settings_backup_protection \
+  test_settings_deferred_backup test_settings_namespace_cleanup \
+  test_backup_api_restore_path test_usb_profile_document
+```
+
 Version 2 and 3 rollback journals lack a board and media witness. A legacy
 credential snapshot that identifies LittleFS can recover there. Other pending
 legacy journals require matching SD and LittleFS copies. An unpaired legacy

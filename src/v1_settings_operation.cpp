@@ -12,6 +12,9 @@
 namespace {
 constexpr char kNamespace[] = "v1setjob";
 constexpr char kRecordKey[] = "record";
+// Older firmware can retain its last mutation record across an app-only
+// downgrade without interpreting a new read operation as corrupt storage.
+constexpr char kCaptureKey[] = "capture";
 constexpr uint32_t kMagic = 0x56314A42u; // V1JB
 constexpr uint16_t kVersion = 1;
 constexpr uint8_t kReturnToMaintenance = 0x01;
@@ -253,33 +256,34 @@ V1SettingsOperationStore::LoadStatus V1SettingsOperationStore::begin() {
         loadStatus_ = LoadStatus::Unavailable;
         return loadStatus_;
     }
-    Record record{};
-    size_t read = sizeof(record);
-    const esp_err_t result = nvs_get_blob(handle, kRecordKey, &record, &read);
+    const auto readRecord = [handle](const char* key, bool capture, Snapshot& decoded) {
+        Record record{};
+        size_t read = sizeof(record);
+        const esp_err_t result = nvs_get_blob(handle, key, &record, &read);
+        if (result == ESP_ERR_NVS_NOT_FOUND) return LoadStatus::Ready;
+        if (result != ESP_OK && result != ESP_ERR_NVS_TYPE_MISMATCH &&
+            result != ESP_ERR_NVS_INVALID_LENGTH) return LoadStatus::Unavailable;
+        if (result != ESP_OK || read != sizeof(record) || !decodeRecord(record, decoded) ||
+            (decoded.kind == Kind::CaptureProfile) != capture) return LoadStatus::Corrupt;
+        return LoadStatus::Ready;
+    };
+    Snapshot mutation, capture;
+    const LoadStatus mutationStatus = readRecord(kRecordKey, false, mutation);
+    const LoadStatus captureStatus = readRecord(kCaptureKey, true, capture);
     nvs_close(handle);
-    if (result == ESP_ERR_NVS_NOT_FOUND) {
-        snapshot_ = Snapshot{};
-        loadStatus_ = LoadStatus::Ready;
-        return loadStatus_;
-    }
-    if (result != ESP_OK && result != ESP_ERR_NVS_TYPE_MISMATCH &&
-        result != ESP_ERR_NVS_INVALID_LENGTH) {
-        snapshot_ = Snapshot{};
+    loadStatus_ = mutationStatus == LoadStatus::Ready ? captureStatus : mutationStatus;
+    snapshot_ = Snapshot{};
+    if (loadStatus_ == LoadStatus::Ready) {
+        // If an older firmware generated the same identity, prefer its record
+        // and withhold the capture result rather than misattribute an operation.
+        snapshot_ = capture.operationId > mutation.operationId ? capture : mutation;
+    } else {
         snapshot_.valid = false;
-        loadStatus_ = LoadStatus::Unavailable;
-        return loadStatus_;
+        if (loadStatus_ == LoadStatus::Corrupt) {
+            snapshot_.available = true;
+            snapshot_.reason = Reason::InvalidRecord;
+        }
     }
-    Snapshot decoded;
-    if (result != ESP_OK || read != sizeof(record) || !decodeRecord(record, decoded)) {
-        snapshot_ = Snapshot{};
-        snapshot_.available = true;
-        snapshot_.valid = false;
-        snapshot_.reason = Reason::InvalidRecord;
-        loadStatus_ = LoadStatus::Corrupt;
-        return loadStatus_;
-    }
-    snapshot_ = decoded;
-    loadStatus_ = LoadStatus::Ready;
     return loadStatus_;
 }
 
@@ -289,7 +293,8 @@ bool V1SettingsOperationStore::writeRecord(const Snapshot& snapshot) {
     if (!decodeRecord(record, validated)) return false;
     Preferences preferences;
     if (!preferences.begin(kNamespace, false)) return false;
-    const bool written = preferences.putBytes(kRecordKey, &record, sizeof(record)) == sizeof(record);
+    const char* key = snapshot.kind == Kind::CaptureProfile ? kCaptureKey : kRecordKey;
+    const bool written = preferences.putBytes(key, &record, sizeof(record)) == sizeof(record);
     preferences.end();
     if (written) {
         snapshot_ = validated;

@@ -702,8 +702,40 @@ void test_new_operation_is_rejected_while_one_is_active_and_storage_failures_are
                                V1SettingsOperationStore::Source::TripleTap, false, false).status);
 }
 
+void test_capture_preserves_legacy_mutation_record_and_newest_operation_wins() {
+    Store store;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    const char* address = "AA:BB:CC:DD:EE:FF";
+    const auto prior = store.startApply(1, address, Store::Source::TripleTap, false, false);
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started, prior.status);
+    TEST_ASSERT_TRUE(store.finish(Store::State::Failed, Store::Reason::DetectorTimeout));
+    const auto mutation = mock_preferences::getBlob(Store::namespaceForTest(), Store::recordKeyForTest());
+
+    const auto capture = store.startProfileCapture(address);
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started, capture.status);
+    TEST_ASSERT_EQUAL_UINT32(prior.operationId + 1, capture.operationId);
+    TEST_ASSERT_TRUE(store.beginNormalBoot());
+    TEST_ASSERT_TRUE(store.finishProfileCapture(27, true));
+    TEST_ASSERT_TRUE(store.acknowledgeReturnToMaintenance());
+    TEST_ASSERT_TRUE(mutation == mock_preferences::getBlob(Store::namespaceForTest(), Store::recordKeyForTest()));
+
+    Store next;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, next.begin());
+    TEST_ASSERT_EQUAL_UINT32(capture.operationId, next.snapshot().operationId);
+    TEST_ASSERT_EQUAL_UINT32(27, next.snapshot().captureBootId);
+    const auto apply = next.startApply(1, address, Store::Source::TripleTap, false, false);
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started, apply.status);
+    TEST_ASSERT_EQUAL_UINT32(capture.operationId + 1, apply.operationId);
+
+    Store reloaded;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, reloaded.begin());
+    TEST_ASSERT_EQUAL_UINT32(apply.operationId, reloaded.snapshot().operationId);
+    TEST_ASSERT_EQUAL_UINT32(0, reloaded.snapshot().captureBootId);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_capture_preserves_legacy_mutation_record_and_newest_operation_wins);
     RUN_TEST(test_component_outcomes_preserve_numeric_names_and_installed_record_bytes);
     RUN_TEST(test_fresh_namespace_is_ready_and_can_create_first_operation);
     RUN_TEST(test_unreadable_pending_record_blocks_replacement_and_recovers_original_on_reload);

@@ -1,5 +1,7 @@
 #include "display_orchestration_module.h"
 
+#include <utility>
+
 #include "modules/quiet/quiet_coordinator_module.h"
 
 #ifndef UNIT_TEST
@@ -105,10 +107,11 @@ bool DisplayOrchestrationModule::processLightweightRefresh(const DisplayOrchestr
         return false;
     }
 
+    const bool profileRefreshDue = std::exchange(profileRefreshDue_, false);
     // A lightweight owner refresh advances blinks and clears expired primary
     // or secondary holds even when no new detector packet arrives.
     if (!ctx.pipelineRanThisLoop && !ctx.bootSplashHoldActive && !ctx.overloadLateThisLoop && !preview_->isRunning()) {
-        if (profileRefreshDue_) return true;
+        if (profileRefreshDue) return true;
         if (!ble_->isConnected()) {
             // Some status changes (battery and ALP listening mode) publish no
             // parsed edge. Revisit the current owner at a bounded cadence;

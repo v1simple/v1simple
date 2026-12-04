@@ -485,6 +485,24 @@ void test_phone_attach_and_edits_respect_hidden_profile_and_quiet_reveal_deadlin
     r.assertNoTransfer();
 }
 
+void test_preview_and_settings_defer_phone_label_until_owner_resumes() {
+    DriveRuntime r(true);
+    r.loop(4000);
+    r.clearPaint();
+    r.ble.activeProxyPhoneSession = true;
+    r.preview_.running = true;
+    r.loop(4001);
+    r.assertNoTransfer();
+    r.preview_.running = false;
+    r.inSettings = true;
+    r.loop(4002);
+    r.assertNoTransfer();
+    r.inSettings = false;
+    r.loop(4003);
+    TEST_ASSERT_EQUAL_STRING("PROXY", r.display.ut_elementCaches().profile.lastName);
+    TEST_ASSERT_EQUAL_INT(1, r.display.testCanvas()->getFlushCount());
+}
+
 void test_phone_label_repaints_under_live_alp_owner() {
     DriveRuntime r;
     r.laser();
@@ -601,6 +619,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_phone_label_changes_once_on_quiet_scan_and_connected_idle);
     RUN_TEST(test_phone_attach_and_edits_respect_hidden_profile_and_quiet_reveal_deadline);
+    RUN_TEST(test_preview_and_settings_defer_phone_label_until_owner_resumes);
     RUN_TEST(test_phone_label_repaints_under_live_alp_owner);
     RUN_TEST(test_disconnected_dli_mode_reaches_panel_without_an_event_or_v1_packet);
     RUN_TEST(test_lid_mode_event_still_updates_immediately);

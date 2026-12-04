@@ -259,14 +259,17 @@ gate. Use separate package destinations for each edition.
 
 For a transient failure with unchanged SHA and inputs, save the original
 attempt's logs and job IDs before retrying. Set `run`, `attempt` and `sha` to
-the failing run ID, attempt number and full commit. Store the logs outside the
-checkout. The Linux failure artifact includes the attempt number.
+the failing run ID, attempt number and full commit. Set `receipts` to a new
+directory outside the checkout. The Linux failure artifact includes the
+attempt number.
 
 ```sh
-gh run view "$run" --attempt "$attempt" --json headSha,event,conclusion,jobs
-gh run view "$run" --attempt "$attempt" --log-failed > "run-$run-attempt-$attempt.log"
+mkdir -p "$receipts"
+gh run view "$run" --attempt "$attempt" --json headSha,event,conclusion,jobs \
+  > "$receipts/run-$run-attempt-$attempt.json"
+gh run view "$run" --attempt "$attempt" --log-failed > "$receipts/run-$run-attempt-$attempt.log"
 gh run download "$run" --name "ci-test-log-$sha-attempt-$attempt" \
-  --dir "run-$run-attempt-$attempt"
+  --dir "$receipts/run-$run-attempt-$attempt"
 ```
 
 Download the artifact if the Linux job produced one. When retry is authorized,

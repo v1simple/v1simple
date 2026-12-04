@@ -17,6 +17,7 @@ inline constexpr RouteCase routeCases[] = {
     {"/api/v1/push", false, false, false, 4096u},
     {"/api/v1/apply", true, true, false, 256u},
     {"/api/v1/factory-reset", true, true, false, 256u},
+    {"/api/v1/capture", true, true, false, 256u},
     {"/api/v1/devices/name", true, true, true, 4096u},
     {"/api/v1/devices/profile", true, true, true, 4096u},
     {"/api/v1/devices/delete", true, true, true, 4096u},

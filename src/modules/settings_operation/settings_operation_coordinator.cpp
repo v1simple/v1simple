@@ -368,7 +368,9 @@ void SettingsOperationCoordinator::serviceProfileCapture(uint32_t nowMs) {
         (void)settingsOperations_.finish(State::Failed, reason);
         return;
     }
-    if (companion || !matching) return;
+    // The link can report connected while discovery/subscription still owns
+    // the command channel. Wait for the initial follow-up on this exact link.
+    if (companion || !matching || captureReadySession_ == 0 || captureReadySession_ != session) return;
 
     if (!settingsRecaptureStarted_) {
         const uint32_t boundary = ble_.latestV1NotificationIngressSequence();
@@ -506,10 +508,14 @@ SettingsOperationCoordinator::StableAdmission SettingsOperationCoordinator::onSt
         settingsWrongDetectorDisconnectPending_ = ble_.isConnected();
         return StableAdmission::OwnedOrBlocked;
     }
-    if (operation.kind == V1SettingsOperationStore::Kind::CaptureProfile &&
-        (!settingsRecaptureStarted_ || captureSessionGeneration_ != ble_.sessionGeneration() ||
-         captureProxyEpoch_ != ble_.proxyConnectionEpoch() ||
-         ble_.isProxyClientConnected())) return StableAdmission::OwnedOrBlocked;
+    if (operation.kind == V1SettingsOperationStore::Kind::CaptureProfile) {
+        const uint32_t session = ble_.sessionGeneration();
+        captureReadySession_ = session;
+        if (!settingsRecaptureStarted_ || captureSessionGeneration_ != session ||
+            captureProxyEpoch_ != ble_.proxyConnectionEpoch() || ble_.isProxyClientConnected()) {
+            return StableAdmission::OwnedOrBlocked;
+        }
+    }
     if (operation.state == V1SettingsOperationStore::State::Recapturing) {
         settingsFreshObservationGate_.noteFollowupComplete(
             static_cast<uint32_t>(millis()), ble_.sessionGeneration());

@@ -722,14 +722,17 @@ void test_capture_waits_for_companion_and_discards_replaced_connections() {
     ble.setProxyConnected(true);
     ble.proxyConnectionEpochForTest = 1;
     f.tick(100);
-    f.coordinator.onStableConnection();
     f.tick(200);
     TEST_ASSERT_EQUAL_UINT32(0, ble.settingsRecaptureCalls);
     TEST_ASSERT_EQUAL_UINT32(0, f.captureCalls);
 
     ble.setProxyConnected(false);
     ble.v1NotificationIngressSequenceValue = 71;
+    // The phone-free link can report connected before GATT is ready.
     f.tick(210);
+    TEST_ASSERT_EQUAL_UINT32(0, ble.settingsRecaptureCalls);
+    f.coordinator.onStableConnection();
+    f.tick(211);
     TEST_ASSERT_EQUAL_UINT32(1, ble.settingsRecaptureCalls);
     f.coordinator.onStableConnection();
     ble.setConnected(false);
@@ -745,6 +748,8 @@ void test_capture_waits_for_companion_and_discards_replaced_connections() {
 
     f.address = "AA:BB:CC:DD:EE:FF";
     ble.setSessionGeneration(ble.sessionGeneration() + 1);
+    f.tick(240);
+    TEST_ASSERT_EQUAL_UINT32(1, ble.settingsRecaptureCalls);
     ble.v1NotificationIngressSequenceValue = 99;
     f.coordinator.onStableConnection(); // The connection's initial follow-up cannot complete the request.
     f.tick(250);
@@ -793,6 +798,8 @@ void test_capture_reports_companion_at_deadline_and_does_not_reboot_until_releas
 void test_capture_persists_partial_observations_without_borrowing_defaults() {
     OperationFixture f;
     stageProfileCapture(f);
+    f.tick(99);
+    f.coordinator.onStableConnection();
     f.tick(100);
     f.captured.hasSavedVolume = false;
     f.captured.hasCurrentVolume = false;

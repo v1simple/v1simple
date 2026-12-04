@@ -59,6 +59,7 @@ class SettingsOperationCoordinator {
     V1SettingsOperationStore::State observedSettingsOperationState_ =
         V1SettingsOperationStore::State::None;
     bool settingsRecaptureStarted_ = false;
+    uint32_t captureReadySession_ = 0;
     uint32_t captureSessionGeneration_ = 0;
     uint32_t captureProxyEpoch_ = 0;
     V1FreshObservationGate settingsFreshObservationGate_;

@@ -98,10 +98,11 @@ public:
     uint32_t lastProfileSelectedAtMs = 0;
     unsigned refreshBleIndicatorCalls = 0;
     unsigned refreshObdIndicatorCalls = 0;
-    void refreshBleIndicator(const DisplayPaintContext& context) {
+    bool refreshBleIndicator(const DisplayPaintContext& context) {
         ++refreshBleIndicatorCalls;
         lifecycleState_.bleRefreshSequence = ++lifecycleState_.sequence;
         recordContext(context);
+        return false;
     }
     void refreshObdIndicator(const DisplayPaintContext& context) {
         ++refreshObdIndicatorCalls;

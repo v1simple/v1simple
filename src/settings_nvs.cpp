@@ -1998,6 +1998,7 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
     }
     written += prefs.putBool(kNvsProxyBle, settings_.proxyBLE);
     written.putString(prefs, kNvsProxyName, settings_.proxyName);
+    written.putString(prefs, kNvsProxyDisplayLabel, settings_.proxyDisplayLabel);
     const auto& brightness = DisplaySettingsContract::kBrightness;
     written += prefs.putUChar(brightness.nvsKey, settings_.*(brightness.value));
     const auto writeColor = [&](const auto& field) {

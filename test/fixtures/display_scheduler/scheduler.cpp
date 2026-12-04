@@ -408,6 +408,97 @@ void test_connected_v1_live_owner_survives_idle_ticks_then_disconnect_clears_it(
     TEST_ASSERT_EQUAL(BAND_NONE, r.display.ut_elementCaches().bands.lastMask);
 }
 
+void test_phone_label_changes_once_on_quiet_scan_and_connected_idle() {
+    for (bool detectorConnected : {false, true}) {
+        DriveRuntime r(detectorConnected);
+        auto& settings = r.settings.mutableSettings();
+        settings.hideBleIcon = true;
+        // These equal-length names also collide under 32-bit FNV-1a.
+        settings.slot0Name = "F8LKYYO5";
+        settings.proxyDisplayLabel = "J5A00NAR";
+        r.ble.setProxyConnected(true); // Occupancy can precede or outlive admission.
+        r.loop(1000);
+        if (!detectorConnected) TEST_ASSERT_EQUAL_STRING("SCAN", r.display.ut_fontMgr().segment7.lastPrinted);
+        r.clearPaint();
+        r.loop(1010);
+        TEST_ASSERT_EQUAL_STRING("F8LKYYO5", r.display.ut_elementCaches().profile.lastName);
+        r.assertNoTransfer();
+
+        r.ble.activeProxyPhoneSession = true;
+        r.loop(1011);
+        TEST_ASSERT_EQUAL_STRING("J5A00NAR", r.display.ut_elementCaches().profile.lastName);
+        TEST_ASSERT_EQUAL_INT(1, r.display.testCanvas()->getFlushCount());
+        TEST_ASSERT_EQUAL_INT(0, r.display.testCanvas()->getFillScreenCount());
+        r.clearPaint();
+        r.loop(1012);
+        r.assertNoTransfer();
+
+        settings.proxyDisplayLabel = "my Radio";
+        r.loop(1013);
+        TEST_ASSERT_EQUAL_STRING("my Radio", r.display.ut_elementCaches().profile.lastName);
+        TEST_ASSERT_EQUAL_INT(1, r.display.testCanvas()->getFlushCount());
+        r.display.setProfileIndicatorSlot(2, 1014);
+        r.loop(1014);
+        TEST_ASSERT_EQUAL_INT(2, r.display.ut_elementCaches().profile.lastSlot);
+        TEST_ASSERT_EQUAL_HEX16(settings.slot2Color, r.display.ut_elementCaches().profile.lastColor);
+        settings.slot2Name = "EDITED";
+        r.ble.activeProxyPhoneSession = false;
+        r.loop(1015);
+        TEST_ASSERT_EQUAL_STRING("EDITED", r.display.ut_elementCaches().profile.lastName);
+        r.ble.activeProxyPhoneSession = true;
+        r.loop(1016);
+        TEST_ASSERT_EQUAL_STRING("my Radio", r.display.ut_elementCaches().profile.lastName);
+        settings.proxyBLE = false;
+        r.loop(1017);
+        TEST_ASSERT_EQUAL_STRING("EDITED", r.display.ut_elementCaches().profile.lastName);
+        TEST_ASSERT_EQUAL(DisplayMode::IDLE, r.mode);
+        TEST_ASSERT_EQUAL_INT(0, r.display.testCanvas()->getFillScreenCount());
+    }
+}
+
+void test_phone_attach_and_edits_respect_hidden_profile_and_quiet_reveal_deadline() {
+    DriveRuntime r(true);
+    r.settings.mutableSettings().hideProfileIndicator = true;
+    r.loop(4000);
+    TEST_ASSERT_TRUE(r.display.ut_elementCaches().profile.hiddenRender);
+    r.clearPaint();
+    r.ble.activeProxyPhoneSession = true;
+    r.loop(4001);
+    r.assertNoTransfer();
+    r.display.setProfileIndicatorSlot(1, 4100);
+    r.loop(4100);
+    TEST_ASSERT_EQUAL_STRING("PROXY", r.display.ut_elementCaches().profile.lastName);
+    r.display.setProfileIndicatorSlot(1, 4200);
+    r.ble.activeProxyPhoneSession = false;
+    r.loop(4200);
+    TEST_ASSERT_EQUAL_STRING("HIGHWAY", r.display.ut_elementCaches().profile.lastName);
+    r.ble.activeProxyPhoneSession = true;
+    r.loop(7099);
+    TEST_ASSERT_EQUAL_STRING("PROXY", r.display.ut_elementCaches().profile.lastName);
+    r.clearPaint();
+    r.loop(7100);
+    TEST_ASSERT_TRUE(r.display.ut_elementCaches().profile.hiddenRender);
+    TEST_ASSERT_EQUAL_INT(1, r.display.testCanvas()->getFlushCount());
+    r.clearPaint();
+    r.settings.mutableSettings().proxyDisplayLabel = "my Radio";
+    r.loop(7101);
+    r.assertNoTransfer();
+}
+
+void test_phone_label_repaints_under_live_alp_owner() {
+    DriveRuntime r;
+    r.laser();
+    r.clearPaint();
+    r.ble.activeProxyPhoneSession = true;
+    r.loop(211);
+    TEST_ASSERT_EQUAL_STRING("PROXY", r.display.ut_elementCaches().profile.lastName);
+    TEST_ASSERT_EQUAL(DisplayMode::LIVE, r.mode);
+    TEST_ASSERT_TRUE(r.display.ut_alpHasLaserEvent());
+    TEST_ASSERT_EQUAL_STRING("PL3", r.display.ut_alpFreqText());
+    TEST_ASSERT_EQUAL_INT(1, r.display.testCanvas()->getFlushCount());
+    TEST_ASSERT_EQUAL_INT(0, r.display.testCanvas()->getFillScreenCount());
+}
+
 void test_disconnected_refresh_cadence_survives_millis_rollover() {
     DriveRuntime r;
     r.heartbeat(UINT32_MAX - 100, 2);
@@ -508,6 +599,9 @@ void test_raw_idle_reports_reach_connected_profile_admission_without_early_feedb
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_phone_label_changes_once_on_quiet_scan_and_connected_idle);
+    RUN_TEST(test_phone_attach_and_edits_respect_hidden_profile_and_quiet_reveal_deadline);
+    RUN_TEST(test_phone_label_repaints_under_live_alp_owner);
     RUN_TEST(test_disconnected_dli_mode_reaches_panel_without_an_event_or_v1_packet);
     RUN_TEST(test_lid_mode_event_still_updates_immediately);
     RUN_TEST(test_battery_canvas_change_is_transferred_by_the_scheduled_owner_once);

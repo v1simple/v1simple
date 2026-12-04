@@ -91,7 +91,8 @@ class V1Display {
     // Battery indicator (only shows when on battery power)
     void drawBatteryIndicator(const DisplayPaintContext& context);
 
-    void refreshBleIndicator(const DisplayPaintContext& context);
+    // Returns true when the current screen also needs an owner paint of its profile text.
+    bool refreshBleIndicator(const DisplayPaintContext& context);
     void refreshObdIndicator(const DisplayPaintContext& context);
     void drawWiFiIndicator(const DisplayPaintContext& context);
     void drawConnectionIndicators(const DisplayPaintContext& context);
@@ -191,7 +192,6 @@ class V1Display {
     uint32_t paletteRevision_ = 0;                   // Incremented on theme change to trigger redraws
     uint32_t lastRestingPaletteRevision_ = 0;
     uint32_t lastScanningPaletteRevision_ = 0;
-    int lastRestingProfileSlot_ = -1;
     uint32_t lastStealthPaletteRevision_ = 0;
     int lastStealthRoundedMph_ = -1;                 // Last centered stealth speed text (-1 = "-- MPH")
     bool lastStealthSpeedValid_ = false;
@@ -240,7 +240,7 @@ class V1Display {
         int v1Rssi = 0;
         int proxyRssi = 0;
         int currentProfileSlot = -1;
-        uint32_t currentProfileNameHash = 0;
+        char currentProfileName[sizeof(ProfileRenderCache::lastName)] = {};
         uint16_t currentProfileColor = 0;
         uint8_t activeBands = 0;
         uint8_t signalBars = 0;

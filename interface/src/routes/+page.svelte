@@ -3,6 +3,7 @@
     import BrandMark from '#lib/components/BrandMark.svelte';
     import PageHeader from '#lib/components/PageHeader.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
+    import ProxyDisplayLabel from '#lib/features/settings/ProxyDisplayLabel.svelte';
     import {
         retainRuntimeStatus,
         runtimeStatus,
@@ -515,6 +516,8 @@
                 fallbackType="info"
                 dismiss={() => (modeMessage = null)}
             />
+
+            <ProxyDisplayLabel />
         </div>
     </div>
 

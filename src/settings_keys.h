@@ -47,6 +47,7 @@ inline constexpr const char* kNvsWifiStaSlotLastConnected[kNvsWifiStaSlotCount] 
 
 inline constexpr const char* kNvsProxyBle = "proxyBLE";
 inline constexpr const char* kNvsProxyName = "proxyName";
+inline constexpr const char* kNvsProxyDisplayLabel = "proxyDispLabel";
 
 inline constexpr const char* kNvsBrightness = "brightness";
 

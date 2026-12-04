@@ -28,18 +28,6 @@ bool hasTimeDrivenRestingBlink(const DisplayState& state) {
            state.bogeyCounterDot != state.bogeyCounterDot2;
 }
 
-uint32_t hashProfileName(const char* name) {
-    uint32_t hash = 2166136261UL;
-    if (!name) {
-        return hash;
-    }
-    while (*name) {
-        hash ^= static_cast<uint8_t>(*name++);
-        hash *= 16777619UL;
-    }
-    return hash;
-}
-
 #endif
 
 } // namespace
@@ -188,7 +176,7 @@ V1Display::RestingNoOpKey V1Display::buildRestingNoOpKey(const ResolvedPaintStat
     key.v1Rssi = rssiCanChangePixels ? paint.context.status.ble.v1Rssi : 0;
     key.proxyRssi = rssiCanChangePixels ? paint.context.status.ble.proxyRssi : 0;
     key.currentProfileSlot = currentProfileSlot_;
-    key.currentProfileNameHash = hashProfileName(paint.profileName);
+    strncpy(key.currentProfileName, paint.profileName, sizeof(key.currentProfileName) - 1);
     key.currentProfileColor = paint.profileColor;
     key.activeBands = state.activeBands;
     key.signalBars = state.signalBars;
@@ -272,7 +260,7 @@ bool V1Display::canSkipRestingNoOp(const RestingNoOpKey& key) const {
            key.colorAlpLidActive == last.colorAlpLidActive && key.colorAlpAlert == last.colorAlpAlert &&
            key.v1Rssi == last.v1Rssi && key.proxyRssi == last.proxyRssi &&
            key.currentProfileSlot == last.currentProfileSlot &&
-           key.currentProfileNameHash == last.currentProfileNameHash &&
+           std::strcmp(key.currentProfileName, last.currentProfileName) == 0 &&
            key.currentProfileColor == last.currentProfileColor && key.activeBands == last.activeBands &&
            key.signalBars == last.signalBars && key.flashBits == last.flashBits &&
            key.bandFlashBits == last.bandFlashBits && key.mainVolume == last.mainVolume &&

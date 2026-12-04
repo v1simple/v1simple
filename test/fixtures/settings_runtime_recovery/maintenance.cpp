@@ -78,25 +78,31 @@ public:
 };
 #include "maintenance_recovery.inc"
 
-struct NoDriveBle {
-    void setProxyRuntimeEnabled(bool, const char*) { TEST_FAIL_MESSAGE("maintenance touched BLE"); }
+struct RecordingBle {
+    unsigned calls = 0;
+    void setProxyRuntimeEnabled(bool, const char*) { ++calls; }
 };
-struct NoDriveRuntime {};
+struct RecordingVehicleInput { unsigned calls = 0; };
 class WiFiManager {
 public:
     SettingsManager& settings_;
-    NoDriveBle* bleRuntime_ = nullptr;
-    NoDriveRuntime* obdRuntime_ = nullptr;
-    NoDriveRuntime* speedSelector_ = nullptr;
+    RecordingBle* bleRuntime_ = nullptr;
+    RecordingVehicleInput* obdRuntime_ = nullptr;
+    RecordingVehicleInput* speedSelector_ = nullptr;
     explicit WiFiManager(SettingsManager& settings) : settings_(settings) {}
-    bool isMaintenanceBootMode() const { return true; }
+    bool maintenance = true;
+    bool isMaintenanceBootMode() const { return maintenance; }
+    bool checkRateLimit() { return true; }
+    WifiSettingsApiService::Runtime makeSettingsRuntime();
 };
 namespace SettingsRuntimeSync {
-void syncObdVehicleRuntimeSettings(const V1Settings&, NoDriveRuntime&, NoDriveRuntime&) {
-    TEST_FAIL_MESSAGE("maintenance touched drive peripherals");
+void syncObdVehicleRuntimeSettings(const V1Settings&, RecordingVehicleInput& obd, RecordingVehicleInput& speed) {
+    ++obd.calls;
+    ++speed.calls;
 }
 }
 #include "maintenance_restore_sync.inc"
+#include "device_settings_runtime.inc"
 
 static int uploadBackup(SettingsManager& manager, uint8_t brightness) {
     JsonDocument backup;
@@ -107,7 +113,15 @@ static int uploadBackup(SettingsManager& manager, uint8_t brightness) {
     auto runtime = actualBackupRuntime(manager);
     runtime.syncAfterRestore = [](void* ctx) {
         WiFiManager wifi(*static_cast<SettingsManager*>(ctx));
+        RecordingBle ble;
+        RecordingVehicleInput obd, speed;
+        wifi.bleRuntime_ = &ble;
+        wifi.obdRuntime_ = &obd;
+        wifi.speedSelector_ = &speed;
         actualPostRestore(&wifi);
+        TEST_ASSERT_EQUAL_UINT(0, ble.calls);
+        TEST_ASSERT_EQUAL_UINT(0, obd.calls);
+        TEST_ASSERT_EQUAL_UINT(0, speed.calls);
     };
     WebServer upload(80);
     BackupApiService::handleApiRestoreBody(upload, runtime,
@@ -209,8 +223,40 @@ void test_restore_waits_for_display_availability_and_uses_latest_value() {
     TEST_ASSERT_EQUAL_UINT(2, runtime.display_.writes);
 }
 
+void test_drive_label_save_skips_radio_and_vehicle_sync_but_radio_edits_still_reach_them() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager owner(storage, profiles);
+    saveInitial(owner, 200);
+    WiFiManager wifi(owner);
+    wifi.maintenance = false;
+    RecordingBle ble;
+    RecordingVehicleInput obd, speed;
+    wifi.bleRuntime_ = &ble;
+    wifi.obdRuntime_ = &obd;
+    wifi.speedSelector_ = &speed;
+    const auto post = [&](const char* body) {
+        WebServer server;
+        WifiSettingsApiService::handleApiDeviceSettingsSaveBody(
+            server, wifi.makeSettingsRuntime(), reinterpret_cast<const uint8_t*>(body), std::strlen(body));
+        TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    };
+    post("proxy_display_label=JBV1");
+    TEST_ASSERT_EQUAL_STRING("JBV1", owner.get().proxyDisplayLabel.c_str());
+    TEST_ASSERT_EQUAL_UINT(0, ble.calls);
+    TEST_ASSERT_EQUAL_UINT(0, obd.calls);
+    TEST_ASSERT_EQUAL_UINT(0, speed.calls);
+    post("proxy_display_label=DUKES&proxy_ble=false");
+    TEST_ASSERT_FALSE(owner.get().proxyBLE);
+    TEST_ASSERT_EQUAL_UINT(1, ble.calls);
+    TEST_ASSERT_EQUAL_UINT(1, obd.calls);
+    TEST_ASSERT_EQUAL_UINT(1, speed.calls);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_drive_label_save_skips_radio_and_vehicle_sync_but_radio_edits_still_reach_them);
     RUN_TEST(test_delayed_recovery_without_sd_applies_brightness);
     RUN_TEST(test_delayed_recovery_with_sd_applies_brightness_during_preview);
     RUN_TEST(test_http_restore_applies_brightness_and_reboots_without_repeated_writes);

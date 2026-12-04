@@ -49,6 +49,9 @@ def build_and_run(build: Path) -> None:
     callback = callback.split("[](void* ctx) {", 1)[1].rsplit("},", 1)[0]
     (build / "maintenance_restore_sync.inc").write_text(
         "void actualPostRestore(void* ctx) {" + callback + "}\n", encoding="utf-8")
+    device_settings = between(runtimes, "WifiSettingsApiService::Runtime WiFiManager::makeSettingsRuntime()",
+                              "WifiClientApiService::Runtime WiFiManager::makeWifiClientRuntime()")
+    (build / "device_settings_runtime.inc").write_text(device_settings, encoding="utf-8")
     wifi = (ROOT / "src/wifi_client.cpp").read_text(encoding="utf-8")
     wifi_owner = between(
         wifi, "std::vector<WifiClientApiService::SavedNetworkSlotPayload> WiFiManager::getSavedNetworkSlots() const",

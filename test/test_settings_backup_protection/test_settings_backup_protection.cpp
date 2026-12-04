@@ -856,6 +856,7 @@ void test_version_21_exact_backup_remains_readable_without_slot_modifier_fields(
     BackupPayloadBuilder::buildBackupDocument(
         old, settings, profileManager, BackupPayloadBuilder::BackupTransport::HttpDownload, 1000);
     old["_version"] = SD_EXACT_BACKUP_MIN_VERSION;
+    old.remove("proxyDisplayLabel");
     // Backup v21 predates app-owned In-the-Box and carries profile schema 3.
     old["autoPushProfileSchemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
     for (int slot = 0; slot < 3; ++slot) {
@@ -891,6 +892,7 @@ void test_version_22_backup_requires_valid_slot_modifiers() {
     BackupPayloadBuilder::buildBackupDocument(
         doc, settings, profileManager, BackupPayloadBuilder::BackupTransport::HttpDownload, 1000);
     doc["_version"] = 22;
+    doc.remove("proxyDisplayLabel");
     doc["autoPushProfileSchemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
     TEST_ASSERT_TRUE(validateCurrentBackupDocumentShape(doc));
 
@@ -1082,6 +1084,7 @@ void test_fail_once_while_scanning_any_backup_candidate_never_selects_an_older_c
     JsonDocument older;
     buildValidBackupDoc(older);
     older["_version"] = 22;
+    older.remove("proxyDisplayLabel");
     older["autoPushProfileSchemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
     older["brightness"] = 42;
     older.remove("_crc32");

@@ -426,6 +426,41 @@ void test_inflight_old_phone_write_cannot_join_reconnected_phone_session() {
     TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOff, f.remote.lastWriteValue().data(), sizeof(muteOff));
 }
 
+void test_display_session_requires_connection_in_the_enabled_proxy_lifetime() {
+    V1BLEClient client;
+    V1BLEClient::ProxyServerCallbacks lifecycle(&client);
+    NimBLEServer server;
+    NimBLEConnInfo phone;
+    server.setPeerDevices({phone.getConnHandle()});
+    server.disconnectHandler = [](uint16_t) { return true; }; // Termination accepted, still on air.
+    client.pServer_ = &server;
+    client.proxyServerInitialized_ = true;
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true));
+    TEST_ASSERT_FALSE(client.isConnected());
+    TEST_ASSERT_FALSE(client.hasActiveProxyPhoneSession());
+    lifecycle.onConnect(&server, phone);
+    TEST_ASSERT_TRUE(client.hasActiveProxyPhoneSession());
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    TEST_ASSERT_TRUE(client.proxyRadioOccupied());
+    TEST_ASSERT_FALSE(client.hasActiveProxyPhoneSession());
+    lifecycle.onConnect(&server, phone); // Callback delivered after retirement.
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true));
+    client.drainProxyCallbackEvents();
+    TEST_ASSERT_TRUE(client.proxyRadioOccupied());
+    TEST_ASSERT_FALSE(client.hasActiveProxyPhoneSession());
+    lifecycle.onDisconnect(&server, phone, 0);
+    NimBLEConnInfo newPhone;
+    newPhone.setConnHandle(2);
+    lifecycle.onConnect(&server, newPhone);
+    TEST_ASSERT_TRUE(client.hasActiveProxyPhoneSession());
+    lifecycle.onDisconnect(&server, phone, 0); // Delayed disconnect from old handle.
+    client.drainProxyCallbackEvents();
+    TEST_ASSERT_TRUE(client.hasActiveProxyPhoneSession());
+    lifecycle.onDisconnect(&server, newPhone, 0);
+    TEST_ASSERT_TRUE(client.proxyRadioOccupied());
+    TEST_ASSERT_FALSE(client.hasActiveProxyPhoneSession());
+}
+
 void test_delayed_old_disconnect_event_cannot_clear_new_phone() {
     PhoneFixture f;
     f.lifecycle.onDisconnect(nullptr, f.phone, 0);
@@ -490,6 +525,7 @@ void test_indexed_long_owner_and_pending_tail_retire_with_phone_only_disconnect(
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_display_session_requires_connection_in_the_enabled_proxy_lifetime);
     RUN_TEST(test_mutex_mock_distinguishes_resources_and_rejects_owned_mutex);
     RUN_TEST(test_phone_write_before_consumer_preserves_fifo);
     RUN_TEST(test_phone_write_during_consumer_copy_is_not_lost);

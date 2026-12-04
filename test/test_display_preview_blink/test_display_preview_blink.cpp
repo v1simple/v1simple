@@ -193,6 +193,23 @@ void test_cancelled_or_expired_preview_never_refreshes() {
                               "an expired preview still reports itself running");
 }
 
+void test_simulated_ble_badge_preserves_the_actual_phone_session() {
+    Harness h;
+    h.begin(0, 200000);
+    int step = 0;
+    bool sawConnectedBadge = false;
+    while (step < 60 && !sawConnectedBadge) {
+        enterStep(h, step++);
+        sawConnectedBadge = h.display.lastPresentationStatus.bleProxyClientConnected;
+        TEST_ASSERT_FALSE(h.display.lastPresentationStatus.proxyPhoneSessionActive);
+    }
+    TEST_ASSERT_TRUE(sawConnectedBadge);
+    h.presentation.status.proxyPhoneSessionActive = true;
+    enterStep(h, step);
+    TEST_ASSERT_FALSE(h.display.lastPresentationStatus.bleProxyClientConnected);
+    TEST_ASSERT_TRUE(h.display.lastPresentationStatus.proxyPhoneSessionActive);
+}
+
 void test_preview_does_not_own_the_blink_phase() {
     Harness h;
     h.begin(0, 120000);
@@ -272,6 +289,7 @@ int main(int, char**) {
     RUN_TEST(test_a_refresh_does_not_advance_the_scenario);
     RUN_TEST(test_a_delayed_loop_renders_once_not_a_burst);
     RUN_TEST(test_cancelled_or_expired_preview_never_refreshes);
+    RUN_TEST(test_simulated_ble_badge_preserves_the_actual_phone_session);
     RUN_TEST(test_preview_does_not_own_the_blink_phase);
     RUN_TEST(test_a_short_caller_hold_blinks_then_releases);
     RUN_TEST(test_a_suppressed_loop_produces_no_refresh);

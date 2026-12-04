@@ -122,6 +122,10 @@ class V1BLEClient {
     int getProxyClientRssi();
 
     bool isProxyClientConnected();
+    // Main-loop observation. A peer awaiting teardown may still occupy the radio.
+    bool hasActiveProxyPhoneSession() const {
+        return proxyEnabled_ && proxyQueueLifetime_.accepts(proxyPhoneAdmissionEpoch_.load(std::memory_order_acquire));
+    }
     uint32_t proxyConnectionEpoch() const { return proxyPhoneGenerationCounter_.load(std::memory_order_acquire); }
     void setProfileCaptureBoot(bool active) { profileCaptureBoot_ = active; }
     bool hasProxyClientConnectedThisBoot() const { return proxyClientConnectedOnceThisBoot_; }
@@ -668,6 +672,8 @@ class V1BLEClient {
     // The BLE callback retires phone authority before deferring UI/advertising
     // work. Counter and handle are protected by proxyCallbackEventMux_.
     std::atomic<uint32_t> proxyPhoneSessionGeneration_{0};
+    // Queue lifetime at phone connect. Reopening the proxy cannot revive a retired link.
+    std::atomic<uint32_t> proxyPhoneAdmissionEpoch_{0};
     std::atomic<uint32_t> proxyPhoneGenerationCounter_{0};
     uint16_t proxyPhoneConnectionHandle_ = BLE_HS_CONN_HANDLE_NONE;
     bool acceptsPhoneSession(uint32_t generation) const {

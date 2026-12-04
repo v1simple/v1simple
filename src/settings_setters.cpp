@@ -313,6 +313,9 @@ SettingsPersistResult SettingsManager::applyDeviceSettingsUpdate(const DeviceSet
     String preparedApSsid;
     String preparedApPassword;
     String preparedProxyName;
+    char displayLabel[kMaxProxyDisplayLabelLength + 1];
+    if (update.hasProxyDisplayLabel &&
+        !normalizeProxyDisplayLabel(update.proxyDisplayLabel.c_str(), update.proxyDisplayLabel.length(), displayLabel)) return {};
     if (update.hasApCredentials) {
         if (update.apSSID.length() == 0 || update.apSSID.length() > MAX_WIFI_SSID_LEN ||
             update.apPassword.length() < MIN_AP_PASSWORD_LEN ||
@@ -361,6 +364,14 @@ SettingsPersistResult SettingsManager::applyDeviceSettingsUpdate(const DeviceSet
             settings_.proxyName = std::move(preparedProxyName);
             changed = true;
         }
+    }
+    if (update.hasProxyDisplayLabel && settings_.proxyDisplayLabel != displayLabel) {
+        settings_.proxyDisplayLabel = displayLabel;
+        if (settings_.proxyDisplayLabel != displayLabel) {
+            settings_ = std::move(before);
+            return {};
+        }
+        changed = true;
     }
     if (update.hasAutoPowerOffMinutes) {
         changed |= assignIfChanged(settings_.autoPowerOffMinutes, clampU8(update.autoPowerOffMinutes, 0, 60));

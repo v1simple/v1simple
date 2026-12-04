@@ -615,6 +615,7 @@ void test_complete_v21_backup_replaces_recipient_slot_overrides_with_legacy_defa
         legacy, manager->get(), *profileManager,
         BackupPayloadBuilder::BackupTransport::HttpDownload, 1000).safeToCommit);
     legacy["_version"] = 21;
+    legacy.remove("proxyDisplayLabel");
     legacy["autoPushProfileSchemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
     for (JsonObject profile : legacy["profiles"].as<JsonArray>()) {
         profile["schemaVersion"] = V1_PROFILE_V3_SCHEMA_VERSION;
@@ -1696,6 +1697,7 @@ void test_measure_maximum_profile_catalog_transport_shapes() {
     maximumSettings.wifiClientEnabled = false;
     maximumSettings.proxyBLE = false;
     maximumSettings.proxyName = String(std::string(MAX_PROXY_NAME_LEN, '"'));
+    maximumSettings.proxyDisplayLabel = String(std::string(kMaxProxyDisplayLabelLength, '"'));
     maximumSettings.lastV1Address = "AA:BB:CC:DD:EE:FF";
     maximumSettings.autoPowerOffMinutes = 60;
     maximumSettings.apTimeoutMinutes = 60;
@@ -1816,7 +1818,7 @@ void test_measure_maximum_profile_catalog_transport_shapes() {
         TEST_ASSERT_TRUE(result.safeToCommit);
         if (count == V1_PROFILE_CATALOG_MAX_COUNT) {
             TEST_ASSERT_EQUAL_UINT(122917, measureJson(usb));
-            TEST_ASSERT_EQUAL_UINT(126375, measureJson(backup));
+            TEST_ASSERT_EQUAL_UINT(126414, measureJson(backup));
             PsramJson::Document sdBackup;
             const auto sdResult = BackupPayloadBuilder::buildBackupDocument(
                 sdBackup, manager->get(), *profileManager,
@@ -1825,8 +1827,8 @@ void test_measure_maximum_profile_catalog_transport_shapes() {
             TEST_ASSERT_TRUE(sdResult.safeToCommit);
             // Directory order may change the CRC and its decimal digit count.
             // Bound the real wire size with the full ten-digit CRC allowance.
-            TEST_ASSERT_GREATER_OR_EQUAL_UINT(126535, measureJson(sdBackup));
-            TEST_ASSERT_LESS_OR_EQUAL_UINT(126544, measureJson(sdBackup));
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT(126574, measureJson(sdBackup));
+            TEST_ASSERT_LESS_OR_EQUAL_UINT(126583, measureJson(sdBackup));
             TEST_ASSERT_GREATER_THAN(4096u, 128u * 1024u - measureJson(sdBackup));
         }
     }
@@ -1932,7 +1934,7 @@ void test_in_the_box_survives_usb_unrelated_slot_edit_backup_restore_and_reboot(
     TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
         backup, manager->get(), *profileManager,
         BackupPayloadBuilder::BackupTransport::HttpDownload, 1000).safeToCommit);
-    TEST_ASSERT_EQUAL_UINT(23, backup["_version"].as<unsigned>());
+    TEST_ASSERT_EQUAL_UINT(24, backup["_version"].as<unsigned>());
     profile.inTheBox = V1InTheBoxSettings{};
     TEST_ASSERT_TRUE(profileManager->saveProfile(profile).success);
     TEST_ASSERT_TRUE(manager->applyBackupDocument(backup, true).success);
@@ -1950,6 +1952,7 @@ void test_old_v22_backup_defaults_app_actions_off_preserves_slot_overrides_and_r
         backup, manager->get(), *profileManager,
         BackupPayloadBuilder::BackupTransport::HttpDownload, 1000).safeToCommit);
     backup["_version"] = 22;
+    backup.remove("proxyDisplayLabel");
     backup["autoPushProfileSchemaVersion"] = 3;
     for (JsonObject profile : backup["profiles"].as<JsonArray>()) {
         profile["schemaVersion"] = 3;

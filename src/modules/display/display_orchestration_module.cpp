@@ -27,6 +27,7 @@ void DisplayOrchestrationModule::begin(V1Display* displayPtr, V1BLEClient* bleCl
     volumeFade_ = volumeFadeModule;
     speedMute_ = speedMuteModule;
     quiet_ = quietCoordinator;
+    profileRefreshDue_ = false;
     lastDisconnectedRefreshMs_ = 0;
 }
 
@@ -49,12 +50,13 @@ void DisplayOrchestrationModule::processEarly(const DisplayOrchestrationEarlyCon
     }
 
     const bool previewRunning = preview_->isRunning();
+    profileRefreshDue_ = false;
 
     if (!ctx.overloadThisLoop && !ctx.bootSplashHoldActive) {
         presentation_->noteBleSample(ctx.bleContext, ctx.bleReceiving, static_cast<uint32_t>(millis()));
         if (!previewRunning) {
             const auto inputs = presentation_->captureForPaint();
-            display_->refreshBleIndicator(inputs.context());
+            profileRefreshDue_ = display_->refreshBleIndicator(inputs.context());
         }
     }
 
@@ -106,6 +108,7 @@ bool DisplayOrchestrationModule::processLightweightRefresh(const DisplayOrchestr
     // A lightweight owner refresh advances blinks and clears expired primary
     // or secondary holds even when no new detector packet arrives.
     if (!ctx.pipelineRanThisLoop && !ctx.bootSplashHoldActive && !ctx.overloadLateThisLoop && !preview_->isRunning()) {
+        if (profileRefreshDue_) return true;
         if (!ble_->isConnected()) {
             // Some status changes (battery and ALP listening mode) publish no
             // parsed edge. Revisit the current owner at a bounded cadence;

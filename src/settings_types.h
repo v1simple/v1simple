@@ -28,6 +28,8 @@ enum V1Mode {
 };
 
 inline constexpr bool kDefaultAutoPushEnabled = true;
+inline constexpr char kDefaultProxyDisplayLabel[] = "PROXY";
+inline constexpr size_t kMaxProxyDisplayLabelLength = 8;
 
 #ifndef CONNECTION_CYCLE_SETTINGS_CONSTANTS_DEFINED
 #define CONNECTION_CYCLE_SETTINGS_CONSTANTS_DEFINED
@@ -137,6 +139,7 @@ struct V1Settings {
     // BLE proxy settings
     bool proxyBLE;    // Enable BLE proxy for companion app
     String proxyName; // BLE device name when proxying
+    String proxyDisplayLabel = kDefaultProxyDisplayLabel; // Shown while a phone is attached
 
     // Display settings
     uint8_t brightness;
@@ -517,6 +520,8 @@ struct DeviceSettingsUpdate {
 
     bool hasProxyName = false;
     String proxyName;
+    bool hasProxyDisplayLabel = false;
+    String proxyDisplayLabel;
 
     bool hasAutoPowerOffMinutes = false;
     uint8_t autoPowerOffMinutes = 0;

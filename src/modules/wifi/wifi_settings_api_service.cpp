@@ -64,6 +64,7 @@ void handleApiDeviceSettingsGet(WebServer& server, const SettingsManager& manage
     doc["isDefaultPassword"] = (settings.apPassword == "setupv1simple");
     doc["proxy_ble"] = settings.proxyBLE;
     doc["proxy_name"] = settings.proxyName;
+    doc["proxy_display_label"] = settings.proxyDisplayLabel;
     doc["autoPowerOffMinutes"] = settings.autoPowerOffMinutes;
     doc["apTimeoutMinutes"] = settings.apTimeoutMinutes;
     doc["alpEnabled"] = settings.alpEnabled;
@@ -103,7 +104,8 @@ void handleApiDeviceSettingsSaveBody(WebServer& server, const Runtime& runtime,
         return;
     }
     static constexpr const char* kAllowedFields[] = {
-        "ap_ssid", "ap_password", "ap_password_action", "proxy_ble", "proxy_name", "autoPowerOffMinutes",
+        "ap_ssid", "ap_password", "ap_password_action", "proxy_ble", "proxy_name", "proxy_display_label",
+        "autoPowerOffMinutes",
         "apTimeoutMinutes", "alpEnabled", "alpAlertPersistSec", "alpDisableV1LaserOnPush",
     };
     const bool hasApSsid = form.has("ap_ssid");
@@ -172,6 +174,18 @@ void handleApiDeviceSettingsSaveBody(WebServer& server, const Runtime& runtime,
             server.send(400, "application/json", "{\"error\":\"Proxy name exceeds byte limit\"}");
             return;
         }
+    }
+    if (form.has("proxy_display_label")) {
+        if (!form.read("proxy_display_label", update.proxyDisplayLabel, true)) {
+            server.send(503, "application/json", R"({"error":"Settings parameter unavailable"})");
+            return;
+        }
+        char label[kMaxProxyDisplayLabelLength + 1];
+        if (!normalizeProxyDisplayLabel(update.proxyDisplayLabel.c_str(), update.proxyDisplayLabel.length(), label)) {
+            server.send(400, "application/json", R"({"error":"Proxy display label must fit 8 printable ASCII characters"})");
+            return;
+        }
+        update.hasProxyDisplayLabel = true;
     }
     int parsed = 0;
     if (form.has("autoPowerOffMinutes")) {

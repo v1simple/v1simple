@@ -476,6 +476,7 @@
             "autoPowerOffMinutes": 0,
             "isDefaultPassword": false,
             "proxy_ble": true,
+            "proxy_display_label": "PROXY",
             "proxy_name": "V1-Proxy"
           },
           "contentType": "application/json",
@@ -492,6 +493,7 @@
             "autoPowerOffMinutes": 0,
             "isDefaultPassword": false,
             "proxy_ble": true,
+            "proxy_display_label": "PROXY",
             "proxy_name": "V1-Proxy"
           },
           "contentType": "application/json",

@@ -121,7 +121,7 @@ void V1Display::showStealth(const ResolvedPaintStatus& paint, float, bool) {
     currentScreen_ = ScreenMode::Stealth;
 }
 void V1Display::showScanning(const DisplayPaintContext&, bool) {}
-void V1Display::refreshBleIndicator(const DisplayPaintContext&) {}
+bool V1Display::refreshBleIndicator(const DisplayPaintContext&) { return false; }
 void V1Display::setProfileIndicatorSlot(int slot, uint32_t at) {
     if (slot != lastProfileSlot_) { lastProfileSlot_ = slot; profileChangedTime_ = at; }
     currentProfileSlot_ = slot;

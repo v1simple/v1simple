@@ -94,7 +94,6 @@ V1Display::V1Display() : fontMgr_{} {
     currentScreen_ = ScreenMode::Unknown;
     paletteRevision_ = 0;
     lastRestingPaletteRevision_ = 0;
-    lastRestingProfileSlot_ = -1;
 }
 
 V1Display::~V1Display() = default;

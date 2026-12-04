@@ -247,6 +247,7 @@ struct PreparedNetworkFields {
     String legacyStationPasswordObf;
     bool hasProxyName = false;
     String proxyName;
+    char proxyDisplayLabel[kMaxProxyDisplayLabelLength + 1]{};
     bool hasLastV1Address = false;
     String lastV1Address;
     bool mutatesCredentials = false;
@@ -379,6 +380,10 @@ bool prepareNetworkFields(const JsonDocument& doc, BackupRestoreScope scope, Pre
             if (prepared.proxyName.length() == 0) prepared.proxyName = "V1-Proxy";
             if (prepared.proxyName.length() == 0) return false;
             prepared.hasProxyName = true;
+        }
+        if (!doc["proxyDisplayLabel"].isUnbound()) {
+            const JsonString text = doc["proxyDisplayLabel"].as<JsonString>();
+            if (!normalizeProxyDisplayLabel(text.c_str(), text.size(), prepared.proxyDisplayLabel)) return false;
         }
         if (!doc["lastV1Address"].isUnbound() && !doc["lastV1Address"].isNull()) {
             if (!exactBackupString(doc["lastV1Address"], prepared.lastV1Address, 32)) return false;
@@ -582,6 +587,10 @@ bool applyPreparedNetworkFields(const JsonDocument& doc, PreparedNetworkFields& 
     if (scope == BackupRestoreScope::Full) {
         restoreBackupBool(doc, "proxyBLE", settings.proxyBLE);
         if (prepared.hasProxyName) settings.proxyName = std::move(prepared.proxyName);
+        if (prepared.proxyDisplayLabel[0]) {
+            settings.proxyDisplayLabel = prepared.proxyDisplayLabel;
+            if (settings.proxyDisplayLabel != prepared.proxyDisplayLabel) return false;
+        }
         if (prepared.hasLastV1Address) settings.lastV1Address = std::move(prepared.lastV1Address);
         if (doc["autoPowerOffMinutes"].is<int>())
             settings.autoPowerOffMinutes = clampU8(doc["autoPowerOffMinutes"], 0, 60);
@@ -1103,7 +1112,7 @@ bool validateCurrentBackupSchema(const JsonDocument& doc) {
     static constexpr const char* kTopLevelKeys[] = {
         "_type", "_version", "_timestamp", "timestamp", "_crc32",
         "apSSID", "apPassword", "wifiClientEnabled", "wifiClientSSID", "wifiStaSlots",
-        "proxyBLE", "proxyName", "lastV1Address", "autoPowerOffMinutes", "apTimeoutMinutes",
+        "proxyBLE", "proxyName", "proxyDisplayLabel", "lastV1Address", "autoPowerOffMinutes", "apTimeoutMinutes",
         "obdEnabled", "obdSavedAddress", "obdSavedName", "obdSavedAddrType", "obdMinRssi",
         "obdScanWindowMs", "obdRetryIntervalMs", "proxyOpenWindowMs", "v1SettleQuietMs",
         "v1SettleFallbackMs", "cycleTeardownAckTimeoutMs", "alpEnabled", "alpAlertPersistSec",
@@ -1151,6 +1160,10 @@ bool validateCurrentBackupSchema(const JsonDocument& doc) {
                                        std::strcmp(key, "_crc32") == 0;
         const bool slotModifier = std::strstr(key, "VolumeOverride") != nullptr ||
                                   std::strstr(key, "DarkModeOverride") != nullptr;
+        if (std::strcmp(key, "proxyDisplayLabel") == 0 && doc["_version"].as<int>() < 24) {
+            if (!doc[key].isUnbound()) return false;
+            continue;
+        }
         if (!transportSpecific && (requiresSlotModifiers || !slotModifier) && doc[key].isUnbound()) return false;
     }
     if (sdBackup) {
@@ -1166,6 +1179,10 @@ bool validateCurrentBackupSchema(const JsonDocument& doc) {
     };
     for (const char* key : kStringKeys) {
         if (!optionalExactString(doc, key)) return false;
+    }
+    if (!doc["proxyDisplayLabel"].isUnbound()) {
+        const JsonString label = doc["proxyDisplayLabel"].as<JsonString>();
+        if (!isCanonicalProxyDisplayLabel(label.c_str(), label.size())) return false;
     }
     if (!currentJsonStringIsValid(doc["apSSID"], MAX_WIFI_SSID_LEN, false) ||
         !currentJsonStringIsValid(doc["wifiClientSSID"], MAX_WIFI_SSID_LEN) ||

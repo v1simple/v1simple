@@ -150,8 +150,9 @@ void V1Display::setProfileIndicatorSlot(int slot, uint32_t selectedAtMs) {
 }
 
 void V1Display::drawProfileIndicator(const ResolvedPaintStatus& paint) {
-    const int slot = paint.profileSlot;
 #if defined(DISPLAY_WAVESHARE_349)
+    if (elementCaches_.profile.matches(paint)) return;
+    const int slot = paint.profileSlot;
     const DisplayLayout::DisplayRect profileRect = DisplayLayout::profileRect();
     const int cx = profileRect.x + profileRect.w / 2;
 
@@ -160,9 +161,6 @@ void V1Display::drawProfileIndicator(const ResolvedPaintStatus& paint) {
 
     // A profile change briefly reveals an indicator hidden by user preference.
     if (paint.profileHidden) {
-        if (elementCaches_.profile.valid && elementCaches_.profile.hiddenRender) {
-            return;
-        }
         drawnRegion_.add(profileRect.x, profileRect.y, profileRect.w, profileRect.h);
         FILL_RECT(profileRect.x, profileRect.y, profileRect.w, profileRect.h, PALETTE_BG);
         elementCaches_.profile.valid = true;
@@ -178,11 +176,6 @@ void V1Display::drawProfileIndicator(const ResolvedPaintStatus& paint) {
     const char* name = paint.profileName;
     const uint16_t color = paint.profileColor;
 
-    if (elementCaches_.profile.valid && !elementCaches_.profile.hiddenRender &&
-        slot == elementCaches_.profile.lastSlot && color == elementCaches_.profile.lastColor &&
-        strncmp(name, elementCaches_.profile.lastName, sizeof(elementCaches_.profile.lastName)) == 0) {
-        return;
-    }
     elementCaches_.profile.valid = true;
     elementCaches_.profile.hiddenRender = false;
     elementCaches_.profile.lastSlot = slot;
@@ -527,11 +520,14 @@ void V1Display::drawWiFiIndicator(const DisplayPaintContext& context) {
     drawWiFiIndicator(paint);
 }
 
-void V1Display::refreshBleIndicator(const DisplayPaintContext& context) {
+bool V1Display::refreshBleIndicator(const DisplayPaintContext& context) {
     const bool proxyChanged = lastProxyClientConnected_ != context.status.bleProxyClientConnected;
     const ResolvedPaintStatus paint = resolvePaintStatus(context, nullptr);
     drawBLEProxyIndicator(paint);
     if (proxyChanged) drawRssiIndicator(paint, paint.v1Rssi);
+    const bool showsProfile = currentScreen_ == ScreenMode::Resting || currentScreen_ == ScreenMode::Scanning ||
+                              currentScreen_ == ScreenMode::Live || currentScreen_ == ScreenMode::Persisted;
+    return showsProfile && !elementCaches_.profile.matches(paint);
 }
 
 void V1Display::drawConnectionIndicators(const DisplayPaintContext& context) {

@@ -131,6 +131,7 @@ bool V1BLEClient::enqueueProxyCallbackEvent(const ProxyCallbackEvent& event) {
     ProxyCallbackEvent queuedEvent = event;
     if (event.type == ProxyCallbackEventType::APP_CONNECTED) {
         if (++proxyPhoneGenerationCounter_ == 0) ++proxyPhoneGenerationCounter_;
+        proxyPhoneAdmissionEpoch_.store(proxyQueueLifetime_.currentEpoch(), std::memory_order_release);
         proxyPhoneConnectionHandle_ = event.connHandle;
         queuedEvent.phoneSessionGeneration = proxyPhoneGenerationCounter_;
         proxyPhoneSessionGeneration_.store(queuedEvent.phoneSessionGeneration, std::memory_order_release);
@@ -141,6 +142,7 @@ bool V1BLEClient::enqueueProxyCallbackEvent(const ProxyCallbackEvent& event) {
         }
         queuedEvent.phoneSessionGeneration = proxyPhoneSessionGeneration_.load(std::memory_order_acquire);
         proxyPhoneSessionGeneration_.store(0, std::memory_order_release);
+        proxyPhoneAdmissionEpoch_.store(0, std::memory_order_release);
         proxyPhoneConnectionHandle_ = BLE_HS_CONN_HANDLE_NONE;
     }
     if (proxyCallbackEventQueueCount_ >= PROXY_CALLBACK_EVENT_QUEUE_DEPTH) {

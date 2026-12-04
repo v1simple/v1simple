@@ -22,8 +22,8 @@
 const char* SETTINGS_BACKUP_PATH = "/v1simple_backup.json";
 const char* SETTINGS_BACKUP_TMP_PATH = "/v1simple_backup.tmp";
 const char* SETTINGS_BACKUP_PREV_PATH = "/v1simple_backup.prev";
-// Ten maximal schema-v3 profiles plus the complete settings envelope measure
-// 120,640 bytes.  The shared 128 KiB transport/journal/SD bound retains more
+// Ten maximal schema-v4 profiles plus the complete SD settings envelope use
+// up to 126,583 bytes.  The shared 128 KiB transport/journal/SD bound retains more
 // than one 4 KiB allocation quantum and rejects unsupported padding before a
 // larger PSRAM allocation.
 const size_t SETTINGS_BACKUP_MAX_BYTES = 128 * 1024;
@@ -148,6 +148,7 @@ static void migrateLegacyWifiStaSlotNvs(const String& activeNs, const V1Settings
 bool V1Settings::hasSameOwnedStrings(const V1Settings& other) const {
     if (apSSID != other.apSSID || apPassword != other.apPassword ||
         wifiClientSSID != other.wifiClientSSID || proxyName != other.proxyName ||
+        proxyDisplayLabel != other.proxyDisplayLabel ||
         lastV1Address != other.lastV1Address || obdSavedAddress != other.obdSavedAddress ||
         obdSavedName != other.obdSavedName || slot0Name != other.slot0Name ||
         slot1Name != other.slot1Name || slot2Name != other.slot2Name ||
@@ -382,6 +383,12 @@ void SettingsManager::load() {
 
     loaded.proxyBLE = reader.getBool(kNvsProxyBle, true);
     loaded.proxyName = loadedText(reader, reader.getString(kNvsProxyName, "V1-Proxy"), MAX_PROXY_NAME_LEN, false, false, "V1-Proxy");
+    const String storedLabel = reader.getString(kNvsProxyDisplayLabel, kDefaultProxyDisplayLabel);
+    char label[kMaxProxyDisplayLabelLength + 1];
+    const char* displayLabel = normalizeProxyDisplayLabel(storedLabel.c_str(), storedLabel.length(), label)
+                                   ? label : kDefaultProxyDisplayLabel;
+    loaded.proxyDisplayLabel = displayLabel;
+    reader.requireExactString(loaded.proxyDisplayLabel == displayLabel);
     const auto& brightness = DisplaySettingsContract::kBrightness;
     loaded.*(brightness.value) = std::max(DisplaySettingsContract::kBrightnessMin,
                                         reader.getUChar(brightness.nvsKey, brightness.defaultValue));

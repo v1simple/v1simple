@@ -114,6 +114,8 @@ struct V1Settings {
     bool secondaryX = true;
 
     // Profile slot colors/names
+    bool proxyBLE = true;
+    String proxyDisplayLabel = "PROXY";
     String slot0Name = "DEFAULT";
     String slot1Name = "HIGHWAY";
     String slot2Name = "COMFORT";

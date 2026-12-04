@@ -4,6 +4,8 @@
 // prepareFullRedrawNoClear(); font metrics and blink timing survive that reset.
 
 #include <cstdint>
+#include <cstring>
+#include "display_presentation.h"
 #include "packet_parser.h" // Band, AlertData
 
 struct ArrowRenderCache {
@@ -208,6 +210,12 @@ struct ProfileRenderCache {
     char lastName[24] = "";
     bool hiddenRender = false; // last call rendered the empty/cleared state
     bool valid = false;
+
+    bool matches(const ResolvedPaintStatus& paint) const {
+        if (!valid || hiddenRender != paint.profileHidden) return false;
+        return hiddenRender || (lastSlot == paint.profileSlot && lastColor == paint.profileColor &&
+                                std::strcmp(lastName, paint.profileName) == 0);
+    }
 
     void invalidate() {
         valid = false;

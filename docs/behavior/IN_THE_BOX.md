@@ -81,7 +81,7 @@ have occurred. Reconnect/reboot uses the committed copy, independent of later
 profile edits/deletion or slot selection. Applying a profile with actions off
 disables automatic box audio for that detector.
 
-Profile schema 4, USB bundle 5 and backup 23 carry the definitions. Older inputs
+Profile schema 4, USB bundle 5 and backups from version 23 onward carry the definitions. Older inputs
 migrate with audio actions off. Applied copies belong to the device catalog,
 separate from observed detector settings. Portable profile backups retain the
 definitions, not the per-detector catalog.

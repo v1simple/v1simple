@@ -166,7 +166,7 @@ void initializeSharedHardware(esp_reset_reason_t resetReason, bool maintenanceBo
     logBootStage("battery", setupStartMs, stageStartedMs);
 
     presentation.bind(driveRuntime.obd(), driveRuntime.alp(), batteryManager, wifiManager,
-                      driveRuntime.gps(), driveRuntime.quiet());
+                      driveRuntime.gps(), driveRuntime.quiet(), driveRuntime.ble());
     const auto initialPresentation = presentation.captureForPaint();
     if (!driveRuntime.display().begin(initialPresentation.context())) {
         Serial.println("Display initialization failed!");

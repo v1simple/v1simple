@@ -61,6 +61,7 @@ class DisplayOrchestrationModule {
     SpeedMuteModule* speedMute_ = nullptr;
     QuietCoordinatorModule* quiet_ = nullptr;
 
+    bool profileRefreshDue_ = false;
     uint32_t lastDisconnectedRefreshMs_ = 0;
     static constexpr uint32_t kDisconnectedRefreshIntervalMs = 250;
 

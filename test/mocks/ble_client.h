@@ -301,6 +301,8 @@ public:
     }
     
     // Connection state
+    bool activeProxyPhoneSession = false;
+    bool hasActiveProxyPhoneSession() const { return activeProxyPhoneSession; }
     bool isProxyClientConnected() const { return proxyConnected; }
     bool alertDetailInterrupted() const { return false; }
     void onCompleteAlertTable(uint32_t) {}

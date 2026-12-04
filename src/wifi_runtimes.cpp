@@ -320,12 +320,15 @@ WifiSettingsApiService::Runtime WiFiManager::makeSettingsRuntime() {
         if (!result.success) {
             return result;
         }
-        const V1Settings& settings = self->settings_.get();
-        if (maintenanceBoot) {
+        // A display label edit needs no BLE, OBD or speed-source reconfiguration.
+        const bool labelWithoutRadioUpdate = update.hasProxyDisplayLabel && !update.hasProxyBLE &&
+                                             !update.hasProxyName && !update.hasGpsEnabled;
+        if (maintenanceBoot || labelWithoutRadioUpdate) {
             return result;
         }
+        const V1Settings& settings = self->settings_.get();
         self->bleRuntime_->setProxyRuntimeEnabled(settings.proxyBLE, settings.proxyName.c_str());
-        if (self && self->obdRuntime_ && self->speedSelector_) {
+        if (self->obdRuntime_ && self->speedSelector_) {
             SettingsRuntimeSync::syncObdVehicleRuntimeSettings(settings, *self->obdRuntime_, *self->speedSelector_);
         }
         return result;

@@ -10,6 +10,7 @@
 #include "../mocks/display_driver.h"
 #include "../mocks/settings.h"
 #include "../mocks/battery_manager.h"
+#include "../mocks/ble_client.h"
 #include "../../src/runtime_presentation_source.h"
 #include "../../src/modules/obd/obd_runtime_module.h"
 #include "../../src/modules/alp/alp_runtime_module.h"
@@ -88,13 +89,14 @@ struct Fixture {
     ObdRuntimeModule obd;
     AlpRuntimeModule alp;
     BatteryManager battery;
+    V1BLEClient ble;
     WiFiManager wifi;
     GpsRuntimeModule gps;
     QuietCoordinatorModule quiet;
     V1Display display;
     Fixture(bool bind = true) {
         display.setTestCanvas(new Arduino_Canvas(SCREEN_WIDTH, SCREEN_HEIGHT, nullptr));
-        if (bind) source.bind(obd, alp, battery, wifi, gps, quiet);
+        if (bind) source.bind(obd, alp, battery, wifi, gps, quiet, ble);
     }
     void batteryAt(uint16_t millivolts, uint8_t percent = 80) {
         battery.setHasBattery(true);
@@ -433,6 +435,37 @@ class LowBatteryCanvas : public Arduino_Canvas {
     uint8_t size_ = 0;
 };
 
+void test_proxy_labels_keep_large_centered_text_and_slot_color_in_resting_screen() {
+    Fixture f;
+    auto* canvas = new LowBatteryCanvas;
+    f.display.setTestCanvas(canvas);
+    f.display.setProfileIndicatorSlot(1, 100);
+    f.source.noteBleSample({true, true, -65, -65}, true, 100);
+    f.display.showResting(f.source.captureForPaint().context());
+    TEST_ASSERT_EQUAL_STRING("HIGHWAY", f.display.ut_elementCaches().profile.lastName);
+    f.ble.activeProxyPhoneSession = true;
+    for (const char* label : {"PROXY", "JBV1", "DUKES", "HWRDR", "SPECTRE", "V1COMP", "my Radio"}) {
+        f.settings.mutableSettings().proxyDisplayLabel = label;
+        canvas->resetPaint();
+        f.display.showResting(f.source.captureForPaint().context());
+        TEST_ASSERT_EQUAL_UINT(1, canvas->text.size());
+        const auto& text = canvas->text.front();
+        TEST_ASSERT_EQUAL_STRING(label, text.value.c_str());
+        TEST_ASSERT_EQUAL_HEX16(f.settings.get().slot1Color, text.color);
+        TEST_ASSERT_EQUAL_UINT8(2, text.size);
+        const int width = 12 * std::strlen(label);
+        TEST_ASSERT_EQUAL_INT(564 - width / 2, text.x);
+        TEST_ASSERT_EQUAL_INT(152, text.y);
+        TEST_ASSERT_TRUE(text.x + width <= DisplayLayout::batteryIconRect().x);
+        canvas->resetPaint();
+        f.display.showResting(f.source.captureForPaint().context());
+        TEST_ASSERT_TRUE(canvas->text.empty());
+    }
+    f.ble.activeProxyPhoneSession = false;
+    f.display.showResting(f.source.captureForPaint().context());
+    TEST_ASSERT_EQUAL_STRING("HIGHWAY", f.display.ut_elementCaches().profile.lastName);
+}
+
 void test_zero_volume_warning_real_painter_flashes_and_restores_idle_frequency() {
     Fixture f;
     auto* canvas = new LowBatteryCanvas;
@@ -644,6 +677,7 @@ void test_paused_detail_replaces_old_digits_and_preserves_live_lamps() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_proxy_labels_keep_large_centered_text_and_slot_color_in_resting_screen);
     RUN_TEST(test_paused_detail_replaces_old_digits_and_preserves_live_lamps);
     RUN_TEST(test_resting_key_observes_resolved_badge_color_when_transport_stays_fresh);
     RUN_TEST(test_resting_key_observes_hysteresis_after_actual_battery_paint);

@@ -59,7 +59,6 @@ void V1Display::showMaintenanceMode(const ResolvedPaintStatus& paint, const char
 
     lastState_ = DisplayState();
     currentScreen_ = ScreenMode::Maintenance;
-    lastRestingProfileSlot_ = -1;
 
     DISPLAY_FLUSH();
 }
@@ -73,8 +72,6 @@ void V1Display::showResting(const ResolvedPaintStatus& paint, bool forceRedraw) 
 
     bool paletteChanged = (lastRestingPaletteRevision_ != paletteRevision_);
     bool screenChanged = (currentScreen_ != ScreenMode::Resting);
-    int profileSlot = currentProfileSlot_;
-    bool profileChanged = (profileSlot != lastRestingProfileSlot_);
 
     if (forceRedraw || screenChanged || paletteChanged) {
         drawBaseFrame(paint);
@@ -106,14 +103,12 @@ void V1Display::showResting(const ResolvedPaintStatus& paint, bool forceRedraw) 
         drawSecondaryAlertCards(paint, nullptr, 0, emptyPriority, false);
 
         lastRestingPaletteRevision_ = paletteRevision_;
-        lastRestingProfileSlot_ = profileSlot;
 
         currentScreen_ = ScreenMode::Resting;
 
         DISPLAY_FLUSH();
-    } else if (profileChanged) {
+    } else if (!elementCaches_.profile.matches(paint)) {
         drawProfileIndicator(paint);
-        lastRestingProfileSlot_ = profileSlot;
         // Leaf-renderer regions include restored battery pixels that a static
         // profile rectangle can miss when geometry moves.
         if (!drawnRegion_.empty()) {
@@ -239,7 +234,6 @@ void V1Display::showScanning(const ResolvedPaintStatus& paint, bool forceRedraw)
     dirty_.resetTracking = false;
     currentScreen_ = ScreenMode::Scanning;
     lastScanningPaletteRevision_ = paletteRevision_;
-    lastRestingProfileSlot_ = -1;
 }
 
 void V1Display::showBootSplash(const ResolvedPaintStatus& paint) {

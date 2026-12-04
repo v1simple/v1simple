@@ -10,6 +10,7 @@
 
 #include <Arduino.h>
 #include <algorithm>
+#include <cstring>
 #include "settings_types.h" // V1Mode enum
 #include "profile_name.h"
 
@@ -117,6 +118,33 @@ inline V1Mode normalizeV1ModeValue(int raw) {
 }
 
 // ── String sanitizers ───────────────────────────────────────────────────────
+
+// Normalize ASCII spaces only. Tabs, control characters and non-ASCII bytes
+// are invalid even at the edges. A blank edit restores the factory label.
+inline bool normalizeProxyDisplayLabel(const char* bytes, size_t length,
+                                       char (&label)[kMaxProxyDisplayLabelLength + 1]) {
+    if (!bytes) return false;
+    while (length && *bytes == ' ') { ++bytes; --length; }
+    while (length && bytes[length - 1] == ' ') --length;
+    if (length == 0) {
+        std::memcpy(label, kDefaultProxyDisplayLabel, sizeof(kDefaultProxyDisplayLabel));
+        return true;
+    }
+    if (length > kMaxProxyDisplayLabelLength) return false;
+    for (size_t i = 0; i < length; ++i) {
+        const auto byte = static_cast<uint8_t>(bytes[i]);
+        if (byte < 0x20 || byte > 0x7e) return false;
+    }
+    std::memcpy(label, bytes, length);
+    label[length] = '\0';
+    return true;
+}
+
+inline bool isCanonicalProxyDisplayLabel(const char* bytes, size_t length) {
+    char normalized[kMaxProxyDisplayLabelLength + 1];
+    return normalizeProxyDisplayLabel(bytes, length, normalized) && std::strlen(normalized) == length &&
+           std::memcmp(normalized, bytes, length) == 0;
+}
 
 inline String clampStringLength(const String& value, size_t maxLen) {
     if (value.length() <= maxLen) {

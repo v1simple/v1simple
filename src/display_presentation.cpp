@@ -59,6 +59,8 @@ ResolvedPaintStatus V1Display::resolvePaintStatus(const DisplayPaintContext& con
         break;
     }
 
+    if (settings.proxyBLE && source.proxyPhoneSessionActive) result.profileName = settings.proxyDisplayLabel.c_str();
+
     result.obdShown = source.obdEnabled;
     result.obdConnected = result.obdShown && source.obdConnected;
     result.obdAttention = result.obdShown && !result.obdConnected &&

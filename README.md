@@ -27,6 +27,10 @@ or computer says this network has no internet, stay connected. Change the defaul
 password in **Settings** during first setup. The web page is only available in
 maintenance mode.
 
+By default, the profile-name area shows **PROXY** while a phone is connected to the proxy.
+Use **Proxy display label** on the maintenance dashboard to pick a preset or enter
+up to eight printable ASCII characters. Disconnecting restores the current profile name.
+
 For quick brightness and volume changes, briefly press **BOOT**, use the
 screen sliders, then press **BOOT** again to save and close.
 

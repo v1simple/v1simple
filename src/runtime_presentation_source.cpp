@@ -2,6 +2,7 @@
 
 #include "settings.h"
 #include "battery_manager.h"
+#include "ble_client.h"
 #include "wifi_manager.h"
 #include "modules/obd/obd_runtime_module.h"
 #include "modules/alp/alp_runtime_module.h"
@@ -17,7 +18,9 @@ DisplayStyleView makeDisplayStyleView(const SettingsManager& settings) {
 
 void RuntimePresentationSource::bind(const ObdRuntimeModule& obd, const AlpRuntimeModule& alp,
                                      const BatteryManager& battery, const WiFiManager& wifi,
-                                     const GpsRuntimeModule& gps, const QuietCoordinatorModule& quiet) {
+                                     const GpsRuntimeModule& gps, const QuietCoordinatorModule& quiet,
+                                     const V1BLEClient& proxy) {
+    proxy_ = &proxy;
     obd_ = &obd;
     alp_ = &alp;
     battery_ = &battery;
@@ -35,6 +38,7 @@ void RuntimePresentationSource::noteBleSample(const DisplayBleContext& context, 
 
 PresentationStatusSnapshot RuntimePresentationSource::capture(uint32_t nowMs) const {
     PresentationStatusSnapshot result;
+    result.proxyPhoneSessionActive = proxy_ && proxy_->hasActiveProxyPhoneSession();
     result.ble = ble_;
     result.bleReceiving = bleReceiving_;
     result.bleSampledAtMs = bleSampledAtMs_;

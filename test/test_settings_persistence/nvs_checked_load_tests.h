@@ -32,6 +32,7 @@ static void seedNvsReadLifecycle(fs::FS& filesystem, bool withSd, SettingsManage
     value.apSSID = "Fixture AP";
     value.apPassword = "fixture-password";
     value.proxyName = "Fixture Proxy";
+    value.proxyDisplayLabel = "My phone";
     value.brightness = 81;
     value.obdMinRssi = -71;
     value.gpsBaud = 38400;

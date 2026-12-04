@@ -19,6 +19,7 @@ struct PresentationStatusSnapshot {
     bool bleReceiving = true;
     bool bleProxyEnabled = false;
     bool bleProxyClientConnected = false;
+    bool proxyPhoneSessionActive = false;
     bool obdEnabled = false;
     bool obdConnected = false;
     bool obdScanInProgress = false;

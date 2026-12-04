@@ -87,7 +87,8 @@ all band actions, enabled flags, and inclusive integer MHz edges, including
 through unrelated `set-slot` edits. The six boxes are independent of custom
 frequency sweeps programmed into the detector.
 
-HTTP/SD backups use version 23 and preserve these profile definitions. Earlier
+HTTP/SD backups use version 24 and also store the proxy display label. Version
+23 already preserves these profile definitions. Earlier
 version-21/22 backups retain complete catalog replacement and restore inactive
 In-the-Box defaults. Device-specific last-applied app policies remain in the
 separate device store; profile backups do not include that device catalog.

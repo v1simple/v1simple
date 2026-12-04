@@ -256,6 +256,7 @@ void assertSettingsEqual(const V1Settings& expected, const V1Settings& actual) {
     ASSERT_STRING_FIELD(wifiClientSSID);
     ASSERT_BOOL_FIELD(proxyBLE);
     ASSERT_STRING_FIELD(proxyName);
+    ASSERT_STRING_FIELD(proxyDisplayLabel);
     ASSERT_UINT8_FIELD(brightness);
     ASSERT_UINT16_FIELD(colorBogey);
     ASSERT_UINT16_FIELD(colorFrequency);
@@ -2705,6 +2706,7 @@ void test_restore_pending_survives_no_sd_save_and_sd_backup_wins_next_boot() {
     makeCurrentV21Source(sourceSettings);
     sourceSettings.apSSID = "SD-Rig";
     sourceSettings.proxyName = "SD-Proxy";
+    sourceSettings.proxyDisplayLabel = "SD label";
     sourceSettings.brightness = 88;
     sourceSettings.autoPushEnabled = true;
     sourceSettings.slot0_default.profileName = "Road";
@@ -2774,6 +2776,7 @@ void test_restore_pending_survives_no_sd_save_and_sd_backup_wins_next_boot() {
     const V1Settings& restored = bootWithSd.get();
     TEST_ASSERT_EQUAL_STRING("SD-Rig", restored.apSSID.c_str());
     TEST_ASSERT_EQUAL_STRING("SD-Proxy", restored.proxyName.c_str());
+    TEST_ASSERT_EQUAL_STRING("SD label", restored.proxyDisplayLabel.c_str());
     TEST_ASSERT_EQUAL_UINT8(88, restored.brightness);
     TEST_ASSERT_TRUE(restored.autoPushEnabled);
     TEST_ASSERT_EQUAL_STRING("Road", restored.slot0_default.profileName.c_str());
@@ -4442,6 +4445,79 @@ void test_device_settings_get_withholds_provisional_timer_until_recovered() {
     TEST_ASSERT_FALSE(deserializeJson(result, unavailableDiagnostic.lastBody));
     TEST_ASSERT_EQUAL_INT(19, result["autoPowerOffMinutes"].as<int>());
     TEST_ASSERT_TRUE(result["nvsDiag"].isUnbound());
+}
+
+void test_proxy_display_label_round_trips_and_keeps_radio_name_independent() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    SettingsManager manager(storage, profiles);
+    makeCurrentV21Source(manager.mutableSettings());
+    manager.mutableSettings().proxyName = "Advertised name";
+    TEST_ASSERT_TRUE(manager.save());
+    Preferences previous;
+    TEST_ASSERT_TRUE(previous.begin(activeNamespaceOrEmpty().c_str(), false));
+    TEST_ASSERT_TRUE(previous.remove(kNvsProxyDisplayLabel)); // Existing installation.
+    previous.end();
+    manager.load();
+    TEST_ASSERT_EQUAL_STRING("PROXY", manager.get().proxyDisplayLabel.c_str());
+
+    WifiSettingsApiService::Runtime runtime{};
+    runtime.ctx = &manager;
+    runtime.getSettings = [](void* ctx) -> const V1Settings& {
+        return static_cast<SettingsManager*>(ctx)->get();
+    };
+    runtime.applySettingsUpdate = [](const DeviceSettingsUpdate& update, void* ctx) {
+        return static_cast<SettingsManager*>(ctx)->applyDeviceSettingsUpdate(update);
+    };
+    const auto post = [&](const char* body, int status) {
+        WebServer server;
+        WifiSettingsApiService::handleApiDeviceSettingsSaveBody(
+            server, runtime, reinterpret_cast<const uint8_t*>(body), std::strlen(body));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(status, server.lastStatusCode, body);
+    };
+    post("proxy_display_label=+a%20B-123%21+", 200);
+    TEST_ASSERT_EQUAL_STRING("a B-123!", manager.get().proxyDisplayLabel.c_str());
+    for (const char* body : {"proxy_display_label=123456789&proxy_name=Changed",
+                             "proxy_display_label=%C3%A9", "proxy_display_label=%09",
+                             "proxy_display_label=%7F", "proxy_display_label=%00"}) {
+        post(body, 400);
+    }
+    mock_preferences::set_fail_writes_for_key(kNvsProxyDisplayLabel);
+    post("proxy_display_label=New", 500);
+    mock_preferences::set_fail_writes_for_key(nullptr);
+    TEST_ASSERT_EQUAL_STRING("a B-123!", manager.get().proxyDisplayLabel.c_str());
+    SettingsManager rebooted(storage, profiles);
+    rebooted.load();
+    WebServer readback;
+    WifiSettingsApiService::handleApiDeviceSettingsGet(readback, rebooted);
+    JsonDocument reply;
+    TEST_ASSERT_EQUAL_INT(200, readback.lastStatusCode);
+    TEST_ASSERT_FALSE(deserializeJson(reply, readback.lastBody));
+    TEST_ASSERT_EQUAL_STRING("a B-123!", reply["proxy_display_label"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("Advertised name", reply["proxy_name"].as<const char*>());
+    TEST_ASSERT_TRUE(rebooted.get().proxyBLE);
+
+    JsonDocument backup;
+    TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
+        backup, rebooted.get(), profiles, BackupPayloadBuilder::BackupTransport::HttpDownload, 1234).safeToCommit);
+    TEST_ASSERT_EQUAL_STRING("a B-123!", backup["proxyDisplayLabel"].as<const char*>());
+    for (const char* clear : {"proxy_display_label=", "proxy_display_label=+++"}) {
+        runtime.ctx = &rebooted;
+        post(clear, 200);
+        TEST_ASSERT_EQUAL_STRING("PROXY", rebooted.get().proxyDisplayLabel.c_str());
+        TEST_ASSERT_TRUE(rebooted.applyBackupDocument(backup, true).success);
+        TEST_ASSERT_EQUAL_STRING("a B-123!", rebooted.get().proxyDisplayLabel.c_str());
+    }
+    backup["_version"] = 23;
+    backup.remove("proxyDisplayLabel");
+    TEST_ASSERT_TRUE(rebooted.applyBackupDocument(backup, true).success);
+    TEST_ASSERT_EQUAL_STRING("a B-123!", rebooted.get().proxyDisplayLabel.c_str());
+    JsonDocument partial;
+    partial["proxyName"] = "Different radio";
+    TEST_ASSERT_TRUE(rebooted.applyBackupDocument(partial, true).success);
+    TEST_ASSERT_EQUAL_STRING("a B-123!", rebooted.get().proxyDisplayLabel.c_str());
+    TEST_ASSERT_EQUAL_STRING("Different radio", rebooted.get().proxyName.c_str());
 }
 
 void test_device_settings_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state() {
@@ -6673,6 +6749,10 @@ void test_current_backup_schema_rejects_unknown_or_invalid_fields_before_any_mut
     });
     rejectsWithoutMutation([](JsonDocument& doc) { doc["apSSID"] = ""; });
     rejectsWithoutMutation([](JsonDocument& doc) { doc["proxyName"] = ""; });
+    rejectsWithoutMutation([](JsonDocument& doc) { doc.remove("proxyDisplayLabel"); });
+    rejectsWithoutMutation([](JsonDocument& doc) { doc["proxyDisplayLabel"] = " padded "; });
+    rejectsWithoutMutation([](JsonDocument& doc) { doc["proxyDisplayLabel"] = 123; });
+    rejectsWithoutMutation([](JsonDocument& doc) { doc["proxyDisplayLabel"] = nullptr; });
     rejectsWithoutMutation([](JsonDocument& doc) {
         doc["proxyBLE"] = true;
         doc["obdEnabled"] = true;
@@ -6764,6 +6844,7 @@ void test_backup_builder_rejects_noncanonical_live_current_state_for_http_and_sd
     rejects([](V1Settings& value) { value.colorBogey = 0; });
     rejects([](V1Settings& value) { value.apSSID = ""; });
     rejects([](V1Settings& value) { value.proxyName = ""; });
+    rejects([](V1Settings& value) { value.proxyDisplayLabel = "123456789"; });
     rejects([](V1Settings& value) { value.slot0Name = "Commute"; });
     rejects([](V1Settings& value) {
         value.wifiStaSlots[0].ssid = "Configured";
@@ -9115,6 +9196,7 @@ int main() {
     RUN_TEST(test_priority_http_uses_one_actual_settings_transaction_and_rolls_back_on_failure);
     RUN_TEST(test_priority_http_preserves_live_and_durable_order_when_primary_alias_allocation_fails);
     RUN_TEST(test_device_settings_get_withholds_provisional_timer_until_recovered);
+    RUN_TEST(test_proxy_display_label_round_trips_and_keeps_radio_name_independent);
     RUN_TEST(test_device_settings_http_rejects_actual_nvs_failure_and_rolls_back_reboot_state);
     RUN_TEST(test_device_settings_http_preserves_and_explicitly_replaces_password_through_reload);
     RUN_TEST(test_audio_and_quiet_http_reject_actual_nvs_failures_and_roll_back_ram);

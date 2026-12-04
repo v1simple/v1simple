@@ -70,6 +70,7 @@ bool settingsTextIsSerializable(const V1Settings& settings) {
     if (!serializableText(settings.apSSID, MAX_WIFI_SSID_LEN) ||
         !serializableText(settings.wifiClientSSID, MAX_WIFI_SSID_LEN) ||
         !serializableText(settings.proxyName, MAX_PROXY_NAME_LEN) ||
+        !isCanonicalProxyDisplayLabel(settings.proxyDisplayLabel.c_str(), settings.proxyDisplayLabel.length()) ||
         !serializableText(settings.lastV1Address, 17) ||
         !serializableText(settings.obdSavedAddress, 17) ||
         !serializableText(settings.obdSavedName, 32) ||
@@ -278,6 +279,7 @@ BuildResult buildBackupDocument(JsonDocument& doc, const V1Settings& settings, c
     }
     doc["proxyBLE"] = settings.proxyBLE;
     doc["proxyName"] = settings.proxyName;
+    doc["proxyDisplayLabel"] = settings.proxyDisplayLabel;
     doc["lastV1Address"] = settings.lastV1Address;
     doc["autoPowerOffMinutes"] = settings.autoPowerOffMinutes;
     doc["apTimeoutMinutes"] = settings.apTimeoutMinutes;

@@ -2,6 +2,7 @@
 
 #include "test/test_obd_runtime/obd_runtime_fixture.h"
 #include "src/settings_types.h"
+#include "src/v1_settings_operation.h"
 #include "src/modules/system/connection_cycle_coordinator_module.h"
 #include "include/display_presentation.h"
 
@@ -83,6 +84,7 @@ struct RecoveryBle {
 class DriveRuntime : public ConnectionCycleLifecycle {
   public:
     RecoverySettings settings_;
+    V1SettingsOperationStore settingsOperations_;
     ObdRuntimeModule obd_;
     ObdBleClient obdBle_;
     RecoveryGps gps_;

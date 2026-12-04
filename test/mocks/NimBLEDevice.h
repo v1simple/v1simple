@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -94,6 +95,8 @@ struct MockNimBLEState {
     std::string deviceName;
     std::string advertisementName;
     std::string scanResponseName;
+    uint16_t advertisementAppearance = 0;
+    uint16_t scanResponseAppearance = 0;
     bool advertising = false;
     bool refuseAdvertisingStop = false;
     uint8_t bondCount = 0;
@@ -599,23 +602,46 @@ private:
 
 class NimBLEAdvertisementData {
 public:
-    void setFlags(uint8_t) {}
-    void setCompleteServices(const NimBLEUUID&) {}
-    void setAppearance(uint16_t) {}
-    void setName(const char* name) { name_ = name ? name : ""; }
+    bool setFlags(uint8_t) { return appendField(1); }
+    bool setCompleteServices(const NimBLEUUID& uuid) { return appendField(uuid.bitSize() / 8); }
+    bool setAppearance(uint16_t appearance) {
+        if (!appendField(2)) return false;
+        appearance_ = appearance;
+        return true;
+    }
+    bool setName(const char* name) {
+        const size_t length = std::min(name ? std::strlen(name) : size_t{0}, payloadLimit - 2);
+        if (!appendField(length)) return false;
+        name_.assign(name ? name : "", length);
+        return true;
+    }
     const std::string& name() const { return name_; }
+    uint16_t appearance() const { return appearance_; }
 
 private:
+    static constexpr size_t payloadLimit = 31;
+    size_t payloadSize_ = 0;
+
+    bool appendField(size_t dataBytes) {
+        const size_t fieldBytes = dataBytes + 2;  // Length and type precede the field data.
+        if (payloadSize_ + fieldBytes > payloadLimit) return false;
+        payloadSize_ += fieldBytes;
+        return true;
+    }
+
     std::string name_;
+    uint16_t appearance_ = 0;
 };
 
 class NimBLEAdvertising {
 public:
     void setAdvertisementData(const NimBLEAdvertisementData& data) {
         g_mock_nimble_state.advertisementName = data.name();
+        g_mock_nimble_state.advertisementAppearance = data.appearance();
     }
     void setScanResponseData(const NimBLEAdvertisementData& data) {
         g_mock_nimble_state.scanResponseName = data.name();
+        g_mock_nimble_state.scanResponseAppearance = data.appearance();
     }
     void setMinInterval(uint16_t interval) {
         g_mock_nimble_state.minInterval = interval;

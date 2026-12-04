@@ -337,11 +337,13 @@ void V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
     // Advertise as BLE-only to avoid Android attempting BR/EDR pairing.
     advData.setFlags(0x06);
     advData.setCompleteServices(pProxyService_->getUUID());
-    advData.setAppearance(0x0C80);
-
-    // Put name in both payloads for Android compatibility.
+    // Keep short names in the primary packet so scanners can identify the proxy.
     advData.setName(deviceName);
     scanRespData.setName(deviceName);
+    if (!scanRespData.setAppearance(0x0C80)) {
+        // A long name can fill the scan response and only fits there.
+        advData.setAppearance(0x0C80);
+    }
 
     pAdvertising->setAdvertisementData(advData);
     pAdvertising->setScanResponseData(scanRespData);

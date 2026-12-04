@@ -856,7 +856,7 @@ void test_proxy_default_name_adopts_v1_advertised_name() {
 
     TEST_ASSERT_EQUAL_STRING("V1C-LE-Test", client.proxyName_.c_str());
     TEST_ASSERT_EQUAL_STRING("V1C-LE-Test", g_mock_nimble_state.deviceName.c_str());
-    TEST_ASSERT_EQUAL_STRING("V1C-LE-Test", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_TRUE(g_mock_nimble_state.advertisementName.empty());
     TEST_ASSERT_EQUAL_STRING("V1C-LE-Test", g_mock_nimble_state.scanResponseName.c_str());
 }
 
@@ -870,8 +870,35 @@ void test_proxy_custom_name_does_not_adopt_v1_advertised_name() {
     client.adoptV1AdvertisedNameForProxy("V1C-LE-Test");
 
     TEST_ASSERT_EQUAL_STRING("Custom-App", client.proxyName_.c_str());
-    TEST_ASSERT_EQUAL_STRING("Custom-App", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_TRUE(g_mock_nimble_state.advertisementName.empty());
     TEST_ASSERT_EQUAL_STRING("Custom-App", g_mock_nimble_state.scanResponseName.c_str());
+}
+
+void test_proxy_keeps_appearance_in_the_scan_response() {
+    V1BLEClient client;
+    client.proxyEnabled_ = true;
+    TEST_ASSERT_TRUE(client.initProxyServer("V1G2P602"));
+
+    TEST_ASSERT_EQUAL_STRING("V1G2P602", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_EQUAL_UINT16(0, g_mock_nimble_state.advertisementAppearance);
+    TEST_ASSERT_EQUAL_STRING("V1G2P602", g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_EQUAL_UINT16(0x0C80, g_mock_nimble_state.scanResponseAppearance);
+}
+
+void test_proxy_appearance_at_scan_response_name_limit() {
+    V1BLEClient client;
+    client.proxyEnabled_ = true;
+    std::string name(25, 'x');
+    TEST_ASSERT_TRUE(client.initProxyServer(name.c_str()));
+    TEST_ASSERT_EQUAL_STRING(name.c_str(), g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_EQUAL_UINT16(0x0C80, g_mock_nimble_state.scanResponseAppearance);
+    TEST_ASSERT_EQUAL_UINT16(0, g_mock_nimble_state.advertisementAppearance);
+
+    name += 'x';
+    client.configureProxyAdvertisingPayload(name.c_str());
+    TEST_ASSERT_EQUAL_STRING(name.c_str(), g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_EQUAL_UINT16(0, g_mock_nimble_state.scanResponseAppearance);
+    TEST_ASSERT_EQUAL_UINT16(0x0C80, g_mock_nimble_state.advertisementAppearance);
 }
 
 void test_forward_to_proxy_immediate_queues_until_main_loop_send() {
@@ -1908,6 +1935,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed);
     RUN_TEST(test_proxy_default_name_adopts_v1_advertised_name);
     RUN_TEST(test_proxy_custom_name_does_not_adopt_v1_advertised_name);
+    RUN_TEST(test_proxy_keeps_appearance_in_the_scan_response);
+    RUN_TEST(test_proxy_appearance_at_scan_response_name_limit);
     RUN_TEST(test_forward_to_proxy_immediate_queues_until_main_loop_send);
     RUN_TEST(test_proxy_write_callback_queues_command);
     RUN_TEST(test_indexed_phone_request_waits_for_busy_release);

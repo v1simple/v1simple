@@ -228,6 +228,24 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
 }
 
 SendResult V1BLEClient::sendCommandWithResult(const uint8_t* data, size_t length) {
+    // The capture boot has no authority to program the detector, including
+    // writes from ordinary runtime policies such as speed mute or volume fade.
+    // Companion commands retain their existing separate transport entry point.
+    if (profileCaptureBoot_) {
+        if (!data || length != 7 || data[4] != 1) return SendResult::FAILED;
+        switch (data[3]) {
+        case PACKET_ID_REQ_START_ALERT:
+        case PACKET_ID_VERSION:
+        case PACKET_ID_REQ_ALL_VOLUME:
+        case PACKET_ID_REQ_USER_BYTES:
+        case PACKET_ID_REQ_SWEEP_SECTIONS:
+        case PACKET_ID_REQ_MAX_SWEEP_INDEX:
+        case PACKET_ID_REQ_ALL_SWEEP_DEFINITIONS:
+            break;
+        default:
+            return SendResult::FAILED;
+        }
+    }
     NimBLERemoteCharacteristic* const characteristic = pCommandChar_;
     if (!characteristic || (!characteristic->canWrite() && !characteristic->canWriteNoResponse()))
         return SendResult::FAILED;

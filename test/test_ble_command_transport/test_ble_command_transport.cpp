@@ -283,6 +283,19 @@ void test_delayed_ack_keeps_notifications_and_loop_work_responsive() {
     TEST_ASSERT_EQUAL_UINT32(1, f.client.commandIngressBoundary(V1CommandOwner::TapGesture));
 }
 
+void test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation() {
+    CommandFixture f;
+    f.client.setProfileCaptureBoot(true);
+    TEST_ASSERT_EQUAL(SendResult::FAILED, sendMute(f));
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setVolumeResult(4, 1));
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setModeResult(2));
+    TEST_ASSERT_EQUAL_UINT32(0, f.command.writeValueCalls());
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.requestUserBytesResult());
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.client.requestUserBytesResult());
+    TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+}
+
 void test_immediate_worker_success_still_requires_one_owner_harvest() {
     CommandFixture f;
     TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f));
@@ -1882,6 +1895,7 @@ void test_refused_scan_start_waits_for_next_retry();
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation);
     RUN_TEST(test_manual_obd_gets_one_turn_after_an_empty_v1_scan);
     RUN_TEST(test_manual_obd_waits_for_an_already_matched_v1_target);
     RUN_TEST(test_refused_scan_start_waits_for_next_retry);

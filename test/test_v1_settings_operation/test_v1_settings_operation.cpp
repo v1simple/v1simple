@@ -703,6 +703,7 @@ void test_new_operation_is_rejected_while_one_is_active_and_storage_failures_are
 }
 
 void test_capture_preserves_legacy_mutation_record_and_newest_operation_wins() {
+    using Store = V1SettingsOperationStore;
     Store store;
     TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
     const char* address = "AA:BB:CC:DD:EE:FF";

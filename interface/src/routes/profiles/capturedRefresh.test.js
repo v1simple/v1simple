@@ -64,6 +64,146 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+function requestedSnapshot(xBand, extra = {}) {
+    const fresh = snapshot(xBand);
+    return {
+        ...fresh, ...extra, available: true, source: 'requested-readback', operationId: 42,
+        capabilities: {
+            ...fresh.capabilities, versionKnown: true, gen2: true, modeObservation: true,
+            displayActive: true, allVolume: true, savedVolume: true, customSweeps: true
+        },
+        firmware: { value: 41039 }
+    };
+}
+
+function captureStatus(state, reason = state === 'succeeded' ? 'none' : 'recapture_timed_out') {
+    const status = terminalStatus('capture_profile', state);
+    status.components.userSettings = { requested: false, sent: false, verified: false,
+        outcome: 'not_requested', reason: 'none' };
+    return { ...status, reason, profileName: '' };
+}
+
+function captureRoutes(status, result) {
+    return [
+        { method: 'GET', match: '/api/v1/snapshot', respond: jsonResponse(snapshot(true)) },
+        { method: 'POST', match: '/api/v1/capture', respond: ({ init }) => {
+            expect(init.body.get('address')).toBe('AA:BB:CC:DD:EE:FF');
+            return jsonResponse({ success: true, queued: true, operationId: 42,
+                state: 'pending_normal_boot', rebooting: true, target: 'normal' }, 202);
+        } },
+        { method: 'GET', match: '/api/autopush/status?operationId=42', respond: jsonResponse(status) },
+        { method: 'GET', match: '/api/v1/capture?operationId=42', respond: jsonResponse(result) }
+    ];
+}
+
+async function requestCapture() {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Read fresh from V1' }));
+}
+
+async function nameAndSubmit(name) {
+    await fireEvent.click(screen.getByRole('button', { name: 'Name and Save…' }));
+    const dialog = screen.getByText('Save Profile').closest('.modal-box');
+    await fireEvent.input(within(dialog).getByLabelText('Profile Name'), { target: { value: name } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: /^Save$/ }));
+}
+
+describe('deliberate detector capture and save', () => {
+    it('reviews fresh X off with missing volume and verifies the reopened profile against fresh bytes', async () => {
+        const name = 'Fresh capture';
+        const observed = requestedSnapshot(false);
+        observed.observations.savedVolume = { available: false, main: null, muted: null };
+        observed.observations.currentVolume = { available: false, main: null, muted: null };
+        let saved;
+        let readbacks = 0;
+        installProfiles([
+            ...captureRoutes(captureStatus('partial'), observed),
+            { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
+                expect(saved).toBeUndefined();
+                saved = JSON.parse(init.body);
+                return jsonResponse({ success: true, editRevision: '0000000000000001' });
+            } },
+            { method: 'GET', match: '/api/v1/profile?name=Fresh%20capture', respond: () => {
+                readbacks += 1;
+                return jsonResponse({ ...saved, editRevision: '0000000000000001',
+                    settings: { ...observed.settings, bytes: saved.settings.bytes } });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await screen.findByText('FF FF FF FF FF FF'); // Same-address cache has X on.
+            await requestCapture();
+            const review = await screen.findByRole('region', { name: 'Review fresh detector capture' });
+            expect(within(review).getByText('X Band').nextElementSibling).toHaveTextContent('Off');
+            expect(within(review).getByText('Saved volume').nextElementSibling).toHaveTextContent('Missing from readback');
+            expect(within(review).getByText(/Partial read/)).toBeVisible();
+            expect(saved).toBeUndefined();
+
+            await fireEvent.click(within(review).getByRole('button', { name: 'Name and Save…' }));
+            await fireEvent.click(within(screen.getByText('Save Profile').closest('.modal-box'))
+                .getByRole('button', { name: 'Cancel' }));
+            expect(saved).toBeUndefined();
+
+            await nameAndSubmit(name);
+            await screen.findByText('Profile "Fresh capture" saved and verified');
+            expect(saved).toMatchObject({ name, createOnly: true, settings: { bytes: [254, 255, 255, 255, 255, 255] },
+                detector: { volume: { policy: 'unchanged' } } });
+            expect(readbacks).toBe(1);
+            expect(screen.queryByRole('region', { name: 'Review fresh detector capture' })).not.toBeInTheDocument();
+        } finally { unmount(); }
+    });
+
+    it.each([
+        ['companion_owns_detector', /still controlled the detector/],
+        ['wrong_detector', /did not match the captured detector/],
+        ['interrupted', /interrupted before it finished/]
+    ])('reports %s and offers no save result', async (reason, message) => {
+        installProfiles(captureRoutes(captureStatus('failed', reason), requestedSnapshot(false)));
+        const { unmount } = render(Page);
+        try {
+            await requestCapture();
+            await screen.findByText(message);
+            expect(screen.queryByRole('button', { name: 'Name and Save…' })).not.toBeInTheDocument();
+            expect(fetch.mock.calls.some(([path]) => path === '/api/v1/capture?operationId=42')).toBe(false);
+        } finally { unmount(); }
+    });
+
+    it.each([
+        { source: 'normal-runtime-connect' },
+        { address: 'AA:BB:CC:DD:EE:01' },
+        { operationId: 41 }
+    ])('rejects mismatched capture payload %j', async (override) => {
+        installProfiles(captureRoutes(captureStatus('succeeded'), { ...requestedSnapshot(false), ...override }));
+        const { unmount } = render(Page);
+        try {
+            await requestCapture();
+            await screen.findByText(/could not load the result for this read/);
+            expect(screen.queryByRole('button', { name: 'Name and Save…' })).not.toBeInTheDocument();
+        } finally { unmount(); }
+    });
+
+    it('keeps a storage collision in the naming dialog and never retries as an overwrite', async () => {
+        const writes = [];
+        installProfiles([
+            ...captureRoutes(captureStatus('succeeded'), requestedSnapshot(false)),
+            { method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
+                writes.push(JSON.parse(init.body));
+                return jsonResponse({ error: 'Profile already exists' }, 409);
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await requestCapture();
+            await screen.findByRole('region', { name: 'Review fresh detector capture' });
+            await nameAndSubmit('Disposable collision');
+            await screen.findByText('Failed to save: Profile already exists');
+            expect(writes).toHaveLength(1);
+            expect(writes[0]).toMatchObject({ createOnly: true, name: 'Disposable collision' });
+            expect(writes[0]).not.toHaveProperty('editRevision');
+            expect(screen.getByLabelText('Profile Name')).toHaveValue('Disposable collision');
+        } finally { unmount(); }
+    });
+});
+
 describe('captured settings after detector operations', () => {
     it('refreshes verified settings before a new captured draft without overwriting an open editor', async () => {
         const refresh = deferredResponse();

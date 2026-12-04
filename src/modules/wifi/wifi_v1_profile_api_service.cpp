@@ -105,14 +105,15 @@ void appendCapabilities(JsonObject target, uint32_t firmwareVersion) {
     settings["photoIntersectionFilter"] = capabilities.photoIntersectionFilter;
 }
 
-void sendCapturedSnapshot(WebServer& server, const Runtime& runtime) {
+void sendCapturedSnapshot(WebServer& server, const Runtime& runtime, uint32_t operationId = 0) {
     PsramJson::Document doc;
     // Maintenance is a different boot from the normal-runtime detector link.
     // Never imply that the persisted observation is still live.
     doc["connected"] = false;
     doc["live"] = false;
     doc["stale"] = true;
-    doc["source"] = "normal-runtime-connect";
+    doc["source"] = operationId ? "requested-readback" : "normal-runtime-connect";
+    if (operationId) doc["operationId"] = operationId;
 
     if (runtime.capturedSnapshotSourceAvailable &&
         !runtime.capturedSnapshotSourceAvailable(runtime.capturedSnapshotSourceAvailableCtx)) {
@@ -122,8 +123,15 @@ void sendCapturedSnapshot(WebServer& server, const Runtime& runtime) {
     }
 
     V1DeviceRecord device;
-    if (!runtime.loadCapturedSnapshot ||
-        !runtime.loadCapturedSnapshot(device, runtime.loadCapturedSnapshotCtx) || !device.snapshot.available) {
+    const bool loaded = operationId
+        ? runtime.loadRequestedCapture &&
+          runtime.loadRequestedCapture(operationId, device, runtime.loadRequestedCaptureCtx)
+        : runtime.loadCapturedSnapshot && runtime.loadCapturedSnapshot(device, runtime.loadCapturedSnapshotCtx);
+    if (!loaded || !device.snapshot.available) {
+        if (operationId) {
+            server.send(404, "application/json", "{\"error\":\"requested_capture_unavailable\"}");
+            return;
+        }
         doc["available"] = false;
         doc["staleness"] = "not-captured";
         if (doc.overflowed() || measureJson(doc) == 0) {
@@ -136,7 +144,7 @@ void sendCapturedSnapshot(WebServer& server, const Runtime& runtime) {
 
     const V1DetectorSnapshot& snapshot = device.snapshot;
     doc["available"] = true;
-    doc["staleness"] = "previous-boot";
+    doc["staleness"] = operationId ? "completed-request" : "previous-boot";
     doc["address"] = device.address;
     doc["name"] = device.name;
 
@@ -708,6 +716,27 @@ void handleApiProfileDeleteBody(WebServer& server, const Runtime& runtime, const
     } else {
         server.send(500, "application/json", "{\"error\":\"Profile deletion failed\"}");
     }
+}
+
+void handleApiCaptureResultQuery(WebServer& server, const Runtime& runtime,
+                                 const uint8_t* query, size_t querySize) {
+    const ExactUrlEncodedForm form(query, querySize);
+    static constexpr const char* ALLOWED[] = {"operationId"};
+    String raw;
+    uint32_t id = 0;
+    bool valid = form.valid() && form.hasOnly(ALLOWED, 1) && form.read("operationId", raw) &&
+                 raw.length() > 0 && raw[0] != '0';
+    for (size_t index = 0; valid && index < raw.length(); ++index) {
+        const char digit = raw[index];
+        valid = digit >= '0' && digit <= '9' && id <= (UINT32_MAX - (digit - '0')) / 10u;
+        if (valid) id = id * 10u + (digit - '0');
+    }
+    server.sendHeader("Cache-Control", "no-store");
+    if (!valid) {
+        server.send(400, "application/json", "{\"error\":\"invalid_operation_id\"}");
+        return;
+    }
+    sendCapturedSnapshot(server, runtime, id);
 }
 
 void handleApiCurrentSettings(WebServer& server, const Runtime& runtime) {

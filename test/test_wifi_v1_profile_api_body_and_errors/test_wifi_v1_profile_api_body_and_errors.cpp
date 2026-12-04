@@ -726,6 +726,48 @@ void test_current_endpoint_reports_storage_unavailable_instead_of_not_captured()
     TEST_ASSERT_FALSE(responseContains(server, "not-captured"));
 }
 
+void test_requested_capture_routes_never_fall_back_to_same_address_cache() {
+    WebServer server(80);
+    FakeRuntime rt;
+    rt.capturedSnapshotAvailable = true;
+    rt.capturedDevice.address = "AA:BB:CC:DD:EE:FF";
+    rt.capturedDevice.snapshot.available = true;
+    rt.capturedDevice.snapshot.hasUserBytes = true;
+    rt.capturedDevice.snapshot.userBytes[0] = 0xFF;
+    auto runtime = makeCapturedRuntime(rt);
+    runtime.loadRequestedCapture = [](uint32_t id, V1DeviceRecord& device, void* ctx) {
+        if (id != 42) return false;
+        device = static_cast<FakeRuntime*>(ctx)->capturedDevice;
+        device.snapshot.userBytes[0] = 0xFE;
+        device.snapshot.captureTimedOut = true;
+        return true;
+    };
+    runtime.loadRequestedCaptureCtx = &rt;
+    // This fixture checks the observation serializer, independent of the
+    // separate settings-to-JSON adapter tested by current-settings cases.
+    runtime.settingsJsonForBytes = nullptr;
+    auto read = [&](const char* query) {
+        WifiV1ProfileApiService::handleApiCaptureResultQuery(
+            server, runtime, reinterpret_cast<const uint8_t*>(query), std::strlen(query));
+    };
+    read("operationId=41");
+    TEST_ASSERT_EQUAL_INT(404, server.lastStatusCode);
+    TEST_ASSERT_FALSE(responseContains(server, "userBytes"));
+    read("operationId=42&operationId=41");
+    TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
+    read("operationId=4294967296");
+    TEST_ASSERT_EQUAL_INT(400, server.lastStatusCode);
+    read("operationId=42");
+    TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
+    JsonDocument parsed;
+    TEST_ASSERT_TRUE(responseParsesAsJson(server, parsed));
+    TEST_ASSERT_EQUAL_STRING("requested-readback", parsed["source"].as<const char*>());
+    TEST_ASSERT_EQUAL_UINT32(42, parsed["operationId"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT8(0xFE, parsed["observations"]["userBytes"]["value"][0].as<uint8_t>());
+    TEST_ASSERT_TRUE(parsed["provenance"]["captureTimedOut"].as<bool>());
+    TEST_ASSERT_FALSE(parsed["observations"]["savedVolume"]["available"].as<bool>());
+}
+
 void test_profile_get_uses_exact_query_bytes_and_decodes_one_name() {
     WebServer server(80);
     FakeRuntime rt;
@@ -1036,6 +1078,7 @@ int main() {
     RUN_TEST(test_current_endpoint_reports_not_captured_without_live_fallback);
     RUN_TEST(test_current_endpoint_keeps_future_firmware_bytes_raw_but_unqualified);
     RUN_TEST(test_current_endpoint_reports_storage_unavailable_instead_of_not_captured);
+    RUN_TEST(test_requested_capture_routes_never_fall_back_to_same_address_cache);
     RUN_TEST(test_profile_get_uses_exact_query_bytes_and_decodes_one_name);
     RUN_TEST(test_profile_get_rejects_duplicate_unknown_or_truncated_query_before_lookup);
     RUN_TEST(test_post_handlers_consume_exact_body_span_without_arg_copies);

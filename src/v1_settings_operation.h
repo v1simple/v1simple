@@ -97,13 +97,11 @@ class V1FreshObservationGate {
     uint32_t completedAtMs_ = 0;
 };
 
-// Durable hand-off for the one detector mutation that must cross the
-// maintenance/normal-runtime boot boundary. This is intentionally not a
-// generic job framework: it only represents a profile Apply or a V1 factory
-// reset, bound to one canonical detector address.
+// Durable hand-off for a detector operation across the maintenance/drive
+// boot boundary. Every operation is bound to one canonical detector address.
 class V1SettingsOperationStore {
   public:
-    enum class Kind : uint8_t { None = 0, ApplySlot = 1, ApplyProfile = 2, FactoryReset = 3 };
+    enum class Kind : uint8_t { None = 0, ApplySlot = 1, ApplyProfile = 2, FactoryReset = 3, CaptureProfile = 4 };
     enum class Source : uint8_t { MaintenanceUi = 1, TripleTap = 2 };
     enum class State : uint8_t {
         None = 0,
@@ -143,6 +141,7 @@ class V1SettingsOperationStore {
         StorageUnavailable,
         InvalidRecord,
         InTheBoxPersistFailed,
+        CompanionOwnsDetector,
     };
     enum class LoadStatus : uint8_t { Ready = 0, Unavailable, Corrupt };
     enum class StartStatus : uint8_t { Started = 0, Active, Invalid, IdentityExhausted, StorageUnavailable };
@@ -218,6 +217,7 @@ class V1SettingsOperationStore {
         bool valid = true;
         uint32_t operationId = 0;
         uint32_t executorOperationId = 0;
+        uint32_t captureBootId = 0;
         Kind kind = Kind::None;
         Source source = Source::MaintenanceUi;
         State state = State::None;
@@ -243,6 +243,9 @@ class V1SettingsOperationStore {
                                   bool pendingNormalBoot, bool returnToMaintenance);
     StartResult startFactoryReset(const char* canonicalAddress, bool pendingNormalBoot,
                                   bool returnToMaintenance);
+
+    StartResult startProfileCapture(const char* canonicalAddress);
+    bool finishProfileCapture(uint32_t captureBootId, bool complete);
 
     // Normal boot recovery is fail-closed. A write may have occurred before an
     // interrupted Running/Recapturing state, so it resumes at recapture and can

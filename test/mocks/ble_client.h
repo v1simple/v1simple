@@ -194,6 +194,7 @@ public:
         volumeFlowControl_.reset();
         enforceVolumeFlowControl = false;
         proxyConnected = false;
+        proxyConnectionEpochForTest = 0;
         connected = true;
         setMuteCalls = 0;
         lastMuteValue = false;
@@ -325,6 +326,8 @@ public:
     }
     void setConnected(bool v) { connected = v; }
     void disconnect() { ++disconnectCalls; connected = false; }
+    uint32_t proxyConnectionEpoch() const { return proxyConnectionEpochForTest; }
+    uint32_t proxyConnectionEpochForTest = 0;
     bool beginSettingsRecapture() { ++settingsRecaptureCalls; return settingsRecaptureResult; }
     SendResult factoryResetDetector() {
         ++resetCalls;

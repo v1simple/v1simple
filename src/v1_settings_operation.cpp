@@ -99,15 +99,14 @@ bool V1SettingsOperationStore::decodeRecord(const Record& record, Snapshot& snap
         record.operationId == 0 || record.targetAddress[17] != '\0' ||
         !isCanonicalAddress(record.targetAddress) ||
         record.kind < static_cast<uint8_t>(Kind::ApplySlot) ||
-        record.kind > static_cast<uint8_t>(Kind::FactoryReset) ||
+        record.kind > static_cast<uint8_t>(Kind::CaptureProfile) ||
         record.source < static_cast<uint8_t>(Source::MaintenanceUi) ||
         record.source > static_cast<uint8_t>(Source::TripleTap) ||
         record.state < static_cast<uint8_t>(State::PendingNormalBoot) ||
         record.state > static_cast<uint8_t>(State::Failed) ||
-        record.reason > static_cast<uint8_t>(Reason::InTheBoxPersistFailed) ||
+        record.reason > static_cast<uint8_t>(Reason::CompanionOwnsDetector) ||
         (record.kind == static_cast<uint8_t>(Kind::ApplySlot) && (record.slot < 0 || record.slot > 2)) ||
-        (record.kind == static_cast<uint8_t>(Kind::ApplyProfile) && record.slot != -1) ||
-        (record.kind == static_cast<uint8_t>(Kind::FactoryReset) && record.slot != -1) ||
+        (record.kind != static_cast<uint8_t>(Kind::ApplySlot) && record.slot != -1) ||
         (record.kind == static_cast<uint8_t>(Kind::FactoryReset) &&
          record.source != static_cast<uint8_t>(Source::MaintenanceUi)) ||
         (record.source == static_cast<uint8_t>(Source::TripleTap) &&
@@ -182,10 +181,18 @@ bool V1SettingsOperationStore::decodeRecord(const Record& record, Snapshot& snap
         state != State::Succeeded && state != State::Partial && state != State::Failed) return false;
 
     snapshot = Snapshot{};
+    const bool capture = record.kind == static_cast<uint8_t>(Kind::CaptureProfile);
+    if (capture && (record.requestedMask != 0 ||
+        state == State::Preparing || state == State::Running || state == State::Recapturing ||
+        ((state == State::Succeeded || state == State::Partial) != (record.executorOperationId != 0)))) return false;
+
     snapshot.available = true;
     snapshot.valid = true;
     snapshot.operationId = record.operationId;
-    snapshot.executorOperationId = record.executorOperationId;
+    // A read has no executor. Its durable result instead names the unique boot
+    // that stored the target snapshot while ordinary snapshot writes were blocked.
+    snapshot.executorOperationId = capture ? 0 : record.executorOperationId;
+    snapshot.captureBootId = capture ? record.executorOperationId : 0;
     snapshot.kind = static_cast<Kind>(record.kind);
     snapshot.source = static_cast<Source>(record.source);
     snapshot.state = static_cast<State>(record.state);
@@ -218,7 +225,8 @@ V1SettingsOperationStore::Record V1SettingsOperationStore::encodeRecord(const Sn
     record.slot = snapshot.slot;
     record.flags = snapshot.returnToMaintenance ? kReturnToMaintenance : 0;
     record.operationId = snapshot.operationId;
-    record.executorOperationId = snapshot.executorOperationId;
+    record.executorOperationId = snapshot.kind == Kind::CaptureProfile
+        ? snapshot.captureBootId : snapshot.executorOperationId;
     std::memcpy(record.targetAddress, snapshot.targetAddress, sizeof(record.targetAddress));
     record.targetAddress[sizeof(record.targetAddress) - 1u] = '\0';
     std::memcpy(record.profileName, snapshot.profileName, sizeof(record.profileName));
@@ -301,7 +309,7 @@ V1SettingsOperationStore::StartResult V1SettingsOperationStore::start(
         (kind == Kind::ApplyProfile && (slot != -1 || !profileName || profileName[0] == '\0' ||
                                         std::strlen(profileName) > 64u)) ||
         (kind != Kind::ApplyProfile && profileName && profileName[0] != '\0') ||
-        (kind == Kind::FactoryReset && slot != -1) || kind == Kind::None) {
+        (kind != Kind::ApplySlot && slot != -1) || kind == Kind::None) {
         return {StartStatus::Invalid, 0};
     }
     if ((kind == Kind::FactoryReset && source != Source::MaintenanceUi) ||
@@ -358,6 +366,20 @@ bool V1SettingsOperationStore::transition(State state, Reason reason, uint32_t e
     candidate.state = state;
     candidate.reason = reason;
     candidate.executorOperationId = executorOperationId;
+    return writeRecord(candidate);
+}
+
+V1SettingsOperationStore::StartResult V1SettingsOperationStore::startProfileCapture(const char* canonicalAddress) {
+    return start(Kind::CaptureProfile, -1, nullptr, canonicalAddress, Source::MaintenanceUi, true, true);
+}
+
+bool V1SettingsOperationStore::finishProfileCapture(uint32_t captureBootId, bool complete) {
+    if (snapshot_.kind != Kind::CaptureProfile || snapshot_.state != State::WaitingForDetector ||
+        captureBootId == 0) return false;
+    Snapshot candidate = snapshot_;
+    candidate.captureBootId = captureBootId;
+    candidate.state = complete ? State::Succeeded : State::Partial;
+    candidate.reason = complete ? Reason::None : Reason::RecaptureTimedOut;
     return writeRecord(candidate);
 }
 
@@ -448,6 +470,7 @@ const char* V1SettingsOperationStore::kindName(Kind kind) {
     case Kind::ApplySlot: return "apply_slot";
     case Kind::ApplyProfile: return "apply_profile";
     case Kind::FactoryReset: return "factory_reset";
+    case Kind::CaptureProfile: return "capture_profile";
     case Kind::None: return "none";
     }
     return "none";
@@ -500,6 +523,7 @@ const char* V1SettingsOperationStore::reasonName(Reason reason) {
     case Reason::StorageUnavailable: return "storage_unavailable";
     case Reason::InvalidRecord: return "invalid_record";
     case Reason::InTheBoxPersistFailed: return "in_the_box_persist_failed";
+    case Reason::CompanionOwnsDetector: return "companion_owns_detector";
     }
     return "invalid_record";
 }

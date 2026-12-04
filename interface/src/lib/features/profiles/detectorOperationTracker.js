@@ -98,8 +98,10 @@ export function createDetectorOperationTracker({ storage, onStatus, onMessage })
             }
             publishStatus(next);
             failures = 0;
-            if (next.terminal) finishTracking(operationId);
-            else schedulePoll();
+            if (next.terminal) {
+                if (next.kind === 'capture_profile' && next.state !== 'failed') activeOperationId = null;
+                else finishTracking(operationId);
+            } else schedulePoll();
         } catch {
             if (!isCurrent(pollEpoch, operationId)) return;
             // Normal mode intentionally takes Wi-Fi down while the operation runs.
@@ -122,7 +124,7 @@ export function createDetectorOperationTracker({ storage, onStatus, onMessage })
             resetPollWindow();
             return poll();
         },
-        accepted(response) {
+        accepted(response, kind) {
             // Keep the resume hint even if the start request completes after
             // navigation. The device has already accepted this operation.
             rememberDetectorOperationId(storage, response.operationId);
@@ -131,12 +133,16 @@ export function createDetectorOperationTracker({ storage, onStatus, onMessage })
             resetPollWindow();
             publishStatus({
                 operationId: response.operationId,
+                ...(kind ? { kind } : {}),
                 state: response.state,
                 result: 'in_progress',
                 terminal: false,
                 components: {}
             });
             schedulePoll();
+        },
+        dismissCapture(operationId) {
+            if (readDetectorOperationId(storage) === operationId) forgetDetectorOperationId(storage);
         },
         dispose() {
             disposed = true;

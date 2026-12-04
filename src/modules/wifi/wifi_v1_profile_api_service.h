@@ -47,6 +47,8 @@ struct Runtime {
     bool (*slotVolumeOverrideConflicts)(const String& profileName,
                                         const V1DetectorConfiguration& detector, void* ctx) = nullptr;
     void* slotVolumeOverrideConflictsCtx = nullptr;
+    bool (*loadRequestedCapture)(uint32_t operationId, V1DeviceRecord& device, void* ctx) = nullptr;
+    void* loadRequestedCaptureCtx = nullptr;
 };
 
 // Admit complete metadata before storage and preserve the store's typed result.
@@ -79,6 +81,8 @@ void handleApiProfileSaveBody(WebServer& server, const Runtime& runtime, const u
 void handleApiProfileDeleteBody(WebServer& server, const Runtime& runtime, const uint8_t* body, size_t bodySize,
                                 bool (*checkRateLimit)(void* ctx), void* rateLimitCtx);
 
+void handleApiCaptureResultQuery(WebServer& server, const Runtime& runtime,
+                                 const uint8_t* query, size_t querySize);
 void handleApiCurrentSettings(WebServer& server, const Runtime& runtime);
 
 } // namespace WifiV1ProfileApiService

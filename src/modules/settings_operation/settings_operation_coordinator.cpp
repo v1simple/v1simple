@@ -167,10 +167,16 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
 
     if (settingsOperations_.isTerminal()) {
         ble_.cancelCommand(V1CommandOwner::FactoryReset);
-        if (initial.returnToMaintenance && settingsReturnRetry_.due(nowMs)) {
+        if (initial.returnToMaintenance && settingsReturnRetry_.due(nowMs) &&
+            (initial.kind != V1SettingsOperationStore::Kind::CaptureProfile || !ble_.isProxyClientConnected())) {
             settingsReturnRetry_.defer(nowMs);
             effects_.requestMaintenanceRestart(effects_.context);
         }
+        return;
+    }
+
+    if (initial.kind == V1SettingsOperationStore::Kind::CaptureProfile) {
+        if (initial.state == V1SettingsOperationStore::State::WaitingForDetector) serviceProfileCapture(nowMs);
         return;
     }
 
@@ -337,6 +343,69 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
     }
 }
 
+void SettingsOperationCoordinator::serviceProfileCapture(uint32_t nowMs) {
+    using State = V1SettingsOperationStore::State;
+    using Reason = V1SettingsOperationStore::Reason;
+
+    const uint32_t session = ble_.sessionGeneration();
+    const uint32_t proxyEpoch = ble_.proxyConnectionEpoch();
+    const bool companion = ble_.isProxyClientConnected();
+    String address;
+    const bool connected = ble_.isConnected() && effects_.readConnectedAddress(address, effects_.context);
+    const bool matching = connected && settingsOperations_.targetMatches(address.c_str());
+
+    if (settingsRecaptureStarted_ && (!matching || companion || proxyEpoch != captureProxyEpoch_ ||
+        session != captureSessionGeneration_)) {
+        settingsRecaptureStarted_ = false;
+        settingsFreshObservationGate_.reset();
+    }
+
+    constexpr uint32_t kCaptureDeadlineMs = 60000u;
+    if (nowMs - settingsOperationStartedMs_ >= kCaptureDeadlineMs) {
+        const Reason reason = companion ? Reason::CompanionOwnsDetector :
+            (connected && !matching ? Reason::WrongDetector :
+             (matching ? Reason::RecaptureTimedOut : Reason::DetectorTimeout));
+        (void)settingsOperations_.finish(State::Failed, reason);
+        return;
+    }
+    if (companion || !matching) return;
+
+    if (!settingsRecaptureStarted_) {
+        const uint32_t boundary = ble_.latestV1NotificationIngressSequence();
+        if (ble_.beginSettingsRecapture()) {
+            captureSessionGeneration_ = session;
+            captureProxyEpoch_ = proxyEpoch;
+            settingsRecaptureIngressBoundary_ = boundary;
+            settingsFreshObservationGate_.beginCapture(session);
+            settingsRecaptureStarted_ = true;
+        }
+        return;
+    }
+    if (!settingsFreshObservationGate_.completeFor(session)) return;
+
+    V1DetectorSnapshot snapshot = effects_.captureSnapshot(settingsRecaptureIngressBoundary_, effects_.context);
+    const bool bluetoothExpected = V1FirmwareCompat::capabilities(snapshot.firmwareVersion).customSweeps;
+    const bool complete = settingsSnapshotComplete(snapshot) && snapshot.hasFirmwareVersion &&
+                          (!bluetoothExpected || snapshot.hasBluetoothIndicator) && !snapshot.captureTimedOut;
+    if (settingsFreshObservationGate_.shouldWait(complete, nowMs, kFreshObservationWaitMs, session)) return;
+    // A link invalidated while copying observations cannot publish them. The
+    // next successful same-detector connection must go through a new read.
+    if (!ble_.isConnected() || ble_.sessionGeneration() != session ||
+        ble_.isProxyClientConnected() || ble_.proxyConnectionEpoch() != proxyEpoch) return;
+    snapshot.captureTimedOut = !complete;
+    if (snapshot.capturedBootId == 0) {
+        (void)settingsOperations_.finish(State::Failed, Reason::StorageUnavailable);
+        return;
+    }
+    const SnapshotPersistResult persisted = effects_.persistSnapshot(address, snapshot, true, effects_.context);
+    if (persisted != SnapshotPersistResult::Ok) {
+        (void)settingsOperations_.finish(State::Failed, persisted == SnapshotPersistResult::StoreUnavailable
+            ? Reason::SnapshotStoreUnavailable : Reason::SnapshotPersistFailed);
+        return;
+    }
+    (void)settingsOperations_.finishProfileCapture(snapshot.capturedBootId, complete);
+}
+
 void SettingsOperationCoordinator::queueSettingsApply(const V1SettingsOperationStore::Snapshot& operation,
                                       const V1DetectorSnapshot& preApply) {
     autoPush_.setPreApplySnapshot(preApply);
@@ -427,15 +496,20 @@ SettingsOperationCoordinator::StableAdmission SettingsOperationCoordinator::onSt
     // Keep the connection for alerts; there is no known target to disconnect.
     if (allowsOrdinaryAutoPush()) return StableAdmission::AllowOrdinaryAutoPush;
     if (!settingsOperations_.snapshot().valid) return StableAdmission::OwnedOrBlocked;
+    const V1SettingsOperationStore::Snapshot operation = settingsOperations_.snapshot();
     String address;
     if (!effects_.readConnectedAddress(address, effects_.context) || !settingsOperations_.targetMatches(address.c_str())) {
+        if (operation.kind == V1SettingsOperationStore::Kind::CaptureProfile) return StableAdmission::OwnedOrBlocked;
         // A target-bound job owns detector mutation admission until it finishes
         // and any durable return-to-maintenance intent has been acknowledged.
         // Ordinary Auto-Push must not mutate another V1 in that interval.
         settingsWrongDetectorDisconnectPending_ = ble_.isConnected();
         return StableAdmission::OwnedOrBlocked;
     }
-    const V1SettingsOperationStore::Snapshot operation = settingsOperations_.snapshot();
+    if (operation.kind == V1SettingsOperationStore::Kind::CaptureProfile &&
+        (!settingsRecaptureStarted_ || captureSessionGeneration_ != ble_.sessionGeneration() ||
+         captureProxyEpoch_ != ble_.proxyConnectionEpoch() ||
+         ble_.isProxyClientConnected())) return StableAdmission::OwnedOrBlocked;
     if (operation.state == V1SettingsOperationStore::State::Recapturing) {
         settingsFreshObservationGate_.noteFollowupComplete(
             static_cast<uint32_t>(millis()), ble_.sessionGeneration());

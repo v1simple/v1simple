@@ -36,6 +36,7 @@ class SettingsOperationCoordinator {
 
   private:
     void serviceOperation(uint32_t nowMs);
+    void serviceProfileCapture(uint32_t nowMs);
     void queueSettingsApply(const V1SettingsOperationStore::Snapshot& operation,
                             const V1DetectorSnapshot& preApply);
     void attemptFactoryReset(const V1SettingsOperationStore::Snapshot& operation);
@@ -58,6 +59,8 @@ class SettingsOperationCoordinator {
     V1SettingsOperationStore::State observedSettingsOperationState_ =
         V1SettingsOperationStore::State::None;
     bool settingsRecaptureStarted_ = false;
+    uint32_t captureSessionGeneration_ = 0;
+    uint32_t captureProxyEpoch_ = 0;
     V1FreshObservationGate settingsFreshObservationGate_;
     V1DestructiveSendLatch factoryResetSendLatch_;
     bool settingsWrongDetectorDisconnectPending_ = false;

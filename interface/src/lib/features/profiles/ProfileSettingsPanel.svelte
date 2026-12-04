@@ -144,9 +144,9 @@
                 editingSettings={!!authoring.draft}
                 currentProfile={authoring.acceptedProfile}
                 {capturedSnapshot}
-                bind:editedSettings={() => authoring.draft?.settings, (value) => { if (authoring.draft) authoring.draft.settings = value; }}
-                bind:editedDetector={() => authoring.draft?.detector, (value) => { if (authoring.draft) authoring.draft.detector = value; }}
-                bind:editedInTheBox={() => authoring.draft?.inTheBox, (value) => { if (authoring.draft) authoring.draft.inTheBox = value; }}
+                bind:editedSettings={() => authoring.draft?.settings ?? null, (value) => { if (authoring.draft) authoring.draft.settings = value; }}
+                bind:editedDetector={() => authoring.draft?.detector ?? null, (value) => { if (authoring.draft) authoring.draft.detector = value; }}
+                bind:editedInTheBox={() => authoring.draft?.inTheBox ?? null, (value) => { if (authoring.draft) authoring.draft.inTheBox = value; }}
                 {frequencyError}
                 {onaddCustomFrequencyRange}
                 {onremoveCustomFrequencyRange}

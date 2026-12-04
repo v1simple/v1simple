@@ -1,9 +1,11 @@
 <script>
+    import StatusAlert from '#lib/components/StatusAlert.svelte';
     import { nativeDialog } from '#lib/utils/nativeDialog.js';
     let {
         dialog,
         savingProfile = null,
         mutationBusy = false,
+        error = null,
         oncancel,
         onsave
     } = $props();
@@ -15,6 +17,7 @@
         <div class="surface-modal modal-box">
             <h3 class="text-lg font-bold">Save Profile</h3>
             <div class="space-y-4 py-4">
+                {#if error}<StatusAlert message={error} />{/if}
                 <div class="field-control">
                     <label class="label" for="profile-name">
                         <span class="field-label">Profile Name</span>

@@ -34,8 +34,13 @@ void DriveRuntime::processConnectionCycle(uint32_t nowMs, bool bleConnectedNow) 
     connectionCycle_.update(cycleContext);
     const auto arbitration = connectionCycle_.arbitrationRequest(cycleContext.manualObdScanPending);
     const bool proxyModeEnabled = currentSettings.proxyBLE && ble_.isProxyEnabled();
-    ble_.setConnectionCycleProxyPolicy(proxyModeEnabled && connectionCycle_.proxyAdvertisingAllowed(),
-                                       proxyModeEnabled && connectionCycle_.proxyKeepConnectionAllowed());
+    const auto& operation = settingsOperations_.snapshot();
+    const bool returningFromCapture = operation.kind == V1SettingsOperationStore::Kind::CaptureProfile &&
+        operation.returnToMaintenance && settingsOperations_.isTerminal();
+    ble_.setConnectionCycleProxyPolicy(proxyModeEnabled && !returningFromCapture &&
+                                           connectionCycle_.proxyAdvertisingAllowed(),
+                                       proxyModeEnabled && (returningFromCapture ||
+                                           connectionCycle_.proxyKeepConnectionAllowed()));
     ble_.setObdBleArbitrationRequest(arbitration);
 }
 

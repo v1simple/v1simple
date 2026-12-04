@@ -351,6 +351,22 @@ void handleApiApplyProfileBody(WebServer& server, const Runtime& runtime,
     sendStartedOperation(server, runtime, request);
 }
 
+void handleApiCaptureProfileBody(WebServer& server, const Runtime& runtime,
+                                 const uint8_t* body, size_t bodySize) {
+    const ExactUrlEncodedForm form(body, bodySize);
+    static constexpr const char* ALLOWED[] = {"address"};
+    String address;
+    if (!form.valid() || !form.hasOnly(ALLOWED, 1) || !canonicalAddress(form, address)) {
+        server.send(400, "application/json", "{\"success\":false,\"error\":\"invalid_capture_request\"}");
+        return;
+    }
+    if (!validateTarget(server, runtime, address, false)) return;
+    OperationStartRequest request;
+    request.kind = V1SettingsOperationStore::Kind::CaptureProfile;
+    request.targetAddress = std::move(address);
+    sendStartedOperation(server, runtime, request);
+}
+
 void handleApiFactoryResetBody(WebServer& server, const Runtime& runtime,
                                const uint8_t* body, size_t bodySize) {
     const ExactUrlEncodedForm form(body, bodySize);

@@ -32,6 +32,7 @@
 
     const REASON_TEXT = {
         detector_timeout: 'The detector operation timed out.',
+        companion_owns_detector: 'The companion still controlled the detector when the read window ended. Release it before trying again.',
         wrong_detector: 'The connected V1 did not match the captured detector.',
         queue_rejected: 'V1Simple could not queue the operation.',
         detector_disconnected: 'The V1 disconnected before the operation finished.',
@@ -100,6 +101,14 @@
     };
 
     function stateText(status) {
+        if (status.kind === 'capture_profile') {
+            return {
+                waiting_for_detector: 'Waiting for your V1 and companion release',
+                succeeded: 'Fresh detector read complete',
+                partial: 'Partial detector read',
+                failed: 'Fresh detector read failed'
+            }[status.state] || 'Restarting V1Simple for a fresh read';
+        }
         const reset = status.kind === 'factory_reset';
         const states = {
             pending_normal_boot: 'Restarting V1Simple',

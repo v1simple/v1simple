@@ -6,6 +6,7 @@
     import ProfileSaveDialog from '#lib/features/profiles/ProfileSaveDialog.svelte';
     import ProfileSavedListCard from '#lib/features/profiles/ProfileSavedListCard.svelte';
     import ProfileSettingsPanel from '#lib/features/profiles/ProfileSettingsPanel.svelte';
+    import ProfileCaptureReview from '#lib/features/profiles/ProfileCaptureReview.svelte';
     import ProfileOperationStatus from '#lib/features/profiles/ProfileOperationStatus.svelte';
     import { createProfileAuthoring, customFrequencyError } from '#lib/features/profiles/profileAuthoring.svelte.js';
     import { fetchProfileCatalog, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
@@ -29,6 +30,12 @@
     let profileSchemaReady = $state(true);
     let operationStatus = $state(null);
     let operationBusy = $state(false);
+    let freshCapture = $state(null);
+    let captureResultBusy = $state(false);
+    let captureResultFailed = $state(false);
+    let captureResultGeneration = 0;
+    const captureSaveError = $derived(authoring.draft?.kind === 'fresh-capture' &&
+        authoring.namingDialog && message?.type === 'error' ? message : null);
     let factoryConfirmation = $state('');
     const PROFILE_LOAD_ERROR_TEXT = 'Failed to load profiles';
     let operationTracker;
@@ -39,7 +46,8 @@
         }
     }
 
-    function recordSavedProfile(name, description, displayOn) {
+    function recordSavedProfile(name, description, displayOn, fromFreshCapture) {
+        if (fromFreshCapture) discardFreshCapture();
         catalogGeneration += 1;
         const saved = { name, description, displayOn: displayOn ?? true };
         const found = profiles.some((profile) => profile.name === name);
@@ -83,6 +91,13 @@
             storage: window.localStorage,
             onStatus: (status) => {
                 operationStatus = status;
+                captureResultGeneration += 1;
+                freshCapture = null;
+                captureResultBusy = false;
+                captureResultFailed = false;
+                if (status?.kind === 'capture_profile' && status.terminal && status.state !== 'failed') {
+                    void fetchFreshCapture(status);
+                }
                 if (status && !status.terminal) {
                     // An accepted operation can change every captured value.
                     // Keep open editors independent, but stop offering this source.
@@ -105,13 +120,13 @@
         };
     });
 
-    async function startDetectorOperation(path, body, label) {
-        if (operationBusy) return;
+    async function startDetectorOperation(path, body, label, kind) {
+        if (operationBusy || (operationStatus && !operationStatus.terminal)) return;
         operationBusy = true;
         message = { type: 'info', text: `${label} is being queued...` };
         try {
             const result = await requestDetectorOperation(path, body);
-            if (result.kind === 'accepted') operationTracker.accepted(result.response);
+            if (result.kind === 'accepted') operationTracker.accepted(result.response, kind);
             if (disposed) return;
             if (result.kind !== 'accepted') {
                 message = { type: 'error', text: result.kind === 'rejected'
@@ -123,13 +138,58 @@
             const response = result.response;
             message = {
                 type: 'info',
-                text: `${label} queued as operation ${response.operationId}. V1Simple will restart, verify the exact captured detector in normal mode, and return here.`
+                text: kind === 'capture_profile'
+                    ? 'V1Simple is restarting to read the selected V1. If a companion connects, release it so V1Simple can finish and return here.'
+                    : `${label} queued as operation ${response.operationId}. V1Simple will restart, verify the exact captured detector in normal mode, and return here.`
             };
         } catch {
             message = { type: 'error', text: `${label} connection was interrupted before acceptance was confirmed.` };
         } finally {
             operationBusy = false;
         }
+    }
+
+    function readFreshDetector() {
+        const address = capturedSnapshot?.address;
+        if (!address || snapshotLoading || mutationBusy || authoring.namingDialog) return;
+        void startDetectorOperation('/api/v1/capture', new URLSearchParams({ address }), 'Fresh detector read', 'capture_profile');
+    }
+
+    async function fetchFreshCapture(status) {
+        const generation = ++captureResultGeneration;
+        captureResultBusy = true;
+        captureResultFailed = false;
+        try {
+            const response = await fetchJsonWithTimeout(
+                `/api/v1/capture?operationId=${status.operationId}`, { cache: 'no-store' });
+            if (disposed || generation !== captureResultGeneration) return;
+            const result = response.data;
+            if (!response.ok || result?.available !== true || result.source !== 'requested-readback' ||
+                result.operationId !== status.operationId || result.address !== status.targetAddress) {
+                captureResultFailed = true;
+                return;
+            }
+            freshCapture = result;
+        } catch {
+            if (!disposed && generation === captureResultGeneration) captureResultFailed = true;
+        } finally {
+            if (!disposed && generation === captureResultGeneration) captureResultBusy = false;
+        }
+    }
+
+    function discardFreshCapture() {
+        if (operationStatus?.kind === 'capture_profile') operationTracker.dismissCapture(operationStatus.operationId);
+        captureResultGeneration += 1;
+        freshCapture = null;
+        captureResultBusy = false;
+        captureResultFailed = false;
+    }
+
+    function nameFreshCapture(detector) {
+        if (!freshCapture || mutationBusy || authoring.namingDialog) return;
+        message = null;
+        profileLoadGeneration += 1;
+        authoring.beginFreshCapture(freshCapture, detector);
     }
 
     function applySavedProfile() {
@@ -410,7 +470,7 @@
         </div>
     </PageHeader>
 
-    <StatusAlert {message} />
+    {#if !captureSaveError}<StatusAlert {message} />{/if}
 
     {#if unresolvedDeletion}
         <div class="surface-note" role="status">
@@ -427,6 +487,19 @@
         <ProfileOperationStatus {operationStatus} />
     {/if}
 
+    {#if freshCapture}
+        <ProfileCaptureReview snapshot={freshCapture} partial={operationStatus?.state === 'partial'}
+            blocked={!profileSchemaReady || mutationBusy || !!authoring.namingDialog || operationBusy}
+            onname={nameFreshCapture} oncancel={discardFreshCapture} />
+    {:else if captureResultBusy}
+        <p class="copy-muted" role="status">Loading the fresh detector read…</p>
+    {:else if captureResultFailed}
+        <div class="surface-note" role="status">
+            V1Simple could not load the result for this read.
+            <button type="button" class="btn btn-outline btn-sm" onclick={() => fetchFreshCapture(operationStatus)}>Retry loading result</button>
+        </div>
+    {/if}
+
     {#if !loading && !profileSchemaReady}
         <StatusAlert
             message="Profile migration is pending. Creation and editing stay read-only, but existing profiles can be deleted if the older catalog is too large to migrate safely."
@@ -436,6 +509,7 @@
 
     <ProfileSaveDialog
         dialog={authoring.namingDialog}
+        error={captureSaveError}
         savingProfile={authoring.savingProfile}
         {mutationBusy}
         oncancel={authoring.closeNamingDialog}
@@ -455,7 +529,7 @@
         ondeleteProfile={deleteProfile}
     />
 
-    {#if profileSchemaReady}
+    {#if profileSchemaReady && authoring.draft?.kind !== 'fresh-capture'}
         <ProfileSettingsPanel
             {authoring}
             {capturedSnapshot}
@@ -543,14 +617,20 @@
                         Current and saved volume differ. A captured draft prefills the observed current numbers, but leaves volume unchanged until you explicitly choose Temporary or Save on V1.
                     </div>
                 {/if}
-                <div>
-                    <button
-                        class="btn btn-primary btn-sm"
-                        disabled={!profileSchemaReady || !capturedSnapshot.observations?.userBytes?.available || !capturedSnapshot.settings}
-                        onclick={startDraftFromCapturedSettings}
-                    >
-                        Start draft from captured settings
-                    </button>
+                <div class="space-y-2">
+                    <p class="copy-caption">
+                        After the companion releases control, read fresh settings from {capturedSnapshot.address}.
+                    </p>
+                    <div class="flex flex-wrap gap-2">
+                        <button class="btn btn-primary btn-sm" type="button"
+                            disabled={!profileSchemaReady || operationBusy || mutationBusy || !!authoring.namingDialog}
+                            onclick={readFreshDetector}>Read fresh from V1</button>
+                        <button class="btn btn-outline btn-sm" type="button"
+                            disabled={!profileSchemaReady || !capturedSnapshot.observations?.userBytes?.available || !capturedSnapshot.settings}
+                            onclick={startDraftFromCapturedSettings}>
+                            Start draft from captured settings
+                        </button>
+                    </div>
                 </div>
                 <details class="surface-collapse">
                     <summary class="collapse-title min-h-0 py-3 text-sm font-semibold">Detector details & factory reset</summary>

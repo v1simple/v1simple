@@ -698,8 +698,136 @@ void test_boot_recovery_retry_boundary_survives_clock_wrap() {
     }
 }
 
+void stageProfileCapture(OperationFixture& f) {
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, f.settingsOperations_.begin());
+    const auto queued = f.settingsOperations_.startProfileCapture(f.address.c_str());
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started, queued.status);
+    f.coordinator.beginNormalBoot();
+    f.captured.capturedBootId = 90;
+    ble.settingsRecaptureResult = true;
+}
+
+void assertNoCaptureWrites(const OperationFixture& f) {
+    TEST_ASSERT_EQUAL_INT(0, ble.writeUserBytesCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.setModeCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.writeSweepDefinitionCalls);
+    TEST_ASSERT_EQUAL_INT(-1, f.presentedSlot);
+    TEST_ASSERT_FALSE(module.isActive());
+}
+
+void test_capture_waits_for_companion_and_discards_replaced_connections() {
+    OperationFixture f;
+    stageProfileCapture(f);
+    ble.setProxyConnected(true);
+    ble.proxyConnectionEpochForTest = 1;
+    f.tick(100);
+    f.coordinator.onStableConnection();
+    f.tick(200);
+    TEST_ASSERT_EQUAL_UINT32(0, ble.settingsRecaptureCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, f.captureCalls);
+
+    ble.setProxyConnected(false);
+    ble.v1NotificationIngressSequenceValue = 71;
+    f.tick(210);
+    TEST_ASSERT_EQUAL_UINT32(1, ble.settingsRecaptureCalls);
+    f.coordinator.onStableConnection();
+    ble.setConnected(false);
+    f.tick(220);
+    ble.setConnected(true);
+    ble.setSessionGeneration(ble.sessionGeneration() + 1);
+    f.address = "AA:BB:CC:DD:EE:01";
+    f.coordinator.onStableConnection();
+    f.tick(230);
+    TEST_ASSERT_EQUAL_UINT32(0, ble.disconnectCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, f.persistCalls);
+    TEST_ASSERT_EQUAL_UINT32(1, ble.settingsRecaptureCalls);
+
+    f.address = "AA:BB:CC:DD:EE:FF";
+    ble.setSessionGeneration(ble.sessionGeneration() + 1);
+    ble.v1NotificationIngressSequenceValue = 99;
+    f.coordinator.onStableConnection(); // The connection's initial follow-up cannot complete the request.
+    f.tick(250);
+    TEST_ASSERT_EQUAL_UINT32(2, ble.settingsRecaptureCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, f.captureCalls);
+    f.coordinator.onStableConnection();
+    ++ble.proxyConnectionEpochForTest; // Join and release between coordinator ticks.
+    ble.v1NotificationIngressSequenceValue = 112;
+    f.tick(260);
+    TEST_ASSERT_EQUAL_UINT32(3, ble.settingsRecaptureCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, f.persistCalls);
+    f.captured.userBytes[0] = 0xFE;
+    f.captured.sessionGeneration = ble.sessionGeneration();
+    f.coordinator.onStableConnection();
+    f.tick(280);
+    TEST_ASSERT_EQUAL_UINT32(112, f.lastBoundary);
+    TEST_ASSERT_EQUAL_UINT8(0xFE, f.persisted.userBytes[0]);
+    TEST_ASSERT_TRUE(f.lastFlush);
+    TEST_ASSERT_EQUAL_UINT32(1, f.persistCalls);
+
+    Store maintenance;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, maintenance.begin());
+    TEST_ASSERT_EQUAL_INT(Store::State::Succeeded, maintenance.snapshot().state);
+    TEST_ASSERT_EQUAL_UINT32(90, maintenance.snapshot().captureBootId);
+    TEST_ASSERT_EQUAL_UINT32(0, maintenance.snapshot().executorOperationId);
+    assertNoCaptureWrites(f);
+}
+
+void test_capture_reports_companion_at_deadline_and_does_not_reboot_until_release() {
+    OperationFixture f;
+    stageProfileCapture(f);
+    ble.setProxyConnected(true);
+    f.tick(100);
+    f.tick(60100);
+    TEST_ASSERT_EQUAL_INT(Store::State::Failed, f.settingsOperations_.snapshot().state);
+    TEST_ASSERT_EQUAL_INT(Store::Reason::CompanionOwnsDetector, f.settingsOperations_.snapshot().reason);
+    f.tick(60200);
+    TEST_ASSERT_EQUAL_UINT32(0, f.restartCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, f.persistCalls);
+    ble.setProxyConnected(false);
+    f.tick(60300);
+    TEST_ASSERT_EQUAL_UINT32(1, f.restartCalls);
+    assertNoCaptureWrites(f);
+}
+
+void test_capture_persists_partial_observations_without_borrowing_defaults() {
+    OperationFixture f;
+    stageProfileCapture(f);
+    f.tick(100);
+    f.captured.hasSavedVolume = false;
+    f.captured.hasCurrentVolume = false;
+    f.coordinator.onStableConnection();
+    f.tick(5099);
+    TEST_ASSERT_EQUAL_UINT32(0, f.persistCalls);
+    f.tick(5100);
+    TEST_ASSERT_EQUAL_UINT32(1, f.persistCalls);
+    TEST_ASSERT_TRUE(f.persisted.hasUserBytes);
+    TEST_ASSERT_FALSE(f.persisted.hasSavedVolume);
+    TEST_ASSERT_TRUE(f.persisted.captureTimedOut);
+    TEST_ASSERT_EQUAL_INT(Store::State::Partial, f.settingsOperations_.snapshot().state);
+    TEST_ASSERT_EQUAL_UINT32(90, f.settingsOperations_.snapshot().captureBootId);
+    assertNoCaptureWrites(f);
+}
+
+void test_capture_interrupted_by_reboot_has_no_result_boot() {
+    OperationFixture f;
+    stageProfileCapture(f);
+    f.tick(100);
+    Store rebooted;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, rebooted.begin());
+    TEST_ASSERT_TRUE(rebooted.beginNormalBoot());
+    TEST_ASSERT_EQUAL_INT(Store::State::Failed, rebooted.snapshot().state);
+    TEST_ASSERT_EQUAL_INT(Store::Reason::Interrupted, rebooted.snapshot().reason);
+    TEST_ASSERT_EQUAL_UINT32(0, rebooted.snapshot().captureBootId);
+    TEST_ASSERT_EQUAL_UINT32(0, f.persistCalls);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_capture_waits_for_companion_and_discards_replaced_connections);
+    RUN_TEST(test_capture_reports_companion_at_deadline_and_does_not_reboot_until_release);
+    RUN_TEST(test_capture_persists_partial_observations_without_borrowing_defaults);
+    RUN_TEST(test_capture_interrupted_by_reboot_has_no_result_boot);
     RUN_TEST(test_connected_slot_queue_presents_only_after_acceptance_before_summary_persist);
     RUN_TEST(test_failed_preapply_snapshot_never_queues_or_presents);
     RUN_TEST(test_session_change_restarts_capture_and_discards_old_completion);

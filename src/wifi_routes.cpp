@@ -298,6 +298,16 @@ bool WiFiManager::setupWebServer() {
         WifiAutoPushApiService::handleApiFactoryResetBody(
             server_, makeAutoPushRuntime(), body, bodySize);
     });
+    registerMaintenanceWriteRoute<MaintenanceWriteRoutes::Id::V1Capture>([this](const uint8_t* body, size_t bodySize,
+                                                  const char*, size_t) {
+        if (!requireMaintenanceWriteRequestShape()) return;
+        if (!checkRateLimit()) return;
+        WifiAutoPushApiService::handleApiCaptureProfileBody(server_, makeAutoPushRuntime(), body, bodySize);
+    });
+    server_.on("/api/v1/capture", HTTP_GET, [this]() {
+        WifiV1ProfileApiService::handleApiCaptureResultQuery(
+            server_, makeV1ProfileRuntime(), server_.exactQueryData(), server_.exactQuerySize());
+    });
     server_.on("/api/v1/current", HTTP_GET,
                [this]() { WifiV1ProfileApiService::handleApiCurrentSettings(server_, makeV1ProfileRuntime()); });
     server_.on("/api/v1/snapshot", HTTP_GET,

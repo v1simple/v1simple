@@ -33,6 +33,10 @@ void logNonCriticalFollowupFailure(BleLogRateLimitState& state, const char* mess
 
 void V1BLEClient::processConnectedFollowup() {
     CommandScope commandScope(*this, V1CommandOwner::ConnectedFollowup);
+    // Leave the shared command lane to the companion. An already queued read
+    // must retire normally so its completion cannot block the phone's queue.
+    if (profileCaptureBoot_ && proxyRadioOccupied() &&
+        !commandInFlight(V1CommandOwner::ConnectedFollowup)) return;
     const auto consumeBoundedRetry = [this](uint8_t packetId) {
         if (!v1RequestFlowControl_.consumeReleasedRetry(packetId)) return false;
         if (connectedFollowupRetryUsed_.test(packetId)) return false;
@@ -111,7 +115,8 @@ void V1BLEClient::processConnectedFollowup() {
             connectedFollowupNextAttemptMs_ = 0;
             connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
             settingsCaptureTimedOut_ = true;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_USER_BYTES;
+            connectedFollowupStep_ = profileCaptureBoot_ ? ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK
+                                                         : ConnectedFollowupStep::REQUEST_USER_BYTES;
             return;
         }
         versionRequestStartedMs_ = nowMs;
@@ -136,7 +141,7 @@ void V1BLEClient::processConnectedFollowup() {
             logNonCriticalFollowupFailure(followupRequestVersionFailLog_,
                                           "[BLE] Version response timed out (snapshot partial)");
             connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_USER_BYTES;
-        } else if (V1FirmwareCompat::capabilities(v1FirmwareVersion()).allVolume) {
+        } else if (!profileCaptureBoot_ && V1FirmwareCompat::capabilities(v1FirmwareVersion()).allVolume) {
             expectsSessionAllVolume_ = true;
             connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_ALL_VOLUME;
         } else {
@@ -144,6 +149,9 @@ void V1BLEClient::processConnectedFollowup() {
         }
         connectedFollowupNextAttemptMs_ = 0;
         connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
+        // This boot starts the settings read only after the operation has
+        // admitted the exact detector and a companion-free attempt.
+        if (profileCaptureBoot_) connectedFollowupStep_ = ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK;
         return;
     }
     case ConnectedFollowupStep::REQUEST_ALL_VOLUME: {
@@ -380,7 +388,8 @@ void V1BLEClient::processConnectedFollowup() {
 
 bool V1BLEClient::beginSettingsRecapture() {
     if (!isConnected() || connectedFollowupStep_ != ConnectedFollowupStep::NONE ||
-        commandInFlight(V1CommandOwner::ConnectedFollowup) || !hasV1FirmwareVersion()) {
+        commandInFlight(V1CommandOwner::ConnectedFollowup) ||
+        (profileCaptureBoot_ ? proxyRadioOccupied() : !hasV1FirmwareVersion())) {
         return false;
     }
     resetSessionSettingsCapture();

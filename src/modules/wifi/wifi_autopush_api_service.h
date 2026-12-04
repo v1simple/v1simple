@@ -123,6 +123,8 @@ void handleApiApplySlotBody(WebServer& server, const Runtime& runtime,
                             const uint8_t* body, size_t bodySize);
 void handleApiApplyProfileBody(WebServer& server, const Runtime& runtime,
                                const uint8_t* body, size_t bodySize);
+void handleApiCaptureProfileBody(WebServer& server, const Runtime& runtime,
+                                 const uint8_t* body, size_t bodySize);
 void handleApiFactoryResetBody(WebServer& server, const Runtime& runtime,
                                const uint8_t* body, size_t bodySize);
 

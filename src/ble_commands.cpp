@@ -40,7 +40,11 @@ void V1BLEClient::commandTaskFunc(void* param) {
     bool deferred = false;
     if (accepted && context.characteristic &&
         (!context.requiresContinuousAlertInput || self->permitsInTheBoxMute(context.alertInputRevision))) {
-        if (self->isV1RequestHeldOff(context.flowKey.destination, context.flowKey.requestId,
+        const bool companionTookControl = self->profileCaptureBoot_ &&
+            context.commandOwner == V1CommandOwner::ConnectedFollowup &&
+            self->proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0;
+        if (companionTookControl ||
+            self->isV1RequestHeldOff(context.flowKey.destination, context.flowKey.requestId,
                                     context.flowKey.hasRequestId)) {
             deferred = true;
         } else {
@@ -155,6 +159,8 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         commandActive_ = false;
         return SendResult::SENT;
     }
+    if (profileCaptureBoot_ && commandOwner_ == V1CommandOwner::ConnectedFollowup &&
+        proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0) return SendResult::NOT_YET;
     if (discoveryTaskRunning_.load(std::memory_order_acquire))
         return SendResult::NOT_YET;
     if (isV1RequestHeldOff(flowKey.destination, flowKey.requestId, flowKey.hasRequestId))

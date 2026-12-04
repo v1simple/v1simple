@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from '#lib/utils/poll.js';
+import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
 import {
     createDefaultProfileSettings,
     createProfileDetectorConfiguration,
@@ -92,7 +92,7 @@ export function customFrequencyError(settings, detector) {
     return null;
 }
 
-async function postProfileSave(name, prepared, { createOnly, editRevision }) {
+async function postProfileSave(name, prepared, { createOnly, editRevision, exactCapture }) {
     const payload = {
         name,
         ...(createOnly ? { createOnly: true } : { editRevision }),
@@ -100,7 +100,7 @@ async function postProfileSave(name, prepared, { createOnly, editRevision }) {
         schemaVersion: 4,
         detector: toApiDetectorConfiguration(prepared.savedDetector),
         inTheBox: toApiInTheBoxSettings(prepared.savedInTheBox),
-        settings: toApiSettings(prepared.savedSettings)
+        settings: exactCapture ? { bytes: prepared.savedSettings.baseBytes } : toApiSettings(prepared.savedSettings)
     };
     const result = await fetchWithTimeout('/api/v1/profile', {
         method: 'POST',
@@ -232,6 +232,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         const creating = intent === 'create';
         const dialog = namingDialog;
         const editor = draft;
+        const exactCapture = creating && editor?.kind === 'fresh-capture';
         const source = editor?.source || acceptedProfile;
         let name = source?.name;
         if (creating) {
@@ -278,7 +279,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         if (!creating) publish({ type: 'info', text: `Saving ${name}...` });
         try {
             const response = await postProfileSave(name, prepared, {
-                createOnly: creating, editRevision: source?.editRevision
+                createOnly: creating, editRevision: source?.editRevision, exactCapture
             });
             if (disposed) return;
             if (!response.ok) {
@@ -291,23 +292,48 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             }
             const { payload } = response;
             submission.profile.editRevision = response.editRevision;
-            onSaved(name, payload.description, true);
+            let verificationWarning = null;
+            if (exactCapture) {
+                try {
+                    const result = await fetchJsonWithTimeout(
+                        `/api/v1/profile?name=${encodeURIComponent(name)}`, { cache: 'no-store' });
+                    const saved = result.ok && result.data?.name === name && validEditRevision(result.data.editRevision)
+                        ? decodedProfile(result.data) : null;
+                    if (!saved || JSON.stringify(saved.settings.baseBytes) !== JSON.stringify(payload.settings.bytes) ||
+                        saved.description !== payload.description ||
+                        !detectorConfigurationsEqual(saved.detector, prepared.savedDetector) ||
+                        !inTheBoxConfigurationsEqual(saved.inTheBox, prepared.savedInTheBox)) {
+                        throw new Error('Saved settings differ or are unavailable');
+                    }
+                    submission.profile = saved;
+                } catch {
+                    verificationWarning = `Profile "${name}" was saved. Its values could not be confirmed on reopening. Open it from Saved Profiles to check.`;
+                }
+                if (disposed) return;
+            }
+            if (exactCapture) onSaved(name, payload.description, true, true);
+            else onSaved(name, payload.description, true);
             const sameSource = acceptedProfile === source;
             const sameEditor = sameSource && draft?.id === submission.editorId;
             // Edit acknowledgement advances the saved source even if its editor
             // was canceled or reset. A newly selected source owns its own state.
-            if (sameSource && (!creating || sameEditor)) {
+            if (sameEditor && verificationWarning) {
+                acceptedProfile = null;
+                cancel();
+                namingDialog = null;
+            } else if (sameSource && (!creating || sameEditor)) {
                 acceptedProfile = submission.profile;
                 if (draft?.source === source) {
                     draft.source = acceptedProfile;
                     if (creating) draft.kind = 'edit';
                 }
             }
-            if (sameEditor) {
+            if (sameEditor && !verificationWarning) {
                 const dialogUnchanged = !creating || (namingDialog?.id === submission.dialogId &&
                     namingDialog.name.trim() === name && namingDialog.description.trim() === payload.description);
                 const settingsUnchanged = !draft || (creating
-                    ? JSON.stringify(toApiSettings(draft.settings)) === JSON.stringify(payload.settings)
+                    ? exactCapture
+                        || JSON.stringify(toApiSettings(draft.settings)) === JSON.stringify(payload.settings)
                     : Object.entries(shallowSettings).every(([key, value]) => draft.settings[key] === value));
                 const draftUnchanged = !draft || (
                     (creating ? draft.description === submission.descriptionAtStart
@@ -317,7 +343,9 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 if (draftUnchanged && dialogUnchanged) cancel();
                 if (creating && dialogUnchanged) namingDialog = null;
             }
-            publish({ type: 'success', text: `Profile "${name}" saved` });
+            publish(verificationWarning
+                ? { type: 'warning', text: verificationWarning }
+                : { type: 'success', text: `Profile "${name}" ${exactCapture ? 'saved and verified' : 'saved'}` });
         } catch {
             if (!disposed && !creating) {
                 retireEditRevision(source, 'The save result is unknown. Reopen the saved profile to review the current settings.');
@@ -341,6 +369,12 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 settings: fromApiSettings(snapshot.settings),
                 detector: detectorConfigurationFromSnapshot(snapshot),
                 inTheBox: createDefaultInTheBoxSettings() }, 'captured');
+        },
+        beginFreshCapture(snapshot, detector) {
+            begin({ available: true, draft: true, name: '', description: '',
+                settings: fromApiSettings(snapshot.settings), detector,
+                inTheBox: createDefaultInTheBoxSettings() }, 'fresh-capture');
+            openNamingDialog();
         },
         beginCopy(data, profiles, sourceName = data.name) {
             begin({ ...decodedProfile(data), editRevision: null, draft: true, name: '' },
@@ -371,7 +405,14 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         },
         cancel,
         openNamingDialog,
-        closeNamingDialog() { namingDialog = null; },
+        closeNamingDialog() {
+            if (draft?.kind === 'fresh-capture' && submitted) return;
+            if (draft?.kind === 'fresh-capture') {
+                cancel();
+                acceptedProfile = null;
+            }
+            namingDialog = null;
+        },
         saveNewName(profiles, blocked = false) { return save('create', profiles, blocked); },
         saveEdit(blocked = false) { return save('edit', [], blocked); },
         dispose() { disposed = true; }

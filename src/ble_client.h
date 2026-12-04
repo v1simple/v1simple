@@ -122,6 +122,8 @@ class V1BLEClient {
     int getProxyClientRssi();
 
     bool isProxyClientConnected();
+    uint32_t proxyConnectionEpoch() const { return proxyPhoneGenerationCounter_.load(std::memory_order_acquire); }
+    void setProfileCaptureBoot(bool active) { profileCaptureBoot_ = active; }
     bool hasProxyClientConnectedThisBoot() const { return proxyClientConnectedOnceThisBoot_; }
     bool isProxyEnabled() const { return proxyEnabled_; }
     bool setProxyRuntimeEnabled(bool enabled, const char* proxyName = nullptr);
@@ -666,7 +668,7 @@ class V1BLEClient {
     // The BLE callback retires phone authority before deferring UI/advertising
     // work. Counter and handle are protected by proxyCallbackEventMux_.
     std::atomic<uint32_t> proxyPhoneSessionGeneration_{0};
-    uint32_t proxyPhoneGenerationCounter_ = 0;
+    std::atomic<uint32_t> proxyPhoneGenerationCounter_{0};
     uint16_t proxyPhoneConnectionHandle_ = BLE_HS_CONN_HANDLE_NONE;
     bool acceptsPhoneSession(uint32_t generation) const {
         return generation != 0 && proxyPhoneSessionGeneration_.load(std::memory_order_acquire) == generation;
@@ -890,6 +892,7 @@ class V1BLEClient {
     void processSubscribing();
     void processSubscribeYield();
     void processConnectedFollowup();
+    bool profileCaptureBoot_ = false;
     void applyDeferredRuntimeEvents(SettingsManager& settings);
     void drainCommandAndFollowupWork();
     void arbitrateProxyRuntime(uint64_t now);

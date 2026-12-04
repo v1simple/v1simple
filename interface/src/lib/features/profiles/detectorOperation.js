@@ -7,7 +7,7 @@ export const DETECTOR_OPERATION_COMPONENTS = [
     'userSettings', 'display', 'mode', 'volume', 'customFrequencies', 'factoryReset'
 ];
 
-const KINDS = ['apply_slot', 'apply_profile', 'factory_reset'];
+const KINDS = ['apply_slot', 'apply_profile', 'factory_reset', 'capture_profile'];
 const SOURCES = ['maintenance_ui', 'triple_tap'];
 const REASONS = [
     'none', 'detector_timeout', 'wrong_detector', 'queue_rejected', 'detector_disconnected',
@@ -17,7 +17,7 @@ const REASONS = [
     'staging_unavailable', 'apply_partial', 'apply_failed', 'factory_reset_send_failed',
     'factory_reset_scope_unverified', 'factory_reset_defaults_mismatch',
     'recapture_start_failed', 'recapture_timed_out', 'snapshot_store_unavailable',
-    'snapshot_persist_failed', 'interrupted', 'storage_unavailable', 'invalid_record'
+    'snapshot_persist_failed', 'interrupted', 'storage_unavailable', 'invalid_record', 'companion_owns_detector'
 ];
 const OUTCOMES = [
     'not_requested', 'pending', 'unchanged', 'sent', 'verified', 'unsupported',

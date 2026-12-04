@@ -152,6 +152,8 @@ WifiAutoPushApiService::Runtime WiFiManager::makeAutoPushRuntime() {
         case V1SettingsOperationStore::Kind::FactoryReset:
             return self->v1SettingsOperations_->startFactoryReset(
                 request.targetAddress.c_str(), true, true);
+        case V1SettingsOperationStore::Kind::CaptureProfile:
+            return self->v1SettingsOperations_->startProfileCapture(request.targetAddress.c_str());
         case V1SettingsOperationStore::Kind::None:
             break;
         }
@@ -523,6 +525,20 @@ WifiV1ProfileApiService::Runtime WiFiManager::makeV1ProfileRuntime() {
                 if (assigned.config.profileName == name && assigned.volumeOverride) return true;
             }
             return false;
+        },
+        this,
+        [](uint32_t operationId, V1DeviceRecord& device, void* ctx) {
+            auto& self = *static_cast<WiFiManager*>(ctx);
+            if (!self.v1SettingsOperations_) return false;
+            const auto& operation = self.v1SettingsOperations_->snapshot();
+            using Store = V1SettingsOperationStore;
+            if (!operation.valid || operation.kind != Store::Kind::CaptureProfile ||
+                operation.operationId != operationId || operation.captureBootId == 0 ||
+                (operation.state != Store::State::Succeeded && operation.state != Store::State::Partial)) return false;
+            const String address(operation.targetAddress);
+            return address.length() == 17 &&
+                   self.devices_.getSnapshotForAddressChecked(address, device) == V1DeviceSnapshotStatus::Found &&
+                   device.snapshot.capturedBootId == operation.captureBootId;
         },
         this,
     };

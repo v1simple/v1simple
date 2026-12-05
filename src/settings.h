@@ -183,7 +183,7 @@ class SettingsManager {
     SettingsBackupApplyResult applyBackupDocument(const JsonDocument& doc, bool deferBackupRewrite,
                                                   const SettingsRestoreWatchdog& watchdog = SettingsRestoreWatchdog{},
                                                   SettingsBackupScope scope = SettingsBackupScope::Full);
-    bool migrateAutoPushProfilesToV2();
+    bool migrateAutoPushProfilesToV2(bool* currentReferencesValidated = nullptr);
     bool restoreFromSD();
     bool checkAndRestoreFromSD();
     // Before starting a new external mutation, converge every recoverable

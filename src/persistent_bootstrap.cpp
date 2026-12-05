@@ -20,7 +20,8 @@ void PersistentBootstrap::run(StorageManager& storage, SettingsManager& settings
         if (settings.checkAndRestoreFromSD()) {
             effects.afterSettingsRestored(effects.context);
         }
-        settings.migrateAutoPushProfilesToV2();
+        bool currentReferencesValidated = false;
+        settings.migrateAutoPushProfilesToV2(&currentReferencesValidated);
 
         const bool deleteResolved = settings.resolvePendingV1DeviceDelete(devices);
         if (!deleteResolved) {
@@ -43,7 +44,7 @@ void PersistentBootstrap::run(StorageManager& storage, SettingsManager& settings
                 settings.clearLastV1AddressFallback();
             }
         }
-        settings.validateProfileReferences(profiles);
+        if (!currentReferencesValidated) settings.validateProfileReferences(profiles);
     } else {
         Serial.println("[Setup] Storage unavailable - profiles will be disabled");
         const String storedFallback = settings.loadLastV1AddressFallback();

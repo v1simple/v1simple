@@ -3108,7 +3108,8 @@ SettingsBackupApplyResult SettingsManager::applyBackupDocument(const JsonDocumen
     return result;
 }
 
-bool SettingsManager::migrateAutoPushProfilesToV2() {
+bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidated) {
+    if (currentReferencesValidated) *currentReferencesValidated = false;
     if (profileReferenceRecoveryPending_) {
         Serial.println("[Settings] Profile recovery incomplete; deferring profile migration");
         return false;
@@ -3140,6 +3141,7 @@ bool SettingsManager::migrateAutoPushProfilesToV2() {
             for (const V1Profile& profile : catalog) found |= profile.name == slot.config.profileName;
             if (!found) return false;
         }
+        if (currentReferencesValidated) *currentReferencesValidated = true;
         return true;
     }
     if (isVersionedV1ProfileSchema(settings_.autoPushProfileSchemaVersion)) {

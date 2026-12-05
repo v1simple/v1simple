@@ -259,6 +259,32 @@ void test_missing_restore_source_does_not_claim_restored_display() {
     }
 }
 
+void test_current_profile_snapshot_checks_assigned_payload_once_after_mount() {
+    resetBoot();
+    fs::FS filesystem(g_tempRoot);
+    storage.setFilesystem(&filesystem, false);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
+    settings.mutableSettings().slot0_default.profileName = "Road";
+    TEST_ASSERT_TRUE(settings.save());
+    seedRuntimeFallback("AA:BB:CC:DD:EE:FF");
+
+    auto path = filesystem.mockResolve("/v1profiles/Road.json");
+    const size_t payloadSize = std::filesystem::file_size(path);
+    V1DeviceStore devices;
+    PersistentBootstrap::run(storage, settings, profiles, devices, {
+        &path,
+        [](void* context) {
+            const auto& path = *static_cast<const std::filesystem::path*>(context);
+            fs::mock_set_read_budget_for_full_path(path.c_str(), SIZE_MAX);
+        },
+        [](void*) {},
+    });
+    TEST_ASSERT_EQUAL_UINT(payloadSize, SIZE_MAX - mock_fs_detail::g_read_budget_remaining);
+    TEST_ASSERT_EQUAL_STRING("Road", settings.get().slot0_default.profileName.c_str());
+    TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", settings.get().lastV1Address.c_str());
+}
+
 void test_populated_catalog_cleans_only_missing_reference() {
     for (bool maintenance : {false, true}) {
         resetBoot();
@@ -672,6 +698,7 @@ int main() {
     RUN_TEST(test_unreadable_fallback_is_not_cleared);
     RUN_TEST(test_post_mount_restore_applies_display_before_drive_gps);
     RUN_TEST(test_missing_restore_source_does_not_claim_restored_display);
+    RUN_TEST(test_current_profile_snapshot_checks_assigned_payload_once_after_mount);
     RUN_TEST(test_populated_catalog_cleans_only_missing_reference);
     RUN_TEST(test_mounted_missing_invalid_and_unreadable_fallback_keep_settings_precedence);
     RUN_TEST(test_existing_catalog_admits_only_new_degraded_fallback);

@@ -588,8 +588,9 @@ bool SettingsManager::ensureSettingsLoaded() {
         const bool recoveredNvs = nvsRecoveryPending_;
         nvsRecoveryInProgress_ = true;
         const bool restoredSettings = checkAndRestoreFromSD();
-        migrateAutoPushProfilesToV2();
-        validateProfileReferences(*profiles_);
+        bool currentReferencesValidated = false;
+        migrateAutoPushProfilesToV2(&currentReferencesValidated);
+        if (!currentReferencesValidated) validateProfileReferences(*profiles_);
         nvsRecoveryInProgress_ = false;
         if (profileReferenceRecoveryPending_) return false;
         nvsRecoveryPending_ = false;

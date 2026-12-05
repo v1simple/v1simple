@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Exercise release CLI operations against disposable Git refs and a recording GitHub API."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+
+import package_release_artifacts as package
+import github_release
+import test_release_artifacts as fixtures
+from test_release_publication import TempPublicationRepo
+
+
+TAG = "v2.0.3"
+BASE = "/repos/example/firmware/releases"
+SCRIPTS = Path(__file__).resolve().parent
+
+
+class ReleaseFixture(ThreadingHTTPServer):
+    def __init__(self, tag=TAG):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        self.tag = tag
+        self.release = None
+        self.assets = {}
+        self.writes = []
+        self.lose_response = set()
+        self.fail_upload = None
+        self.bad_body = None
+        self.on_download = None
+        self.next_id = 100
+        self.thread = Thread(target=self.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+        self.thread.join()
+
+    def seed(self, draft):
+        self.release = dict(tag_name=self.tag, id=42, draft=draft, prerelease=False,
+                            upload_url=self.url + BASE + "/42/assets{?name,label}")
+
+    def put(self, name, data):
+        self.next_id += 1
+        item = dict(id=self.next_id, name=name, state="uploaded", size=len(data),
+                    digest="sha256:" + hashlib.sha256(data).hexdigest())
+        self.assets[name] = (item, data)
+        return item
+
+    def route(self, method, path, query, body):
+        listing = [entry[0] for entry in self.assets.values()]
+        if method == "GET":
+            if path in ("/tags/" + self.tag, "/latest"):
+                if self.release and not self.release["draft"]:
+                    return 200, self.release
+                return 404, {}
+            if path == "":
+                return 200, [self.release] if self.release else []
+            if path == "/42":
+                return 200, self.release
+            if path == "/42/assets":
+                # Force pagination even for small packages.
+                return 200, listing[:4] if query["page"] == ["1"] else listing[4:]
+            if path.startswith("/assets/"):
+                for item, data in self.assets.values():
+                    if path == f"/assets/{item['id']}":
+                        if self.on_download:
+                            callback, self.on_download = self.on_download, None
+                            callback()
+                        return 200, data if item["name"] != self.bad_body else bytes([data[0] ^ 1]) + data[1:]
+        self.writes.append((method, path, query.get("name", [""])[0]))
+        if (method, path) == ("POST", ""):
+            if self.release:
+                return 422, {}
+            self.seed(True)
+            self.release.update(json.loads(body))
+            return 201, self.release
+        if self.release and self.release["draft"]:
+            if method == "POST" and path == "/42/assets":
+                name = query["name"][0]
+                if name in self.assets or name == self.fail_upload:
+                    return 422, {}
+                return 201, self.put(name, body)
+            if (method, path) == ("PATCH", "/42"):
+                self.release.update(json.loads(body))
+                return 200, self.release
+            if method == "DELETE":
+                for name, (item, _) in list(self.assets.items()):
+                    if path == f"/assets/{item['id']}":
+                        del self.assets[name]
+                        return 204, None
+        return 400, {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def handle_request(self):
+        uri = urlsplit(self.path)
+        assert uri.path.startswith(BASE)
+        path = uri.path[len(BASE):]
+        query = parse_qs(uri.query)
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        status, result = self.server.route(self.command, path, query, body)
+        if self.command in self.server.lose_response and status in (200, 201, 204):
+            self.server.lose_response.remove(self.command)
+            self.close_connection = True
+            return
+        data = result if isinstance(result, bytes) else json.dumps(result).encode() if result is not None else b""
+        self.send_response(status)
+        if path == "/42/assets" and query.get("page") == ["1"] and len(self.server.assets) > 4:
+            self.send_header("Link", f'<{self.server.url}{BASE}/42/assets?per_page=100&page=2>; rel="next"')
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_PATCH = do_DELETE = handle_request
+
+
+class DeliveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        base = Path(cls.temp.name)
+        fixture = fixtures.ReleaseArtifactTests()
+        cls.package = fixture.make_build(base)
+        shutil.copyfile(cls.package / "firmware.bin", cls.package / "firmware-update.bin")
+        fixture.write_merged_image(cls.package)
+        package.manifests.write_manifests(cls.package, TAG, package.read_partitions(package.manifests.DEFAULT_PARTITIONS))
+        for relative in (*package.licenses.ROOT_FILES, *package.licenses.LICENSE_FILES):
+            shutil.copyfile(package.ROOT / relative, cls.package / Path(relative).name)
+        (cls.package / package.sources.ARCHIVE_NAME).write_bytes(b"fixture source")
+        cls.expected = package.package_inventory(cls.package)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.repo = TempPublicationRepo()
+        self.addCleanup(self.repo.close)
+        self.api = ReleaseFixture()
+        self.addCleanup(self.api.close)
+        self.work = self.repo.root.parent
+        self.sha = self.repo.head
+        self.env = {**os.environ, "GITHUB_REPOSITORY": "example/firmware", "GH_TOKEN": "fixture",
+                    "GITHUB_API_URL": self.api.url, "EXPECTED_ASSETS": json.dumps(self.expected),
+                    "BASE_SHA": self.sha, "RELEASE_SHA": self.sha, "RELEASE_RUN_ID": "12345", "RELEASE_TAG": TAG,
+                    "GIT_ALLOW_PROTOCOL": "file", "GITHUB_OUTPUT": str(self.work / "output")}
+
+    def cli(self, *args, success=True):
+        output = Path(self.env["GITHUB_OUTPUT"])
+        output.unlink(missing_ok=True)
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "release_publication.py"),
+                                 "--root", str(self.repo.root), *args], env=self.env, capture_output=True, text=True)
+        if not success:
+            self.assertNotEqual(result.returncode, 0)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+        if "tag_object" in values:
+            self.env["RESERVED_OBJECT"] = values["tag_object"]
+        return values
+
+    def complete(self, **kwargs):
+        return self.cli("--delivery", "complete", "--directory", str(self.package), **kwargs)
+
+    def public(self):
+        self.api.seed(False)
+        for name in self.expected:
+            self.api.put(name, (self.package / name).read_bytes())
+
+    def test_new_release_and_two_pages_attempts(self):
+        self.cli()
+        self.api.lose_response = {"POST", "PATCH"}
+        receipt = self.complete()["receipt"]
+        self.assertEqual(len(self.api.writes), len(self.expected) + 2)
+        self.assertIn("LGPL-2.1.txt", self.api.release["body"])
+        self.assertTrue(self.api.release["generate_release_notes"])
+        self.assertEqual(self.api.release["make_latest"], "true")
+        self.env["PUBLICATION_RECEIPT"] = receipt
+        original_ids = {n: a[0]["id"] for n, a in self.api.assets.items()}
+        self.api.writes.clear()
+        for attempt in ("first", "next"):
+            site = self.work / attempt
+            self.assertEqual(self.cli("--delivery", "pages", "--directory", str(site)), {"eligible": "true"})
+            for name in package.INSTALLER_ASSETS:
+                self.assertEqual((site / "pages" / name).read_bytes(), (self.package / name).read_bytes())
+            self.assertEqual(self.cli("--delivery", "confirm"), {"eligible": "true"})
+        self.assertEqual(self.complete()["receipt"], receipt)
+        self.assertEqual(self.api.writes, [])
+        self.assertEqual(original_ids, {n: a[0]["id"] for n, a in self.api.assets.items()})
+        self.api.put("LICENSE", (self.package / "LICENSE").read_bytes())
+        self.assertIn("changed", self.cli("--delivery", "confirm", success=False))
+
+    def test_partial_draft_interruption_and_uncertain_upload(self):
+        self.cli()
+        self.api.seed(True)
+        saved = self.api.put("LICENSE", (self.package / "LICENSE").read_bytes())
+        self.api.put("CC-BY-4.0.txt", b"partial")
+        self.api.lose_response = {"POST", "DELETE"}
+        self.api.fail_upload = "firmware.bin"
+        self.assertIn("firmware.bin", self.complete(success=False))
+        self.assertTrue(self.api.release["draft"])
+        confirmed = {n: a[0]["id"] for n, a in self.api.assets.items()}
+        self.api.fail_upload = None
+        self.complete()
+        self.assertFalse(self.api.release["draft"])
+        self.assertEqual(self.api.assets["LICENSE"][0], saved)
+        self.assertTrue(all(self.api.assets[n][0]["id"] == i for n, i in confirmed.items()))
+        self.assertEqual(sum(method == "PATCH" for method, _, _ in self.api.writes), 1)
+
+    def test_public_disagreements_refuse_without_writes(self):
+        self.cli()
+        self.public()
+        name = "firmware-update.bin"
+        original = self.api.assets[name]
+        self.api.bad_body = name
+        self.assertIn(name, self.complete(success=False))
+        self.api.bad_body = None
+        self.api.put(name, b"x" + original[1][1:])
+        self.assertIn(name, self.complete(success=False))
+        del self.api.assets[name]
+        self.assertIn(name, self.complete(success=False))
+        self.api.assets[name] = original
+        self.api.put("extra.txt", b"unqualified")
+        self.assertIn("extra.txt", self.complete(success=False))
+        self.assertEqual(self.api.writes, [])
+
+    def test_stale_inputs_skip_absent_draft_and_public(self):
+        self.cli()
+        self.repo.git("commit", "--allow-empty", "-qm", "advance")
+        self.repo.git("push", "-q", "origin", "main")
+        self.repo.git("checkout", "-q", "--detach", self.sha)
+        for draft in (None, True, False):
+            if draft is not None:
+                self.api.seed(draft)
+            self.assertEqual(self.complete(), {})
+        self.assertEqual(self.api.writes, [])
+
+    def test_main_advances_during_public_verification(self):
+        self.cli()
+        self.public()
+        def advance():
+            self.repo.git("commit", "--allow-empty", "-qm", "advance during download")
+            self.repo.git("push", "-q", "origin", "main")
+            self.repo.git("checkout", "-q", "--detach", self.sha)
+        self.api.on_download = advance
+        self.assertEqual(self.complete(), {})
+        self.assertEqual(self.api.writes, [])
+
+    def test_public_identity_and_late_page_faults(self):
+        self.cli()
+        self.public()
+        receipt = json.loads(self.complete()["receipt"])
+        self.env["PUBLICATION_RECEIPT"] = json.dumps(dict(receipt, sha="a" * 40))
+        self.assertIn("receipt", self.cli("--delivery", "confirm", success=False))
+        self.env["PUBLICATION_RECEIPT"] = json.dumps(receipt)
+        item, data = self.api.assets["partitions.bin"]
+        item["state"] = "starter"
+        self.assertIn("partitions.bin", self.cli("--delivery", "confirm", success=False))
+        item["state"] = "uploaded"
+        self.api.assets["duplicate"] = item, data
+        self.assertIn("duplicate", self.cli("--delivery", "confirm", success=False))
+        del self.api.assets["duplicate"]
+        self.api.release["id"] = 81
+        self.assertIn("ID changed", self.cli("--delivery", "confirm", success=False))
+        self.assertEqual(self.api.writes, [])
+
+    def test_signed_asset_redirect_drops_authorization(self):
+        received = []
+        class DeliveryHost(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                received.append(self.headers.get("Authorization"))
+                if self.path.endswith("/assets/42"):
+                    self.send_response(302)
+                    self.send_header("Location", "/signed-download")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"asset")
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), DeliveryHost) as host:
+            thread = Thread(target=host.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.dict(os.environ, self.env | {"GITHUB_API_URL": f"http://127.0.0.1:{host.server_port}"}):
+                    actual = github_release.Releases().content({"id": 42, "name": "asset"})
+                self.assertEqual(actual, {"size": 5, "sha256": hashlib.sha256(b"asset").hexdigest()})
+                self.assertEqual(received, ["Bearer fixture", None])
+            finally:
+                host.shutdown()
+                thread.join()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

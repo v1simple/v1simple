@@ -232,6 +232,32 @@ def prepare_release(root: Path, resume_tag: str = "") -> dict[str, str]:
     return values
 
 
+def select_for_run(root: Path, event_sha: str, run_id: str) -> dict[str, str]:
+    """Select only the current push or its original Release run."""
+    if not event_sha or resolve_commit(root, "HEAD") != event_sha:
+        raise ReleasePreparationError("checkout differs from the triggering CI commit")
+    match = release_for_run_id(root, run_id)
+    if match and match[1] != event_sha:
+        raise ReleasePreparationError("run-owned tag differs from the triggering CI commit")
+    main = resolve_commit(root, "refs/remotes/origin/main")
+    if main is None:
+        raise ReleasePreparationError("remote main is unavailable")
+    if main != event_sha:
+        require_ancestor(root, event_sha, main)
+        print("::notice::main advanced since the triggering CI run")
+        return {"selected": "false"}
+    resume = match[0].name if match else ""
+    for tag in strict_version_tags(root):
+        if resume and tag.version > match[0].version:
+            print(f"::notice::{tag.name} supersedes {resume}")
+            return {"selected": "false"}
+        if tag.name != resume and resolve_commit(root, tag.name) == event_sha:
+            print(f"::notice::{tag.name} already reserves this CI commit. Resume its original run.")
+            return {"selected": "false"}
+    tag_object = git(root, "rev-parse", f"refs/tags/{resume}").stdout.strip() if resume else ""
+    return {"selected": "true", "resume_object": tag_object, **prepare_release(root, resume)}
+
+
 def write_outputs(path: Path | None, values: dict[str, str]) -> None:
     if path is None:
         return
@@ -245,6 +271,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--root", type=Path, default=ROOT)
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--prepare", action="store_true")
+    operation.add_argument("--select-for-run", metavar="RUN_ID")
+    parser.add_argument("--event-sha", default=os.environ.get("EVENT_SHA", ""))
     operation.add_argument("--lookup-run-id", metavar="RUN_ID")
     operation.add_argument("--latest-tag", action="store_true")
     parser.add_argument(
@@ -263,7 +291,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
-        if args.latest_tag:
+        if args.select_for_run:
+            values = select_for_run(args.root.resolve(), args.event_sha, args.select_for_run)
+        elif args.latest_tag:
             if args.resume_tag:
                 raise ReleasePreparationError("--resume-tag is valid only with --prepare")
             tags = strict_version_tags(args.root.resolve())

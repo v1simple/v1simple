@@ -107,7 +107,7 @@ def check_reproducible_linux_contract(path: Path) -> list[str]:
     if "pip install" in text or "apt-get install" in text:
         errors.append(f"{relative}: dependency installation must stay in the bootstrap owner")
 
-    expected_runner_count = 1 if relative.endswith("/ci.yml") else 2
+    expected_runner_count = 1 if relative.endswith("/ci.yml") else 3
     actual_runner_count = text.count(f"runs-on: {linux_runner}")
     if actual_runner_count != expected_runner_count:
         errors.append(

@@ -18,11 +18,12 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 import prepare_release
+import github_release
+import release_delivery
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +73,7 @@ class PublicationResult:
     published: bool
     deploy_pages: bool
     release_sha: str
+    tag_object: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,8 @@ class RemoteReleaseRefs:
     tag_commit: str | None
     marker_matches: bool
     latest_tag: str
+    tag_object: str | None
+    main_tags: tuple[str, ...]
 
 
 def decide_publication(facts: PublicationFacts) -> Decision:
@@ -194,8 +198,8 @@ def marker_matches(root: Path, release_tag: str, release_run_id: str) -> bool:
         "--format=%(contents)",
         f"refs/tags/{release_tag}",
     )
-    marker = f"Release-Run-ID: {release_run_id}"
-    return marker in result.stdout.splitlines()
+    markers = [line for line in result.stdout.splitlines() if line.startswith("Release-Run-ID:")]
+    return markers == [f"Release-Run-ID: {release_run_id}"]
 
 
 def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
@@ -212,9 +216,10 @@ def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     return result.returncode == 0
 
 
-def read_release_refs(root: Path, remote: str, tag: str, run_id: str) -> RemoteReleaseRefs:
-    run_git(root, "fetch", "--force", remote, "main")
-    run_git(root, "fetch", "--force", "--tags", remote)
+def read_release_refs(root: Path, remote: str, tag: str, run_id: str, *, refresh=True) -> RemoteReleaseRefs:
+    if refresh:
+        run_git(root, "fetch", "--force", remote, "main")
+        run_git(root, "fetch", "--force", "--tags", remote)
     # One advertisement captures main, the tag object, its peeled target and
     # competing semantic tags together. Never use a local-only tag as proof.
     advertisement = run_git(root, "ls-remote", remote, "refs/heads/main", "refs/tags/*")
@@ -230,31 +235,17 @@ def read_release_refs(root: Path, remote: str, tag: str, run_id: str) -> RemoteR
     tags = [ref.removeprefix("refs/tags/v") for ref in refs if ref.startswith("refs/tags/v")]
     versions = [prepare_release.Version.parse(value) for value in tags if prepare_release.SEMVER_RE.fullmatch(value)]
     latest = f"v{max(versions)}" if versions else ""
-    return RemoteReleaseRefs(main, peeled or tag_object, matches, latest)
+    main_tags = tuple(f"v{v}" for v in versions
+                      if refs.get(f"refs/tags/v{v}^{{}}", refs.get(f"refs/tags/v{v}")) == main)
+    return RemoteReleaseRefs(main, peeled or tag_object, matches, latest, tag_object, main_tags)
 
 
 def public_github_release(tag: str) -> bool:
-    repository = os.environ.get("GITHUB_REPOSITORY")
-    if not repository:
+    if not os.environ.get("GITHUB_REPOSITORY"):
         return False
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        raise PublicationError("missing GitHub credentials for Release lookup")
-    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-    request = Request(
-        f"{api}/repos/{repository}/releases/tags/{tag}",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
-    )
-    try:
-        with urlopen(request, timeout=15) as response:
-            data = json.load(response)
-    except HTTPError as exc:
-        if exc.code == 404:
-            return False
-        raise PublicationError(f"GitHub Release lookup failed with HTTP {exc.code}") from exc
-    if data.get("tag_name") != tag or type(data.get("draft")) is not bool:
-        raise PublicationError("GitHub Release lookup returned an unexpected tag or status")
-    return not data["draft"]
+    api = github_release.Releases()
+    data = api.get(f"/tags/{tag}", missing_ok=True)
+    return data is not None and not api.check_release(data, tag)["draft"]
 
 
 def write_outputs(path: Path | None, values: dict[str, str]) -> None:
@@ -299,7 +290,7 @@ def report_eligibility(
     if already_public is not None:
         values["already_public"] = str(already_public).lower()
     write_outputs(output_path, values)
-    return PublicationResult(decision.action, decision.published, deploy, sha)
+    return PublicationResult(decision.action, decision.published, deploy, sha, refs.tag_object)
 
 
 def publish_release(
@@ -314,6 +305,7 @@ def publish_release(
     output_path: Path | None = None,
     has_public_release: Callable[[str], bool] = lambda _tag: False,
     check_only: bool = False,
+    resume_object: str = "",
 ) -> PublicationResult:
     """Reserve an append-only tag and independently confirm publication eligibility."""
 
@@ -336,6 +328,13 @@ def publish_release(
         raise PublicationError(decision.diagnostic)
 
     refs = read_release_refs(root, remote, release_tag, release_run_id)
+    if resume_object and refs.tag_object != resume_object:
+        raise PublicationError(f"reservation object changed for {release_tag}")
+    if refs.tag_commit is None and refs.main == release_sha:
+        version = prepare_release.Version.parse(release_tag[1:])
+        if refs.main_tags or (refs.latest_tag and prepare_release.Version.parse(refs.latest_tag[1:]) >= version):
+            print(f"::notice::{release_tag} superseded before tag reservation")
+            return PublicationResult(Action.SKIP_MAIN_ADVANCED, False, False, release_sha)
     already_public = (
         refs.tag_commit == release_sha and refs.marker_matches
         and (check_only or refs.main != release_sha) and has_public_release(release_tag)
@@ -420,6 +419,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--remote", default="origin")
     parser.add_argument("--check-eligibility", action="store_true")
+    parser.add_argument("--delivery", choices=("complete", "pages", "confirm"))
+    parser.add_argument("--directory", type=Path, default=ROOT / "release")
     parser.add_argument(
         "--github-output",
         type=Path,
@@ -430,10 +431,54 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+class Superseded(Exception):
+    pass
+
+
+def deliver(args):
+    publication_inputs_are_valid(args.release_sha, args.base_sha, args.release_tag, args.release_run_id)
+    if resolve_commit(args.root, "HEAD") != args.release_sha or run_git(args.root, "status", "--porcelain").stdout.strip():
+        raise PublicationError("delivery requires the clean triggering CI commit")
+    api = github_release.Releases()
+    refs = read_release_refs(args.root, args.remote, args.release_tag, args.release_run_id)
+    identity = dict(repository=api.repository, sha=args.release_sha, run=args.release_run_id,
+                    tag=args.release_tag, tag_object=refs.tag_object)
+
+    def require_current():
+        current = read_release_refs(args.root, args.remote, args.release_tag, args.release_run_id, refresh=False)
+        if current.tag_commit != args.release_sha or not current.marker_matches or current.tag_object != refs.tag_object:
+            raise PublicationError(f"run-owned reservation changed for {args.release_tag}")
+        if current.main != args.release_sha or current.latest_tag != args.release_tag:
+            raise Superseded(f"{args.release_tag} was superseded")
+
+    require_current()
+    if args.delivery == "complete":
+        if os.environ["RESERVED_OBJECT"] != refs.tag_object:
+            raise PublicationError("annotated tag changed since reservation")
+        expected = release_delivery.expected_inventory(os.environ["EXPECTED_ASSETS"])
+        release_id, snapshot = release_delivery.complete_release(
+            api, args.release_tag, args.release_sha, expected, args.directory, require_current)
+        receipt = dict(identity, assets=expected, release_id=release_id, snapshot=snapshot)
+        write_outputs(args.github_output, {"receipt": json.dumps(receipt), "deploy_pages": "true"})
+    else:
+        receipt = json.loads(os.environ["PUBLICATION_RECEIPT"])
+        if any(receipt.get(key) != value for key, value in identity.items()):
+            raise PublicationError("public package receipt differs from this checkout, run or reservation")
+        release_delivery.expected_inventory(json.dumps(receipt["assets"]))
+        if args.delivery == "pages":
+            release_delivery.recover_pages(api, receipt, args.directory, require_current)
+        else:
+            release_delivery.confirm_pages(api, receipt, require_current)
+        write_outputs(args.github_output, {"eligible": "true"})
+
+
 def main() -> int:
     args = parse_args()
     try:
-        publish_release(
+        if args.delivery:
+            deliver(args)
+            return 0
+        result = publish_release(
             args.root,
             release_sha=args.release_sha,
             base_sha=args.base_sha,
@@ -444,8 +489,13 @@ def main() -> int:
             output_path=args.github_output,
             has_public_release=public_github_release,
             check_only=args.check_eligibility,
+            resume_object=os.environ.get("RESUME_OBJECT", ""),
         )
-    except (OSError, ValueError, PublicationError) as exc:
+        if result.deploy_pages and not args.check_eligibility:
+            write_outputs(args.github_output, {"tag_object": result.tag_object})
+    except Superseded as exc:
+        print(f"::notice::{exc}")
+    except (OSError, ValueError, KeyError, TypeError, HTTPException, RuntimeError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
     return 0

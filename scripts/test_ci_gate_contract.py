@@ -79,20 +79,19 @@ def test_release_publication_is_owned_by_tested_script() -> None:
         workflow.count(invocation) == 1,
         "release workflow must invoke the tested publication owner exactly once",
     )
-    recheck = "run: python3 scripts/release_publication.py --check-eligibility"
-    require(workflow.count(recheck) == 3, "Release staging, public Release, and Pages need fresh eligibility")
     steps = (
-        "name: Recheck release eligibility",
-        "name: Stage GitHub Release assets",
-        "name: Recheck before public release",
-        "name: Publish complete GitHub Release",
-        "name: Recheck Pages eligibility",
-        "name: Deploy GitHub Pages installer",
+        "--select-for-run", "--github-output", invocation, "--delivery complete",
+        "--delivery pages", "uses: actions/upload-pages-artifact@", "--delivery confirm", "uses: actions/deploy-pages@",
     )
     positions = [workflow.index(step) for step in steps]
-    require(positions == sorted(positions), "publication must use the current eligibility for each surface")
-    require("steps.eligibility.outputs.already_public == 'true'" in workflow,
-            "Pages must confirm that the matching GitHub Release is already public")
+    require(positions == sorted(positions), "publication must verify the package before Pages upload and deployment")
+    for guard in ("if: steps.reserve.outputs.deploy_pages == 'true'", "if: steps.site.outputs.eligible == 'true'",
+                  "if: steps.artifact.outputs.artifact_id != ''", "if: steps.final.outputs.eligible == 'true'"):
+        require(guard in workflow, "missing publication guard: " + guard)
+    require("softprops/action-gh-release" not in workflow and "gh release edit" not in workflow,
+            "Release writes must go through the draft owner")
+    require(workflow.count("name: ${{ env.PAGES_ARTIFACT }}") == 2,
+            "upload and deploy must select the same attempt-specific installer")
     require("git push" not in workflow, "release workflow must not carry inline push policy")
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
     require(

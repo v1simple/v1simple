@@ -294,7 +294,14 @@ immediately before each hosted publication. Git omits an unchanged branch from
 a tag push, and GitHub Release and Pages operations occur separately from ref
 reads. An intervening push can leave an unused, append-only version tag. If a
 check sees newer `main`, the run skips a new GitHub Release and Pages. The
-original run may repair assets for an already public Release at its own tag.
+original Release run can finish its interrupted draft. Once public, it verifies
+the complete standard attachment set byte for byte. Its Pages job reconstructs
+the installer from those attachments and the qualified checkout. Missing,
+additional or different assets stop recovery. Use a new qualified version for
+an intentional change. A repeated CI completion on an already reserved commit
+defers to the original Release run. Runs created before this behavior retain
+their original workflow on rerun. Verify a legacy public release read-only
+before choosing a separate recovery.
 New commits may still arrive after the last remote check while a hosted action
 is underway. [CHANGELOG.md](../CHANGELOG.md) is the curated summary. Generated
 notes and history live in GitHub Releases.

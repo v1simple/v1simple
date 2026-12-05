@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  select:
     if: >-
       ${{
         github.event.workflow_run.conclusion == 'success' &&
@@ -40,12 +40,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
-      sha: ${{ steps.base.outputs.sha }}
+      selected: ${{ steps.version.outputs.selected }}
       tag: ${{ steps.version.outputs.tag }}
-      deploy_pages: ${{ steps.publication.outputs.deploy_pages }}
-    permissions:
-      contents: write
-      pages: write
+      version: ${{ steps.version.outputs.version }}
+      source_version: ${{ steps.version.outputs.source_version }}
+      resume_object: ${{ steps.version.outputs.resume_object }}
 
     steps:
       - name: Checkout
@@ -76,47 +75,34 @@ jobs:
           git fetch --force origin main
           git fetch --force --tags origin
 
-      - name: Find prior publication for this run
-        id: resume
-        env:
-          RELEASE_RUN_ID: ${{ github.run_id }}
-        run: python3 scripts/prepare_release.py --lookup-run-id "$RELEASE_RUN_ID"
-
-      - name: Select release base
-        id: base
-        env:
-          EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
-          RESUME_SHA: ${{ steps.resume.outputs.resume_sha }}
-          RESUME_TAG: ${{ steps.resume.outputs.resume_tag }}
-        run: |
-          if [ -n "$RESUME_TAG" ]; then
-            if [ "$(git rev-parse "$RESUME_TAG^{commit}")" != "$RESUME_SHA" ]; then
-              echo "::error::Recorded release tag $RESUME_TAG no longer resolves to $RESUME_SHA."
-              exit 1
-            fi
-            if ! git merge-base --is-ancestor "$RESUME_SHA" origin/main; then
-              echo "::error::Recorded release $RESUME_TAG is no longer in main history."
-              exit 1
-            fi
-            git checkout --detach "$RESUME_SHA"
-            echo "Resuming $RESUME_TAG at $RESUME_SHA for this workflow run."
-          else
-            if ! git merge-base --is-ancestor "$EVENT_SHA" origin/main; then
-              echo "::error::Merged commit $EVENT_SHA is no longer in main history."
-              exit 1
-            fi
-            git checkout --detach "$EVENT_SHA"
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare release version
+      - name: Select current release
         id: version
         env:
-          RESUME_TAG: ${{ steps.resume.outputs.resume_tag }}
-        run: |
-          python3 scripts/prepare_release.py \
-            --prepare \
-            --resume-tag "$RESUME_TAG"
+          EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 scripts/prepare_release.py --select-for-run "$GITHUB_RUN_ID"
+
+  release:
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    outputs:
+      receipt: ${{ steps.publication.outputs.receipt }}
+      deploy_pages: ${{ steps.publication.outputs.deploy_pages }}
+    env:
+      BASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      RELEASE_TAG: ${{ needs.select.outputs.tag }}
+      RELEASE_RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Checkout qualified source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Read qualified host tools
         id: host_tools
@@ -152,13 +138,13 @@ jobs:
       - name: Build and validate production artifacts
         env:
           PLATFORMIO_RUN_JOBS: '1'
-          V1_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          V1_RELEASE_VERSION: ${{ needs.select.outputs.version }}
         run: ./scripts/build_production_artifacts.sh
 
       - name: Validate release firmware version
         env:
-          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
-          SOURCE_VERSION: ${{ steps.version.outputs.source_version }}
+          EXPECTED_VERSION: ${{ needs.select.outputs.version }}
+          SOURCE_VERSION: ${{ needs.select.outputs.source_version }}
         run: |
           python3 scripts/check_release_firmware_version.py \
             --firmware .pio/build/waveshare-349/firmware.bin \
@@ -166,117 +152,49 @@ jobs:
             --source "$SOURCE_VERSION"
 
       - name: Package release artifacts
-        env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          python3 scripts/package_release_artifacts.py --version "$RELEASE_TAG"
+        id: package
+        run: python3 scripts/package_release_artifacts.py --env waveshare-349 --version "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
 
       - name: Upload image-info report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-image-info-report-${{ steps.version.outputs.tag }}
+          name: release-image-info-report-${{ needs.select.outputs.tag }}-${{ github.run_attempt }}
           path: release/merged-firmware-image-info.txt
           if-no-files-found: error
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-        with:
-          enablement: true
-
-      - name: Upload GitHub Pages installer artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
-        with:
-          path: release/pages
-
-      - name: Publish release tag
-        id: publish
+      - name: Reserve qualified release tag
+        id: reserve
         env:
-          BASE_SHA: ${{ steps.base.outputs.sha }}
           GIT_COMMITTER_EMAIL: noreply@example.invalid
           GIT_COMMITTER_NAME: v1simple
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_RUN_ID: ${{ github.run_id }}
-          RELEASE_SHA: ${{ steps.base.outputs.sha }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RESUME_OBJECT: ${{ needs.select.outputs.resume_object }}
         run: python3 scripts/release_publication.py
 
-      - name: Recheck release eligibility
-        id: eligibility
-        if: steps.publish.outputs.published == 'true'
-        env:
-          BASE_SHA: ${{ steps.base.outputs.sha }}
-          RELEASE_SHA: ${{ steps.base.outputs.sha }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_RUN_ID: ${{ github.run_id }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release_publication.py --check-eligibility
-
-      - name: Stage GitHub Release assets
-        if: steps.eligibility.outputs.published == 'true'
-        # v3.0.3, pinned so a mutable tag cannot change code running with contents:write.
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: ${{ steps.version.outputs.tag }}
-          generate_release_notes: true
-          draft: ${{ steps.eligibility.outputs.already_public != 'true' }}
-          make_latest: ${{ steps.eligibility.outputs.deploy_pages }}
-          fail_on_unmatched_files: true
-          body: |
-            This firmware uses Arduino-ESP32 under LGPL-2.1-or-later.
-            Download the [license](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag }}/LGPL-2.1.txt) and [corresponding source with rebuild instructions](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag }}/arduino-esp32-source.tar.gz).
-          files: |
-            release/*.bin
-            release/manifest.json
-            release/manifest-update.json
-            release/LICENSE
-            release/THIRD_PARTY_NOTICES.md
-            release/ArduinoJson-LICENSE.txt
-            release/NimBLE-Arduino-LICENSE.txt
-            release/NimBLE-Arduino-NOTICE.txt
-            release/Arduino-GFX-LICENSE.txt
-            release/OpenFontRender-LICENSE.txt
-            release/FreeType-FTL.txt
-            release/GNU-FreeFont-COPYING.txt
-            release/GNU-FreeFont-README.txt
-            release/OFL-1.1.txt
-            release/Geist-OFL-1.1.txt
-            release/CC-BY-4.0.txt
-            release/Svelte-LICENSE.md
-            release/SvelteKit-LICENSE.txt
-            release/daisyUI-LICENSE.txt
-            release/Tailwind-CSS-LICENSE.txt
-            release/LGPL-2.1.txt
-            release/arduino-esp32-source.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Recheck before public release
+      - name: Complete draft or verify public release
         id: publication
-        if: steps.eligibility.outputs.published == 'true'
+        if: steps.reserve.outputs.deploy_pages == 'true'
         env:
-          BASE_SHA: ${{ steps.base.outputs.sha }}
-          RELEASE_SHA: ${{ steps.base.outputs.sha }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release_publication.py --check-eligibility
-
-      - name: Publish complete GitHub Release
-        if: steps.publication.outputs.deploy_pages == 'true' && steps.publication.outputs.already_public != 'true'
-        env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$RELEASE_TAG" --draft=false --latest
+          EXPECTED_ASSETS: ${{ steps.package.outputs.expected }}
+          RESERVED_OBJECT: ${{ steps.reserve.outputs.tag_object }}
+        run: python3 scripts/release_publication.py --delivery complete
 
   deploy-pages:
-    needs: release
+    needs: [select, release]
     if: needs.release.outputs.deploy_pages == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       pages: write
       id-token: write
+    env:
+      BASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      RELEASE_TAG: ${{ needs.select.outputs.tag }}
+      RELEASE_RUN_ID: ${{ github.run_id }}
+      PUBLICATION_RECEIPT: ${{ needs.release.outputs.receipt }}
+      PAGES_ARTIFACT: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -286,19 +204,38 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ needs.release.outputs.sha }}
+          ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Recheck Pages eligibility
-        id: eligibility
+      - name: Reconstruct verified installer
+        id: site
         env:
-          BASE_SHA: ${{ needs.release.outputs.sha }}
-          RELEASE_SHA: ${{ needs.release.outputs.sha }}
-          RELEASE_TAG: ${{ needs.release.outputs.tag }}
-          RELEASE_RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release_publication.py --check-eligibility
+        run: python3 scripts/release_publication.py --delivery pages --directory "$RUNNER_TEMP/verified-release"
+
+      - name: Configure GitHub Pages
+        if: steps.site.outputs.eligible == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        with:
+          enablement: true
+
+      - name: Upload verified installer
+        id: artifact
+        if: steps.site.outputs.eligible == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          name: ${{ env.PAGES_ARTIFACT }}
+          path: ${{ runner.temp }}/verified-release/pages
+
+      - name: Recheck public package and refs
+        id: final
+        if: steps.artifact.outputs.artifact_id != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/release_publication.py --delivery confirm
 
       - name: Deploy GitHub Pages installer
         id: deployment
-        if: steps.eligibility.outputs.deploy_pages == 'true' && steps.eligibility.outputs.already_public == 'true'
+        if: steps.final.outputs.eligible == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}

@@ -129,6 +129,31 @@ class TempReleaseRepo:
 
 
 class PrepareReleaseTests(unittest.TestCase):
+    def test_ci_selection_skips_foreign_same_commit_and_stale_recompletion(self) -> None:
+        sha = self.repo.commit_all("candidate")
+        self.repo.git("update-ref", "refs/remotes/origin/main", sha)
+        def select(run_id, event_sha=sha):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", str(self.repo.root), "--select-for-run", run_id,
+                 "--event-sha", event_sha, "--github-output", str(self.repo.root / ".git" / "selection")],
+                capture_output=True, text=True,
+            )
+            if result.returncode:
+                return result.stderr
+            return (self.repo.root / ".git" / "selection").read_text().splitlines()[-1]
+
+        self.assertEqual(select("12345"), "bump=initial")
+        self.repo.git("tag", "-a", "v1.0.1", "-m", "Release-Run-ID: 12345")
+        self.assertEqual(select("12345"), "bump=rerun")
+        self.assertEqual(select("23456"), "selected=false")
+        newer = self.repo.add_change()
+        self.repo.git("update-ref", "refs/remotes/origin/main", newer)
+        self.repo.git("tag", "-a", "v1.0.2", "-m", "Release-Run-ID: 34567")
+        self.assertIn("differs from the triggering CI commit", select("12345", newer))
+        self.repo.git("checkout", "-q", "--detach", sha)
+        self.assertEqual(select("23456"), "selected=false")
+        self.assertEqual(select("12345"), "selected=false")
+
     def setUp(self) -> None:
         self.repo = TempReleaseRepo()
 

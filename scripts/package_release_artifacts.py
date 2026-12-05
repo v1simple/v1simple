@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -15,11 +16,21 @@ from check_release_firmware_version import require_release_firmware_version
 import stage_release_licenses as licenses
 import stage_release_source as sources
 import write_release_manifests as manifests
+from prepare_release import write_outputs
+from verify_esp32s3_framework import sha256_file
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RELEASE_DIR = ROOT / "release"
 RELEASE_IMAGES = (manifests.APP_IMAGE, *sources.FRESH_INSTALL_INPUTS)
+INSTALLER_ASSETS = (
+    manifests.FRESH_MANIFEST, manifests.UPDATE_MANIFEST, manifests.FRESH_IMAGE,
+    manifests.UPDATE_IMAGE, sources.ARCHIVE_NAME,
+)
+RELEASE_ASSETS = tuple(sorted((
+    *RELEASE_IMAGES, *INSTALLER_ASSETS, *licenses.ROOT_FILES,
+    *(Path(relative).name for relative in licenses.LICENSE_FILES),
+)))
 
 
 def run_checked(command: list[str]) -> None:
@@ -34,6 +45,11 @@ def require_empty_directory(path: Path) -> None:
     if path.exists() and any(path.iterdir()):
         raise ValueError(f"release output directory is not empty: {path}")
     path.mkdir(parents=True, exist_ok=True)
+
+
+def package_inventory(directory: Path) -> dict:
+    return {name: {"size": (directory / name).stat().st_size, "sha256": sha256_file(directory / name)}
+            for name in RELEASE_ASSETS}
 
 
 def copy_build_outputs(build_dir: Path, release_dir: Path) -> None:
@@ -106,15 +122,15 @@ def stage_installer(release_dir: Path) -> Path:
         ROOT / "interface" / "static" / "branding" / "v1simple-logo-transparent.png",
         pages_dir / "v1simple-logo-transparent.png",
     )
-    for name in (
-        manifests.FRESH_MANIFEST,
-        manifests.UPDATE_MANIFEST,
-        manifests.FRESH_IMAGE,
-        manifests.UPDATE_IMAGE,
-        sources.ARCHIVE_NAME,
-    ):
+    for name in INSTALLER_ASSETS:
         shutil.copyfile(release_dir / name, pages_dir / name)
-    licenses.stage(ROOT, release_dir, pages_dir)
+    for relative in (*licenses.ROOT_FILES, *licenses.LICENSE_FILES):
+        destination = pages_dir / relative
+        destination.parent.mkdir(exist_ok=True)
+        shutil.copyfile(release_dir / destination.name, destination)
+    errors = licenses.staged_errors(ROOT, release_dir, pages_dir)
+    if errors:
+        raise ValueError("\n".join(errors))
     return pages_dir
 
 
@@ -160,6 +176,8 @@ def package_release(
         ]
     )
     manifests.write_manifests(release_dir, version, partitions)
+    for relative in (*licenses.ROOT_FILES, *licenses.LICENSE_FILES):
+        shutil.copyfile(ROOT / relative, release_dir / Path(relative).name)
     pages_dir = stage_installer(release_dir)
     run_checked(
         [
@@ -176,6 +194,7 @@ def package_release(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--github-output", type=Path, help="Emit the validated standard attachment hashes")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--release-dir", type=Path, default=DEFAULT_RELEASE_DIR)
     parser.add_argument("--env", default=os.environ.get("PIO_ENV", "waveshare-349"))
@@ -188,6 +207,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.github_output and (args.env != "waveshare-349" or args.build_dir is not None):
+            raise ValueError("public installer requires the standard production build directory")
         explicit = (args.flash_mode, args.flash_freq, args.flash_size)
         if any(explicit) and not all(explicit):
             raise ValueError("standalone packaging needs all three explicit flash policy fields")
@@ -204,6 +225,8 @@ def main() -> int:
             flash=flash,
             arduino_source_dir=(args.arduino_source_dir or Path(context.arduino_dir)).resolve(),
         )
+        if args.github_output:
+            write_outputs(args.github_output, {"expected": json.dumps(package_inventory(args.release_dir))})
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"[release-package] {exc}", file=sys.stderr)
         return 1

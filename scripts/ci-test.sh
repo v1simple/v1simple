@@ -179,6 +179,7 @@ run_step "App-only upload offset regression suite" python3 scripts/test_force_ap
 run_step "Bundled web interface regression suite" python3 scripts/test_generate_web_bundle.py
 run_step "Release preparation regression suite" python3 scripts/test_prepare_release.py
 run_step "Release publication regression suite" python3 scripts/test_release_publication.py
+run_step "Release delivery regression suite" python3 scripts/test_release_delivery.py
 run_step "Release artifact packaging regression suite" python3 scripts/test_release_artifacts.py
 run_step "Preserve installer interaction regression suite" node --test scripts/test_preserve_install.mjs
 run_step "Release license staging regression suite" python3 scripts/test_stage_release_licenses.py

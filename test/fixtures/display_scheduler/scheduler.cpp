@@ -83,6 +83,8 @@ class DriveRuntime : public Runtime {
     SettingsManager& settings_ = settings;
     V1Display& display_ = display;
     RuntimePresentationSource& presentation_ = presentation;
+    bool parkedDetectorBoot_ = false;
+    bool maintenanceRestartPending_ = false;
     void presentProfileIndicator(int slot);
     AlertPersistenceModule& alertPersistence_ = persistence;
     DisplayMode& displayMode_ = mode;
@@ -615,8 +617,26 @@ void test_raw_idle_reports_reach_connected_profile_admission_without_early_feedb
     r.assertNoTransfer();
 }
 
+void test_profile_feedback_cannot_repaint_parked_or_transition_screen() {
+    DriveRuntime r(true);
+    r.loop(250);
+    const int original = r.display.ut_elementCaches().profile.lastSlot;
+    r.clearPaint();
+    r.parkedDetectorBoot_ = true;
+    r.presentProfileIndicator(2);
+    r.parkedDetectorBoot_ = false;
+    r.maintenanceRestartPending_ = true;
+    r.presentProfileIndicator(2);
+    TEST_ASSERT_EQUAL_INT(original, r.display.ut_elementCaches().profile.lastSlot);
+    r.assertNoTransfer();
+    r.maintenanceRestartPending_ = false;
+    r.presentProfileIndicator(2);
+    TEST_ASSERT_EQUAL_INT(2, r.display.ut_elementCaches().profile.lastSlot);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_profile_feedback_cannot_repaint_parked_or_transition_screen);
     RUN_TEST(test_phone_label_changes_once_on_quiet_scan_and_connected_idle);
     RUN_TEST(test_phone_attach_and_edits_respect_hidden_profile_and_quiet_reveal_deadline);
     RUN_TEST(test_preview_and_settings_defer_phone_label_until_owner_resumes);

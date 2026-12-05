@@ -3,13 +3,15 @@
 #include "audio_beep.h"
 #include "settings.h"
 
+bool DriveRuntime::proxyEnabledForBoot(const V1Settings& settings) const {
+    return !parkedDetectorBoot_ && settings.proxyBLE;
+}
+
 void DriveRuntime::syncRecoveredSettings() {
     const uint32_t revision = settings_.recoveryRevision();
     if (revision == observedSettingsRecoveryRevision_) return;
     const V1Settings& recovered = settings_.get();
-    // These owners were initialized from provisional defaults when NVS was
-    // unavailable. Adopt the recovered configuration before runtime-to-settings
-    // synchronization can mistake an empty OBD address for a user change.
+    // Replace provisional defaults before OBD can sync an empty address back to settings.
     gps_.setEnabled(false);
     gps_.begin(recovered.gpsEnabled, recovered.gpsBaud);
     obd_.begin(&obdBle_, recovered.obdEnabled, recovered.obdSavedAddress.c_str(),
@@ -23,7 +25,7 @@ void DriveRuntime::syncRecoveredSettings() {
     display_.updateColorTheme(makeDisplayStyleView(settings_));
     display_.forceNextRedraw();
     if (applyBrightness && !slidersActive) display_.setBrightness(recovered.brightness);
-    ble_.setProxyRuntimeEnabled(!parkedDetectorBoot_ && recovered.proxyBLE, recovered.proxyName.c_str());
+    ble_.setProxyRuntimeEnabled(proxyEnabledForBoot(recovered), recovered.proxyName.c_str());
     connectionCycle_.requestRecoveredSettingsAdmission();
     observedSettingsRecoveryRevision_ = revision;
 }

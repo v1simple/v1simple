@@ -105,6 +105,7 @@ class DriveRuntime : public ConnectionCycleLifecycle {
         connectionCycle_.begin(*this);
     }
     bool parkedDetectorBoot_ = false;
+    bool proxyEnabledForBoot(const V1Settings& settings) const;
     void syncRecoveredSettings();
     struct {
         bool syncRecoveredSliderSettings(bool) { return false; }

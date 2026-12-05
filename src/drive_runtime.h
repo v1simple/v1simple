@@ -50,9 +50,7 @@ class StorageManager;
 class V1DeviceStore;
 class V1ProfileManager;
 
-// Exclusive owner of the normal-drive lifecycle and its runtime modules.
-// Deliberately has no maintenance-connectivity dependency: normal boot cannot
-// start or service the maintenance transport through this composition graph.
+// Owns the Drive lifecycle. Maintenance transport belongs to MaintenanceRuntime.
 class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycle {
   public:
     DriveRuntime(SettingsManager& settings, RuntimePresentationSource& presentation, V1ProfileManager& profiles, V1DeviceStore& devices,
@@ -110,6 +108,7 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     static bool restoreConnectionDisplayOwner(void* context, uint32_t nowMs);
 
     void initializeStorageAndProfiles();
+    bool proxyEnabledForBoot(const V1Settings& settings) const;
     void initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs);
     void initializeTouchAndUi();
     void initializeRuntimeModules();

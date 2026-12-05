@@ -114,6 +114,7 @@ public:
     power_.begin(&battery_, &powerDisplay_, &settings_, presentation_);
     obdSettingsSync_.begin(&settings_, &obd_);
   }
+  bool proxyEnabledForBoot(const V1Settings& settings) const;
   void syncRecoveredSettings();
   void serviceDeferredConnectionAutoPush() {}
   void processPeriodicMaintenance(uint32_t nowMs, bool connected, bool pressure,

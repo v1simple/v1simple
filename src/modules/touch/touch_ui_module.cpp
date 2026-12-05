@@ -34,13 +34,6 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
         }
     }
 
-    // BOOT button handling:
-    // - Short press: enter/exit adjust mode
-    // - 4s hold/release: request reboot into maintenance mode
-    // - 10s hold/release: request OBD pairing and show the result
-    //
-    // Maintenance entry fires on release, not at the threshold, so a user can
-    // continue holding to the 10s OBD gesture without being rebooted at 4s.
     if (bootInputAllowed && bootPressed && !bootWasPressed_) {
         bootPressStart_ = nowMs;
     }
@@ -56,7 +49,7 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
         }
     }
 
-    // On release: determine action based on hold duration
+    // Choose on release so a longer hold can reach OBD pairing.
     if (bootInputAllowed && !bootPressed && bootWasPressed_) {
         const uint32_t pressDuration = static_cast<uint32_t>(nowMs) - bootPressStart_;
         if (pressDuration >= OBD_PAIR_LONG_PRESS_MS) {
@@ -77,7 +70,6 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
                 callbacks_.requestMaintenanceBoot(callbacks_.requestMaintenanceBootCtx);
             }
         } else if (pressDuration >= BOOT_DEBOUNCE_MS) {
-            // Detect double-press within DOUBLE_PRESS_WINDOW_MS
             const bool isDoublePress =
                 lastShortPressReleaseMs_ &&
                 static_cast<uint32_t>(nowMs - *lastShortPressReleaseMs_) < DOUBLE_PRESS_WINDOW_MS;
@@ -104,7 +96,6 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
 
     bootWasPressed_ = bootInputAllowed && bootPressed;
 
-    // If in settings adjustment mode, handle touch sliders and debounce test voice.
     if (brightnessAdjustMode_) {
         const bool touched = handleSliderTouch(nowMs);
         if (sliderRedrawPending_ && (nowMs - lastSliderRedrawMs_) >= SLIDER_REDRAW_MIN_MS) {
@@ -246,9 +237,8 @@ bool TouchUiModule::handleSliderTouch(unsigned long nowMs) {
         return false;
     }
 
-    // Map touch to slider region
     const int sliderX = 40;
-    const int sliderWidth = SCREEN_WIDTH - 80; // 560 pixels
+    const int sliderWidth = SCREEN_WIDTH - 80;
 
     int touchedSlider = display_->getActiveSliderFromTouch(touchY);
     if (touchedSlider < 0 || touchX < sliderX || touchX > sliderX + sliderWidth) {

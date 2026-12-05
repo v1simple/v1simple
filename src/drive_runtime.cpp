@@ -122,7 +122,7 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
     Serial.printf("[BootTiming] checkpoint=ble_preinit_begin total=%lu\n",
                   static_cast<unsigned long>(millis() - setupStartMs));
     const uint32_t preInitStartedMs = millis();
-    if (!ble_.initBLE(storage_, !parkedDetectorBoot_ && preInitSettings.proxyBLE, preInitSettings.proxyName.c_str())) {
+    if (!ble_.initBLE(storage_, proxyEnabledForBoot(preInitSettings), preInitSettings.proxyName.c_str())) {
         Serial.println("BLE pre-initialization failed!");
         fatalBootError(display_, presentation_, "BLE pre-init failed", true);
     }
@@ -139,11 +139,11 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
                   static_cast<unsigned long>(millis() - setupStartMs));
 
     const V1Settings& scanSettings = settings_.get();
-    Serial.printf("Starting BLE scan for V1 (proxy: %s)\n", !parkedDetectorBoot_ && scanSettings.proxyBLE ? "enabled" : "disabled");
+    Serial.printf("Starting BLE scan for V1 (proxy: %s)\n", proxyEnabledForBoot(scanSettings) ? "enabled" : "disabled");
     Serial.printf("[BootTiming] checkpoint=ble_scan_begin total=%lu\n",
                   static_cast<unsigned long>(millis() - setupStartMs));
     const uint32_t scanStartedMs = millis();
-    if (!ble_.begin(storage_, !parkedDetectorBoot_ && scanSettings.proxyBLE, scanSettings.proxyName.c_str())) {
+    if (!ble_.begin(storage_, proxyEnabledForBoot(scanSettings), scanSettings.proxyName.c_str())) {
         if (ble_.bootScanAwaitingHost()) {
             Serial.println("BLE discovery awaiting host");
             return;
@@ -167,11 +167,7 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
 }
 
 bool DriveRuntime::commitMaintenanceRestart() {
-    // A just-connected detector snapshot is intentionally staged in memory so
-    // normal driving avoids SD writes during the first ten seconds. A user can
-    // request maintenance sooner than that, so this controlled restart is the
-    // final durability boundary. Never set the one-shot boot flag or clean
-    // marker unless the pending catalog is durably promoted first.
+    // Drive defers new detector snapshots. Finish the pending save before arming the reboot.
     if (!settleV1DeviceStoreSave(devices_)) {
         Serial.println("[MaintBoot] ERROR: detector snapshot writer busy; restart cancelled");
         return false;
@@ -194,10 +190,7 @@ bool DriveRuntime::commitMaintenanceRestart() {
         return false;
     }
     if (!settingsOperationCoordinator_.acknowledgePendingMaintenanceReturn()) {
-        // The one-shot boot request was committed first so a failed request
-        // cannot consume the durable return intent. Roll it back when that
-        // intent cannot be acknowledged, or an unrelated later reboot could
-        // enter maintenance even though this restart was cancelled.
+        // Keep the return intent until the boot flag commits. Disarm the flag if acknowledgement fails.
         if (readAndClearMaintenanceBootRequest()) {
             Serial.println("[MaintBoot] ERROR: failed to consume operation return request; boot request rolled back; "
                            "restart cancelled");
@@ -724,9 +717,7 @@ void DriveRuntime::processPeriodicMaintenance(uint32_t nowMs, bool bleConnected,
         settings_.serviceDeferredBackup(nowMs, SettingsManager::BackupAssembly::Worker);
     }
     syncRecoveredSettings();
-    // A provisional runtime address is not a user edit. Its setter must not
-    // become the caller that finishes recovery and then overwrites the pairing
-    // with a snapshot captured before the runtime adopted recovered settings.
+    // A provisional OBD address could overwrite the recovered pairing.
     if (!settings_.recoveryPending()) obdSettingsSync_.process(nowMs);
     if (!hardPressure) serviceDeferredConnectionAutoPush();
     if (!hardPressure) {
@@ -826,9 +817,7 @@ void DriveRuntime::tick() {
 }
 
 bool DriveRuntime::preparePersistenceForShutdownPhase() {
-    // Wait for competing writers to release storage before the final snapshot
-    // write. Physical shutdown remains non-vetoing; failures withhold only the
-    // clean marker and leave pending state available if the hardware tail aborts.
+    // Settle competing writers first. A failed save withholds the clean marker while shutdown continues.
     const bool detectorWriterSettled = settleV1DeviceStoreSave(devices_);
     if (!detectorWriterSettled) {
         Serial.println("[Battery] WARN: detector snapshot writer timed out; skipping final saves");

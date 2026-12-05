@@ -101,24 +101,27 @@ def resolve_commit(root: Path, ref: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def tag_is_owned_by(root: Path, tag: str, run_id: str) -> bool:
+    result = git(root, "for-each-ref", "--format=%(objecttype)%0a%(contents)", f"refs/tags/{tag}")
+    lines = result.stdout.splitlines()
+    if not lines or lines[0] != "tag":
+        return False
+    markers = [line for line in lines[1:] if line.startswith("Release-Run-ID:")]
+    if f"Release-Run-ID: {run_id}" not in markers:
+        return False
+    if len(markers) != 1:
+        raise ReleasePreparationError(f"ambiguous Release-Run-ID markers on {tag}")
+    return True
+
+
 def release_for_run_id(root: Path, run_id: str) -> tuple[VersionTag, str] | None:
     """Find the unique annotated semantic-version tag published by one run."""
 
     if not RUN_ID_RE.fullmatch(run_id):
         raise ReleasePreparationError(f"invalid GitHub Actions run ID: {run_id!r}")
-    marker = f"Release-Run-ID: {run_id}"
     matches: list[tuple[VersionTag, str]] = []
     for tag in strict_version_tags(root):
-        object_type = git(root, "cat-file", "-t", f"refs/tags/{tag.name}").stdout.strip()
-        if object_type != "tag":
-            continue
-        contents = git(
-            root,
-            "for-each-ref",
-            "--format=%(contents)",
-            f"refs/tags/{tag.name}",
-        ).stdout
-        if marker not in contents.splitlines():
+        if not tag_is_owned_by(root, tag.name, run_id):
             continue
         commit = resolve_commit(root, tag.name)
         if commit is None:

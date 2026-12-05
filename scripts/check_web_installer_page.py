@@ -67,8 +67,7 @@ EXPECTED_INSTALL_EVENTS = (
 class InstallerParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
-        self.install_manifests: list[str] = []
-        self.install_modes: list[str] = []
+        self.install_controls: list[tuple[str, str, str]] = []
         self.install_events: list[str] = []
         self.module_scripts: list[tuple[str, str, str]] = []
         self.analytics_scripts: list[tuple[str, str, str, str, str]] = []
@@ -81,11 +80,9 @@ class InstallerParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr = {name: value or "" for name, value in attrs}
         if tag == "esp-web-install-button" and "manifest" in attr:
-            self.install_manifests.append(attr["manifest"])
-            self.install_modes.append(attr.get("data-install-mode", ""))
+            self.install_controls.append((tag, attr.get("data-install-mode", ""), attr["manifest"]))
         if tag == "button" and attr.get("id") == "preserve-install":
-            self.install_manifests.append(attr.get("data-manifest", ""))
-            self.install_modes.append(attr.get("data-install-mode", ""))
+            self.install_controls.append((tag, attr.get("data-install-mode", ""), attr.get("data-manifest", "")))
         if tag == "script" and attr.get("type") == "importmap":
             self._import_map = True
         if tag == "link" and attr.get("rel") == "modulepreload":
@@ -289,7 +286,8 @@ def main() -> int:
         return 1
 
     parser_obj = InstallerParser()
-    parser_obj.feed(index.read_text(encoding="utf-8"))
+    index_text = index.read_text(encoding="utf-8")
+    parser_obj.feed(index_text)
 
     errors: list[str] = []
     branding_references = [path for path in BRANDING_PATHS if path in parser_obj.images]
@@ -302,24 +300,17 @@ def main() -> int:
         elif branding_file.stat().st_size == 0:
             errors.append(f"installer branding is empty: {display_path(branding_file)}")
 
-    expected_manifests = [
-        release_manifests.UPDATE_MANIFEST,
-        release_manifests.FRESH_MANIFEST,
+    expected_controls = [
+        ("button", "preserve", release_manifests.UPDATE_MANIFEST),
+        ("esp-web-install-button", "destructive", release_manifests.FRESH_MANIFEST),
     ]
-    if parser_obj.install_manifests != expected_manifests:
-        errors.append(
-            "index.html must present the app-only update before the destructive fresh install"
-        )
-    if parser_obj.install_modes != ["preserve", "destructive"]:
-        errors.append(
-            "installer buttons must explicitly identify preserve and destructive modes"
-        )
+    if parser_obj.install_controls != expected_controls:
+        errors.append("use the preserving update button first and the stock ESP dialog only for fresh install")
     if parser_obj.install_events != list(EXPECTED_INSTALL_EVENTS):
         errors.append(
             "installer buttons must count distinct preserve and fresh install intents"
         )
 
-    index_text = index.read_text(encoding="utf-8")
     for required_text in (
         "Update firmware and web interface — preserve device data",
         "Updates the firmware and maintenance web interface together.",
@@ -349,8 +340,6 @@ def main() -> int:
         errors.append("index.html must load the preservation installer controller")
     if f"import('{EXPECTED_PRESERVE_PRELOADS[0][0]}')" not in index_text:
         errors.append("index.html must import the pinned preservation flash API")
-    if '<esp-web-install-button manifest="manifest-update.json"' in index_text:
-        errors.append("app-only updates must not use the stock erase-capable dialog")
     if parser_obj.analytics_scripts != [EXPECTED_ANALYTICS_SCRIPT]:
         errors.append(
             "index.html must load the exact pinned, query-free GoatCounter integration with SRI"
@@ -369,7 +358,7 @@ def main() -> int:
             )
 
     manifest_versions: list[str] = []
-    for manifest_path in expected_manifests:
+    for _, _, manifest_path in expected_controls:
         manifest_errors, version = validate_manifest(
             site_dir,
             manifest_path,

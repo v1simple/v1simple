@@ -345,6 +345,22 @@ class PublicationIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(result.published or result.deploy_pages)
 
+    def test_replaced_reservation_during_eligibility_lookup_is_refused(self) -> None:
+        reserved = self.repo.publish()
+        release_sha = self.repo.head
+
+        def replace_during_lookup(tag: str) -> bool:
+            self.repo.git("tag", "-fa", tag, "-m", "Replacement", "-m", "Release-Run-ID: 12345")
+            self.repo.git("push", "-q", "--force", "origin", f"refs/tags/{tag}")
+            return False
+
+        with self.assertRaisesRegex(publication.PublicationError, "reservation object changed"):
+            publication.publish_release(
+                self.repo.root, release_sha=release_sha, base_sha=release_sha,
+                release_tag="v1.0.1", release_run_id="12345", check_only=True,
+                resume_object=reserved.tag_object, has_public_release=replace_during_lookup,
+            )
+
     def test_lost_push_result_recovers_matching_tag(self) -> None:
         real_git = publication.run_git
 

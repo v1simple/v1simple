@@ -28,84 +28,55 @@ def overlaps(start: int, end: int, partition: Partition) -> bool:
     return start < partition.end and partition.offset < end
 
 
-def require_embedded_image(merged: Path, component: Path, offset: int) -> None:
-    expected = component.read_bytes()
-    with merged.open("rb") as handle:
-        handle.seek(offset)
-        actual = handle.read(len(expected))
-    if actual != expected:
-        raise ValueError(
-            f"{FRESH_IMAGE} does not contain {component.name} at {offset:#x}"
-        )
+def fresh_image_layout(partitions: dict[str, Partition]) -> tuple[tuple[str, Partition], ...]:
+    first_partition = min(part.offset for part in partitions.values())
+    return (
+        (BOOTLOADER_IMAGE, Partition("bootloader", 0, PARTITION_TABLE_OFFSET)),
+        (PARTITION_TABLE_IMAGE, Partition("partition table", PARTITION_TABLE_OFFSET,
+                                         first_partition - PARTITION_TABLE_OFFSET)),
+        (APP_IMAGE, partitions["app"]),
+        ("littlefs.bin", partitions["storage"]),
+    )
 
 
-def validate_release_images(release_dir: Path, partitions: dict[str, Partition]) -> None:
-    fresh_image = release_dir / FRESH_IMAGE
-    update_image = release_dir / UPDATE_IMAGE
-    app_image = release_dir / APP_IMAGE
-    bootloader_image = release_dir / BOOTLOADER_IMAGE
-    partition_table_image = release_dir / PARTITION_TABLE_IMAGE
-    littlefs_image = release_dir / "littlefs.bin"
-    for image in (
-        fresh_image,
-        update_image,
-        app_image,
-        bootloader_image,
-        partition_table_image,
-        littlefs_image,
-    ):
-        if not image.is_file() or image.stat().st_size == 0:
-            raise ValueError(f"release image missing or empty: {image}")
+def validate_release_images(release_dir: Path, partitions: dict[str, Partition]) -> bytes:
+    layout = fresh_image_layout(partitions)
+    for name in (FRESH_IMAGE, UPDATE_IMAGE, *(name for name, _ in layout)):
+        path = release_dir / name
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"release image missing or empty: {path}")
 
     app = partitions["app"]
-    update_start = app.offset
-    update_end = update_start + update_image.stat().st_size
+    update_path = release_dir / UPDATE_IMAGE
+    update_end = app.offset + update_path.stat().st_size
     if update_end > app.end:
-        raise ValueError(
-            f"{UPDATE_IMAGE} exceeds app partition: {update_end:#x} > {app.end:#x}"
-        )
+        raise ValueError(f"{UPDATE_IMAGE} exceeds app partition: {update_end:#x} > {app.end:#x}")
     for name, partition in partitions.items():
-        if name != "app" and overlaps(update_start, update_end, partition):
+        if name != "app" and overlaps(app.offset, update_end, partition):
             raise ValueError(f"{UPDATE_IMAGE} overlaps {name} partition")
-    first_partition_offset = min(partition.offset for partition in partitions.values())
-    reserved_regions = (
-        Partition("bootloader", 0, PARTITION_TABLE_OFFSET),
-        Partition(
-            "partition table",
-            PARTITION_TABLE_OFFSET,
-            first_partition_offset - PARTITION_TABLE_OFFSET,
-        ),
-    )
-    for reserved in reserved_regions:
-        if reserved.size <= 0:
-            raise ValueError("partition table leaves no valid bootloader/metadata region")
-        if overlaps(update_start, update_end, reserved):
-            raise ValueError(f"{UPDATE_IMAGE} overlaps {reserved.name}")
-    if update_image.read_bytes() != app_image.read_bytes():
+    update = update_path.read_bytes()
+    if update != (release_dir / APP_IMAGE).read_bytes():
         raise ValueError(f"{UPDATE_IMAGE} is not the exact production {APP_IMAGE}")
 
-    storage = partitions["storage"]
-    required_fresh_end = storage.offset + littlefs_image.stat().st_size
-    if fresh_image.stat().st_size < required_fresh_end:
-        raise ValueError(
-            f"{FRESH_IMAGE} does not contain the complete LittleFS image: "
-            f"{fresh_image.stat().st_size:#x} < {required_fresh_end:#x}"
-        )
-
-    for component, offset in (
-        (bootloader_image, 0),
-        (partition_table_image, PARTITION_TABLE_OFFSET),
-        (app_image, app.offset),
-        (littlefs_image, storage.offset),
-    ):
-        require_embedded_image(fresh_image, component, offset)
-
     nvs = partitions["nvs"]
-    with fresh_image.open("rb") as handle:
-        handle.seek(nvs.offset)
-        fresh_nvs = handle.read(nvs.size)
-    if len(fresh_nvs) != nvs.size or any(byte != 0xFF for byte in fresh_nvs):
-        raise ValueError(f"{FRESH_IMAGE} does not erase the complete NVS partition")
+    with (release_dir / FRESH_IMAGE).open("rb") as merged:
+        for name, region in sorted(layout, key=lambda component: component[1].offset):
+            component = release_dir / name
+            size = component.stat().st_size
+            if size > region.size or (name == "littlefs.bin" and size != region.size):
+                raise ValueError(f"{name} has the wrong size for the {region.name} region")
+            if merged.tell() > region.offset or overlaps(region.offset, region.offset + size, nvs):
+                raise ValueError(f"{name} overlaps another fresh-image region")
+            while merged.tell() < region.offset:
+                padding = merged.read(min(region.offset - merged.tell(), 65536))
+                if not padding or padding.count(0xFF) != len(padding):
+                    raise ValueError(f"{FRESH_IMAGE} needs erased padding before {name}")
+            expected = update if name == APP_IMAGE else component.read_bytes()
+            if merged.read(size) != expected:
+                raise ValueError(f"{FRESH_IMAGE} does not contain {name} at {region.offset:#x}")
+        if merged.tell() < nvs.end or merged.read(1):
+            raise ValueError(f"{FRESH_IMAGE} does not end with the last qualified component")
+    return update
 
 
 def manifest(version: str, image: str, offset: int) -> dict[str, object]:
@@ -114,9 +85,7 @@ def manifest(version: str, image: str, offset: int) -> dict[str, object]:
         "version": version,
         "home_assistant_domain": "",
         "funding_url": "",
-        # ESP Web Tools otherwise erases without asking when Improv is absent.
-        # The fresh-install dialog keeps this explicit choice. Preservation
-        # uses the public flash API with eraseFirst=false, never that dialog.
+        # Prompt before the stock no-Improv erase. Preserving updates bypass this dialog.
         "new_install_prompt_erase": True,
         "new_install_improv_wait_time": 0,
         "builds": [
@@ -129,14 +98,13 @@ def manifest(version: str, image: str, offset: int) -> dict[str, object]:
 
 
 def write_manifests(release_dir: Path, version: str, partitions: dict[str, Partition]) -> None:
-    validate_release_images(release_dir, partitions)
+    update = validate_release_images(release_dir, partitions)
     require_release_firmware_version(release_dir / APP_IMAGE, version)
 
     documents = {
         FRESH_MANIFEST: manifest(version, FRESH_IMAGE, 0),
         UPDATE_MANIFEST: manifest(version, UPDATE_IMAGE, partitions["app"].offset),
     }
-    update = (release_dir / UPDATE_IMAGE).read_bytes()
     documents[UPDATE_MANIFEST]["builds"][0]["parts"][0].update(
         {"size": len(update), "sha256": hashlib.sha256(update).hexdigest()}
     )

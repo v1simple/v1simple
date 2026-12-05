@@ -1,19 +1,7 @@
 name: Release
 
-# A successful push-origin CI run on the current public main can publish the next
-# release. Strict tags select the next patch; a reviewed FIRMWARE_VERSION
-# set to exactly the next minor or major selects that larger bump. Recover an
-# interrupted publication by rerunning the original Actions run so the release
-# marker stays stable.
-#
-# Steps:
-#   1. Bind the successful CI workflow run to its exact main commit
-#   2. Select that commit (or the same run's recorded release on retry)
-#   3. Select the semantic version without changing the checkout
-#   4. Build the exact production artifacts with that version
-#   5. Reserve the tag on the tested commit and reread the remote refs
-#   6. Stage all Release assets and recheck before publishing the draft
-#   7. Recheck current main and tag before deploying GitHub Pages
+# Releases use successful CI on the current public main. Rerun the original
+# Actions run to resume its reservation and unfinished delivery.
 
 on:
   workflow_run:

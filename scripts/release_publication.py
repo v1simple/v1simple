@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Publish one already-built release without hiding policy in workflow YAML.
-
-``prepare_release.py`` owns version and tag selection. This module owns the
-publication decision after a tag has been selected: exact checkout identity,
-same-run retries, main-advance handling, tag reservation, ambiguous push
-recovery, and Pages eligibility.
-"""
+"""Reserve the tested commit's release tag and verify eligibility for delivery."""
 
 from __future__ import annotations
 
@@ -22,6 +16,7 @@ from http.client import HTTPException
 from pathlib import Path
 
 import prepare_release
+from prepare_release import resolve_commit, tag_is_owned_by, write_outputs
 import github_release
 import release_delivery
 
@@ -186,22 +181,6 @@ def run_git(
     return result
 
 
-def resolve_commit(root: Path, ref: str) -> str | None:
-    result = run_git(root, "rev-parse", "--verify", f"{ref}^{{commit}}", check=False)
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
-def marker_matches(root: Path, release_tag: str, release_run_id: str) -> bool:
-    result = run_git(
-        root,
-        "for-each-ref",
-        "--format=%(contents)",
-        f"refs/tags/{release_tag}",
-    )
-    markers = [line for line in result.stdout.splitlines() if line.startswith("Release-Run-ID:")]
-    return markers == [f"Release-Run-ID: {release_run_id}"]
-
-
 def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     result = run_git(
         root,
@@ -220,8 +199,7 @@ def read_release_refs(root: Path, remote: str, tag: str, run_id: str, *, refresh
     if refresh:
         run_git(root, "fetch", "--force", remote, "main")
         run_git(root, "fetch", "--force", "--tags", remote)
-    # One advertisement captures main, the tag object, its peeled target and
-    # competing semantic tags together. Never use a local-only tag as proof.
+    # Read main and competing tags from one remote advertisement.
     advertisement = run_git(root, "ls-remote", remote, "refs/heads/main", "refs/tags/*")
     refs = dict(line.split("\t")[::-1] for line in advertisement.stdout.splitlines())
     main = refs.get("refs/heads/main")
@@ -231,7 +209,7 @@ def read_release_refs(root: Path, remote: str, tag: str, run_id: str, *, refresh
     tag_object = refs.get(tag_ref)
     peeled = refs.get(f"{tag_ref}^{{}}")
     local_tag = run_git(root, "rev-parse", "--verify", tag_ref, check=False).stdout.strip()
-    matches = bool(peeled and tag_object == local_tag and marker_matches(root, tag, run_id))
+    matches = bool(peeled and tag_object == local_tag and tag_is_owned_by(root, tag, run_id))
     tags = [ref.removeprefix("refs/tags/v") for ref in refs if ref.startswith("refs/tags/v")]
     versions = [prepare_release.Version.parse(value) for value in tags if prepare_release.SEMVER_RE.fullmatch(value)]
     latest = f"v{max(versions)}" if versions else ""
@@ -246,14 +224,6 @@ def public_github_release(tag: str) -> bool:
     api = github_release.Releases()
     data = api.get(f"/tags/{tag}", missing_ok=True)
     return data is not None and not api.check_release(data, tag)["draft"]
-
-
-def write_outputs(path: Path | None, values: dict[str, str]) -> None:
-    if path is None:
-        return
-    with path.open("a", encoding="utf-8") as output:
-        for key, value in values.items():
-            output.write(f"{key}={value}\n")
 
 
 def publication_inputs_are_valid(
@@ -339,10 +309,12 @@ def publish_release(
         refs.tag_commit == release_sha and refs.marker_matches
         and (check_only or refs.main != release_sha) and has_public_release(release_tag)
     )
-    # A public-release lookup can take time. Check refs again before deciding
-    # to create or deploy, and require the same owned tag on that fresh view.
+    # Refresh the reservation after the public Release lookup.
     if check_only:
-        refs = read_release_refs(root, remote, release_tag, release_run_id)
+        checked = read_release_refs(root, remote, release_tag, release_run_id)
+        if checked.tag_object != refs.tag_object:
+            raise PublicationError(f"reservation object changed for {release_tag}")
+        refs = checked
     pre_push = decide_publication(
         PublicationFacts(
             release_sha=release_sha,
@@ -377,7 +349,7 @@ def publish_release(
             f"Release-Run-ID: {release_run_id}",
         )
 
-    elif local_target != release_sha or not marker_matches(root, release_tag, release_run_id):
+    elif local_target != release_sha or not tag_is_owned_by(root, release_tag, release_run_id):
         raise PublicationError(f"Conflicting local reservation for {release_tag}.")
 
     push_config: tuple[str, ...] = ()
@@ -387,8 +359,7 @@ def publish_release(
     tag_ref = f"refs/tags/{release_tag}"
     push = run_git(root, "push", remote, f"{tag_ref}:{tag_ref}", check=False, extra_config=push_config)
 
-    # An unchanged main ref would be omitted by git push even with --atomic.
-    # Recheck both refs after positive and ambiguous push results.
+    # Git omits unchanged main from a push, so verify both remote refs afterward.
     updated = read_release_refs(root, remote, release_tag, release_run_id)
     terminal = decide_publication(
         PublicationFacts(

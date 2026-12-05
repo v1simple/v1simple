@@ -67,51 +67,14 @@ class TempReleaseRepo:
         *,
         resume_tag: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
-        output_path = self.root / ".git" / "github-output.txt"
-        output_path.unlink(missing_ok=True)
-        command = [
-            sys.executable,
-            str(SCRIPT),
-            "--root",
-            str(self.root),
-            "--prepare",
-            "--github-output",
-            str(output_path),
-        ]
-        if resume_tag is not None:
-            command.extend(("--resume-tag", resume_tag))
-        result = subprocess.run(
-            command,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env={key: value for key, value in os.environ.items() if key != "GITHUB_OUTPUT"},
-        )
-        values: dict[str, str] = {}
-        if output_path.exists():
-            for line in output_path.read_text(encoding="utf-8").splitlines():
-                key, value = line.split("=", 1)
-                values[key] = value
-        return result, values
+        if resume_tag is None:
+            return self.query("--prepare")
+        return self.query("--prepare", "--resume-tag", resume_tag)
 
-    def query(
-        self,
-        option: str,
-        value: str | None = None,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    def query(self, *args: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
         output_path = self.root / ".git" / "query-output.txt"
         output_path.unlink(missing_ok=True)
-        command = [
-            sys.executable,
-            str(SCRIPT),
-            "--root",
-            str(self.root),
-            option,
-        ]
-        if value is not None:
-            command.append(value)
-        command.extend(("--github-output", str(output_path)))
+        command = [sys.executable, str(SCRIPT), "--root", str(self.root), *args, "--github-output", str(output_path)]
         result = subprocess.run(
             command,
             check=False,
@@ -234,6 +197,14 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertEqual(values["version"], "1.0.1")
         self.assertEqual(values["mode"], "initial")
         self.assertEqual(values["bump"], "initial")
+
+    def test_run_lookup_refuses_a_tag_with_two_owners(self) -> None:
+        self.repo.commit_all("candidate")
+        self.repo.git("tag", "-a", "v1.0.1", "-m", "Release-Run-ID: 12345", "-m", "Release-Run-ID: 67890")
+        result, outputs = self.repo.query("--lookup-run-id", "12345")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ambiguous", result.stderr)
+        self.assertFalse(outputs)
 
     def test_run_lookup_resumes_annotated_release_after_main_advances(self) -> None:
         self.tag_baseline_and_advance()

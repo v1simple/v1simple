@@ -58,6 +58,8 @@ def require_public(api, tag, release_id):
 def complete_release(api, tag, sha, expected, directory, require_current):
     require_current()
     release = api.lookup(tag)
+    if (release is None or release["draft"]) and package.package_inventory(directory) != expected:
+        raise ReleaseError("local attachment bytes changed after packaging")
     if release is None:
         require_current()
         prefix = f"https://github.com/{api.repository}/releases/download/{tag}"
@@ -83,9 +85,6 @@ def complete_release(api, tag, sha, expected, directory, require_current):
         return current["draft"]
 
     if release["draft"]:
-        # Verify local upload inputs before touching an interrupted draft.
-        if package.package_inventory(directory) != expected:
-            raise ReleaseError("local attachment bytes changed after packaging")
         assets = api.assets(release_id, expected)
         for name, wanted in expected.items():
             item = assets.get(name)
@@ -105,8 +104,7 @@ def complete_release(api, tag, sha, expected, directory, require_current):
                 raise ReleaseError(f"could not confirm draft asset upload: {name}")
             if acknowledged is not None and numeric_id(acknowledged) != numeric_id(uploaded):
                 raise ReleaseError(f"draft asset ID changed after upload: {name}")
-        # A lost publication acknowledgement is resolved by ID. Never repeat
-        # a write in response to a transport error.
+        # Resolve a lost publish acknowledgement by reading the same release ID.
         draft_snapshot = verified_assets(api, release_id, expected)
         if still_draft():
             if verified_assets(api, release_id, expected, download=False) != draft_snapshot:

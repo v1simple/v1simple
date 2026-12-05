@@ -1,18 +1,15 @@
 # Building and maintaining V1Simple
 
 For installation and everyday use, start with the [README](../README.md).
-Run the commands below from the repository root.
+Run commands from the repository root.
 
 ## Build from source
 
-Install the pioarduino Core version declared in [host_tools.json](../config/host_tools.json),
-plus a Node.js version accepted by `interface/package.json`:
+Use `interface/package.json`’s Node.js version and pinned [pioarduino Core](../config/host_tools.json). First build needs network.
 
 ```sh
 python3 -m pip install "$(python3 scripts/host_tools.py get pioarduino_requirement)"
 ```
-
-From the repository root:
 
 ```sh
 ./build.sh          # build the web interface and default firmware
@@ -20,35 +17,14 @@ From the repository root:
 ./build.sh --all    # build, flash LittleFS and firmware, then monitor serial
 ```
 
-Ordinary builds and `--upload` build the embedded web interface and firmware
-without changing `data/` or running the separate audio staging and capacity
-checks. PlatformIO manages its normal toolchain dependencies, including its
-internal LittleFS support. The first build needs network access for project and
-npm dependencies. If using an existing PlatformIO installation, set `PIO_CMD` to
-its executable. The selected `--env` also reaches filesystem staging and
-capacity checks. `scripts/build_production_artifacts.sh` uses `PIO_CMD` and
-`PIO_ENV` for its firmware, filesystem and verification steps.
+**`--all` overwrites LittleFS.** Check SD-backed profiles first. Ordinary build/upload leaves `data/` untouched.
 
-No GitHub release or version flag is needed for `./build.sh --clean --all`.
-The command prints the firmware version before building. Both editions use the
-tag version at a release tag, or the next candidate version calculated from the
-latest release tag in the checkout’s history. With no release tag available
-(including a source archive), the command uses the version in `include/config.h`.
-A local build is not a published release. The serial boot log also identifies
-the source commit when Git metadata is available. Direct PlatformIO builds
-outside `build.sh` retain their development version behavior.
+- `PIO_CMD` selects PlatformIO. `--env` selects firmware and filesystem. Production builds honor `PIO_CMD`/`PIO_ENV`.
+- Filesystem writes (`--upload-fs`, `--all`, `--reset`) check staged audio and capacity. Without `--skip-web`, install the version printed by `python3 scripts/host_tools.py get littlefs-python` in the selected interpreter. `pio pkg install` prepares packages. Missing dependencies print install instructions.
+- `--skip-web` and direct `pio run` reuse a verified frontend. If stale, run `npm run build` in `interface/`. Filesystem reuse also verifies the staged audio manifest.
+- `./build.sh --clean --all` prints the tag version, next candidate, or `include/config.h` without tags. Both editions follow this rule. Boot logs include the Git commit when available. Direct PlatformIO uses development versioning.
 
-Run `V1_RELEASE_VERSION=<version> ./scripts/build_production_artifacts.sh`
-on the clean release commit before packaging. Keep untracked files outside the
-checkout and keep ignored build inputs out of source directories. The build
-records the source commit, hashes of the four flash images, partition offsets
-and sizes, and qualified Arduino inputs. The packager checks the staged images
-and layout against that record, verifies the embedded firmware version, and
-produces a [corresponding source archive](ARDUINO_ESP32_REBUILD.md).
-
-Package the completed build into a new or empty directory selected by
-`--release-dir`. Use the version selected by `scripts/prepare_release.py --prepare`
-and the full source commit in its name, for example:
+**Package a release.** Use a clean commit, no untracked files or ignored source inputs. Select the version with `scripts/prepare_release.py --prepare`, run `V1_RELEASE_VERSION=<version> ./scripts/build_production_artifacts.sh`, then package into an empty or new directory.
 
 ```sh
 release_version=2.5.0
@@ -57,37 +33,9 @@ python3 scripts/package_release_artifacts.py --version "v${release_version}" \
   --release-dir "../v1simple-release-v${release_version}-${release_sha}"
 ```
 
-The packager rejects a nonempty destination. An existing ignored `release/`
-directory may contain an older package; each package belongs to its recorded
-commit and build variant. For the car edition, build with
-`PIO_ENV=esp32-s3-car-install`, package with `--env esp32-s3-car-install`, and
-choose a separate output directory with a `-car` suffix. See
-[installation and recovery](INSTALLATION.md#upgrading-existing-device-data) for
-standard versus car updates, preserving versus fresh installs, and retrying an
-interrupted transfer.
+Packaging verifies four image hashes, partition layout and embedded version, and includes [corresponding source](ARDUINO_ESP32_REBUILD.md). Old `release/` output may be stale. For car use `PIO_ENV=esp32-s3-car-install`, `--env esp32-s3-car-install` and a `-car` destination. [Installation and recovery](INSTALLATION.md#upgrading-existing-device-data)
 
-Read-only standalone release packaging can run without PlatformIO when supplied
-`--build-dir`, `--partitions`, `--flash-mode`, `--flash-freq`, `--flash-size`
-and the build's installed `--arduino-source-dir`.
-Without those explicit inputs, `scripts/package_release_artifacts.py` resolves
-the selected environment through its PlatformIO interpreter. Missing selected
-tools fail the check; another home installation is not substituted.
-
-Without `--skip-web`, filesystem operations (`--upload-fs`, `--all`, and `--reset`) also require
-the `littlefs-python` version from `python3 scripts/host_tools.py get littlefs-python`
-in the Python interpreter reported by the selected
-PlatformIO executable. Before staging audio, `build.sh` checks that version and
-prepares the platform and framework packages with `pio pkg install`. A missing
-dependency reports the installation command for that exact Python interpreter.
-These operations retain audio completeness and filesystem capacity checks.
-
-`--skip-web` and direct `pio run` reuse only an unchanged, verified frontend
-build. If it is missing or stale, run `npm run build` in `interface/` first.
-For filesystem uploads, `--skip-web` also checks that existing audio staging
-matches the complete audio manifest before reusing it.
-
-`--all` overwrites internal LittleFS data. Confirm SD-backed storage before
-relying on saved profiles.
+Without PlatformIO, supply `--build-dir`, `--partitions`, `--flash-mode`, `--flash-freq`, `--flash-size` and the installed `--arduino-source-dir`. Otherwise packaging uses the selected PlatformIO interpreter.
 
 ## Verify a change
 
@@ -139,36 +87,18 @@ in this repository.
 
 ### Local checks
 
-Before the release window, run the focused checks in parallel from a clean
-checkout. Run the Linux command with Docker or Podman and the replay command on
-native macOS.
+From a clean checkout, run Linux preflight (Docker or Podman) and native macOS replay in parallel.
 
 ```sh
 ./scripts/run_clean_linux_ci.sh --engine docker --preflight-only
 ./scripts/run_macos_replay_tests.sh
 ```
 
-Linux starts with the pinned Ubuntu amd64 image and the CI bootstrap. It
-acquires cold PlatformIO packages, checks the selected interpreter after that
-install, exercises the three-attempt retry bound, installs and audits npm
-dependencies, and runs the audio-grader, newer-first event-log retention and
-offline Android suites. The console reports exit codes and elapsed time for
-each completed stage. Keep the printed `.artifacts/clean-linux-*` directory
-with its checkout SHA, environment, stage logs and exit status. A cold failure
-stops subsequent stages. Use its stage command for diagnosis in the equivalent
-bootstrapped Ubuntu environment, then repeat the cold command if bootstrap,
-acquisition, the lockfile or the selected toolchain changed.
+Pinned Ubuntu amd64 runs CI bootstrap, cold PlatformIO acquisition and interpreter checks, the three-attempt retry, npm install/audit, audio, event-log retention and offline Android tests. Keep `.artifacts/clean-linux-*` for SHA, environment, commands, timings and exit codes. Diagnose the first failed stage in bootstrapped Ubuntu. Repeat cold preflight after bootstrap, acquisition, lockfile or toolchain changes.
 
-The macOS command reports separate Swift replay and peripheral lifecycle
-results. Use `./scripts/run_macos_replay_tests.sh swift` or
-`./scripts/run_macos_replay_tests.sh lifecycle` to repeat one suite. It uses the
-hosted Xcode from `config/host_tools.json` when installed, then the local Xcode or
-selected developer tools. Set `DEVELOPER_DIR` to select a particular Xcode.
+Repeat a macOS suite with `./scripts/run_macos_replay_tests.sh swift` or `./scripts/run_macos_replay_tests.sh lifecycle`. Set `DEVELOPER_DIR` to override the Xcode pin in `config/host_tools.json` or local developer tools.
 
-The offline Android policy checks use a host JDK (17 or later), without an
-Android SDK, emulator or device. The Linux CI bootstrap installs the JDK. On
-macOS, set `JAVA_HOME` to an installed JDK if `java` and `javac` on `PATH` do not
-work. Run the same five-module block used by the normal gate with:
+The five offline Android modules require JDK 17+ only. Linux bootstrap installs it. On macOS set `JAVA_HOME` if `java` or `javac` is unavailable.
 
 ```sh
 bench_python="$(./scripts/bench_python.sh --visual)"
@@ -251,22 +181,9 @@ tests, with explicit limits on what each fix proves and a bounded agent prompt.
 
 ## Releases
 
-Successful push CI for the current public `main` qualifies a release.
-After the early checks, freeze the reviewed commit. Use the native privacy
-check, then run `./scripts/ci-test.sh` from the clean checkout. The normal push
-hook requires the full gate marker for the exact SHA, including after a
-docs-only amendment. For an authorized push, review the Linux and macOS CI
-results and the CodeQL and Code Quality analyses for that SHA. Release accepts
-successful push-origin CI for its own repository and current `main`. A local
-run or workflow dispatch is diagnostic evidence. Additional versioned local
-standard and car package audits can overlap hosted CI after the exact native
-gate. Use separate package destinations for each edition.
+Check privacy and run `./scripts/ci-test.sh` on the exact clean commit, including docs changes. The push hook checks its marker. After an authorized push, review Linux, macOS, CodeQL and Code Quality. Only successful push CI on this repository’s current `main` qualifies. Local edition audits may overlap hosted CI.
 
-For a transient failure with unchanged SHA and inputs, save the original
-attempt's logs and job IDs before retrying. Set `run`, `attempt` and `sha` to
-the failing run ID, attempt number and full commit. Set `receipts` to a new
-directory outside the checkout. The Linux failure artifact includes the
-attempt number.
+**Retry unchanged CI inputs.** Set `run`, `attempt`, `sha` to run ID, attempt and full commit. Save evidence under a new external `receipts` directory. Download the Linux artifact if available.
 
 ```sh
 mkdir -p "$receipts"
@@ -277,48 +194,12 @@ gh run download "$run" --name "ci-test-log-$sha-attempt-$attempt" \
   --dir "$receipts/run-$run-attempt-$attempt"
 ```
 
-Download the artifact if the Linux job produced one. When retry is authorized,
-`gh run rerun "$run" --job "$job"` uses the failed job's `databaseId` and
-includes its dependents. Use `gh run rerun "$run" --failed` when several jobs
-need retry. Retain independent successes on the same inputs. If a managed scan
-cannot be restarted or a run was deleted, keep the required check open until
-an authoritative run supplies it. For a source, fixture or toolchain fix,
-pass the focused regression first, then qualify the new SHA with the exact
-native gate and its own push-origin hosted results. Retry an interrupted
-publication from its original Release run to retain its release identity.
+When authorized, use `gh run rerun "$run" --job "$job"` for one job’s `databaseId` and dependents, or `gh run rerun "$run" --failed` for several. Keep passing jobs. Missing runs/scans need authoritative replacements. Changed inputs require focused regression, exact native gate and push CI on the new SHA.
 
-Patch is the default and is derived from the newest strict semantic-version
-tag. To select the next minor or major, change `FIRMWARE_VERSION` in the
-reviewed product change to exactly that next version. Arbitrary version jumps
-are rejected.
+**Publish or resume.** Default is the next patch after the newest strict semantic-version tag. Set `FIRMWARE_VERSION` to exactly the next minor or major for that increment. Release verifies embedded version and reserves an annotated tag on the CI commit. Release and Pages recheck remote `main` and tags after reservation and before publication. Concurrent pushes can leave unused tags or arrive after the last check.
 
-Release builds inject the selected version, verify it in the firmware binary,
-and reserve an annotated tag on the exact commit that passed CI. Release and
-Pages eligibility checks reread remote `main` and tags after reservation and
-immediately before each hosted publication. Git omits an unchanged branch from
-a tag push, and GitHub Release and Pages operations occur separately from ref
-reads. An intervening push can leave an unused, append-only version tag. If a
-check sees newer `main`, the run skips a new GitHub Release and Pages. The
-original Release run can finish its interrupted draft. Once public, it verifies
-the complete standard attachment set byte for byte. Its Pages job reconstructs
-the installer from those attachments and the qualified checkout. Missing,
-additional or different assets stop recovery. Use a new qualified version for
-an intentional change. A repeated CI completion on an already reserved commit
-defers to the original Release run. Runs created before this behavior retain
-their original workflow on rerun. Verify a legacy public release read-only
-before choosing a separate recovery.
-New commits may still arrive after the last remote check while a hosted action
-is underway. [CHANGELOG.md](../CHANGELOG.md) is the curated summary. Generated
-notes and history live in GitHub Releases.
+- **Interrupted draft or repeated CI** — resume the original Release run for the reserved commit.
+- **Already public** — compare standard attachments byte-for-byte. A match skips release writes. Missing, extra or different assets stop recovery. Intentional changes need a new version.
+- **Interrupted Pages** — rebuild from verified attachments and checkout. Legacy retries retain their workflow. Verify legacy bytes read-only first.
 
-After Release and Pages finish, verify public downloads in a separate read-only
-run. Resolve the annotated tag to the candidate and confirm the expected stable
-release and latest status. Download every expected asset, compare published
-sizes and digests, and record SHA-256 for each. Download the canonical Pages
-manifests and binaries and compare them with GitHub and the committed installer
-files. The fresh manifest must start the merged image at offset `0`. The
-preserving manifest must declare the app at `131072` with its actual length
-and SHA-256, and the merged image must contain those exact app bytes at that
-offset. Verify the corresponding-source receipt against the tag, commit and app
-hash, then recheck public release identity. Repeat the public check if the
-served bytes change. Local car packages have their own build and audit records.
+**After publication**, independently verify tag→commit and stable/latest identity. Download all assets, compare sizes/digests and record SHA-256. Compare canonical Pages files with GitHub and qualified installer files. Fresh `manifest.json` writes `merged-firmware.bin` at zero. Preserving `manifest-update.json` writes `firmware-update.bin` at 131072 with its exact size and SHA-256. Match those bytes inside the merged image. Match corresponding-source receipt to tag, commit and app hash. Recheck identity. Repeat if served bytes change. Audit car separately. [Changelog](../CHANGELOG.md)

@@ -143,6 +143,10 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.assertIn('href="first-use.html"', installer_html)
             self.assertNotIn('../interface/static/first-use.html', installer_html)
             self.assertEqual(calls[0][1:3], ["scripts/generate_web_bundle.py", "verify-firmware"])
+            self.assertEqual(calls[1][-8:], [
+                "0x0", str(release / "bootloader.bin"), "0x8000", str(release / "partitions.bin"),
+                "0x20000", str(release / "firmware.bin"), "0xda0000", str(release / "littlefs.bin"),
+            ])
             self.assertEqual(len(calls), 4)
 
     def test_package_stops_before_merge_when_firmware_web_bundle_is_stale(self) -> None:
@@ -395,6 +399,27 @@ class ReleaseArtifactTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exceeds app partition"):
                 manifests.validate_release_images(release, partitions)
 
+    def test_fresh_manifest_only_accepts_qualified_bytes_and_erased_gaps(self) -> None:
+        partitions = manifests.read_partitions(manifests.DEFAULT_PARTITIONS)
+        storage = partitions["storage"]
+        for case in ("gap", "trailing-byte", "short-filesystem", "long-filesystem"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                release = self.make_build(root)
+                shutil.copyfile(release / manifests.APP_IMAGE, release / manifests.UPDATE_IMAGE)
+                if case.endswith("filesystem"):
+                    with (release / "littlefs.bin").open("r+b") as image:
+                        image.truncate(storage.size + (1 if case == "long-filesystem" else -1))
+                self.write_merged_image(release)
+                if case in ("gap", "trailing-byte"):
+                    with (release / manifests.FRESH_IMAGE).open("r+b") as merged:
+                        merged.seek(storage.end if case == "trailing-byte" else partitions["app"].offset - 1)
+                        merged.write(b"x")
+                with self.assertRaises(ValueError):
+                    manifests.write_manifests(release, "v2.0.3", partitions)
+                self.assertFalse((release / manifests.FRESH_MANIFEST).exists())
+                self.assertFalse((release / manifests.UPDATE_MANIFEST).exists())
+
     def test_installer_rejects_unpinned_module_without_integrity(self) -> None:
         with tempfile.TemporaryDirectory(prefix="installer_dependency_") as temporary:
             site = Path(temporary)
@@ -454,6 +479,27 @@ class ReleaseArtifactTests(unittest.TestCase):
                 "argv",
                 ["checker", "--site-dir", str(site), "--template-only"],
             ):
+                self.assertEqual(installer.main(), 1)
+
+
+    def test_preserving_action_rejects_the_erase_capable_stock_control(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            site = root / "web-installer"
+            shutil.copytree(installer.ROOT / "web-installer", site)
+            (root / "interface").symlink_to(installer.ROOT / "interface", target_is_directory=True)
+            page = site / "index.html"
+            template = page.read_text(encoding="utf-8")
+            start = template.index('<button id="preserve-install"')
+            end = template.index("</button>", start) + len("</button>")
+            stock = (
+                '<esp-web-install-button data-install-mode="preserve" manifest="manifest-update.json">'
+                '<button slot="activate" data-goatcounter-click="install-intent-preserve">Update and preserve data</button>'
+                '</esp-web-install-button>'
+            )
+            with mock.patch.object(installer.sys, "argv", ["checker", "--template-only", "--site-dir", str(site)]):
+                self.assertEqual(installer.main(), 0)
+                page.write_text(template[:start] + stock + template[end:], encoding="utf-8")
                 self.assertEqual(installer.main(), 1)
 
 

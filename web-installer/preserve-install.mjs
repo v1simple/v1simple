@@ -1,5 +1,4 @@
-// The stock ESP Web Tools dialog offers a chip erase even for app-only images.
-// Use its public flash API with an explicit false instead of that dialog.
+// The stock dialog offers a chip erase. A preserving update calls flash with erase disabled.
 const APP_OFFSET = 0x20000;
 const APP_SIZE = 0xD80000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
@@ -13,8 +12,7 @@ async function verifiedFirmware(response, part, crypto, refreshDownloadDeadline)
   try {
     const encoding = response.headers.get('Content-Encoding');
     const length = response.headers.get('Content-Length');
-    // Fetch decompresses encoded responses; their Content-Length describes the
-    // encoded body. The streaming bound below always checks the decoded bytes.
+    // Compressed Content-Length measures different bytes than Fetch delivers.
     if ((!encoding || encoding === 'identity') && length !== null &&
         (!/^[0-9]+$/.test(length) || Number(length) !== part.size)) {
       throw new Error('Firmware download length does not match the release. Nothing was written.');
@@ -43,7 +41,7 @@ async function verifiedFirmware(response, part, crypto, refreshDownloadDeadline)
     return new Blob([data], { type: 'application/octet-stream' });
   } finally {
     if (!complete) {
-      try { await reader.cancel(); } catch { /* Release a failed download where possible. */ }
+      try { await reader.cancel(); } catch { /* Already disconnected. */ }
     }
     reader.releaseLock();
   }
@@ -92,6 +90,7 @@ export function bindPreserveInstaller(root, {
     busy = true;
     confirm.disabled = true;
     close.disabled = true;
+    progress.hidden = true;
     status.textContent = 'Choose your device. Keep the cable connected until the update completes.';
     let port;
     let firmwareURL;
@@ -101,8 +100,7 @@ export function bindPreserveInstaller(root, {
     let flashInvoked = false;
     let failure;
     try {
-      // Must run directly inside the click handler, before any await, so the
-      // browser's permission prompt retains the user's activation.
+      // Web Serial needs the user's click before the first await.
       port = await serial.requestPort();
       if (!prepared) {
         const download = new AbortController();
@@ -137,8 +135,7 @@ export function bindPreserveInstaller(root, {
       }
       const { manifestPath, manifest, build, part, firmware } = prepared;
       firmwareURL = createObjectURL(firmware);
-      // The pinned flash API fetches parts itself. Give it only these verified
-      // bytes, so a second remote download cannot change the image being written.
+      // The flasher fetches the part itself. Pin it to the verified bytes.
       const verifiedManifest = {
         ...manifest,
         builds: [{ ...build, parts: [{ ...part, path: firmwareURL }] }],
@@ -151,8 +148,7 @@ export function bindPreserveInstaller(root, {
         status.textContent = state.message;
         if (state.state === 'writing') progress.value = state.details.percentage;
         if (state.state === 'finished') finished = true;
-        // The flasher reports write errors before attempting reset/disconnect,
-        // which can throw too. Keep the original failure through that cleanup.
+        // Preserve the write error if reset also fails.
         if (state.state === 'error' && failure === undefined) {
           failure = state.message || 'The device reported a flashing error.';
         }
@@ -160,8 +156,10 @@ export function bindPreserveInstaller(root, {
       if (failure) throw new Error(failure);
       if (!finished) throw new Error('The update did not report completion.');
       recovery = undefined;
+      confirm.hidden = true;
       status.textContent = 'Transfer complete. The firmware and web interface were transferred without replacing device data. Restart the device, then reopen maintenance mode to use the updated interface.';
     } catch (error) {
+      confirm.textContent = 'Retry preserving update';
       const noDeviceSelected = !port && error?.name === 'NotFoundError';
       const message = failure ?? (downloadSignal?.aborted ? DOWNLOAD_TIMEOUT_MESSAGE : error?.message)
         ?? 'The update could not complete.';
@@ -184,17 +182,13 @@ export function bindPreserveInstaller(root, {
     } finally {
       clearTimeout(downloadTimer);
       if (firmwareURL) revokeObjectURL(firmwareURL);
-      // flash normally disconnects itself. Also release the port if an
-      // unexpected error escaped that routine, without opening it ourselves.
       try {
-        if (port && (port.readable || port.writable)) await port.close();
+        if (port?.readable || port?.writable) await port.close();
       } catch {
         status.textContent += ' Disconnect and reconnect the USB cable before retrying.';
       }
       busy = false;
       confirm.disabled = false;
-      confirm.hidden = !recovery;
-      if (recovery) confirm.textContent = 'Retry preserving update';
       close.disabled = false;
       close.textContent = 'Close';
     }

@@ -297,9 +297,11 @@ test('a stalled firmware stream releases the installer without writing and can b
     await pending;
   }
 
-  elements.close.emit('click');
-  elements.install.emit('click');
+  assert.equal(elements.dialog.open, true);
+  assert.equal(elements.confirm.hidden, false);
+  assert.equal(elements.confirm.textContent, 'Retry preserving update');
   await elements.confirm.emit('click');
+  assert.equal(attempt, 2);
   assert.deepEqual(flashedImages, [image]);
   assert.match(elements.status.textContent, /Transfer complete/);
 });
@@ -425,10 +427,7 @@ for (const change of ['offline', 'new release']) {
     elements.install.emit('click');
     await elements.confirm.emit('click');
     assert.match(elements.status.textContent, /write interrupted/);
-    if (elements.confirm.hidden) {
-      elements.close.emit('click');
-      elements.install.emit('click');
-    }
+    assert.equal(elements.confirm.hidden, false);
     await elements.confirm.emit('click');
     assert.match(elements.status.textContent, /Transfer complete/, change);
     assert.deepEqual(attempts, [image, image], change);

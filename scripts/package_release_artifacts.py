@@ -86,15 +86,9 @@ def merge_fresh_image(
         flash.frequency,
         "--flash-size",
         flash.size,
-        "0x0",
-        str(release_dir / manifests.BOOTLOADER_IMAGE),
-        hex(manifests.PARTITION_TABLE_OFFSET),
-        str(release_dir / manifests.PARTITION_TABLE_IMAGE),
-        hex(partitions["app"].offset),
-        str(release_dir / manifests.APP_IMAGE),
-        hex(partitions["storage"].offset),
-        str(release_dir / "littlefs.bin"),
     ]
+    for name, region in manifests.fresh_image_layout(partitions):
+        command.extend((hex(region.offset), str(release_dir / name)))
     run_checked(command)
 
 

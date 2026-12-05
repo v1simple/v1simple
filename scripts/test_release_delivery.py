@@ -185,6 +185,16 @@ class DeliveryTests(unittest.TestCase):
         for name in self.expected:
             self.api.put(name, (self.package / name).read_bytes())
 
+    def test_changed_local_package_leaves_no_draft(self):
+        self.cli()
+        changed = self.work / "changed"
+        shutil.copytree(self.package, changed)
+        (changed / "firmware-update.bin").write_bytes(b"wrong build")
+        error = self.cli("--delivery", "complete", "--directory", str(changed), success=False)
+        self.assertIn("local attachment bytes changed", error)
+        self.assertEqual(self.api.writes, [])
+        self.assertIsNone(self.api.release)
+
     def test_new_release_and_two_pages_attempts(self):
         self.cli()
         self.api.lose_response = {"POST", "PATCH"}

@@ -173,6 +173,26 @@ def next_version(latest: Version, source: Version) -> tuple[Version, str]:
     return candidates["patch"], "patch"
 
 
+def local_version(root: Path) -> Version:
+    """Select a numeric version for build.sh without fetching or publishing."""
+    root = root.resolve()
+    source = read_config_version(root / "include" / "config.h")
+    # Do not use tags from a repository that happens to contain an archive.
+    if not (root / ".git").exists():
+        return source
+    tags = [
+        VersionTag(Version.parse(name[1:]), name)
+        for name in git(root, "tag", "--merged", "HEAD").stdout.splitlines()
+        if name.startswith("v") and SEMVER_RE.fullmatch(name[1:])
+    ]
+    if not tags:
+        return source
+    latest = max(tags, key=lambda tag: tag.version)
+    if resolve_commit(root, latest.name) == resolve_commit(root, "HEAD"):
+        return latest.version
+    return next_version(latest.version, source)[0]
+
+
 def prepare_release(root: Path, resume_tag: str = "") -> dict[str, str]:
     root = root.resolve()
     config_path = root / "include" / "config.h"
@@ -271,6 +291,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--root", type=Path, default=ROOT)
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--prepare", action="store_true")
+    operation.add_argument("--local-version", action="store_true", help="Print the build.sh firmware version")
     operation.add_argument("--select-for-run", metavar="RUN_ID")
     parser.add_argument("--event-sha", default=os.environ.get("EVENT_SHA", ""))
     operation.add_argument("--lookup-run-id", metavar="RUN_ID")
@@ -291,6 +312,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
+        if args.local_version:
+            print(local_version(args.root))
+            return 0
         if args.select_for_run:
             values = select_for_run(args.root.resolve(), args.event_sha, args.select_for_run)
         elif args.latest_tag:

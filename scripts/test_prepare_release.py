@@ -290,6 +290,23 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not an ancestor", result.stderr)
 
+    def test_local_version_matches_release_candidate_without_requiring_clean_tree(self) -> None:
+        def version() -> str:
+            return subprocess.check_output(
+                [sys.executable, str(SCRIPT), "--root", str(self.repo.root), "--local-version"],
+                text=True,
+            ).strip()
+
+        self.repo.commit_all("source")
+        self.assertEqual(version(), "1.0.1")
+        self.repo.git("tag", "v1.0.1")
+        self.assertEqual(version(), "1.0.1")
+        self.repo.add_change("next patch content")
+        self.assertEqual(version(), self.repo.prepare()[1]["version"])
+        self.assertEqual(version(), "1.0.2")
+        self.repo.write_version("1.1.0")
+        self.assertEqual(version(), "1.1.0")
+
     def run_build_hook(self, root: Path, version: str = "", epoch: str | None = None):
         env = MagicMock()
         compiler_env = {} if epoch is None else {"SOURCE_DATE_EPOCH": epoch}

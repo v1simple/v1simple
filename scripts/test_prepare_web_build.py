@@ -24,6 +24,7 @@ class FreshBuildTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         for name in (
             "build.sh", "scripts/prepare_web_build.py", "scripts/host_tools.py", "scripts/build_context.py",
+            "scripts/prepare_release.py", "include/config.h",
             "config/host_tools.json", "interface/package.json",
             "interface/scripts/deploy.js", "interface/scripts/audio-manifest.js",
             "interface/scripts/littlefs-capacity.py", "platformio.ini", "partitions_v1.csv",
@@ -140,6 +141,7 @@ class PlatformPackageManager:
         self.environment.pop("PYTHONPATH", None)
         self.environment.pop("PYTHONHOME", None)
         self.environment.pop("PLATFORMIO_UPLOAD_PORT", None)
+        self.environment.pop("V1_RELEASE_VERSION", None)
         self.environment.update(PATH=f"{self.root / 'bin'}{os.pathsep}{self.environment['PATH']}", PIO_CMD=str(self.pio))
 
     @staticmethod

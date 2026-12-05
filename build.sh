@@ -242,6 +242,14 @@ fi
 
 python3 "$SCRIPT_DIR/scripts/check_platformio_core_version.py" --pio "$PIO_CMD"
 
+# Pin one version across the build and all PlatformIO upload invocations.
+# An explicit release build may still provide its own selected version.
+if [[ -z "${V1_RELEASE_VERSION:-}" ]]; then
+    V1_RELEASE_VERSION="$(python3 "$SCRIPT_DIR/scripts/prepare_release.py" --local-version)"
+fi
+export V1_RELEASE_VERSION
+echo "Firmware version: $V1_RELEASE_VERSION (local build)"
+
 # Build PIO arguments
 PIO_ARGS=(-e "$PIO_ENV")
 if [ -n "$UPLOAD_PORT" ]; then

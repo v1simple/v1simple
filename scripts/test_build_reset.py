@@ -44,6 +44,9 @@ def run_reset(
     (fixture / "scripts" / "platformio_ca_bundle.sh").write_text(":\n", encoding="utf-8")
     (fixture / "scripts" / "check_platformio_core_version.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     (fixture / "scripts" / "prepare_web_build.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    shutil.copy2(ROOT / "scripts/prepare_release.py", fixture / "scripts/prepare_release.py")
+    (fixture / "include").mkdir()
+    (fixture / "include/config.h").write_text('#define FIRMWARE_VERSION "2.5.1"\n', encoding="utf-8")
     shutil.copy2(ROOT / "scripts/check_audio_asset_manifest.py", fixture / "scripts/check_audio_asset_manifest.py")
     (fixture / "config").mkdir()
     (fixture / "config/audio_asset_manifest.json").write_text(
@@ -70,6 +73,8 @@ import json
 import os
 import sys
 with open(os.environ["BUILD_RESET_TEST_LOG"], "a", encoding="utf-8") as log:
+    if os.environ.get("V1_RELEASE_VERSION") != "2.5.1":
+        raise SystemExit("local firmware version not inherited by PlatformIO")
     log.write(json.dumps(sys.argv[1:]) + "\\n")
     if os.environ["BUILD_RESET_FAKE_SERIAL"] == "1" and "upload" in sys.argv:
         port = (sys.argv[sys.argv.index("--upload-port") + 1]
@@ -114,6 +119,7 @@ print("/dev/cu.usbmodemTARGETXXX")
     env = os.environ.copy()
     env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
     env["PIO_CMD"] = str(fake_bin / "pio")
+    env.pop("V1_RELEASE_VERSION", None)
     env["BUILD_RESET_TEST_LOG"] = str(log_path)
     env["BUILD_RESET_FAKE_SERIAL"] = "1" if reset_available else "0"
     env["PLATFORMIO_UPLOAD_PORT"] = inherited_upload_port
@@ -194,6 +200,13 @@ def test_skip_web_reuses_complete_audio_only_filesystem_data() -> None:
         assert_true(["run", "-e", "waveshare-349", "-t", "uploadfs"] in calls,
                     f"complete audio-only staging did not reach simulated uploadfs: {calls}")
         assert_true(not any("erase" in call for call in calls), f"reuse erased data: {calls}")
+
+
+def test_clean_all_selects_and_reports_firmware_version() -> None:
+    result, calls, cleaned = run_reset(confirmation="", arguments=("--clean", "--all"))
+    assert_true(result.returncode == 0, result.stdout + result.stderr)
+    assert_true(cleaned and "Firmware version: 2.5.1 (local build)" in result.stdout, result.stdout)
+    assert_true(["run", "-e", "waveshare-349", "-t", "upload"] in calls, str(calls))
 
 
 def test_build_reuses_frontend_and_firmware_outputs() -> None:
@@ -304,6 +317,7 @@ def main() -> int:
     test_build_failure_happens_before_erase()
     test_skip_web_rejects_missing_filesystem_data()
     test_skip_web_reuses_complete_audio_only_filesystem_data()
+    test_clean_all_selects_and_reports_firmware_version()
     test_build_reuses_frontend_and_firmware_outputs()
     test_option_values_remain_single_arguments()
     test_reset_preserves_port_and_job_arguments()

@@ -54,12 +54,16 @@ class Releases:
         except HTTPError as error:
             if missing_ok and error.code == 404:
                 return None
-            raise
+            raise ReleaseError(f"Release lookup {endpoint} failed with HTTP {error.code}") from error
 
     def listing(self, endpoint):
         page = 1
         while True:
-            with self.request(f"{self.base}{endpoint}?per_page=100&page={page}") as response:
+            try:
+                response = self.request(f"{self.base}{endpoint}?per_page=100&page={page}")
+            except OSError as error:
+                raise ReleaseError(f"could not list releases{endpoint} page {page}: {error}") from error
+            with response:
                 items = json.load(response)
                 if not isinstance(items, list):
                     raise ReleaseError(f"invalid list response for releases{endpoint}")
@@ -122,7 +126,10 @@ class Releases:
                     or target.path != expected_path or target.query or target.fragment):
                 raise ReleaseError("unexpected GitHub upload URL")
             url += "?name=" + quote(path.name)
-            headers = {"Content-Type": "application/octet-stream", "Content-Length": str(path.stat().st_size)}
+            types = {".gz": "application/gzip", ".json": "application/json",
+                     ".md": "text/markdown", ".txt": "text/plain"}
+            headers = {"Content-Type": types.get(path.suffix, "application/octet-stream"),
+                       "Content-Length": str(path.stat().st_size)}
             context = path.open("rb")
         with context as payload:
             try:

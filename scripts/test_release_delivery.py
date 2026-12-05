@@ -34,6 +34,7 @@ class ReleaseFixture(ThreadingHTTPServer):
         self.release = None
         self.assets = {}
         self.writes = []
+        self.upload_types = {}
         self.lose_response = set()
         self.fail_upload = None
         self.bad_body = None
@@ -113,6 +114,8 @@ class Handler(BaseHTTPRequestHandler):
         path = uri.path[len(BASE):]
         query = parse_qs(uri.query)
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.command == "POST" and path == "/42/assets":
+            self.server.upload_types[query["name"][0]] = self.headers.get("Content-Type")
         status, result = self.server.route(self.command, path, query, body)
         if self.command in self.server.lose_response and status in (200, 201, 204):
             self.server.lose_response.remove(self.command)
@@ -189,6 +192,11 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(len(self.api.writes), len(self.expected) + 2)
         self.assertIn("LGPL-2.1.txt", self.api.release["body"])
         self.assertTrue(self.api.release["generate_release_notes"])
+        for name, content_type in (("firmware.bin", "application/octet-stream"), ("LICENSE", "application/octet-stream"),
+                                   ("manifest.json", "application/json"), ("LGPL-2.1.txt", "text/plain"),
+                                   ("THIRD_PARTY_NOTICES.md", "text/markdown"),
+                                   (package.sources.ARCHIVE_NAME, "application/gzip")):
+            self.assertEqual(self.api.upload_types[name], content_type, name)
         self.assertEqual(self.api.release["make_latest"], "true")
         self.env["PUBLICATION_RECEIPT"] = receipt
         original_ids = {n: a[0]["id"] for n, a in self.api.assets.items()}

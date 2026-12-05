@@ -86,7 +86,7 @@ def test_release_publication_is_owned_by_tested_script() -> None:
     positions = [workflow.index(step) for step in steps]
     require(positions == sorted(positions), "publication must verify the package before Pages upload and deployment")
     for guard in ("if: steps.reserve.outputs.deploy_pages == 'true'", "if: steps.site.outputs.eligible == 'true'",
-                  "if: steps.artifact.outputs.artifact_id != ''", "if: steps.final.outputs.eligible == 'true'"):
+                  'if [ -z "$ARTIFACT_ID" ]; then', "if: steps.final.outputs.eligible == 'true'"):
         require(guard in workflow, "missing publication guard: " + guard)
     require("softprops/action-gh-release" not in workflow and "gh release edit" not in workflow,
             "Release writes must go through the draft owner")

@@ -228,10 +228,16 @@ jobs:
 
       - name: Recheck public package and refs
         id: final
-        if: steps.artifact.outputs.artifact_id != ''
+        if: steps.site.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release_publication.py --delivery confirm
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "::error::Pages upload did not return the verified artifact ID."
+            exit 1
+          fi
+          python3 scripts/release_publication.py --delivery confirm
 
       - name: Deploy GitHub Pages installer
         id: deployment

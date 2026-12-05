@@ -131,6 +131,7 @@ class V1DeviceStore {
     V1DeviceMutationResult setDeviceInTheBox(const String& address, const V1InTheBoxSettings& settings);
     V1DeviceSnapshotStatus getInTheBoxForAddressChecked(const String& address, V1InTheBoxSettings& settings) const;
     V1DeviceMutationResult removeDevice(const String& address);
+    bool hasPendingPrimarySave() const { return dirty_; }
     bool hasPendingSave() const { return dirty_ || mirrorDirty_; }
     bool flushPendingSave();
     // Drive admits one save at a time and settles it before any synchronous

@@ -34,6 +34,7 @@ bool stopEventWriterForRestart(int&) {
     if (restartStore->isTerminal()) TEST_ASSERT_FALSE(restartStore->snapshot().returnToMaintenance);
     return loggingSafe;
 }
+void audio_stop_for_maintenance() { restartEvents.push_back("audio-off"); }
 void finishCleanShutdown(int&) { restartEvents.push_back("clean"); }
 void recordRestartDelay(unsigned long duration) {
     TEST_ASSERT_EQUAL_UINT32(50, duration);
@@ -60,25 +61,58 @@ class StorageManager {
 
 class DriveRuntime {
   public:
+    bool maintenanceRestartPending_ = false, parkedDetectorBoot_ = false;
+    bool active_ = true, usbTailBusy_ = false;
+    struct { bool bootReady = true, alpSignalActive = false; } state_;
+    struct { bool live = true; bool hasAlerts() const { return live; } bool hasDisplayRadar() const { return live; } } parser_;
+    struct { bool isAlertActive() const { return false; } } alp_;
+    struct {
+        bool owns = false, restore = false;
+        void process() { restartEvents.push_back("power"); }
+        bool ownsDisplayPresentation() const { return owns; }
+        bool consumeDisplayRestoreRequest() { return std::exchange(restore, false); }
+        bool consumeDisplayBrightnessRestoreRequest() { return true; }
+    } power_;
+    struct {
+        bool isBackpressured() const { return false; }
+        void process() { restartEvents.push_back("detector-data"); }
+    } bleQueue_;
+    struct {
+    template <class Settings> void process(Settings&) { restartEvents.push_back("transport"); }
+    bool isConnected() const { return true; }
+    void setProxyRuntimeEnabled(bool enabled) {
+        TEST_ASSERT_FALSE(enabled); restartEvents.push_back("proxy-off");
+    } } ble_;
+    struct { void setBrightness(uint8_t) { restartEvents.push_back("brightness"); }
+    void showMaintenanceStatus(const char* text) { restartEvents.push_back(text); } } display_;
+    V1SettingsOperationStore& settingsOperations_;
+    bool retryButtonReleased_ = false;
+    void processPeriodicMaintenance(uint32_t, bool, bool, bool, bool) { restartEvents.push_back("job"); }
+    void serviceParkedDetector();
+    bool commitMaintenanceRestart();
+    bool usbMaintenanceAllowed(bool operatorRequested = false) const;
+    void requestUsbMaintenanceBoot(bool operatorRequested = false);
     struct DeviceCheckpoint {
-        bool pending = true, succeeds = true;
-        bool hasPendingSave() const { return pending; }
+        bool pending = true, succeeds = true, primaryOnly = false;
+        bool hasPendingPrimarySave() const { return pending; }
         bool flushPendingSave() {
             TEST_ASSERT_FALSE(bootFlag);
             TEST_ASSERT_TRUE(restartStore->snapshot().returnToMaintenance);
             restartEvents.push_back("snapshot");
-            if (succeeds) pending = false;
+            if (succeeds || primaryOnly) pending = false;
             return succeeds;
         }
     } devices_;
     struct SettingsCheckpoint {
         bool succeeds = true;
+        uint8_t localSliderBrightness() const { return 100; }
         bool save() { restartEvents.push_back("settings"); return succeeds; }
     } settings_;
     StorageManager storage_;
     int events_ = 0, health_ = 0;
     SettingsOperationCoordinator& settingsOperationCoordinator_;
-    explicit DriveRuntime(SettingsOperationCoordinator& coordinator) : settingsOperationCoordinator_(coordinator) {}
+    DriveRuntime(SettingsOperationCoordinator& coordinator, V1SettingsOperationStore& store)
+        : settingsOperations_(store), settingsOperationCoordinator_(coordinator) {}
     bool requestMaintenanceBootRestart();
 };
 
@@ -88,8 +122,11 @@ bool settleV1DeviceStoreSave(DriveRuntime::DeviceCheckpoint&) {
 }
 
 #define delay recordRestartDelay
+static int bootLevel = HIGH;
+#define digitalRead(pin) bootLevel
 #define ESP restartProbe
 #include "maintenance_restart.inc"
+#undef digitalRead
 #undef ESP
 #undef delay
 
@@ -107,7 +144,7 @@ struct RestartFixture {
         [](void*) { return 0; },
         [](int, void*) {},
         [](void* context) { return static_cast<RestartFixture*>(context)->runtime.requestMaintenanceBootRestart(); },
-    }), runtime(coordinator) {
+    }), runtime(coordinator, store) {
         restartStore = &store;
         restartEvents.clear();
         restartCalls = 0;
@@ -141,7 +178,7 @@ void test_restart_checkpoint_or_boot_failure_cannot_consume_return_intent() {
         TEST_ASSERT_TRUE(fixture.store.snapshot().returnToMaintenance);
         TEST_ASSERT_EQUAL_UINT(0, restartCalls);
         TEST_ASSERT_TRUE(std::find(restartEvents.begin(), restartEvents.end(), "logging") == restartEvents.end());
-        if (fault == 3) TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"catalog-writer"}));
+        if (fault == 3) TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"audio-off", "proxy-off", "Entering Maintenance", "catalog-writer", "Restart failed - BOOT retries"}));
     }
 }
 
@@ -156,7 +193,7 @@ void test_restart_ack_failure_rolls_back_boot_flag_or_reports_armed_failure() {
         TEST_ASSERT_EQUAL(!rollbackSucceeds, bootFlag);
         TEST_ASSERT_TRUE(fixture.store.snapshot().returnToMaintenance);
         TEST_ASSERT_EQUAL_UINT(0, restartCalls);
-        TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"catalog-writer", "snapshot", "boot-flag", "rollback-boot-flag"}));
+        TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"audio-off", "proxy-off", "Entering Maintenance", "catalog-writer", "snapshot", "boot-flag", "rollback-boot-flag", "Restart failed - BOOT retries"}));
         mock_preferences::set_fail_writes(false);
         V1SettingsOperationStore reboot;
         TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::LoadStatus::Ready, reboot.begin());
@@ -172,7 +209,7 @@ void test_terminal_service_reenters_only_ack_then_restarts_in_original_order() {
     TEST_ASSERT_TRUE(bootFlag);
     TEST_ASSERT_FALSE(fixture.store.snapshot().returnToMaintenance);
     TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{
-        "catalog-writer", "snapshot", "boot-flag", "logging", "settings", "clean", "delay-50", "restart"}));
+        "audio-off", "proxy-off", "Entering Maintenance", "catalog-writer", "snapshot", "boot-flag", "logging", "settings", "clean", "delay-50", "restart"}));
     fixture.coordinator.process(2100);
     TEST_ASSERT_EQUAL_UINT(1, restartCalls);
 }
@@ -195,8 +232,62 @@ void test_active_restart_and_final_persistence_failures_keep_original_policy() {
     }
 }
 
+void test_parked_job_services_detector_and_power_then_waits_for_deliberate_retry_after_failed_restart() {
+    RestartFixture fixture;
+    auto& runtime = fixture.runtime;
+    runtime.parkedDetectorBoot_ = fixture.store.requiresParkedBoot();
+    TEST_ASSERT_TRUE(runtime.parkedDetectorBoot_);
+    runtime.power_.restore = true;
+    runtime.serviceParkedDetector();
+    TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{
+        "power", "Detector operation", "brightness", "transport", "detector-data", "job"}));
+    catalogWriterSettles = false;
+    TEST_ASSERT_FALSE(runtime.requestMaintenanceBootRestart());
+    restartEvents.clear();
+    bootLevel = HIGH;
+    runtime.serviceParkedDetector();
+    TEST_ASSERT_TRUE((restartEvents == std::vector<std::string>{"power"}));
+    bootLevel = LOW;
+    catalogWriterSettles = true;
+    runtime.serviceParkedDetector();
+    TEST_ASSERT_EQUAL_UINT(1, restartCalls);
+    bootLevel = HIGH;
+}
+
+void test_optional_mirror_failure_allows_restart_after_primary_commit() {
+    RestartFixture fixture;
+    fixture.runtime.devices_.succeeds = false;
+    fixture.runtime.devices_.primaryOnly = true;
+    TEST_ASSERT_TRUE(fixture.runtime.requestMaintenanceBootRestart());
+    TEST_ASSERT_EQUAL_UINT(1, restartCalls);
+}
+
+void test_explicit_usb_can_leave_live_drive_while_implicit_usb_preserves_warnings_and_parked_job() {
+    RestartFixture fixture;
+    auto& runtime = fixture.runtime;
+    runtime.usbTailBusy_ = true;
+    TEST_ASSERT_FALSE(runtime.usbMaintenanceAllowed(false));
+    TEST_ASSERT_TRUE(runtime.usbMaintenanceAllowed(true));
+    runtime.power_.owns = true;
+    TEST_ASSERT_FALSE(runtime.usbMaintenanceAllowed(true));
+    runtime.power_.owns = false;
+    runtime.parkedDetectorBoot_ = true;
+    runtime.usbTailBusy_ = runtime.parser_.live = false;
+    TEST_ASSERT_FALSE(runtime.usbMaintenanceAllowed(false));
+    TEST_ASSERT_FALSE(runtime.usbMaintenanceAllowed(true));
+    runtime.parkedDetectorBoot_ = false;
+    runtime.parser_.live = true;
+    runtime.requestUsbMaintenanceBoot(false);
+    TEST_ASSERT_TRUE(restartEvents.empty());
+    runtime.requestUsbMaintenanceBoot(true);
+    TEST_ASSERT_EQUAL_UINT(1, restartCalls);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_parked_job_services_detector_and_power_then_waits_for_deliberate_retry_after_failed_restart);
+    RUN_TEST(test_optional_mirror_failure_allows_restart_after_primary_commit);
+    RUN_TEST(test_explicit_usb_can_leave_live_drive_while_implicit_usb_preserves_warnings_and_parked_job);
     RUN_TEST(test_restart_checkpoint_or_boot_failure_cannot_consume_return_intent);
     RUN_TEST(test_restart_ack_failure_rolls_back_boot_flag_or_reports_armed_failure);
     RUN_TEST(test_terminal_service_reenters_only_ack_then_restarts_in_original_order);

@@ -1,7 +1,7 @@
 #include "touch_ui_module.h"
 
 #include "audio_beep.h"
-#include <optional>
+
 namespace {
 constexpr int kObdBadgeFlushX = 360;
 constexpr int kObdBadgeFlushY = 0;
@@ -26,10 +26,18 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
         bootReleaseRequired_ = false;
     }
 
+    if (obdPairFeedbackAt_ && static_cast<uint32_t>(nowMs - *obdPairFeedbackAt_) >= OBD_PAIR_FEEDBACK_MS) {
+        obdPairFeedbackAt_.reset();
+        display_->setObdPairFeedback(nullptr);
+        if (!restorePresentationIfOwned() && callbacks_.restoreDisplay) {
+            callbacks_.restoreDisplay(callbacks_.restoreDisplayCtx);
+        }
+    }
+
     // BOOT button handling:
     // - Short press: enter/exit adjust mode
     // - 4s hold/release: request reboot into maintenance mode
-    // - 10s hold/release: OBD manual-pair gesture when eligible
+    // - 10s hold/release: request OBD pairing and show the result
     //
     // Maintenance entry fires on release, not at the threshold, so a user can
     // continue holding to the 10s OBD gesture without being rebooted at 4s.
@@ -38,10 +46,10 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
     }
 
     if (bootInputAllowed && bootPressed) {
-        const unsigned long held = nowMs - bootPressStart_;
+        const uint32_t held = static_cast<uint32_t>(nowMs) - bootPressStart_;
 
         const bool shouldArmObdPair =
-            !brightnessAdjustMode_ && held >= OBD_PAIR_LONG_PRESS_MS && canArmObdPairGesture(nowMs);
+            !brightnessAdjustMode_ && held >= OBD_PAIR_LONG_PRESS_MS && !obdPairBlockReason(nowMs);
         if (shouldArmObdPair != obdPairGestureArmed_) {
             obdPairGestureArmed_ = shouldArmObdPair;
             updateObdIndicatorAttention(obdPairGestureArmed_);
@@ -50,24 +58,17 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
 
     // On release: determine action based on hold duration
     if (bootInputAllowed && !bootPressed && bootWasPressed_) {
-        unsigned long pressDuration = nowMs - bootPressStart_;
-        const bool triggerObdPair = pressDuration >= OBD_PAIR_LONG_PRESS_MS && !brightnessAdjustMode_ &&
-                                    canArmObdPairGesture(nowMs);
-
-        if (obdPairGestureArmed_) {
+        const uint32_t pressDuration = static_cast<uint32_t>(nowMs) - bootPressStart_;
+        if (pressDuration >= OBD_PAIR_LONG_PRESS_MS) {
+            const char* result = obdPairBlockReason(nowMs);
+            if (!result) {
+                result = callbacks_.requestObdManualPairScan(nowMs, callbacks_.requestObdManualPairScanCtx)
+                             ? "QUEUED" : "BUSY";
+            }
+            display_->setObdPairFeedback(result);
+            obdPairFeedbackAt_ = static_cast<uint32_t>(nowMs);
             obdPairGestureArmed_ = false;
             updateObdIndicatorAttention(false);
-        }
-
-        if (triggerObdPair) {
-            if (callbacks_.requestObdManualPairScan) {
-                (void)callbacks_.requestObdManualPairScan(nowMs, callbacks_.requestObdManualPairScanCtx);
-            }
-            {
-                const auto inputs = presentation_->captureForPaint();
-                display_->refreshObdIndicator(inputs.context());
-            }
-            display_->flushRegion(kObdBadgeFlushX, kObdBadgeFlushY, kObdBadgeFlushW, kObdBadgeFlushH);
         } else if (pressDuration >= MAINTENANCE_BOOT_LONG_PRESS_MS) {
             if (callbacks_.requestMaintenanceBoot) {
                 if (brightnessAdjustMode_) {
@@ -78,10 +79,11 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
         } else if (pressDuration >= BOOT_DEBOUNCE_MS) {
             // Detect double-press within DOUBLE_PRESS_WINDOW_MS
             const bool isDoublePress =
-                (lastShortPressReleaseMs_ != 0) && (nowMs - lastShortPressReleaseMs_) < DOUBLE_PRESS_WINDOW_MS;
+                lastShortPressReleaseMs_ &&
+                static_cast<uint32_t>(nowMs - *lastShortPressReleaseMs_) < DOUBLE_PRESS_WINDOW_MS;
             lastShortPressReleaseMs_ = nowMs;
             if (isDoublePress) {
-                lastShortPressReleaseMs_ = 0; // Reset: next press can't triple-trigger
+                lastShortPressReleaseMs_.reset(); // Reset: next press can't triple-trigger
                 if (brightnessAdjustMode_)
                     exitAdjustModeAndSave();
                 if (settings_) {
@@ -126,7 +128,7 @@ void TouchUiModule::suspendForPresentationOwner() {
     bootWasPressed_ = false;
     bootReleaseRequired_ = true;
     obdPairGestureArmed_ = false;
-    lastShortPressReleaseMs_ = 0;
+    lastShortPressReleaseMs_.reset();
     lastVolumeChangeMs_ = 0;
     if (touchHandler_) {
         touchHandler_->requireRelease();
@@ -134,6 +136,8 @@ void TouchUiModule::suspendForPresentationOwner() {
     if (display_) {
         // State-only setter; the warning owner remains the sole flusher. The
         // authoritative redraw after release will paint the cleared attention.
+        obdPairFeedbackAt_.reset();
+        display_->setObdPairFeedback(nullptr);
         presentation_->setObdAttention(false);
     }
 }
@@ -170,14 +174,17 @@ bool TouchUiModule::syncRecoveredSliderSettings(bool applyBrightness) {
     return true;
 }
 
-bool TouchUiModule::canArmObdPairGesture(unsigned long nowMs) const {
-    if (!callbacks_.readObdStatus || !callbacks_.isObdPairGestureSafe) {
-        return false;
+const char* TouchUiModule::obdPairBlockReason(unsigned long nowMs) const {
+    if (!callbacks_.readObdStatus || !callbacks_.requestObdManualPairScan || !callbacks_.isObdPairGestureSafe) {
+        return "UNAVAIL";
     }
-
     const ObdRuntimeStatus status = callbacks_.readObdStatus(nowMs, callbacks_.readObdStatusCtx);
-    return status.enabled && !status.connected && !status.scanInProgress && !status.manualScanPending &&
-           callbacks_.isObdPairGestureSafe(nowMs, callbacks_.isObdPairGestureSafeCtx);
+    if (!status.enabled) return "OFF";
+    if (status.connected) return "LINKED";
+    if (status.scanInProgress) return "SCANNING";
+    if (status.manualScanPending) return "QUEUED";
+    if (!callbacks_.isObdPairGestureSafe(nowMs, callbacks_.isObdPairGestureSafeCtx)) return "USE IDLE";
+    return nullptr;
 }
 
 void TouchUiModule::updateObdIndicatorAttention(bool attention) {

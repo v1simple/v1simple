@@ -47,6 +47,8 @@ struct Backend final : UsbProfileBackend {
     size_t backups = 0;
     size_t applies = 0;
     size_t entries = 0;
+    bool alertActive = false;
+    bool lastEntryWasExplicit = false;
     size_t exits = 0;
     bool allocationFails = false;
     bool applySucceeds = true;
@@ -54,8 +56,13 @@ struct Backend final : UsbProfileBackend {
     std::string source = "retained profile bundle";
     std::string applied;
 
-    Backend() { state.busy = false; }
-    UsbProfileStatus status() const override { ++statusCalls; return state; }
+    Backend() { state.busy = false; state.driveReady = true; }
+    UsbProfileStatus status(bool operatorEntry) const override {
+        ++statusCalls;
+        auto result = state;
+        result.busy |= alertActive && !operatorEntry;
+        return result;
+    }
     uint8_t* allocate(size_t bytes) override {
         ++allocations;
         allocatedBytes = bytes;
@@ -80,7 +87,7 @@ struct Backend final : UsbProfileBackend {
         if (!applySucceeds) std::snprintf(error, errorSize, "storage failure");
         return applySucceeds;
     }
-    void enterMaintenance() override { ++entries; state.maintenance = true; }
+    void enterMaintenance(bool operatorEntry) override { lastEntryWasExplicit = operatorEntry; ++entries; state.maintenance = true; }
     void restartNormal() override { ++exits; state.maintenance = false; }
     void activity(uint32_t) override { ++activities; }
 };
@@ -222,6 +229,35 @@ void test_busy_maintenance_request_is_not_queued_for_later() {
     TEST_ASSERT_EQUAL_UINT32(1, f.backend.entries);
     f.request("normal", 12);
     TEST_ASSERT_EQUAL_UINT32(1, f.backend.exits);
+}
+
+void test_operator_can_enter_during_alert_while_bulk_and_technical_busy_stay_guarded() {
+    Fixture f;
+    f.backend.alertActive = true;
+    contains(f.request("maintenance"), "\"error\":\"busy\"");
+    f.backend.state.busy = true;
+    contains(f.request("operator-maintenance"), "\"error\":\"busy\"");
+    TEST_ASSERT_EQUAL_UINT32(0, f.backend.entries);
+    f.backend.state.busy = false;
+    f.transport.space = 0;
+    f.request("operator-maintenance", 20);
+    f.backend.state.busy = true;
+    f.transport.space = 256;
+    f.tick();
+    TEST_ASSERT_EQUAL_UINT32(0, f.backend.entries);
+    f.backend.state.busy = false;
+    contains(f.request("operator-maintenance", 20), "busy");
+    contains(f.request("operator-maintenance", 21), "restarting");
+    TEST_ASSERT_TRUE(f.backend.lastEntryWasExplicit);
+    TEST_ASSERT_EQUAL_UINT32(1, f.backend.entries);
+}
+
+void test_parked_detector_runtime_never_confirms_ready_drive() {
+    Fixture f;
+    f.backend.state.driveReady = false;
+    contains(f.request("status"), "\"driveReady\":false");
+    contains(f.request("normal"), "drive_unavailable");
+    TEST_ASSERT_EQUAL_UINT32(0, f.backend.exits);
 }
 
 void test_busy_at_transmit_cancels_action_including_cached_retry() {
@@ -462,6 +498,8 @@ int main() {
     RUN_TEST(test_timed_out_partial_frame_discards_suffix_until_newline);
     RUN_TEST(test_normal_denies_every_bulk_operation_before_backend_work);
     RUN_TEST(test_busy_maintenance_request_is_not_queued_for_later);
+    RUN_TEST(test_operator_can_enter_during_alert_while_bulk_and_technical_busy_stay_guarded);
+    RUN_TEST(test_parked_detector_runtime_never_confirms_ready_drive);
     RUN_TEST(test_busy_at_transmit_cancels_action_including_cached_retry);
     RUN_TEST(test_complete_backup_chunks_preserve_binary_bytes_and_fit_tx_ring);
     RUN_TEST(test_crc_matches_independent_standard_vector);

@@ -28,6 +28,7 @@ extern bool i2s_initialized;
 extern i2s_chan_handle_t i2s_tx_chan;
 extern std::atomic<TaskHandle_t> audioTaskHandle;
 
+extern std::atomic<bool> maintenanceAudioStopped;
 extern std::atomic<bool> audio_playing;
 extern std::atomic<bool> amp_is_warm;
 extern std::atomic<unsigned long> amp_last_used_ms;

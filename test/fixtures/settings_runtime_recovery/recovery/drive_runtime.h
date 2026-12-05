@@ -102,6 +102,7 @@ public:
   StorageManager &storage_ = storage;
   V1ProfileManager &profiles_ = profiles;
   RecoveryDevices devices_;
+  bool parkedDetectorBoot_ = false;
   uint32_t observedSettingsRecoveryRevision_ = 0;
   bool usbTailBusy_ = false, connectedPersistenceWindowAnchored_ = false;
   uint32_t connectedPersistenceWindowStartedMs_ = 0;

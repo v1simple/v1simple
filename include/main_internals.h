@@ -39,7 +39,7 @@ void finishCleanShutdown(HealthJournal& health);
 bool requestMaintenanceBoot();
 
 // Consumes the one-shot request; true selects maintenance instead of drive mode.
-bool readAndClearMaintenanceBootRequest();
+bool readAndClearMaintenanceBootRequest(bool maintenanceIfUnavailable = false);
 
 /// Show fatal error on display (if available), wait, then restart.
 void fatalBootError(V1Display& display, RuntimePresentationSource& presentation, const char* message, bool displayAvailable);

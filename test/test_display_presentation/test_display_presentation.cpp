@@ -43,6 +43,7 @@ class WiFiManager {
 #include "../../src/display_frequency_raster_cache.cpp"
 #include "../../src/display_update.cpp"
 #include "../../src/display_screens.cpp"
+#include "../../src/display_sliders.cpp"
 #include "../../src/modules/power/power_module.cpp"
 
 SerialClass Serial;
@@ -435,6 +436,37 @@ class LowBatteryCanvas : public Arduino_Canvas {
     uint8_t size_ = 0;
 };
 
+void test_obd_pair_result_visible_on_repaint_of_sliders_stealth_and_live_alert() {
+    Fixture f;
+    auto* canvas = new LowBatteryCanvas;
+    f.display.setTestCanvas(canvas);
+    const auto inputs = f.source.captureForPaint();
+    f.display.setObdPairFeedback("OFF"); // The ordinary OBD indicator is hidden.
+    const auto paintedResult = [&]() {
+        for (const auto& text : canvas->text) {
+            if (text.value == "OFF") return true;
+        }
+        return false;
+    };
+    f.display.showSettingsSliders(inputs.context(), 180, 60);
+    TEST_ASSERT_TRUE(paintedResult());
+    canvas->resetPaint();
+    f.display.showStealth(inputs.context(), 0, false);
+    TEST_ASSERT_TRUE(paintedResult());
+    canvas->resetPaint();
+    RenderFrame frame;
+    frame.primaryKind = RenderFramePrimaryKind::V1_LIVE;
+    frame.v1Priority = AlertData::create(BAND_K, DIR_REAR, 0, 3, 24180);
+    f.display.renderFrame(frame, inputs.context());
+    TEST_ASSERT_TRUE(paintedResult());
+    TEST_ASSERT_EQUAL_STRING("24.180", f.display.ut_elementCaches().frequency.lastText);
+    canvas->resetPaint();
+    f.display.setObdPairFeedback(nullptr);
+    f.display.refreshObdIndicator(inputs.context());
+    TEST_ASSERT_FALSE(paintedResult());
+    TEST_ASSERT_FALSE(f.display.ut_elementCaches().obd.lastShown);
+}
+
 void test_proxy_labels_keep_large_centered_text_and_slot_color_in_resting_screen() {
     Fixture f;
     auto* canvas = new LowBatteryCanvas;
@@ -677,6 +709,7 @@ void test_paused_detail_replaces_old_digits_and_preserves_live_lamps() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_obd_pair_result_visible_on_repaint_of_sliders_stealth_and_live_alert);
     RUN_TEST(test_proxy_labels_keep_large_centered_text_and_slot_color_in_resting_screen);
     RUN_TEST(test_paused_detail_replaces_old_digits_and_preserves_live_lamps);
     RUN_TEST(test_resting_key_observes_resolved_badge_color_when_transport_stays_fresh);

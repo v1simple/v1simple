@@ -104,6 +104,7 @@ class DriveRuntime : public ConnectionCycleLifecycle {
         obd_.begin(&obdBle_, false, "", 0, -80);
         connectionCycle_.begin(*this);
     }
+    bool parkedDetectorBoot_ = false;
     void syncRecoveredSettings();
     struct {
         bool syncRecoveredSliderSettings(bool) { return false; }

@@ -20,6 +20,24 @@ void V1Display::prepareFullRedrawNoClear(const ResolvedPaintStatus& paint) {
     drawBLEProxyIndicator(paint);        // Redraw BLE icon after screen clear
 }
 
+void V1Display::setObdPairFeedback(const char* label) {
+    if (obdPairFeedback_ == label) return;
+    obdPairFeedback_ = label;
+    dirty_.obdIndicator = true;
+}
+
+void V1Display::drawObdPairFeedback() {
+    if (!obdPairFeedback_) return;
+    const auto rect = DisplayLayout::obdBadgeRect();
+    const int center = rect.x + rect.w / 2;
+    GFX_setTextDatum(MC_DATUM);
+    TFT_CALL(setTextColor)(0xFFFF, PALETTE_BG);
+    TFT_CALL(setTextSize)(2);
+    GFX_drawString(tft_, "OBD", center, rect.y + 8);
+    TFT_CALL(setTextSize)(1);
+    GFX_drawString(tft_, obdPairFeedback_, center, rect.y + 21);
+}
+
 void V1Display::drawObdIndicator(const ResolvedPaintStatus& paint) {
 #if defined(DISPLAY_WAVESHARE_349)
     const bool wantShow = paint.obdShown;
@@ -40,6 +58,10 @@ void V1Display::drawObdIndicator(const ResolvedPaintStatus& paint) {
 
     drawnRegion_.add(badgeRect.x, badgeRect.y, badgeRect.w, badgeRect.h);
     FILL_RECT(badgeRect.x, badgeRect.y, badgeRect.w, badgeRect.h, PALETTE_BG);
+    if (obdPairFeedback_) {
+        drawObdPairFeedback();
+        return;
+    }
     if (!wantShow) {
         return;
     }

@@ -16,8 +16,9 @@ For the soldered-power-button edition, follow the
    For an existing standard installation, choose **Update and preserve data**.
 2. **Start the display.** Press **RESET** after installation. Power on your V1
    Gen 2 with Bluetooth enabled; V1Simple scans for it automatically.
-3. **Customize.** Hold **BOOT** for about four seconds, then release. The device
-   restarts into maintenance mode. Join **V1-Simple** WiFi with password
+3. **Customize.** Hold **BOOT** for four seconds, then release. The device
+   restarts into maintenance mode. V1Simple alerts stop when you enter Maintenance
+   and resume when Drive is ready. Join **V1-Simple** WiFi with password
    **setupv1simple**, then open **[http://192.168.35.5](http://192.168.35.5)**.
 4. **Return to the display.** Click **Exit** at the top of the web page. The
    device restarts into normal operation and disconnects the maintenance WiFi.

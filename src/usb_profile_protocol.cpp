@@ -85,7 +85,8 @@ void UsbProfileProtocol::transmit(uint32_t nowMs) {
         action_ = Action::None;
         return;
     }
-    if (action_ != Action::None && backend_.status().busy) fail(lastId_, "busy");
+    const bool operatorEntry = action_ == Action::OperatorMaintenance;
+    if (action_ != Action::None && backend_.status(operatorEntry).busy) fail(lastId_, "busy");
     if (transport_.availableForWrite() < static_cast<int>(outputLength_)) return;
     // HWCDC can return short despite availableForWrite(). Restart the whole
     // tagged frame on the next tick: its leading newline discards a torn reply.
@@ -96,9 +97,9 @@ void UsbProfileProtocol::transmit(uint32_t nowMs) {
     action_ = Action::None;
     cachedAction_ = Action::None;
     if (action != Action::None) {
-        const auto state = backend_.status();
+        const auto state = backend_.status(operatorEntry);
         if (state.busy) return;
-        if (action == Action::Maintenance && !state.maintenance) backend_.enterMaintenance();
+        if ((action == Action::Maintenance || operatorEntry) && !state.maintenance) backend_.enterMaintenance(operatorEntry);
         if (action == Action::Normal && state.maintenance) backend_.restartNormal();
     }
 }
@@ -177,29 +178,33 @@ void UsbProfileProtocol::dispatch(uint32_t nowMs) {
         if (!*cursor) { fail(id, "bad_request"); return; }
     }
     if (!count || count > 3) { fail(id, "bad_request"); return; }
-    const auto state = backend_.status();
+    const bool operatorEntry = count == 1 && std::strcmp(words[0], "operator-maintenance") == 0;
+    const auto state = backend_.status(operatorEntry);
     char json[220];
     backend_.activity(nowMs);
     transferAt_ = nowMs;
     if (std::strcmp(words[0], "status") == 0 && count == 1) {
         std::snprintf(json, sizeof(json),
-            "{\"ok\":true,\"mode\":\"%s\",\"busy\":%s,\"boot\":%lu,\"git\":\"%.7s\",\"image\":\"%.9s\",\"slot\":%u,\"persist\":%u,\"enabled\":%s}",
-            state.maintenance ? "maintenance" : "normal", state.busy ? "true" : "false",
+            "{\"ok\":true,\"mode\":\"%s\",\"busy\":%s,\"operatorEntry\":true,\"driveReady\":%s,\"boot\":%lu,\"git\":\"%.7s\",\"image\":\"%.9s\",\"slot\":%u,\"persist\":%u,\"enabled\":%s}",
+            state.maintenance ? "maintenance" : "normal", state.busy ? "true" : "false", state.driveReady ? "true" : "false",
             static_cast<unsigned long>(state.boot), state.git, state.image, state.slot, state.persistence,
             state.enabled ? "true" : "false");
         reply(id, json);
         return;
     }
-    const bool enter = std::strcmp(words[0], "maintenance") == 0;
+    const bool enter = operatorEntry || std::strcmp(words[0], "maintenance") == 0;
     const bool normal = std::strcmp(words[0], "normal") == 0;
     if ((enter || normal) && count == 1) {
-        if (enter == state.maintenance) {
+        if (normal && !state.maintenance && !state.driveReady) {
+            fail(id, "drive_unavailable");
+        } else if (enter == state.maintenance) {
             reply(id, state.maintenance ? "{\"ok\":true,\"mode\":\"maintenance\"}" : "{\"ok\":true,\"mode\":\"normal\"}");
         } else if (state.busy) {
             fail(id, "busy");
         } else {
             clearTransfer();
-            action_ = enter ? Action::Maintenance : Action::Normal;
+            action_ = normal ? Action::Normal : Action::Maintenance;
+            if (operatorEntry) action_ = Action::OperatorMaintenance;
             reply(id, "{\"ok\":true,\"mode\":\"restarting\"}");
         }
         return;

@@ -8,6 +8,7 @@
 struct UsbProfileStatus {
     bool maintenance = false;
     bool busy = true;
+    bool driveReady = false;
     uint32_t boot = 0;
     const char* git = "unknown";
     const char* image = "unknown";
@@ -28,13 +29,13 @@ class UsbProfileTransport {
 class UsbProfileBackend {
   public:
     virtual ~UsbProfileBackend() = default;
-    virtual UsbProfileStatus status() const = 0;
+    virtual UsbProfileStatus status(bool operatorEntry) const = 0;
     virtual uint8_t* allocate(size_t bytes) = 0;
     virtual void release(uint8_t* data) = 0;
     virtual bool backup(uint8_t*& data, size_t& length, char* error, size_t errorSize) = 0;
     virtual bool apply(const uint8_t* data, size_t length, bool& backupPending, bool& migrationPending, int& profiles,
                        char* error, size_t errorSize) = 0;
-    virtual void enterMaintenance() = 0;
+    virtual void enterMaintenance(bool operatorEntry) = 0;
     virtual void restartNormal() = 0;
     virtual void activity(uint32_t nowMs) = 0;
 };
@@ -56,7 +57,7 @@ class UsbProfileProtocol {
     static uint32_t crc32(const uint8_t* data, size_t length);
 
   private:
-    enum class Action { None, Maintenance, Normal };
+    enum class Action { None, Maintenance, OperatorMaintenance, Normal };
     void dispatch(uint32_t nowMs);
     void reply(uint32_t id, const char* json);
     void fail(uint32_t id, const char* code, const char* detail = nullptr);

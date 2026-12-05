@@ -104,6 +104,8 @@ public:
         recordContext(context);
         return false;
     }
+    const char* obdPairFeedback = nullptr;
+    void setObdPairFeedback(const char* label) { obdPairFeedback = label; }
     void refreshObdIndicator(const DisplayPaintContext& context) {
         ++refreshObdIndicatorCalls;
         drawObdIndicator(context);
@@ -167,6 +169,7 @@ public:
         lastCardPersistence = CardPersistencePolicy::LiveGrace;
         lastPaintNowMs = lastProfileSelectedAtMs = 0;
         refreshBleIndicatorCalls = refreshObdIndicatorCalls = 0;
+        obdPairFeedback = nullptr;
         showScanningCalls = 0;
         showRestingCalls = 0;
         showDisconnectedCalls = 0;

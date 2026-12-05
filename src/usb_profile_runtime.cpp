@@ -19,10 +19,11 @@ UsbProfileRuntime::UsbProfileRuntime(DriveRuntime& drive, MaintenanceRuntime& ma
                                      SettingsManager& settings, V1ProfileManager& profiles)
     : drive_(drive), maintenance_(maintenance), settings_(settings), profiles_(profiles), protocol_(*this, *this) {}
 
-UsbProfileStatus UsbProfileRuntime::status() const {
+UsbProfileStatus UsbProfileRuntime::status(bool operatorEntry) const {
     UsbProfileStatus result;
     result.maintenance = maintenance_.active();
-    result.busy = result.maintenance ? !maintenance_.usbConfigurationAllowed() : !drive_.usbMaintenanceAllowed();
+    result.busy = result.maintenance ? !maintenance_.usbConfigurationAllowed() : !drive_.usbMaintenanceAllowed(operatorEntry);
+    result.driveReady = drive_.active();
     result.boot = result.maintenance ? maintenance_.bootId() : drive_.bootId();
     result.git = getBuildGitSha();
     result.image = getRuntimeImageId();
@@ -96,7 +97,7 @@ bool UsbProfileRuntime::apply(const uint8_t* data, size_t length, bool& backupPe
     return applied;
 }
 
-void UsbProfileRuntime::enterMaintenance() { drive_.requestUsbMaintenanceBoot(); }
+void UsbProfileRuntime::enterMaintenance(bool operatorEntry) { drive_.requestUsbMaintenanceBoot(operatorEntry); }
 void UsbProfileRuntime::restartNormal() { maintenance_.requestUsbNormalBoot(); }
 void UsbProfileRuntime::activity(uint32_t nowMs) { maintenance_.recordUsbActivity(nowMs); }
 int UsbProfileRuntime::available() { return Serial.available(); }

@@ -88,6 +88,7 @@ static uint8_t lastVolumeRegister() {
 }
 
 void setUp() {
+    maintenanceAudioStopped = false;
     audioWorkerDelayHook = nullptr;
     mockMillis += 10000;
     fs::mock_reset_fs_open_state();

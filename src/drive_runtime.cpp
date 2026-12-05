@@ -122,7 +122,7 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
     Serial.printf("[BootTiming] checkpoint=ble_preinit_begin total=%lu\n",
                   static_cast<unsigned long>(millis() - setupStartMs));
     const uint32_t preInitStartedMs = millis();
-    if (!ble_.initBLE(storage_, preInitSettings.proxyBLE, preInitSettings.proxyName.c_str())) {
+    if (!ble_.initBLE(storage_, !parkedDetectorBoot_ && preInitSettings.proxyBLE, preInitSettings.proxyName.c_str())) {
         Serial.println("BLE pre-initialization failed!");
         fatalBootError(display_, presentation_, "BLE pre-init failed", true);
     }
@@ -139,11 +139,11 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
                   static_cast<unsigned long>(millis() - setupStartMs));
 
     const V1Settings& scanSettings = settings_.get();
-    Serial.printf("Starting BLE scan for V1 (proxy: %s)\n", scanSettings.proxyBLE ? "enabled" : "disabled");
+    Serial.printf("Starting BLE scan for V1 (proxy: %s)\n", !parkedDetectorBoot_ && scanSettings.proxyBLE ? "enabled" : "disabled");
     Serial.printf("[BootTiming] checkpoint=ble_scan_begin total=%lu\n",
                   static_cast<unsigned long>(millis() - setupStartMs));
     const uint32_t scanStartedMs = millis();
-    if (!ble_.begin(storage_, scanSettings.proxyBLE, scanSettings.proxyName.c_str())) {
+    if (!ble_.begin(storage_, !parkedDetectorBoot_ && scanSettings.proxyBLE, scanSettings.proxyName.c_str())) {
         if (ble_.bootScanAwaitingHost()) {
             Serial.println("BLE discovery awaiting host");
             return;
@@ -155,6 +155,18 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
 }
 
 bool DriveRuntime::requestMaintenanceBootRestart() {
+    if (!maintenanceRestartPending_) {
+        maintenanceRestartPending_ = true;
+        audio_stop_for_maintenance();
+        ble_.setProxyRuntimeEnabled(false);
+        display_.showMaintenanceStatus("Entering Maintenance");
+    }
+    if (commitMaintenanceRestart()) return true;
+    display_.showMaintenanceStatus("Restart failed - BOOT retries");
+    return false;
+}
+
+bool DriveRuntime::commitMaintenanceRestart() {
     // A just-connected detector snapshot is intentionally staged in memory so
     // normal driving avoids SD writes during the first ten seconds. A user can
     // request maintenance sooner than that, so this controlled restart is the
@@ -164,7 +176,7 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
         Serial.println("[MaintBoot] ERROR: detector snapshot writer busy; restart cancelled");
         return false;
     }
-    if (devices_.hasPendingSave()) {
+    if (devices_.hasPendingPrimarySave()) {
         bool snapshotSaved = false;
         if (storage_.isSDCard()) {
             StorageManager::SDTryLock sdLock(storage_.getSDMutex(), /*checkDmaHeap=*/false);
@@ -172,7 +184,7 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
         } else {
             snapshotSaved = devices_.flushPendingSave();
         }
-        if (!snapshotSaved) {
+        if (!snapshotSaved && devices_.hasPendingPrimarySave()) {
             Serial.println("[MaintBoot] ERROR: pending detector snapshot save failed; restart cancelled");
             return false;
         }
@@ -211,14 +223,19 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
     return true;
 }
 
-bool DriveRuntime::usbMaintenanceAllowed() const {
-    return active_ && state_.bootReady && !usbTailBusy_ && !power_.ownsDisplayPresentation() &&
-           !parser_.hasAlerts() && !parser_.hasDisplayRadar() && !alp_.isAlertActive() && !state_.alpSignalActive &&
-           !bleQueue_.isBackpressured();
+bool DriveRuntime::usbMaintenanceAllowed(bool operatorRequested) const {
+    if (!active_ || !state_.bootReady || power_.ownsDisplayPresentation()) {
+        return false;
+    }
+    if (maintenanceRestartPending_) return operatorRequested;
+    if (parkedDetectorBoot_) return false; // The accepted detector job owns the return.
+    return operatorRequested ||
+           (!usbTailBusy_ && !parser_.hasAlerts() && !parser_.hasDisplayRadar() && !alp_.isAlertActive() &&
+            !state_.alpSignalActive && !bleQueue_.isBackpressured());
 }
 
-void DriveRuntime::requestUsbMaintenanceBoot() {
-    if (usbMaintenanceAllowed()) (void)requestMaintenanceBootRestart();
+void DriveRuntime::requestUsbMaintenanceBoot(bool operatorRequested) {
+    if (usbMaintenanceAllowed(operatorRequested)) (void)requestMaintenanceBootRestart();
 }
 
 void DriveRuntime::initializeTouchAndUi() {
@@ -355,6 +372,7 @@ void DriveRuntime::start(uint32_t setupStartMs, uint32_t stageStartedMs, esp_res
         return;
     }
     state_.maintenanceBootActive = false;
+    parkedDetectorBoot_ = settingsOperations_.requiresParkedBoot();
     settingsOperationCoordinator_.beginNormalBoot();
     initializeStorageAndProfiles();
 
@@ -772,7 +790,38 @@ void DriveRuntime::finishDriveLoop(bool bleBackpressure, uint32_t loopStartUs, b
     state_.lastLoopUs = finishLoop(bleBackpressure, loopStartUs, forceBleDrain);
 }
 
+void DriveRuntime::serviceParkedDetector() {
+    const uint32_t nowMs = millis();
+    power_.process();
+    if (power_.consumeDisplayRestoreRequest()) {
+        display_.showMaintenanceStatus(maintenanceRestartPending_ ? "Restart failed - BOOT retries" : "Detector operation");
+        if (power_.consumeDisplayBrightnessRestoreRequest()) display_.setBrightness(settings_.localSliderBrightness());
+    }
+    if (maintenanceRestartPending_) {
+        const bool pressed = digitalRead(BOOT_BUTTON_GPIO) == LOW;
+        if (!pressed) retryButtonReleased_ = true;
+        if (pressed && retryButtonReleased_ && !power_.ownsDisplayPresentation()) {
+            retryButtonReleased_ = false;
+            (void)requestMaintenanceBootRestart();
+        } else if (parkedDetectorBoot_ && settingsOperations_.isTerminal()) {
+            settingsOperationCoordinator_.process(nowMs); // Retain the durable return's retry policy.
+        }
+    } else if (!settingsOperations_.snapshot().valid || !settingsOperations_.snapshot().returnToMaintenance) {
+        // An unreadable or ambiguous parked job needs the Maintenance recovery UI.
+        (void)requestMaintenanceBootRestart();
+    } else {
+        ble_.process(settings_);
+        bleQueue_.process();
+        processPeriodicMaintenance(nowMs, ble_.isConnected(), bleQueue_.isBackpressured(), false, false);
+    }
+    vTaskDelay(pdMS_TO_TICKS(1));
+}
+
 void DriveRuntime::tick() {
+    if (active_ && (parkedDetectorBoot_ || maintenanceRestartPending_)) {
+        serviceParkedDetector();
+        return;
+    }
     DriveLoopCoordinator::tick(*this);
 }
 
@@ -1163,6 +1212,7 @@ void DriveRuntime::observeAlertTable(const AlertData* alerts, size_t count, uint
 }
 
 void DriveRuntime::presentProfileIndicator(int slot) {
+    if (parkedDetectorBoot_ || maintenanceRestartPending_) return;
     display_.setProfileIndicatorSlot(slot, static_cast<uint32_t>(millis()));
     const auto inputs = presentation_.captureForPaint();
     display_.drawProfileIndicator(inputs.context());

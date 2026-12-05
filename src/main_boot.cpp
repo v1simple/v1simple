@@ -196,7 +196,7 @@ bool requestMaintenanceBoot() {
     return ok;
 }
 
-bool readAndClearMaintenanceBootRequest() {
+bool readAndClearMaintenanceBootRequest(bool maintenanceIfUnavailable) {
     // Retry before the runtime chooses BLE or maintenance Wi-Fi. After that
     // boundary a pending request belongs to the next boot.
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
@@ -206,7 +206,7 @@ bool readAndClearMaintenanceBootRequest() {
         if (attempt != 2) delay(10);
     }
     Serial.println("[Boot] Maintenance request unavailable; preserving stored intent");
-    return false;
+    return maintenanceIfUnavailable;
 }
 
 void fatalBootError(V1Display& display, RuntimePresentationSource& presentation, const char* message, bool displayAvailable) {

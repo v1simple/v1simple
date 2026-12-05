@@ -23,6 +23,16 @@ void V1Display::showDisconnected(const ResolvedPaintStatus& paint) {
     drawBatteryIndicator(paint);
 }
 
+void V1Display::showMaintenanceStatus(const char* message) {
+    TFT_CALL(fillScreen)(PALETTE_BG);
+    GFX_setTextDatum(MC_DATUM);
+    TFT_CALL(setTextSize)(3);
+    TFT_CALL(setTextColor)(PALETTE_TEXT, PALETTE_BG);
+    GFX_drawString(tft_, message, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
+    currentScreen_ = ScreenMode::Maintenance;
+    DISPLAY_FLUSH();
+}
+
 void V1Display::showMaintenanceMode(const ResolvedPaintStatus& paint, const char* ipAddress, bool stationMode) {
     dirty_.multiAlert = true;
     persistedMode_ = false;
@@ -348,6 +358,7 @@ void V1Display::showStealth(const ResolvedPaintStatus& paint, float speedMph, bo
     TFT_CALL(setTextSize)(10);
     TFT_CALL(setTextColor)(0xFFFF, PALETTE_BG);
     GFX_drawString(tft_, speedText, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
+    drawObdPairFeedback();
 
     DISPLAY_FLUSH();
 

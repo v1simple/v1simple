@@ -878,8 +878,42 @@ void test_capture_detects_loss_of_preceding_mutation_and_recovers_when_restored(
     TEST_ASSERT_EQUAL_UINT32(2, store.snapshot().operationId);
 }
 
+void test_warning_admission_follows_durable_parked_intent_across_boots() {
+    using Store = V1SettingsOperationStore;
+    constexpr char detector[] = "AA:BB:CC:DD:EE:FF";
+    for (auto kind : {Store::Kind::ApplyProfile, Store::Kind::ApplySlot, Store::Kind::FactoryReset, Store::Kind::CaptureProfile}) {
+        setUp();
+        Store store;
+        TEST_ASSERT_EQUAL(Store::LoadStatus::Ready, store.begin());
+        TEST_ASSERT_FALSE(store.requiresParkedBoot());
+        Store::StartResult result;
+        switch (kind) {
+        case Store::Kind::ApplyProfile: result = store.startProfileApply("Highway", detector, true, true); break;
+        case Store::Kind::ApplySlot: result = store.startApply(0, detector, Store::Source::MaintenanceUi, true, true); break;
+        case Store::Kind::FactoryReset: result = store.startFactoryReset(detector, true, true); break;
+        case Store::Kind::CaptureProfile: result = store.startProfileCapture(detector); break;
+        default: TEST_FAIL_MESSAGE("Unexpected parked operation");
+        }
+        TEST_ASSERT_EQUAL(Store::StartStatus::Started, result.status);
+        Store reboot;
+        TEST_ASSERT_EQUAL(Store::LoadStatus::Ready, reboot.begin());
+        TEST_ASSERT_TRUE(reboot.requiresParkedBoot());
+        TEST_ASSERT_TRUE(reboot.beginNormalBoot());
+        TEST_ASSERT_TRUE(reboot.finish(Store::State::Failed, Store::Reason::DetectorTimeout));
+        TEST_ASSERT_TRUE(reboot.requiresParkedBoot());
+        TEST_ASSERT_TRUE(reboot.acknowledgeReturnToMaintenance());
+        Store drive;
+        TEST_ASSERT_EQUAL(Store::LoadStatus::Ready, drive.begin());
+        TEST_ASSERT_FALSE(drive.requiresParkedBoot());
+        TEST_ASSERT_EQUAL(Store::StartStatus::Started,
+            drive.startApply(1, detector, Store::Source::TripleTap, false, false).status);
+        TEST_ASSERT_FALSE(drive.requiresParkedBoot());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_warning_admission_follows_durable_parked_intent_across_boots);
     RUN_TEST(test_mutation_after_downgrade_owns_status_and_new_ids_clear_both_records);
     RUN_TEST(test_ambiguous_unmarked_capture_is_retired_without_replacing_mutation_status);
     RUN_TEST(test_unmarked_capture_survives_alone_and_never_displaces_pending_mutation);

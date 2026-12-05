@@ -49,8 +49,10 @@ schema v3. Current USB v5 retains that slot contract and adds profile-schema-v4
    [UsbProfileProtocol::dispatch()](../../src/usb_profile_protocol.cpp).
    Normal-mode bulk operations are rejected. `DriveRuntime::usbMaintenanceAllowed()`
    in [drive_runtime.cpp](../../src/drive_runtime.cpp) requires boot readiness,
-   no live V1/ALP alert, no power presentation, no USB tail work, and no BLE queue
-   backpressure. Maintenance admission is checked again by
+   an available runtime and transport. Bulk tools use the guarded wire command
+   `maintenance`, which also waits for V1/ALP alerts to clear. An explicit
+   CLI mode switch sends `operator-maintenance` when status advertises
+   `operatorEntry`. Both use the same restart handler. Maintenance writes are checked by
    `MaintenanceRuntime::usbConfigurationAllowed()` in
    [maintenance_runtime.cpp](../../src/maintenance_runtime.cpp).
    Host `Device.mode()` requires the requested mode, a changed boot ID, and

@@ -95,7 +95,7 @@
       <p class="note">Phone proxy and OBD are alternative operating modes. They do not run together. Optional GPS is configured separately in GPS; live GPS acquisition begins after leaving maintenance.</p>
       <details>
         <summary>Opening maintenance for the first time</summary>
-        <p>After installing, press RESET. Hold BOOT for about four seconds, then release to restart into maintenance. Join the V1-Simple WiFi network with password setupv1simple and open http://192.168.35.5 in your browser. Use your saved or SD-restored WiFi details if they differ. Stay connected if your phone reports no internet.</p>
+        <p>After installing, press RESET. Hold BOOT for four seconds, then release to restart into maintenance. Join the V1-Simple WiFi network with password setupv1simple and open http://192.168.35.5 in your browser. Use your saved or SD-restored WiFi details if they differ. Stay connected if your phone reports no internet.</p>
         <p>Change the default WiFi password in Settings. The maintenance interface is available only during a maintenance session.</p>
       </details>
       <div class="footer" data-enhanced hidden><span class="muted">No setting has been saved by this guide.</span><button class="primary" type="button" data-go="1">Learn the display →</button></div>
@@ -131,7 +131,8 @@
         <dt>Three screen taps</dt><dd>When there is no live V1 or ALP alert, cycles to the next of the three Auto-Push slots. Tap in a short sequence. To confirm a profile applied, reopen maintenance and check Profiles or Auto-Push.</dd>
         <dt>Brief BOOT press</dt><dd>Opens brightness and voice-volume sliders. Press again to close and request a save. A live alert can close the sliders so you can see it.</dd>
         <dt>Two quick BOOT presses</dt><dd>Toggles stealth: a simple speed view while connected and idle. “-- MPH” means speed is unavailable. Alerts still take the display.</dd>
-        <dt>Hold BOOT about 4 seconds, then release</dt><dd>Restarts into maintenance. Release at about four seconds; continuing to ten seconds can trigger OBD pairing when eligible.</dd>
+        <dt>Hold BOOT for 4 to under 10 seconds, then release</dt><dd>Restarts into maintenance, even during an alert. V1Simple stops alerts until Drive returns.</dd>
+        <dt>Hold BOOT for 10 seconds or longer, then release</dt><dd>Requests OBD pairing and stays in Drive. The OBD badge shows the result.</dd>
       </dl>
       <div class="footer" data-enhanced hidden><button type="button" data-go="0">← Setup</button><button class="primary" type="button" data-go="2">Check the real device →</button></div>
     </section>

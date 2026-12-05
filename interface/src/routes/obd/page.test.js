@@ -208,7 +208,7 @@ describe('obd route page', () => {
         const { unmount } = render(Page);
 
         await screen.findByText(/saved adapter reconnects automatically/i);
-        expect(screen.getByText(/hold and release BOOT for about 10 seconds/i)).toBeInTheDocument();
+        expect(screen.getByText(/hold BOOT for at least 10 seconds and release/i)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /scan now/i })).not.toBeInTheDocument();
         expect(screen.queryByText(/Polls:/)).not.toBeInTheDocument();
         expect(countCalls(fetchMock, '/api/obd/status')).toBe(0);

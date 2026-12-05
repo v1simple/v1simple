@@ -35,7 +35,8 @@ def build_and_run(build: Path) -> None:
                               "void DriveRuntime::observeAlertTable(")
     (build / "detector_snapshot.inc").write_text(snapshot_owner, encoding="utf-8")
     restart_owner = between(source, "bool DriveRuntime::requestMaintenanceBootRestart()",
-                             "bool DriveRuntime::usbMaintenanceAllowed()")
+                             "void DriveRuntime::initializeTouchAndUi()")
+    restart_owner += between(source, "void DriveRuntime::serviceParkedDetector()", "void DriveRuntime::tick()")
     (build / "maintenance_restart.inc").write_text(restart_owner, encoding="utf-8")
     header = (ROOT / "src/drive_runtime.h").read_text(encoding="utf-8")
     declarations = between(header, "    enum class SnapshotPurpose",

@@ -37,9 +37,10 @@ printed.
 Bulk commands enter maintenance automatically and return to the original mode
 by default. Entry can be rejected while normal operation owns live work. Put
 `--stay-maintenance` before the command to remain in maintenance for a batch;
-`maintenance` and `normal` switch modes explicitly. Mode changes are successful
+`maintenance` explicitly ends Drive alerts and enters Maintenance. Older firmware
+waits for live work to clear. Use `normal` to return to Drive. Mode changes are successful
 only after the host verifies a new boot in the requested mode with unchanged
-firmware identity.
+firmware identity. On current firmware, a return to Drive also requires `driveReady`.
 
 Use `./profiles.sh --port DEVICE status` when more than one USB device is
 present, and close other serial monitors or bench commands first.

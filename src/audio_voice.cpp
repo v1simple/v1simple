@@ -6,6 +6,16 @@
 #include <Arduino.h>
 #include <algorithm>
 
+std::atomic<bool> maintenanceAudioStopped{false};
+
+void audio_stop_for_maintenance() {
+    maintenanceAudioStopped.store(true);
+    if (audio_playing.load() || amp_is_warm.load()) {
+        const auto result = set_speaker_amp(false);
+        if (result != AudioI2cResult::Ok) audio_log_i2c_failure("Maintenance amp disable", result);
+    }
+}
+
 static bool sd_audio_ready = false;
 static const char* AUDIO_PATH = "/audio";
 static fs::FS* audioFS = nullptr; // Filesystem containing audio files
@@ -113,12 +123,14 @@ static TaskHandle_t sdAudioWorkerHandle = nullptr;
 static AudioPlaybackReceipt* sdAudioReceipt = nullptr;
 
 static bool sd_audio_cancel_requested() {
-    return sdAudioReceipt && sdAudioReceipt->state.load() == AudioPlaybackReceipt::State::CancelRequested;
+    return maintenanceAudioStopped.load() ||
+           (sdAudioReceipt && sdAudioReceipt->state.load() == AudioPlaybackReceipt::State::CancelRequested);
 }
 
 // Cancellation and the first PCM submission have one atomic decision. Once
 // Started wins, the worker no longer accesses caller-owned receipt storage.
 static bool start_sd_audio_pcm() {
+    if (maintenanceAudioStopped.load()) return false;
     if (!sdAudioReceipt) return true;
     AudioPlaybackReceipt* receipt = sdAudioReceipt;
     if (!receipt->tryStart()) return false;
@@ -130,6 +142,7 @@ static bool start_sd_audio_pcm() {
 // audio_playing, making an accepted job appear to have failed.
 static AudioPlaybackResult start_sd_audio_task(const SDAudioTaskParams& localParams,
                                                AudioPlaybackReceipt* receipt = nullptr) {
+    if (maintenanceAudioStopped.load()) return AudioPlaybackResult::Unavailable;
     if (audio_playing.exchange(true)) {
         return AudioPlaybackResult::Busy;
     }

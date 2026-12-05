@@ -208,6 +208,15 @@ void test_proxy_only_recovery_preserves_active_phone_and_does_not_arm_later_togg
     TEST_ASSERT_EQUAL_UINT32(0, fixture.drive.obd_.getConnectCallCountForTest());
 }
 
+void test_parked_job_cannot_enable_proxy_from_recovered_settings() {
+    RecoveryFixture fixture;
+    fixture.drive.parkedDetectorBoot_ = true;
+    fixture.drive.ble_.proxyEnabled = false;
+    fixture.recover(false);
+    TEST_ASSERT_TRUE(fixture.drive.settings_.value.proxyBLE);
+    TEST_ASSERT_FALSE(fixture.drive.ble_.proxyEnabled);
+}
+
 void test_unpaired_recovery_does_not_start_automatic_scan_or_connect() {
     RecoveryFixture fixture;
     fixture.runTo(20000);
@@ -289,6 +298,7 @@ int main() {
     RUN_TEST(test_recovery_during_v1_drop_does_not_bypass_teardown);
     RUN_TEST(test_recovery_during_existing_teardown_keeps_acknowledgement_gate);
     RUN_TEST(test_proxy_only_recovery_preserves_active_phone_and_does_not_arm_later_toggle);
+    RUN_TEST(test_parked_job_cannot_enable_proxy_from_recovered_settings);
     RUN_TEST(test_unpaired_recovery_does_not_start_automatic_scan_or_connect);
     return UNITY_END();
 }

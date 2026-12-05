@@ -45,6 +45,7 @@ class DriveLoopCoordinator {
         runtime.processAlpPresentationAndPower(timing.nowMs);
         runtime.processPower(timing.nowMs);
         const bool inSettings = !runtime.powerOwnsPresentation() && runtime.processTouch(timing.nowMs);
+        if (!runtime.active()) return; // BOOT surrendered Drive while requesting Maintenance.
         runtime.servicePowerDisplayOwnership(timing.nowMs);
         const bool powerPresentationOwned = runtime.powerOwnsPresentation();
         const bool settingsOwnsPresentation = inSettings && !runtime.preemptSettingsForLiveAlert();

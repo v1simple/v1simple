@@ -53,8 +53,8 @@ For the standard firmware, follow the browser installer's preparation and
 flashing steps, then reset the board. For a device running the car-install
 edition, follow the [car-install update instructions](#car-install-update).
 
-On a normal boot, the firmware starts scanning for the detector. Hold and
-release **BOOT** after about four seconds to reboot into maintenance mode. Join
+On a normal boot, the firmware starts scanning for the detector. Hold **BOOT**
+for four seconds and release to reboot into maintenance mode. Join
 the default `V1-Simple` network with `setupv1simple`, open
 `http://192.168.35.5`, and change that default password during first setup.
 Use your saved network name and password instead if they were changed or

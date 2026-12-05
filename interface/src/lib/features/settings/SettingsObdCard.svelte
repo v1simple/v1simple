@@ -338,8 +338,8 @@
                     operation. A saved adapter reconnects automatically.
                 </p>
                 <p>
-                    To pair a new OBDLink CX, enable OBD, return to normal operation, then hold and
-                    release BOOT for about 10 seconds while OBD is disconnected.
+                    To pair a new OBDLink CX, enable OBD, return to normal operation, then hold
+                    BOOT for at least 10 seconds and release. The OBD badge shows the result.
                 </p>
             </div>
 

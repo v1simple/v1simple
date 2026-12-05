@@ -62,10 +62,10 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     void start(uint32_t setupStartMs, uint32_t stageStartedMs, esp_reset_reason_t resetReason);
     void tick();
     void stop();
-    bool active() const { return active_; }
+    bool active() const { return active_ && !parkedDetectorBoot_ && !maintenanceRestartPending_; }
     uint32_t bootId() const { return bootId_; }
-    bool usbMaintenanceAllowed() const;
-    void requestUsbMaintenanceBoot();
+    bool usbMaintenanceAllowed(bool operatorRequested = false) const;
+    void requestUsbMaintenanceBoot(bool operatorRequested = false);
 
     void resetConnectionCadence();
     void showInitialScanningScreen();
@@ -118,6 +118,8 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     void serviceDeferredConnectionAutoPush();
     void finalizeBoot(uint32_t setupStartMs, uint32_t& stageStartedMs);
     bool requestMaintenanceBootRestart();
+    bool commitMaintenanceRestart();
+    void serviceParkedDetector();
     DriveLoopTiming beginDriveLoop();
     ConnectionRuntimeSnapshot processConnectionRuntime(uint32_t nowMs);
     void acceptConnectionSnapshot(const ConnectionRuntimeSnapshot& connection);
@@ -236,5 +238,8 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     bool usbTailBusy_ = true;
     uint32_t pendingConnectionAutoPushSession_ = 0;
     uint32_t lastDisplayConfigurationLogMs_ = 0;
+    bool parkedDetectorBoot_ = false;
+    bool maintenanceRestartPending_ = false;
+    bool retryButtonReleased_ = false;
     bool active_ = false;
 };

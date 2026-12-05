@@ -6,6 +6,7 @@
 #include "runtime_presentation_source.h"
 
 #include <Arduino.h>
+#include <optional>
 #include "display.h"
 #include "modules/obd/obd_runtime_module.h"
 #include "settings.h"
@@ -59,7 +60,7 @@ class TouchUiModule {
     void enterAdjustMode();
     void exitAdjustModeAndSave(bool deferPersistence = false);
     bool handleSliderTouch(unsigned long nowMs);
-    bool canArmObdPairGesture(unsigned long nowMs) const;
+    const char* obdPairBlockReason(unsigned long nowMs) const;
     void updateObdIndicatorAttention(bool attention);
 
     // State
@@ -79,16 +80,18 @@ class TouchUiModule {
     unsigned long lastSliderRedrawMs_ = 0;
     bool sliderRedrawPending_ = false;
 
-    unsigned long bootPressStart_ = 0;
+    uint32_t bootPressStart_ = 0;
     bool bootWasPressed_ = false;
     bool bootReleaseRequired_ = false;
     bool obdPairGestureArmed_ = false;
-    unsigned long lastShortPressReleaseMs_ = 0;
+    std::optional<uint32_t> obdPairFeedbackAt_;
+    std::optional<uint32_t> lastShortPressReleaseMs_;
 
     // Timing constants (mirrors previous inline logic)
     static constexpr unsigned long BOOT_DEBOUNCE_MS = 300;
     static constexpr unsigned long MAINTENANCE_BOOT_LONG_PRESS_MS = 4000;
     static constexpr unsigned long OBD_PAIR_LONG_PRESS_MS = 10000;
+    static constexpr uint32_t OBD_PAIR_FEEDBACK_MS = 3000;
     static constexpr unsigned long DOUBLE_PRESS_WINDOW_MS = 600;
     static constexpr unsigned long VOLUME_TEST_DEBOUNCE_MS = 1000;
     static constexpr unsigned long SLIDER_REDRAW_MIN_MS = 50; // Cap slider redraw rate (~20 Hz)

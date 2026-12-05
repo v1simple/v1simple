@@ -20,6 +20,9 @@ enum class AudioPlaybackResult : uint8_t {
 // Set audio volume (0-100%)
 void audio_set_volume(uint8_t volumePercent);
 
+// Retire queued and playing sound before the Maintenance save/restart boundary.
+void audio_stop_for_maintenance();
+
 // Play "Test" for volume confirmation
 void play_test_voice();
 

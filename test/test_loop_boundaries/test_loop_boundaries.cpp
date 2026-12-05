@@ -90,6 +90,7 @@ struct FatalDisplayProbe {
 
 struct FakeDriveRuntime {
     bool activeValue = true;
+    bool requestMaintenanceDuringTouch = false;
     bool presentationOwned = false;
     bool acquirePresentationDuringPower = false;
     bool inSettings = false;
@@ -134,6 +135,7 @@ struct FakeDriveRuntime {
 
     bool processTouch(uint32_t) {
         calls.push_back(Call::TOUCH);
+        if (requestMaintenanceDuringTouch) activeValue = false;
         return inSettings;
     }
 
@@ -275,6 +277,16 @@ void test_drive_coordinator_executes_production_phase_order() {
                  Call::CONNECTION_DISPATCH,
                  Call::PERSISTENCE,
                  Call::FINISH});
+}
+
+void test_maintenance_during_touch_ends_the_drive_pass_before_any_further_output() {
+    FakeDriveRuntime runtime;
+    runtime.requestMaintenanceDuringTouch = true;
+    runtime.liveAlertPresentation = true;
+    DriveLoopCoordinator::tick(runtime);
+    TEST_ASSERT_FALSE(runtime.calls.empty());
+    TEST_ASSERT_EQUAL(Call::TOUCH, runtime.calls.back());
+    TEST_ASSERT_TRUE(runtime.finishCalls.empty());
 }
 
 void test_power_owner_suppresses_touch_and_presentations_but_keeps_runtime_live() {
@@ -535,6 +547,7 @@ void test_fatal_boot_error_transfers_frame_before_wait_and_restart() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_drive_coordinator_executes_production_phase_order);
+    RUN_TEST(test_maintenance_during_touch_ends_the_drive_pass_before_any_further_output);
     RUN_TEST(test_power_owner_suppresses_touch_and_presentations_but_keeps_runtime_live);
     RUN_TEST(test_warning_acquired_during_power_phase_suppresses_same_tick_touch_and_display);
     RUN_TEST(test_live_alert_preempts_power_warning_then_warning_returns_after_clear);

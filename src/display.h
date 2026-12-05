@@ -54,6 +54,7 @@ class V1Display {
     void showDisconnected(const DisplayPaintContext& context);
     // Empty ipAddress means unavailable; stationMode selects STA/DHCP vs setup AP.
     void showMaintenanceMode(const DisplayPaintContext& context, const char* ipAddress = nullptr, bool stationMode = false);
+    void showMaintenanceStatus(const char* message);
     void showResting(const DisplayPaintContext& context, bool forceRedraw = false);
     void showScanning(const DisplayPaintContext& context, bool forceRedraw = true);
     void showStealth(const DisplayPaintContext& context, float speedMph, bool speedValid);
@@ -93,6 +94,8 @@ class V1Display {
 
     // Returns true when the current screen also needs an owner paint of its profile text.
     bool refreshBleIndicator(const DisplayPaintContext& context);
+    // Static pairing result replaces the OBD badge until the control clears it.
+    void setObdPairFeedback(const char* label);
     void refreshObdIndicator(const DisplayPaintContext& context);
     void drawWiFiIndicator(const DisplayPaintContext& context);
     void drawConnectionIndicators(const DisplayPaintContext& context);
@@ -174,6 +177,8 @@ class V1Display {
     void drawVolumeIndicator(const ResolvedPaintStatus& paint, uint8_t mainVol, uint8_t muteVol); // "5V  0M" style
     void drawRssiIndicator(const ResolvedPaintStatus& paint, int rssi);                           // BLE RSSI in dBm
     void drawMuteIcon(bool muted);
+    const char* obdPairFeedback_ = nullptr;
+    void drawObdPairFeedback();
     void drawObdIndicator(const ResolvedPaintStatus& paint);
     void drawGpsIndicator(const ResolvedPaintStatus& paint);
     void drawAlpIndicator(const ResolvedPaintStatus& paint);

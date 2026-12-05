@@ -590,16 +590,26 @@ class Device:
         require(integer(value.get("slot"), 0, 2) and integer(value.get("persist"), 0, 5)
                 and type(value.get("enabled")) is bool and type(value.get("busy")) is bool,
                 "Device returned invalid profile status")
-        return {key: value[key] for key in ("mode", "boot", "git", "image", "slot", "persist", "enabled", "busy")}
+        status = {key: value[key] for key in ("mode", "boot", "git", "image", "slot", "persist", "enabled", "busy")}
+        if value.get("operatorEntry") is True:
+            status["operatorEntry"] = True
+        if "driveReady" in value:
+            require(type(value["driveReady"]) is bool, "Device returned invalid Drive readiness")
+            status["driveReady"] = value["driveReady"]
+        return status
 
-    def mode(self, target, original=None):
+    def mode(self, target, original=None, *, operator_entry=False):
         original = self.status() if original is None else original
         if original["mode"] == target:
+            require(target != "normal" or original.get("driveReady", True), "Drive is unavailable during the Maintenance transition or detector job")
             return original
+        verb = target
+        if operator_entry and target == "maintenance" and original.get("operatorEntry"):
+            verb = "operator-maintenance"
         deadline = self.client.clock() + self.mode_timeout
         while self.client.clock() < deadline:
             try:
-                self.client.command(target, deadline=deadline)
+                self.client.command(verb, deadline=deadline)
             except DeviceError as exc:
                 if exc.code != "busy":
                     raise
@@ -617,7 +627,8 @@ class Device:
                 current = self.status(timeout=min(2, deadline - self.client.clock()), attempts=1)
                 require(all(current[key] == original[key] for key in ("git", "image")),
                         "Firmware identity changed during mode transition")
-                if current["mode"] == target and current["boot"] != original["boot"]:
+                if (current["mode"] == target and current["boot"] != original["boot"]
+                        and (target != "normal" or current.get("driveReady", True))):
                     return current
             except TransportError:
                 pass
@@ -720,7 +731,7 @@ def perform(args, device, announce=print):
     if args.command == "status":
         return device.status()
     if args.command in ("maintenance", "normal"):
-        return device.mode(args.command)
+        return device.mode(args.command, operator_entry=args.command == "maintenance")
     requested = None
     if args.command in ("load", "restore"):
         with args.file.open("rb") as handle:

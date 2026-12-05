@@ -71,6 +71,8 @@ AudioI2cResult set_speaker_amp(bool enable, TickType_t timeoutTicks) {
         return lock.result();
     }
 
+    // A worker waiting for this bus must not re-enable an amp that Maintenance stopped.
+    if (enable && maintenanceAudioStopped.load()) return AudioI2cResult::Busy;
     uint8_t nextConfig = 0;
     uint8_t nextOutput = 0;
     const AudioI2cResult result =

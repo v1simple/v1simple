@@ -53,6 +53,7 @@ uint8_t gBrightnessAtMaintenanceRequest = 0;
 int gPersistCallsAtMaintenanceRequest = 0;
 ObdRuntimeStatus gObdStatus;
 bool gObdSafe = true;
+bool gObdAccept = true;
 int gObdPairRequests = 0;
 void requestMaintenanceBoot(void* /*ctx*/) {
     ++gMaintenanceBootCalls;
@@ -114,6 +115,7 @@ void setUp() {
     gPersistCallsAtMaintenanceRequest = 0;
     gObdStatus = ObdRuntimeStatus{};
     gObdSafe = true;
+    gObdAccept = true;
     gObdPairRequests = 0;
 
     TouchUiModule::Callbacks cbs{};
@@ -123,7 +125,7 @@ void setUp() {
     cbs.isObdPairGestureSafe = [](uint32_t, void*) { return gObdSafe; };
     cbs.requestObdManualPairScan = [](uint32_t, void*) {
         ++gObdPairRequests;
-        return true;
+        return gObdAccept;
     };
     gModule.begin(&gDisplay, &gTouch, &gSettings, cbs, gPresentation);
 }
@@ -323,37 +325,85 @@ void test_obd_release_crossing_threshold_uses_release_duration() {
     TEST_ASSERT_EQUAL_INT(0, gMaintenanceBootCalls);
 }
 
-void test_obd_release_uses_current_safety_and_status_with_maintenance_fallback() {
-    for (bool loseSafety : {false, true}) {
+void test_obd_feedback_uses_status_at_release_and_never_reboots() {
+    struct Case {
+        bool enabled, connected, scanning, pending, idle, accept;
+        int requests;
+        const char* result;
+    };
+    const Case cases[] = {
+        {false, false, false, false, true,  true,  0, "OFF"},
+        {true,  true,  false, false, true,  true,  0, "LINKED"},
+        {true,  false, true,  false, true,  true,  0, "SCANNING"},
+        {true,  false, false, true,  true,  true,  0, "QUEUED"},
+        {true,  false, false, false, false, true,  0, "USE IDLE"},
+        {true,  false, false, false, true,  false, 1, "BUSY"},
+    };
+    for (const auto& c : cases) {
         setUp();
         gObdStatus.enabled = true;
         processInput(1000, true);
         processInput(11000, true);
         TEST_ASSERT_TRUE(gDisplay.lastPresentationStatus.obdAttention);
-        if (loseSafety) {
-            gObdSafe = false;
-        } else {
-            gObdStatus.connected = true;
-        }
-        processInput(11002, false);
-        TEST_ASSERT_EQUAL_INT(0, gObdPairRequests);
-        TEST_ASSERT_EQUAL_INT(1, gMaintenanceBootCalls);
+        gObdStatus.enabled = c.enabled;
+        gObdStatus.connected = c.connected;
+        gObdStatus.scanInProgress = c.scanning;
+        gObdStatus.manualScanPending = c.pending;
+        gObdSafe = c.idle;
+        gObdAccept = c.accept;
+
+        processInput(11000, false);
+        TEST_ASSERT_EQUAL_STRING(c.result, gDisplay.obdPairFeedback);
+        TEST_ASSERT_EQUAL_INT(c.requests, gObdPairRequests);
+        TEST_ASSERT_EQUAL_INT(0, gMaintenanceBootCalls);
         TEST_ASSERT_FALSE(gDisplay.lastPresentationStatus.obdAttention);
+        processInput(13999, false);
+        TEST_ASSERT_EQUAL_STRING(c.result, gDisplay.obdPairFeedback);
+        processInput(14000, false);
+        TEST_ASSERT_NULL(gDisplay.obdPairFeedback);
+        TEST_ASSERT_EQUAL_INT(1, gRestoreDisplayCalls);
     }
 }
 
-void test_ten_second_hold_in_settings_keeps_maintenance_save_fallback() {
+void test_ten_second_hold_in_sliders_requests_pairing_and_keeps_edits() {
     gObdStatus.enabled = true;
     enterAdjustMode(1000);
     gDisplay.activeSliderFromTouch = 0;
     queueTouch(600, 100);
     TEST_ASSERT_TRUE(processInput(1700, false));
     processInput(2000, true);
-    processInput(12000, true);
-    processInput(12002, false);
-    TEST_ASSERT_EQUAL_INT(0, gObdPairRequests);
+    TEST_ASSERT_TRUE(processInput(12000, false));
+    TEST_ASSERT_EQUAL_STRING("QUEUED", gDisplay.obdPairFeedback);
+    TEST_ASSERT_EQUAL_INT(1, gObdPairRequests);
+    TEST_ASSERT_EQUAL_INT(0, gMaintenanceBootCalls);
+    TEST_ASSERT_EQUAL_INT(0, gSettings.saveDeferredBackupCalls);
+    TEST_ASSERT_TRUE(processInput(15000, false));
+    TEST_ASSERT_EQUAL_INT(80, gDisplay.lastSettingsBrightness);
+    TEST_ASSERT_NULL(gDisplay.obdPairFeedback);
+}
+
+void test_maintenance_release_during_alert_at_upper_boundary() {
+    gObdStatus.enabled = true;
+    gObdSafe = false;
+    processInput(1000, true);
+    processInput(10999, false);
     TEST_ASSERT_EQUAL_INT(1, gMaintenanceBootCalls);
-    TEST_ASSERT_EQUAL_INT(1, gSettings.saveDeferredBackupCalls);
+    TEST_ASSERT_EQUAL_INT(0, gObdPairRequests);
+}
+
+void test_boot_thresholds_across_clock_wrap() {
+    gObdStatus.enabled = true;
+    processInput(UINT32_MAX - 9999, true);
+    processInput(0, false);
+    TEST_ASSERT_EQUAL_INT(1, gObdPairRequests);
+    TEST_ASSERT_EQUAL_INT(0, gMaintenanceBootCalls);
+    setUp();
+    processInput(UINT32_MAX - 299, true);
+    processInput(0, false);
+    processInput(100, true);
+    processInput(400, false);
+    TEST_ASSERT_TRUE(gSettings.get().stealthEnabled);
+    TEST_ASSERT_EQUAL_INT(0, gMaintenanceBootCalls);
 }
 
 void test_latest_brightness_is_applied_when_boot_exits_before_repaint() {
@@ -590,8 +640,10 @@ int main(int, char**) {
     RUN_TEST(test_warning_restores_settings_while_canceled_boot_remains_held);
     RUN_TEST(test_settings_entry_and_both_exit_paths_cancel_existing_screen_contact);
     RUN_TEST(test_obd_release_crossing_threshold_uses_release_duration);
-    RUN_TEST(test_obd_release_uses_current_safety_and_status_with_maintenance_fallback);
-    RUN_TEST(test_ten_second_hold_in_settings_keeps_maintenance_save_fallback);
+    RUN_TEST(test_obd_feedback_uses_status_at_release_and_never_reboots);
+    RUN_TEST(test_maintenance_release_during_alert_at_upper_boundary);
+    RUN_TEST(test_boot_thresholds_across_clock_wrap);
+    RUN_TEST(test_ten_second_hold_in_sliders_requests_pairing_and_keeps_edits);
     RUN_TEST(test_short_and_double_boot_thresholds_are_unchanged);
     RUN_TEST(test_brightness_held_drag_updates_from_existing_knob);
     RUN_TEST(test_speaker_held_drag_updates_from_existing_knob);

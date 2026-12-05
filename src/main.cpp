@@ -207,6 +207,8 @@ void initializeSharedHardware(esp_reset_reason_t resetReason, bool maintenanceBo
         }
         Serial.printf("[BootTiming] maintenance_ui_ms=%lu\n",
                       static_cast<unsigned long>(millis() - startedMs));
+    } else if (driveRuntime.settingsOperations().requiresParkedBoot()) {
+        driveRuntime.display().showMaintenanceStatus("Detector operation");
     } else if (resetReason == ESP_RST_POWERON) {
         logBootCheckpoint("splash_begin", setupStartMs);
         const uint32_t startedMs = millis();
@@ -235,7 +237,7 @@ void setup() {
     uint32_t stageStartedMs = setupStartMs;
     initializeEarlyBootDiagnostics();
 
-    const bool maintenanceBoot = readAndClearMaintenanceBootRequest();
+    const bool maintenanceBoot = readAndClearMaintenanceBootRequest(/*maintenanceIfUnavailable=*/true);
     driveRuntime.state().maintenanceBootActive = maintenanceBoot;
     const esp_reset_reason_t resetReason = initializeResetReason(setupStartMs);
     initializeSharedHardware(resetReason, maintenanceBoot, setupStartMs, stageStartedMs);

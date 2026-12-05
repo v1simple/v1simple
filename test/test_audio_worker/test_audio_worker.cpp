@@ -504,6 +504,30 @@ void test_missing_clip_is_not_retried_or_left_busy() {
     TEST_ASSERT_EQUAL_UINT(1, g_mock_semaphore_state.takeCalls - 1); // One amp operation after setup volume.
 }
 
+void test_maintenance_stops_pending_and_playing_pcm_and_prevents_amp_reenable() {
+    for (bool playing : {false, true}) {
+        setUp();
+        ampRegisters = AmpRegisterModel{};
+        ampRegisters.install();
+        acceptBandJob();
+        if (playing) {
+            g_mock_i2s_state.onWrite = [] {
+                TEST_ASSERT_TRUE(ampRegisters.enabled());
+                audio_stop_for_maintenance();
+                TEST_ASSERT_FALSE(ampRegisters.enabled());
+            };
+        } else {
+            audio_stop_for_maintenance();
+        }
+        runAcceptedJob();
+        TEST_ASSERT_EQUAL_UINT(playing ? 1u : 0u, g_mock_i2s_state.writeCalls);
+        TEST_ASSERT_FALSE(ampRegisters.enabled());
+        TEST_ASSERT_EQUAL(AudioI2cResult::Busy, set_speaker_amp(true));
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Unavailable,
+            try_play_frequency_voice(AlertBand::KA, 34700, AlertDirection::AHEAD, VOICE_MODE_BAND_ONLY, false));
+    }
+}
+
 void test_pcm_failure_does_not_retry_an_already_started_announcement() {
     g_mock_i2s_state.writeResults.push_back(ESP_ERR_TIMEOUT);
     acceptBandJob();
@@ -1898,6 +1922,7 @@ int main() {
     RUN_TEST(test_one_i2s_initialization_failure_recovers_before_pcm);
     RUN_TEST(test_permanent_amp_failure_releases_job_after_three_attempts);
     RUN_TEST(test_missing_clip_is_not_retried_or_left_busy);
+    RUN_TEST(test_maintenance_stops_pending_and_playing_pcm_and_prevents_amp_reenable);
     RUN_TEST(test_pcm_failure_does_not_retry_an_already_started_announcement);
     const int result = UNITY_END();
     std::filesystem::remove_all(audioRoot);

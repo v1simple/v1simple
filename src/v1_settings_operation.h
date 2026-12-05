@@ -267,6 +267,9 @@ class V1SettingsOperationStore {
     // A terminal maintenance-owned operation keeps admission until its durable
     // return intent is acknowledged, so ordinary Auto-Push cannot race/replay it.
     bool requiresExclusiveDetectorAdmission() const;
+    bool requiresParkedBoot() const {
+        return !snapshot_.valid || legacyCaptureBootGuard_ || snapshot_.returnToMaintenance;
+    }
     bool requiresReadOnlyDetectorBoot() const {
         // An unreadable job may be a pending capture, even when its kind is unknown.
         return !snapshot_.valid || legacyCaptureBootGuard_ ||

@@ -356,8 +356,8 @@ void test_boot_long_press_and_timeout_exits_cannot_be_vetoed_by_logging() {
 
 void test_maintenance_entry_flushes_pending_detector_state_before_boot_request() {
     const std::string wiring = readFile(projectRoot() + "/src/drive_runtime.cpp");
-    const std::string entryBody = extractFunctionBody(wiring, "bool DriveRuntime::requestMaintenanceBootRestart()");
-    const size_t pending = entryBody.find("devices_.hasPendingSave()");
+    const std::string entryBody = extractFunctionBody(wiring, "bool DriveRuntime::commitMaintenanceRestart()");
+    const size_t pending = entryBody.find("devices_.hasPendingPrimarySave()");
     const size_t flush = entryBody.find("devices_.flushPendingSave()");
     const size_t request = entryBody.find("requestMaintenanceBoot()");
     const size_t cleanup = entryBody.find("stopEventWriterForRestart(");
@@ -372,7 +372,7 @@ void test_maintenance_entry_flushes_pending_detector_state_before_boot_request()
     TEST_ASSERT_TRUE(flush < request);
     TEST_ASSERT_TRUE(request < cleanup);
     TEST_ASSERT_TRUE(cleanup < restart);
-    const std::string flushFailure = extractFunctionBody(entryBody, "if (!snapshotSaved)");
+    const std::string flushFailure = extractFunctionBody(entryBody, "if (!snapshotSaved && devices_.hasPendingPrimarySave())");
     TEST_ASSERT_NOT_EQUAL(std::string::npos, flushFailure.find("restart cancelled"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, flushFailure.find("return false;"));
     TEST_ASSERT_EQUAL(std::string::npos, entryBody.find("return;", cleanup));
@@ -381,7 +381,7 @@ void test_maintenance_entry_flushes_pending_detector_state_before_boot_request()
 
 void test_maintenance_entry_rolls_back_boot_request_when_return_ack_fails() {
     const std::string wiring = readFile(projectRoot() + "/src/drive_runtime.cpp");
-    const std::string entryBody = extractFunctionBody(wiring, "bool DriveRuntime::requestMaintenanceBootRestart()");
+    const std::string entryBody = extractFunctionBody(wiring, "bool DriveRuntime::commitMaintenanceRestart()");
     const size_t request = entryBody.find("requestMaintenanceBoot()");
     const size_t acknowledge = entryBody.find("settingsOperationCoordinator_.acknowledgePendingMaintenanceReturn()");
     const size_t rollback = entryBody.find("readAndClearMaintenanceBootRequest()", acknowledge);
@@ -405,7 +405,7 @@ void test_maintenance_entry_rolls_back_boot_request_when_return_ack_fails() {
 
 void test_controlled_restarts_mark_clean_only_after_settings_save_succeeds() {
     const std::string drive = extractFunctionBody(readFile(projectRoot() + "/src/drive_runtime.cpp"),
-                                                  "bool DriveRuntime::requestMaintenanceBootRestart()");
+                                                  "bool DriveRuntime::commitMaintenanceRestart()");
     const std::string maintenance = extractFunctionBody(readFile(projectRoot() + "/src/maintenance_runtime.cpp"),
                                                         "void MaintenanceRuntime::restartNormal(");
 

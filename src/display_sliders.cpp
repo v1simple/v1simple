@@ -77,6 +77,7 @@ void V1Display::showSettingsSliders(const ResolvedPaintStatus& paint, uint8_t br
     tft_->setTextColor(SLIDER_HINT_TEXT);
     tft_->setCursor((SCREEN_WIDTH - 220) / 2, 155);
     tft_->print("Touch sliders - BOOT to save");
+    drawObdPairFeedback();
 
     DISPLAY_FLUSH();
 }

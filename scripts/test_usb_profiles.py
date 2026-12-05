@@ -157,6 +157,8 @@ class WireDevice:
                 "git": "1234567", "image": "abcdef123", "slot": self.current["activeSlot"],
                 "persist": (persist + 1) % 6 if self.wrong_normal_consumer and self.commits and self.mode == "normal" else persist,
                 "enabled": self.current["autoPushEnabled"], "busy": False}
+        if verb == "operator-maintenance":
+            verb = "maintenance"
         if verb in ("maintenance", "normal"):
             if self.mode == verb:
                 return {"ok": True, "mode": verb}
@@ -237,6 +239,45 @@ class USBProfilesTests(unittest.TestCase):
         self.assertEqual(status["mode"], "normal")
         self.assertEqual(len(self.peer.history), 2)
         self.assertEqual(self.peer.history[0], self.peer.history[1])
+
+    def test_only_explicit_maintenance_uses_operator_entry_on_capable_firmware(self):
+        dispatch = self.peer.dispatch
+
+        def capable(verb, args):
+            reply = dispatch(verb, args)
+            if verb == "status":
+                reply["operatorEntry"] = True
+            return reply
+
+        self.peer.dispatch = capable
+        usb.perform(self.args("maintenance"), self.device)
+        self.assertIn("operator-maintenance", [verb for _, verb, _ in self.peer.history])
+        self.device.mode("normal")
+        self.peer.history.clear()
+        with self.device.maintenance():
+            pass
+        verbs = [verb for _, verb, _ in self.peer.history]
+        self.assertIn("maintenance", verbs)
+        self.assertNotIn("operator-maintenance", verbs)
+        self.peer.dispatch = dispatch
+        self.peer.history.clear()
+        usb.perform(self.args("maintenance"), self.device)
+        self.assertIn("maintenance", [verb for _, verb, _ in self.peer.history])
+
+    def test_parked_runtime_is_visible_and_cannot_confirm_normal(self):
+        original = self.peer.dispatch
+        def parked(verb, args):
+            reply = original(verb, args)
+            if verb == "status":
+                reply["driveReady"] = False
+            return reply
+        self.peer.dispatch = parked
+        self.assertFalse(self.device.status()["driveReady"])
+        with self.assertRaisesRegex(usb.ProfileError, "Drive is unavailable"):
+            usb.perform(self.args("normal"), self.device)
+        self.peer.mode = "maintenance"
+        with self.assertRaisesRegex(usb.TransportError, "new boot"):
+            self.device.mode("normal")
 
     def test_crc_failure_never_creates_backup_and_returns_normal(self):
         self.peer.bad_crc = True

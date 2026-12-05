@@ -23,7 +23,7 @@ void DriveRuntime::syncRecoveredSettings() {
     display_.updateColorTheme(makeDisplayStyleView(settings_));
     display_.forceNextRedraw();
     if (applyBrightness && !slidersActive) display_.setBrightness(recovered.brightness);
-    ble_.setProxyRuntimeEnabled(recovered.proxyBLE, recovered.proxyName.c_str());
+    ble_.setProxyRuntimeEnabled(!parkedDetectorBoot_ && recovered.proxyBLE, recovered.proxyName.c_str());
     connectionCycle_.requestRecoveredSettingsAdmission();
     observedSettingsRecoveryRevision_ = revision;
 }

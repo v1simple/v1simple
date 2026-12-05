@@ -175,6 +175,8 @@ bool DisplayFontManager::getTopCounterBounds(char, bool, int& xMin, int& xMax) {
 #include "../../src/modules/display/display_preview_module.cpp"
 #include "../../src/modules/display/display_restore_module.cpp"
 #include "../../src/modules/display/display_orchestration_module.cpp"
+#include "../mocks/modules/power/power_module.h"
+#include "../../src/modules/ble/ble_queue_module.cpp"
 
 V1Display display;
 
@@ -775,13 +777,18 @@ struct CounterBlinkRuntime {
         orchestration.begin(&display, &ble, &preview, &restore, &parser, nullptr, nullptr, nullptr, presentation);
     }
 
-    void feed(uint8_t id, std::initializer_list<uint8_t> payload, uint32_t nowMs = 10000, uint8_t destination = 0xD8) {
+    static std::vector<uint8_t> packetFor(uint8_t id, std::initializer_list<uint8_t> payload, uint8_t destination = 0xD8) {
         std::vector<uint8_t> packet{0xAA, destination, 0xEA, id, static_cast<uint8_t>(payload.size() + 1)};
         packet.insert(packet.end(), payload);
         uint8_t checksum = 0;
         for (uint8_t value : packet) checksum = static_cast<uint8_t>(checksum + value);
         packet.push_back(checksum);
         packet.push_back(0xAB);
+        return packet;
+    }
+
+    void feed(uint8_t id, std::initializer_list<uint8_t> payload, uint32_t nowMs = 10000, uint8_t destination = 0xD8) {
+        auto packet = packetFor(id, payload, destination);
         mockMillis = nowMs;
         TEST_ASSERT_TRUE(parser.parse(packet.data(), packet.size(), nowMs));
     }
@@ -1267,6 +1274,67 @@ void test_changed_spec_priority_swaps_primary_and_card_without_stale_geometry() 
     TEST_ASSERT_EQUAL_INT16(arrowCenterY + 5, cardArrow.y2);
 }
 
+void test_ble_lamp_clear_and_gapped_table_reach_live_indicators() {
+    CounterBlinkRuntime runtime;
+    BleQueueModule queue;
+    const uint32_t session = runtime.ble.sessionGeneration();
+    TEST_ASSERT_TRUE(queue.begin(&runtime.ble, &runtime.parser, &runtime.preview, nullptr));
+    queue.openSession(session);
+    const auto enqueue = [&](uint32_t sequence, uint8_t id, std::initializer_list<uint8_t> payload) {
+        const auto packet = runtime.packetFor(id, payload);
+        mockMillis = 10000 + sequence * 100;
+        TEST_ASSERT_TRUE(queue.tryOnNotify(packet.data(), packet.size(), 0xB2CE, session, mockMillis, sequence));
+    };
+    const auto paint = [&]() {
+        queue.process();
+        presentParsedFrame(runtime.pipeline, mockMillis);
+    };
+    const auto& indicators = display.ut_elementCaches();
+    enqueue(1, PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x84, 0x84, 0x0C, 4, 0x62});
+    paint();
+    TEST_ASSERT_EQUAL(DisplayMode::LIVE, runtime.mode);
+    TEST_ASSERT_EQUAL(BAND_K, indicators.bands.lastMask);
+    TEST_ASSERT_TRUE(indicators.arrow.showRear);
+    TEST_ASSERT_GREATER_THAN_UINT(0, frequencyDrawCalls);
+    TEST_ASSERT_EQUAL_UINT32(0, lastFrequencyMHz);
+
+    enqueue(2, PACKET_ID_DISPLAY_DATA, {0x77, 0x77, 0, 0, 0, 0x0C, 4, 0x62});
+    paint();
+    TEST_ASSERT_EQUAL(DisplayMode::IDLE, runtime.mode);
+    enqueue(3, PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x22, 0x22, 0x0C, 4, 0x62});
+    paint();
+    enqueue(4, PACKET_ID_ALERT_DATA, {0x12, 0x84, 0x08, 0xAC, 0, 0x22, 0x80});
+    paint();
+    // The lost sequence separates a plausible 33.800 GHz Ka priority from row two.
+    enqueue(6, PACKET_ID_ALERT_DATA, {0x22, 0x8A, 0xAC, 0x90, 0, 0x22, 0});
+    paint();
+    TEST_ASSERT_EQUAL(BAND_KA, indicators.bands.lastMask);
+    TEST_ASSERT_TRUE(indicators.arrow.showFront);
+    TEST_ASSERT_FALSE(indicators.arrow.showRear);
+    TEST_ASSERT_EQUAL_UINT32(0, lastFrequencyMHz);
+    TEST_ASSERT_EQUAL_INT(0, indicators.cards.lastDrawnCount);
+
+    settings.slotAlertPersistSec[0] = 3;
+    enqueue(7, PACKET_ID_ALERT_DATA, {0x11, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80});
+    paint();
+    TEST_ASSERT_EQUAL(DisplayMode::LIVE, runtime.mode);
+    TEST_ASSERT_EQUAL(BAND_KA, indicators.bands.lastMask);
+    TEST_ASSERT_TRUE(indicators.arrow.showFront);
+    TEST_ASSERT_FALSE(indicators.arrow.showRear);
+    TEST_ASSERT_EQUAL_UINT32(34700, lastFrequencyMHz);
+    // The old Ka clears and new K/rear arrives before either drain or paint.
+    enqueue(8, PACKET_ID_ALERT_DATA, {0, 0, 0, 0, 0, 0, 0});
+    enqueue(9, PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x84, 0x84, 0x0C, 4, 0x62});
+    enqueue(10, PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0, 0xB8, 0x84, 0x80});
+    paint();
+    TEST_ASSERT_EQUAL(DisplayMode::LIVE, runtime.mode);
+    TEST_ASSERT_EQUAL(BAND_K, indicators.bands.lastMask);
+    TEST_ASSERT_TRUE(indicators.arrow.showRear);
+    TEST_ASSERT_FALSE(indicators.arrow.showFront);
+    TEST_ASSERT_EQUAL_UINT32(24150, lastFrequencyMHz);
+    queue.end();
+}
+
 void test_display_radar_without_detail_paints_in_both_screen_modes_and_restores_frequency() {
     for (bool quietScreen : {false, true}) {
         setUp();
@@ -1556,6 +1624,7 @@ void test_connect_settle_suppression_evolves_actual_cards_then_reveals_and_clear
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_ble_lamp_clear_and_gapped_table_reach_live_indicators);
     RUN_TEST(test_display_radar_without_detail_paints_in_both_screen_modes_and_restores_frequency);
     RUN_TEST(test_connect_settle_suppression_evolves_actual_cards_then_reveals_and_clears);
     RUN_TEST(test_event0007_new_x_with_unchanged_ka_primary_paints_and_full_flushes);

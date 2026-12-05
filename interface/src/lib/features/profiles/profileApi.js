@@ -1,6 +1,20 @@
 import { fetchJsonWithTimeout, fetchWithTimeout, URLENCODED_FORM_CONTENT_TYPE } from '#lib/utils/poll.js';
 import { validDetectorOperationStart } from './detectorOperation.js';
 
+export function fetchSavedProfile(name, timeoutMs) {
+    const url = `/api/v1/profile?name=${encodeURIComponent(name)}`;
+    return fetchWithTimeout(url, { cache: 'no-store' }, timeoutMs, async (response) => {
+        if (!response.ok) {
+            const error = await response.text().catch(() => `HTTP ${response.status}`);
+            return { status: response.status, error };
+        }
+        const profile = await response.json();
+        return profile?.name === name
+            ? { status: response.status, profile }
+            : { status: response.status, error: 'The response did not contain the selected profile.' };
+    });
+}
+
 // Return a complete catalog; each page owns whether this read is still current.
 export async function fetchProfileCatalog() {
     const profiles = [];

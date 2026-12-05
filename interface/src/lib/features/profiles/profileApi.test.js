@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchProfileCatalog, requestDetectorOperation } from './profileApi.js';
+import { fetchProfileCatalog, fetchSavedProfile, requestDetectorOperation } from './profileApi.js';
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const accepted = { success: true, queued: true, operationId: 77, state: 'pending_normal_boot', rebooting: true, target: 'normal' };
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('profile API reads and operation admission', () => {
+    it('preserves the storage-busy status if the error detail disconnects', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => ({
+            ok: false, status: 409, text: async () => { throw new Error('Disconnected'); }
+        })));
+        expect(await fetchSavedProfile('Daily')).toEqual({ status: 409, error: 'HTTP 409' });
+    });
+
     it('accumulates pages with exact cursor encoding and conservative schema readiness', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ schemaVersion: 4, profiles: [{ name: 'A & B' }], hasMore: true, nextCursor: 'A & B' }))
             .mockResolvedValueOnce(json({ schemaVersion: 3, profiles: [{ name: 'Z' }], hasMore: false })));

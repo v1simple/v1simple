@@ -1,4 +1,5 @@
-import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
+import { fetchWithTimeout } from '#lib/utils/poll.js';
+import { fetchSavedProfile } from './profileApi.js';
 import {
     createDefaultProfileSettings,
     createProfileDetectorConfiguration,
@@ -213,7 +214,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         namingDialog = {
             id: ++nextIdentity,
             name: draft?.suggestedName || acceptedProfile?.name || '',
-            description: draft?.description || acceptedProfile?.description || ''
+            description: draft?.description ?? acceptedProfile?.description ?? ''
         };
     }
 
@@ -305,19 +306,15 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             let verificationWarning = null;
             if (exactCapture) {
                 try {
-                    const url = `/api/v1/profile?name=${encodeURIComponent(name)}`;
-                    const options = { cache: 'no-store' };
-                    let result = await fetchJsonWithTimeout(url, options);
-                    // Profile Save can start an SD backup. Its read lock can
-                    // briefly make the new profile unavailable to a GET.
+                    let result = await fetchSavedProfile(name);
+                    // The SD backup can briefly lock this read after Save.
                     for (const delay of [150, 400, 800, 1400]) {
                         if (result.status !== 409 || disposed) break;
                         await new Promise((resolve) => setTimeout(resolve, delay));
                         if (disposed) return;
-                        result = await fetchJsonWithTimeout(url, options, 1500);
+                        result = await fetchSavedProfile(name, 1500);
                     }
-                    const saved = result.ok && result.data?.name === name && validEditRevision(result.data.editRevision)
-                        ? decodedProfile(result.data) : null;
+                    const saved = validEditRevision(result.profile?.editRevision) ? decodedProfile(result.profile) : null;
                     if (!saved || JSON.stringify(saved.settings.baseBytes) !== JSON.stringify(payload.settings.bytes) ||
                         saved.description !== payload.description ||
                         (payload.detector.customFrequencies.policy === 'value' &&
@@ -399,9 +396,9 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 inTheBox: createDefaultInTheBoxSettings() }, 'fresh-capture');
             openNamingDialog();
         },
-        beginCopy(data, profiles, sourceName = data.name) {
+        beginCopy(data, profiles) {
             begin({ ...decodedProfile(data), editRevision: null, draft: true, name: '' },
-                'copy', copyNameSuggestion(sourceName, profiles));
+                'copy', copyNameSuggestion(data.name, profiles));
             openNamingDialog();
         },
         beginEdit(data) {

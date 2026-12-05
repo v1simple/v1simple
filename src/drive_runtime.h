@@ -117,6 +117,7 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     void serviceDeferredConnectionAutoPush();
     void finalizeBoot(uint32_t setupStartMs, uint32_t& stageStartedMs);
     bool requestMaintenanceBootRestart();
+    bool flushDetectorCatalog();
     bool commitMaintenanceRestart();
     void serviceParkedDetector();
     DriveLoopTiming beginDriveLoop();

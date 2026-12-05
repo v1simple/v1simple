@@ -47,6 +47,7 @@ class DriveRuntime : public PowerLifecycle {
     unsigned transportStops = 0;
     explicit DriveRuntime(SettingsManager &settingsOwner)
         : settings_(settingsOwner) {}
+    bool flushDetectorCatalog();
     bool preparePersistenceForShutdownPhase();
     void prepareForShutdown() override {
         RuntimeServiceLifecycleCoordinator::prepareDrive(*this);

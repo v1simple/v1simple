@@ -89,6 +89,7 @@ class DriveRuntime {
     bool retryButtonReleased_ = false;
     void processPeriodicMaintenance(uint32_t, bool, bool, bool, bool) { restartEvents.push_back("job"); }
     void serviceParkedDetector();
+    bool flushDetectorCatalog();
     bool commitMaintenanceRestart();
     bool usbMaintenanceAllowed(bool operatorRequested = false) const;
     void requestUsbMaintenanceBoot(bool operatorRequested = false);

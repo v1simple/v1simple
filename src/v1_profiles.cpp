@@ -24,10 +24,6 @@
 // Shared CRC32 from settings_backup.cpp (canonical IEEE 802.3 table, check value 0xCBF43926).
 extern uint32_t computeCrc32(const uint8_t* data, size_t length);
 
-uint32_t V1ProfileManager::calculateCRC32(const uint8_t* data, size_t length) {
-    return computeCrc32(data, length);
-}
-
 namespace {
 
 bool detectorConfigurationCrc(const V1DetectorConfiguration& config, uint32_t& out,
@@ -71,7 +67,10 @@ ProfileOperationResult profileResult(ProfileStorageStatus status, const String& 
     return result;
 }
 
-void appendHumanReadableSettings(JsonObject settings, const V1UserSettings& s) {
+void appendProfileSettings(JsonObject settings, const V1UserSettings& s) {
+    JsonArray bytes = settings["bytes"].to<JsonArray>();
+    for (uint8_t byte : s.bytes) bytes.add(byte);
+
     settings["xBand"] = s.xBandEnabled();
     settings["kBand"] = s.kBandEnabled();
     settings["kaBand"] = s.kaBandEnabled();
@@ -172,8 +171,28 @@ bool validateHumanReadableSettings(const JsonObjectConst& settingsObj) {
     return true;
 }
 
-void applyHumanReadableSettings(const JsonObjectConst& settingsObj, V1UserSettings& parsed,
-                                bool& anyField);
+bool applyHumanReadableSettings(const JsonObjectConst& settingsObj, V1UserSettings& parsed);
+
+bool readableSettingsMatch(const JsonObjectConst& source, const V1UserSettings& settings) {
+    V1UserSettings readable = settings;
+    applyHumanReadableSettings(source, readable);
+    return std::memcmp(settings.bytes, readable.bytes, sizeof(settings.bytes)) == 0;
+}
+
+bool storedReadableSettingsMatch(const JsonObjectConst& source, const V1UserSettings& settings,
+                                 bool requireComplete) {
+    for (const char* name : kBooleanSettingFields) {
+        const JsonVariantConst value = source[name];
+        if (value.isUnbound() && !requireComplete) continue;
+        if (!value.is<bool>()) return false;
+    }
+    for (const char* name : kEnumSettingFields) {
+        const JsonVariantConst value = source[name];
+        if (value.isUnbound() && !requireComplete) continue;
+        if (!value.is<uint8_t>() || value.as<uint8_t>() > 3) return false;
+    }
+    return readableSettingsMatch(source, settings);
+}
 
 bool legacyProfileKeyIsKnown(JsonString key) {
     return settingKeyEquals(key, "name") || settingKeyEquals(key, "description") ||
@@ -195,29 +214,12 @@ bool parseLegacyProfileSettings(const JsonObjectConst& source, V1UserSettings& s
     if (!((main >= 0 && main <= 9) || main == 0xFF) ||
         !((muted >= 0 && muted <= 9) || muted == 0xFF)) return false;
 
-    uint8_t raw[V1SettingsJson::kSettingsByteCount];
-    if (!V1SettingsJson::parseRawBytes(source["bytes"], raw)) return false;
+    V1UserSettings parsed;
+    if (!V1SettingsJson::parseRawBytes(source["bytes"], parsed.bytes)) return false;
     if (!source["crc32"].isUnbound() &&
         (!source["crc32"].is<uint32_t>() ||
-         source["crc32"].as<uint32_t>() != computeCrc32(raw, sizeof(raw)))) return false;
-
-    // Persisted v1 writers emitted raw bytes plus optional human-readable
-    // redundancy. Raw bytes remain authoritative, but any redundancy present
-    // must be exact and agree instead of being silently coerced or ignored.
-    for (const char* name : kBooleanSettingFields) {
-        if (!source[name].isUnbound() && !source[name].is<bool>()) return false;
-    }
-    for (const char* name : kEnumSettingFields) {
-        if (!source[name].isUnbound() &&
-            (!source[name].is<uint8_t>() || source[name].as<uint8_t>() > 3)) return false;
-    }
-
-    V1UserSettings parsed;
-    std::memcpy(parsed.bytes, raw, sizeof(raw));
-    V1UserSettings redundant = parsed;
-    bool anyHumanField = false;
-    applyHumanReadableSettings(source, redundant, anyHumanField);
-    if (anyHumanField && std::memcmp(parsed.bytes, redundant.bytes, sizeof(raw)) != 0) return false;
+         source["crc32"].as<uint32_t>() != computeCrc32(parsed.bytes, sizeof(parsed.bytes)))) return false;
+    if (!storedReadableSettingsMatch(source, parsed, false)) return false;
 
     settings = parsed;
     displayOn = source["displayOn"].as<bool>();
@@ -234,33 +236,28 @@ bool versionedProfileKeyIsKnown(JsonString key) {
            (knownUserSettingKey(key) && !settingKeyEquals(key, "baseBytes"));
 }
 
-bool validateVersionedReadableSettings(const JsonObjectConst& source, const uint8_t* raw,
-                                       bool requireCompleteReadableShape) {
+const char* parseVersionedProfileSettings(const JsonObjectConst& source, int schema, V1UserSettings& settings) {
+    if (source["bytes"].isUnbound() || !source["crc32"].is<uint32_t>()) {
+        return "Versioned profile is missing settings bytes or CRC";
+    }
+    V1UserSettings parsed;
+    if (!V1SettingsJson::parseRawBytes(source["bytes"], parsed.bytes)) return "Invalid settings bytes";
+
     for (JsonPairConst pair : source) {
-        if (!versionedProfileKeyIsKnown(pair.key())) return false;
+        if (!versionedProfileKeyIsKnown(pair.key())) return "Versioned readable settings do not match authoritative bytes";
     }
-    for (const char* name : kBooleanSettingFields) {
-        const JsonVariantConst value = source[name];
-        if ((requireCompleteReadableShape && value.isUnbound()) ||
-            (!value.isUnbound() && !value.is<bool>())) return false;
+    if (!storedReadableSettingsMatch(source, parsed, schema >= V1_PROFILE_V3_SCHEMA_VERSION)) {
+        return "Versioned readable settings do not match authoritative bytes";
     }
-    for (const char* name : kEnumSettingFields) {
-        const JsonVariantConst value = source[name];
-        if ((requireCompleteReadableShape && value.isUnbound()) ||
-            (!value.isUnbound() &&
-             (!value.is<uint8_t>() || value.as<uint8_t>() > 3))) return false;
+    if (source["crc32"].as<uint32_t>() != computeCrc32(parsed.bytes, sizeof(parsed.bytes))) {
+        return "CRC mismatch - profile file corrupted";
     }
-    V1UserSettings authoritative;
-    std::memcpy(authoritative.bytes, raw, V1SettingsJson::kSettingsByteCount);
-    V1UserSettings redundant = authoritative;
-    bool anyReadable = false;
-    applyHumanReadableSettings(source, redundant, anyReadable);
-    return (!requireCompleteReadableShape || anyReadable) &&
-           std::memcmp(authoritative.bytes, redundant.bytes, V1SettingsJson::kSettingsByteCount) == 0;
+    settings = parsed;
+    return nullptr;
 }
 
-void applyHumanReadableSettings(const JsonObjectConst& settingsObj, V1UserSettings& parsed,
-                                bool& anyField) {
+bool applyHumanReadableSettings(const JsonObjectConst& settingsObj, V1UserSettings& parsed) {
+    bool anyField = false;
 #define APPLY_BOOL_FIELD(jsonName, setter)                 \
     do {                                                    \
         if (!settingsObj[jsonName].isUnbound()) {           \
@@ -307,6 +304,7 @@ void applyHumanReadableSettings(const JsonObjectConst& settingsObj, V1UserSettin
     APPLY_BOOL_FIELD("photoIntersectionFilter", setPhotoIntersectionFilter);
 #undef APPLY_ENUM_FIELD
 #undef APPLY_BOOL_FIELD
+    return anyField;
 }
 
 struct ProfileSyncState {
@@ -611,24 +609,16 @@ ProfileFileInspection inspectProfileFile(fs::FS& filesystem, const String& path,
     V1InTheBoxSettings inTheBox;
     if (!parseV1ProfileInTheBox(doc.as<JsonObjectConst>(), hasSchemaVersion ? doc["schemaVersion"].as<int>() : 1, inTheBox)) return inspection;
 
-    const JsonVariantConst rawBytes = doc["bytes"];
-    if (hasSchemaVersion && (rawBytes.isUnbound() || !doc["crc32"].is<uint32_t>())) return inspection;
-    if (!hasSchemaVersion) {
-        V1UserSettings legacySettings;
+    V1UserSettings settings;
+    if (hasSchemaVersion) {
+        if (parseVersionedProfileSettings(doc.as<JsonObjectConst>(), doc["schemaVersion"].as<int>(), settings)) {
+            return inspection;
+        }
+    } else {
         bool displayOn = true;
         uint8_t mainVolume = 0xFF;
         uint8_t mutedVolume = 0xFF;
-        if (!parseLegacyProfileSettings(doc.as<JsonObjectConst>(), legacySettings, displayOn,
-                                        mainVolume, mutedVolume)) return inspection;
-    } else if (!rawBytes.isUnbound()) {
-        uint8_t parsed[V1SettingsJson::kSettingsByteCount];
-        if (!V1SettingsJson::parseRawBytes(rawBytes, parsed)) return inspection;
-        const int schema = doc["schemaVersion"].as<int>();
-        if (!validateVersionedReadableSettings(doc.as<JsonObjectConst>(), parsed,
-                                               schema >= V1_PROFILE_V3_SCHEMA_VERSION)) return inspection;
-        if (doc["crc32"].is<uint32_t>() &&
-            doc["crc32"].as<uint32_t>() !=
-                computeCrc32(parsed, V1SettingsJson::kSettingsByteCount)) {
+        if (!parseLegacyProfileSettings(doc.as<JsonObjectConst>(), settings, displayOn, mainVolume, mutedVolume)) {
             return inspection;
         }
     }
@@ -2365,61 +2355,19 @@ ProfileOperationResult V1ProfileManager::loadProfileUnlocked(const String& name,
         return profileResult(ProfileStorageStatus::Corrupt, "Invalid In-the-Box settings");
     }
 
-    V1UserSettings parsedLegacySettings;
-    bool parsedLegacyDisplayOn = true;
-    uint8_t parsedLegacyMainVolume = 0xFF;
-    uint8_t parsedLegacyMutedVolume = 0xFF;
-    if (!hasSchema &&
-        !parseLegacyProfileSettings(doc.as<JsonObjectConst>(), parsedLegacySettings,
-                                    parsedLegacyDisplayOn, parsedLegacyMainVolume,
-                                    parsedLegacyMutedVolume)) {
+    if (hasSchema) {
+        const char* error = parseVersionedProfileSettings(doc.as<JsonObjectConst>(), schemaVersion.as<int>(),
+                                                         parsedProfile->settings);
+        if (error) {
+            lastError_ = error;
+            return profileResult(ProfileStorageStatus::Corrupt, lastError_);
+        }
+    } else if (!parseLegacyProfileSettings(doc.as<JsonObjectConst>(), parsedProfile->settings,
+                                           parsedProfile->displayOn, parsedProfile->mainVolume,
+                                           parsedProfile->mutedVolume)) {
         lastError_ = "Invalid legacy profile fields";
         return profileResult(ProfileStorageStatus::Corrupt, lastError_);
     }
-
-    const JsonVariantConst rawBytes = doc["bytes"];
-    const bool hasRawBytes = !rawBytes.isUnbound();
-    if (hasSchema && (!hasRawBytes || !doc["crc32"].is<uint32_t>())) {
-        lastError_ = "Versioned profile is missing settings bytes or CRC";
-        return profileResult(ProfileStorageStatus::Corrupt, lastError_);
-    }
-    uint8_t rawSettingsBytes[V1SettingsJson::kSettingsByteCount];
-    if (hasRawBytes) {
-        if (!V1SettingsJson::parseRawBytes(rawBytes, rawSettingsBytes)) {
-            lastError_ = "Invalid settings bytes";
-            Serial.printf("[V1Profiles] %s\n", lastError_.c_str());
-            return profileResult(ProfileStorageStatus::Corrupt, lastError_);
-        }
-        if (hasSchema &&
-            !validateVersionedReadableSettings(doc.as<JsonObjectConst>(), rawSettingsBytes,
-                                               schemaVersion.as<int>() >= V1_PROFILE_V3_SCHEMA_VERSION)) {
-            lastError_ = "Versioned readable settings do not match authoritative bytes";
-            return profileResult(ProfileStorageStatus::Corrupt, lastError_);
-        }
-    }
-
-    // Validate CRC32 if present
-    if (doc["crc32"].is<uint32_t>()) {
-        uint32_t storedCrc = doc["crc32"].as<uint32_t>();
-
-        // Calculate CRC of the 6 settings bytes
-        if (hasRawBytes) {
-            uint32_t computedCrc = calculateCRC32(rawSettingsBytes, V1SettingsJson::kSettingsByteCount);
-            if (storedCrc != computedCrc) {
-                lastError_ = "CRC mismatch - profile file corrupted";
-                Serial.printf("[V1Profiles] %s (stored: %08lX, computed: %08lX)\n", lastError_.c_str(),
-                              static_cast<unsigned long>(storedCrc), static_cast<unsigned long>(computedCrc));
-                return profileResult(ProfileStorageStatus::Corrupt, lastError_);
-            }
-            Serial.println("[V1Profiles] CRC32 validated OK");
-        }
-    }
-
-    if (hasSchema && !hasRawBytes) {
-        lastError_ = "Versioned profile is missing authoritative settings bytes";
-        return profileResult(ProfileStorageStatus::Corrupt, lastError_);
-    }
-
     parsedProfile->schemaVersion = hasSchema ? V1_PROFILE_SCHEMA_VERSION : 1;
     const ExactV1JsonStringStatus descriptionStatus = exactV1JsonStringChecked(
         doc["description"], parsedProfile->description, V1_PROFILE_DESCRIPTION_MAX_BYTES);
@@ -2431,21 +2379,6 @@ ProfileOperationResult V1ProfileManager::loadProfileUnlocked(const String& name,
         lastError_ = "Profile description is not valid exact UTF-8 or exceeds 4096 bytes";
         return profileResult(ProfileStorageStatus::Corrupt, lastError_);
     }
-    if (!hasSchema) {
-        parsedProfile->displayOn = parsedLegacyDisplayOn;
-        parsedProfile->mainVolume = parsedLegacyMainVolume;
-        parsedProfile->mutedVolume = parsedLegacyMutedVolume;
-    }
-
-    // Parse settings bytes
-    if (!hasSchema) {
-        parsedProfile->settings = parsedLegacySettings;
-    } else if (hasRawBytes) {
-        for (size_t i = 0; i < V1SettingsJson::kSettingsByteCount; i++) {
-            parsedProfile->settings.bytes[i] = rawSettingsBytes[i];
-        }
-    }
-
     profile = std::move(*parsedProfile);
     if (editRevision) {
         *editRevision = profileEditRevision(syncState.version, computeCrc32(fileContent.data(), fileSize));
@@ -2673,17 +2606,8 @@ ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile
     }
     doc["detectorCrc32"] = detectorCrc;
 
-    // Store raw bytes for exact restoration
-    JsonArray bytes = doc["bytes"].to<JsonArray>();
-    for (int i = 0; i < 6; i++) {
-        bytes.add(s.bytes[i]);
-    }
-
-    // Also store human-readable settings
-    appendHumanReadableSettings(doc.as<JsonObject>(), s);
-
-    // Calculate and store CRC32 of the settings bytes for integrity checking
-    uint32_t crc = calculateCRC32(s.bytes, 6);
+    appendProfileSettings(doc.as<JsonObject>(), s);
+    const uint32_t crc = computeCrc32(s.bytes, sizeof(s.bytes));
     doc["crc32"] = crc;
 
     uint32_t profileCrc = 0;
@@ -3072,14 +2996,7 @@ bool V1ProfileManager::settingsToJson(const V1UserSettings& s, String& output) c
     output = "";
     PsramJson::Document doc;
 
-    // Raw bytes
-    JsonArray bytes = doc["bytes"].to<JsonArray>();
-    for (int i = 0; i < 6; i++) {
-        bytes.add(s.bytes[i]);
-    }
-
-    // Human-readable
-    appendHumanReadableSettings(doc.as<JsonObject>(), s);
+    appendProfileSettings(doc.to<JsonObject>(), s);
 
     const size_t expected = measureJson(doc);
     if (doc.overflowed() || expected == 0 || serializeJson(doc, output) != expected ||
@@ -3108,15 +3025,7 @@ bool V1ProfileManager::profileToJson(const V1Profile& profile, String& output, c
         doc["legacy"] = true;
     }
 
-    JsonObject settings = doc["settings"].to<JsonObject>();
-    const V1UserSettings& s = profile.settings;
-
-    JsonArray bytes = settings["bytes"].to<JsonArray>();
-    for (int i = 0; i < 6; i++) {
-        bytes.add(s.bytes[i]);
-    }
-
-    appendHumanReadableSettings(settings, s);
+    appendProfileSettings(doc["settings"].to<JsonObject>(), profile.settings);
 
     const size_t expected = measureJson(doc);
     if (doc.overflowed() || expected == 0 || expected > V1_PROFILE_HTTP_SAVE_MAX_BYTES) return false;
@@ -3169,25 +3078,15 @@ bool V1ProfileManager::jsonToSettings(const String& json, V1UserSettings& settin
 bool V1ProfileManager::jsonToSettings(const JsonObject& settingsObj, V1UserSettings& settings) const {
     if (!validateHumanReadableSettings(settingsObj)) return false;
 
-    // Try raw bytes first. A present raw field must be a strict six-byte array;
-    // only an absent field falls back to individual settings. Redundant
-    // readable fields are accepted only when they describe those exact bytes;
-    // a baseBytes overlay and an authoritative bytes array are mutually
-    // exclusive.
+    // Raw bytes carry reserved detector bits and must agree with any readable fields.
     const JsonVariantConst rawBytes = settingsObj["bytes"];
     if (!rawBytes.isUnbound()) {
-        uint8_t parsedBytes[V1SettingsJson::kSettingsByteCount];
-        if (!V1SettingsJson::parseRawBytes(rawBytes, parsedBytes) ||
-            !settingsObj["baseBytes"].isUnbound()) {
+        V1UserSettings parsed;
+        if (!V1SettingsJson::parseRawBytes(rawBytes, parsed.bytes) || !settingsObj["baseBytes"].isUnbound()) {
             Serial.println("[V1Profiles] Invalid raw settings bytes");
             return false;
         }
-        V1UserSettings parsed;
-        memcpy(parsed.bytes, parsedBytes, sizeof(parsedBytes));
-        V1UserSettings readable = parsed;
-        bool anyReadableField = false;
-        applyHumanReadableSettings(settingsObj, readable, anyReadableField);
-        if (std::memcmp(readable.bytes, parsed.bytes, sizeof(parsed.bytes)) != 0) {
+        if (!readableSettingsMatch(settingsObj, parsed)) {
             Serial.println("[V1Profiles] Raw and readable settings conflict");
             return false;
         }
@@ -3196,24 +3095,17 @@ bool V1ProfileManager::jsonToSettings(const JsonObject& settingsObj, V1UserSetti
         return true;
     }
 
-    // Parse individual settings over an optional exact-byte base. Captured
-    // drafts use this to preserve reserved/unknown bits while known controls
-    // are edited. An invalid base is never silently replaced.
-    V1UserSettings parsed; // Constructor initializes all six bytes to 0xFF.
+    // Apply edits over the captured base to preserve reserved bits.
+    V1UserSettings parsed;
     const JsonVariantConst baseBytes = settingsObj["baseBytes"];
     if (!baseBytes.isUnbound()) {
-        uint8_t parsedBase[V1SettingsJson::kSettingsByteCount];
-        if (!V1SettingsJson::parseRawBytes(baseBytes, parsedBase)) {
+        if (!V1SettingsJson::parseRawBytes(baseBytes, parsed.bytes)) {
             Serial.println("[V1Profiles] Invalid base settings bytes");
             return false;
         }
-        memcpy(parsed.bytes, parsedBase, sizeof(parsedBase));
     }
     Serial.println("[V1Profiles] Parsing individual settings");
-    bool anyField = false;
-    applyHumanReadableSettings(settingsObj, parsed, anyField);
-
-    if (!anyField) {
+    if (!applyHumanReadableSettings(settingsObj, parsed)) {
         Serial.println("[V1Profiles] No settings provided");
         return false;
     }

@@ -508,7 +508,6 @@ class V1ProfileManager {
 #endif
 
     String profilePath(const String& canonicalName) const;
-    static uint32_t calculateCRC32(const uint8_t* data, size_t length);
     void bumpCatalogRevision();
 
     bool initialize(fs::FS* filesystem, fs::FS* importFilesystem, uint32_t timeoutMs);

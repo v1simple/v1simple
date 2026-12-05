@@ -72,6 +72,40 @@ describe('profile editor selection during a pending load', () => {
     });
     afterEach(() => vi.restoreAllMocks());
 
+    it('keeps an explicitly cleared description when naming a copy', async () => {
+        const original = savedProfile('Daily');
+        installProfiles([original]);
+        const { unmount } = render(Page);
+        try {
+            await chooseProfile('Daily', 'Copy');
+            const dialog = await screen.findByRole('dialog', { name: 'Save Profile' });
+            await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+            await fireEvent.input(screen.getByLabelText('Description'), { target: { value: '' } });
+            await fireEvent.click(screen.getByRole('button', { name: 'Save as Profile' }));
+            expect(screen.getByLabelText('Description (optional)')).toHaveValue('');
+        } finally { unmount(); }
+    });
+
+    it.each(['Edit', 'Copy'])('keeps the current draft when %s receives a different saved profile', async (action) => {
+        const alpha = savedProfile('Alpha');
+        const beta = savedProfile('Beta');
+        installProfiles([alpha, beta], [
+            { method: 'GET', match: '/api/v1/profile?name=Beta', respond: jsonResponse(alpha) }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await chooseProfile('Alpha', 'Edit');
+            await screen.findByText('Editing profile: Alpha');
+            await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Unsaved Alpha edit' } });
+            await fireEvent.click(screen.getByText(/Browse saved profiles/));
+            await chooseProfile('Beta', action);
+            await screen.findByText('Failed to load: The response did not contain the selected profile.');
+            expect(screen.getByLabelText('Description')).toHaveValue('Unsaved Alpha edit');
+            expect(screen.queryByLabelText('Profile Name')).not.toBeInTheDocument();
+            expect(fetch).toHaveBeenCalledWith('/api/v1/profile?name=Beta', expect.objectContaining({ cache: 'no-store' }));
+        } finally { unmount(); }
+    });
+
     it.each(['Edit', 'Copy'])('preserves a new draft when an earlier %s response arrives', async (action) => {
         const load = pendingResponse();
         const saved = savedProfile('Daily Drive');

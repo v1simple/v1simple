@@ -9,7 +9,7 @@
     import ProfileCaptureReview from '#lib/features/profiles/ProfileCaptureReview.svelte';
     import ProfileOperationStatus from '#lib/features/profiles/ProfileOperationStatus.svelte';
     import { createProfileAuthoring, customFrequencyError } from '#lib/features/profiles/profileAuthoring.svelte.js';
-    import { fetchProfileCatalog, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
+    import { fetchProfileCatalog, fetchSavedProfile, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
     import { createDetectorOperationTracker } from '#lib/features/profiles/detectorOperationTracker.js';
 
     let profiles = $state([]);
@@ -292,9 +292,8 @@
     function startEditing() {
         const name = authoring.acceptedProfile?.name;
         if (name) {
-            // A lost save response may have committed. Reopen saved profiles
-            // through the existing fresh reader; pending edits keep their snapshot.
-            return editProfile(name);
+            // A lost Save reply may already have committed.
+            return openSavedProfile(name, 'edit');
         }
         profileLoadGeneration += 1;
         authoring.reedit();
@@ -311,66 +310,34 @@
     }
 
     function saveEditedProfile() {
-        // This Save supersedes earlier selections; later selections still own
-        // their independent load generation and authoring source.
         profileLoadGeneration += 1;
         return authoring.saveEdit(mutationBusy);
     }
 
-    async function copyProfile(name) {
-        const loadGeneration = ++profileLoadGeneration;
-        try {
-            const res = await fetchWithTimeout(
-                `/api/v1/profile?name=${encodeURIComponent(name)}`,
-                {}, undefined, async (response) => ({
-                    ok: response.ok,
-                    body: response.ok ? await response.json() : await response.text()
-                })
-            );
-            if (disposed || loadGeneration !== profileLoadGeneration) return;
-            if (!res.ok) {
-                message = { type: 'error', text: `Failed to load: ${res.body}` };
-                return;
-            }
-            authoring.beginCopy(res.body, profiles, name);
-            message = { type: 'info', text: `Copying ${name}. Save under a new name.` };
-        } catch {
-            if (disposed || loadGeneration !== profileLoadGeneration) return;
-            message = { type: 'error', text: 'Connection error' };
-        }
-    }
-
-    async function editProfile(name) {
-        const loadGeneration = ++profileLoadGeneration;
-        if (authoring.reeditPending(name)) {
+    async function openSavedProfile(name, action) {
+        const generation = ++profileLoadGeneration;
+        if (action === 'edit' && authoring.reeditPending(name)) {
             message = null;
             void focusEditor();
             return;
         }
         message = { type: 'info', text: `Loading ${name}...` };
         try {
-            const res = await fetchWithTimeout(
-                `/api/v1/profile?name=${encodeURIComponent(name)}`,
-                { cache: 'no-store' },
-                undefined,
-                async (response) => ({
-                    ok: response.ok,
-                    body: response.ok ? await response.json() : await response.text()
-                })
-            );
-            if (disposed || loadGeneration !== profileLoadGeneration) return;
-            if (res.ok) {
-                if (!authoring.beginEdit(res.body)) {
-                    message = { type: 'error', text: 'Could not read the saved profile revision. Open Edit to try again.' };
-                    return;
-                }
+            const { profile, error } = await fetchSavedProfile(name);
+            if (disposed || generation !== profileLoadGeneration) return;
+            if (!profile) {
+                message = { type: 'error', text: `Failed to load: ${error}` };
+            } else if (action === 'copy') {
+                authoring.beginCopy(profile, profiles);
+                message = { type: 'info', text: `Copying ${name}. Save under a new name.` };
+            } else if (authoring.beginEdit(profile)) {
                 message = null;
                 void focusEditor();
             } else {
-                message = { type: 'error', text: `Failed to load: ${res.body}` };
+                message = { type: 'error', text: 'Could not read the saved profile revision. Open Edit to try again.' };
             }
-        } catch (e) {
-            if (disposed || loadGeneration !== profileLoadGeneration) return;
+        } catch {
+            if (disposed || generation !== profileLoadGeneration) return;
             message = { type: 'error', text: 'Connection error' };
         }
     }
@@ -524,8 +491,8 @@
         allowEdit={profileSchemaReady}
         currentName={authoring.acceptedProfile?.name || ''}
         compact={!!authoring.acceptedProfile?.settings}
-        oneditProfile={editProfile}
-        oncopyProfile={copyProfile}
+        oneditProfile={(name) => openSavedProfile(name, 'edit')}
+        oncopyProfile={(name) => openSavedProfile(name, 'copy')}
         ondeleteProfile={deleteProfile}
     />
 

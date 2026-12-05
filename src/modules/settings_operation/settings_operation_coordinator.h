@@ -41,8 +41,10 @@ class SettingsOperationCoordinator {
                             const V1DetectorSnapshot& preApply);
     void attemptFactoryReset(const V1SettingsOperationStore::Snapshot& operation);
     void persistFactoryResetSend(const V1SettingsOperationStore::Snapshot& operation);
+    bool snapshotMatchesSession(const V1DetectorSnapshot& snapshot, uint32_t session) const;
+    bool persistFinalSnapshot(const String& address, const V1DetectorSnapshot& snapshot);
     void finishSettingsRecapture(const V1SettingsOperationStore::Snapshot& operation,
-                                 uint32_t nowMs);
+                                 const String& address, uint32_t session, uint32_t nowMs);
 
     V1SettingsOperationStore& settingsOperations_;
     AutoPushModule& autoPush_;

@@ -1,16 +1,16 @@
-import { fetchJsonWithTimeout } from '#lib/utils/poll.js';
+import { fetchSavedProfile } from './profileApi.js';
 import { customFrequencyBand, fromApiDetectorConfiguration, fromApiSettings } from '#lib/features/profiles/profileSettingsAdapter.js';
 
 export async function readProfileForApply(name) {
-    const response = await fetchJsonWithTimeout(`/api/v1/profile?name=${encodeURIComponent(name)}`, { cache: 'no-store' });
-    if (!response.ok || response.data?.name !== name || !response.data.settings || !response.data.detector) {
+    const { profile } = await fetchSavedProfile(name);
+    if (!profile?.settings || !profile.detector) {
         throw new Error('Saved profile unavailable');
     }
     return {
-        settings: fromApiSettings(response.data.settings),
-        detector: fromApiDetectorConfiguration(response.data.detector),
+        settings: fromApiSettings(profile.settings),
+        detector: fromApiDetectorConfiguration(profile.detector),
         // Apply uses stored slot indices, including holes that the editor compacts.
-        storedRanges: response.data.detector.customFrequencies?.definitions ?? []
+        storedRanges: profile.detector.customFrequencies?.definitions ?? []
     };
 }
 

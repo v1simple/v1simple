@@ -30,8 +30,7 @@ void SettingsOperationCoordinator::beginNormalBoot() {
 
 void SettingsOperationCoordinator::process(uint32_t nowMs) {
     serviceOperation(nowMs);
-    // Deadlines/cancellation precede the next wire-executor tick even when the
-    // durable operation service returns early.
+    // Process cancellations before the next wire command.
     autoPush_.process();
 }
 
@@ -57,35 +56,34 @@ bool SettingsOperationCoordinator::beginSlotApply(int newSlot) {
     return true;
 }
 
-void SettingsOperationCoordinator::finishSettingsRecapture(
-    const V1SettingsOperationStore::Snapshot& operation, uint32_t nowMs) {
-    String address;
-    if (!effects_.readConnectedAddress(address, effects_.context) || !settingsOperations_.targetMatches(address.c_str())) return;
-    V1DetectorSnapshot snapshot = effects_.captureSnapshot(settingsRecaptureIngressBoundary_, effects_.context);
-    const bool complete = settingsSnapshotComplete(snapshot);
-    const uint32_t settingsSessionGeneration = ble_.sessionGeneration();
-    if (settingsFreshObservationGate_.shouldWait(
-            complete, nowMs, kFreshObservationWaitMs, settingsSessionGeneration)) return;
-    snapshot.captureTimedOut = snapshot.captureTimedOut || !complete;
+bool SettingsOperationCoordinator::snapshotMatchesSession(const V1DetectorSnapshot& snapshot, uint32_t session) const {
+    return snapshot.sessionGeneration == session && ble_.isConnected() && ble_.sessionGeneration() == session;
+}
 
-    const SnapshotPersistResult persisted =
-        effects_.persistSnapshot(address, snapshot, true, effects_.context);
-    if (persisted != SnapshotPersistResult::Ok) {
-        (void)settingsOperations_.finish(V1SettingsOperationStore::State::Failed,
-            persisted == SnapshotPersistResult::StoreUnavailable
-                ? V1SettingsOperationStore::Reason::SnapshotStoreUnavailable
-                : V1SettingsOperationStore::Reason::SnapshotPersistFailed);
-        return;
-    }
+bool SettingsOperationCoordinator::persistFinalSnapshot(const String& address, const V1DetectorSnapshot& snapshot) {
+    const auto result = effects_.persistSnapshot(address, snapshot, true, effects_.context);
+    if (result == SnapshotPersistResult::Ok) return true;
+    using Reason = V1SettingsOperationStore::Reason;
+    (void)settingsOperations_.finish(V1SettingsOperationStore::State::Failed,
+        result == SnapshotPersistResult::StoreUnavailable ? Reason::SnapshotStoreUnavailable : Reason::SnapshotPersistFailed);
+    return false;
+}
+
+void SettingsOperationCoordinator::finishSettingsRecapture(
+    const V1SettingsOperationStore::Snapshot& operation, const String& address, uint32_t session, uint32_t nowMs) {
+    V1DetectorSnapshot snapshot = effects_.captureSnapshot(settingsRecaptureIngressBoundary_, effects_.context);
+    if (!snapshotMatchesSession(snapshot, session)) return;
+    const bool complete = settingsSnapshotComplete(snapshot);
+    if (settingsFreshObservationGate_.shouldWait(complete, nowMs, kFreshObservationWaitMs, session)) return;
+    snapshot.captureTimedOut = snapshot.captureTimedOut || !complete;
+    if (!persistFinalSnapshot(address, snapshot)) return;
 
     V1SettingsOperationStore::State terminal = V1SettingsOperationStore::State::Succeeded;
     V1SettingsOperationStore::Reason reason = V1SettingsOperationStore::Reason::None;
     bool preserveInterruptedFactoryTruth = false;
     if (operation.kind == V1SettingsOperationStore::Kind::FactoryReset) {
         if (!V1SettingsOperationStore::hasDurableFactoryResetSend(operation)) {
-            // A reset may have reached the detector before power loss, but no
-            // durable record proves it. Fresh factory-looking values cannot be
-            // promoted into evidence of that destructive send.
+            // Factory defaults cannot prove that an interrupted reset was sent.
             terminal = V1SettingsOperationStore::State::Partial;
             reason = V1SettingsOperationStore::Reason::Interrupted;
             preserveInterruptedFactoryTruth = true;
@@ -128,8 +126,7 @@ void SettingsOperationCoordinator::finishSettingsRecapture(
 }
 
 void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
-    // A durable Running record can describe a reset already sent before reboot.
-    // Do not admit any operation until its boot transition has been persisted.
+    // A recovered Running record can represent a reset already sent.
     if (settingsOperationBootRecoveryPending_) {
         if (static_cast<uint32_t>(nowMs - settingsOperationBootRecoveryAttemptMs_) < 1000u) return;
         settingsOperationBootRecoveryAttemptMs_ = nowMs;
@@ -180,8 +177,7 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
         return;
     }
 
-    // The transport has acknowledged this operation. Its receipt belongs to this
-    // boot regardless of connection state or how long storage takes to recover.
+    // Keep this boot's transport receipt across disconnects and storage retries.
     if (initial.kind == V1SettingsOperationStore::Kind::FactoryReset &&
         initial.state == V1SettingsOperationStore::State::Running && factoryResetSendLatch_.sent()) {
         if (settingsOperationNextActionMs_ == 0 ||
@@ -216,8 +212,7 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
             auto summary = autoPush_.executionSummary();
             if (summary.operationId != 0 &&
                 (initial.executorOperationId == 0 || summary.operationId == initial.executorOperationId)) {
-                // Stop the executor before publishing a terminal result, even
-                // if persisting that result must be retried on a later loop.
+                // Cancel first so storage retries cannot leave the executor sending.
                 autoPush_.cancelForTimeout();
                 summary = autoPush_.executionSummary();
                 if (!settingsOperations_.updateComponents(summary.components, summary.operationId)) return;
@@ -236,17 +231,15 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
         return;
     }
 
+    const uint32_t settingsSessionGeneration = ble_.sessionGeneration();
     String address;
     const bool matchingDetector = effects_.readConnectedAddress(address, effects_.context) &&
         settingsOperations_.targetMatches(address.c_str());
-    const uint32_t settingsSessionGeneration = ble_.sessionGeneration();
     if (matchingDetector &&
         settingsFreshObservationGate_.observeSession(settingsSessionGeneration) &&
         (initial.state == V1SettingsOperationStore::State::Preparing ||
          initial.state == V1SettingsOperationStore::State::Recapturing)) {
-        // A recapture started for an earlier BLE session cannot establish
-        // freshness for this one. Either the new connection follow-up will
-        // complete first, or this state starts a fresh explicit recapture.
+        // A new link needs fresh replies.
         settingsRecaptureIngressBoundary_ = 0;
         settingsRecaptureStarted_ = false;
     }
@@ -256,10 +249,11 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
         const uint32_t requiredBoundary = V1SettingsOperationStore::requiredPreApplyIngressBoundary(
             initial.state, settingsRecaptureIngressBoundary_);
         const V1DetectorSnapshot snapshot = effects_.captureSnapshot(requiredBoundary, effects_.context);
+        if (!snapshotMatchesSession(snapshot, settingsSessionGeneration)) return;
         const bool complete = settingsSnapshotComplete(snapshot);
         if (settingsFreshObservationGate_.shouldWait(
                 complete, nowMs, kFreshObservationWaitMs, settingsSessionGeneration)) return;
-        if (!(effects_.persistSnapshot(address, snapshot, false, effects_.context) == SnapshotPersistResult::Ok)) {
+        if (effects_.persistSnapshot(address, snapshot, false, effects_.context) != SnapshotPersistResult::Ok) {
             (void)settingsOperations_.finish(V1SettingsOperationStore::State::Failed,
                 V1SettingsOperationStore::Reason::SnapshotStoreUnavailable);
             return;
@@ -338,7 +332,7 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
             return;
         }
         if (settingsFreshObservationGate_.completeFor(settingsSessionGeneration)) {
-            finishSettingsRecapture(initial, nowMs);
+            finishSettingsRecapture(initial, address, settingsSessionGeneration, nowMs);
         }
     }
 }
@@ -368,8 +362,7 @@ void SettingsOperationCoordinator::serviceProfileCapture(uint32_t nowMs) {
         (void)settingsOperations_.finish(State::Failed, reason);
         return;
     }
-    // The link can report connected while discovery/subscription still owns
-    // the command channel. Wait for the initial follow-up on this exact link.
+    // A connected link can still be completing discovery.
     if (companion || !matching || captureReadySession_ == 0 || captureReadySession_ != session) return;
 
     if (!settingsRecaptureStarted_) {
@@ -390,21 +383,14 @@ void SettingsOperationCoordinator::serviceProfileCapture(uint32_t nowMs) {
     const bool complete = settingsSnapshotComplete(snapshot) && snapshot.hasFirmwareVersion &&
                           (!bluetoothExpected || snapshot.hasBluetoothIndicator) && !snapshot.captureTimedOut;
     if (settingsFreshObservationGate_.shouldWait(complete, nowMs, kFreshObservationWaitMs, session)) return;
-    // A link invalidated while copying observations cannot publish them. The
-    // next successful same-detector connection must go through a new read.
-    if (!ble_.isConnected() || ble_.sessionGeneration() != session ||
-        ble_.isProxyClientConnected() || ble_.proxyConnectionEpoch() != proxyEpoch) return;
+    // The detector or companion can change while observations are copied.
+    if (!snapshotMatchesSession(snapshot, session) || ble_.isProxyClientConnected() || ble_.proxyConnectionEpoch() != proxyEpoch) return;
     snapshot.captureTimedOut = !complete;
     if (snapshot.capturedBootId == 0) {
         (void)settingsOperations_.finish(State::Failed, Reason::StorageUnavailable);
         return;
     }
-    const SnapshotPersistResult persisted = effects_.persistSnapshot(address, snapshot, true, effects_.context);
-    if (persisted != SnapshotPersistResult::Ok) {
-        (void)settingsOperations_.finish(State::Failed, persisted == SnapshotPersistResult::StoreUnavailable
-            ? Reason::SnapshotStoreUnavailable : Reason::SnapshotPersistFailed);
-        return;
-    }
+    if (!persistFinalSnapshot(address, snapshot)) return;
     (void)settingsOperations_.finishProfileCapture(snapshot.capturedBootId, complete);
 }
 
@@ -440,9 +426,7 @@ void SettingsOperationCoordinator::attemptFactoryReset(const V1SettingsOperation
     auto components = operation.components;
     V1BLEClient::CommandScope commandScope(ble_, V1CommandOwner::FactoryReset);
     const uint32_t session = ble_.sessionGeneration();
-    // A pending request may already have reset the detector before its ACK
-    // disappeared. Only poll that exact admitted job; never recreate it after
-    // reconnect or after an error whose durable failure write needs retrying.
+    // A lost acknowledgement can hide a completed reset. Poll only the original job.
     const bool admittedJobLost = factoryResetSendLatch_.admitted() &&
         (factoryResetSendLatch_.admittedSession() != session ||
          !ble_.commandInFlight(V1CommandOwner::FactoryReset));
@@ -494,38 +478,30 @@ bool SettingsOperationCoordinator::allowsOrdinaryAutoPush() const {
 }
 
 SettingsOperationCoordinator::StableAdmission SettingsOperationCoordinator::onStableConnection() {
-    // An unreadable durable job cannot authorize a competing automatic Apply.
-    // Keep the connection for alerts; there is no known target to disconnect.
+    // An unreadable job cannot authorize an automatic Apply.
     if (allowsOrdinaryAutoPush()) return StableAdmission::AllowOrdinaryAutoPush;
     if (!settingsOperations_.snapshot().valid) return StableAdmission::OwnedOrBlocked;
     const V1SettingsOperationStore::Snapshot operation = settingsOperations_.snapshot();
+    const uint32_t session = ble_.sessionGeneration();
     String address;
     if (!effects_.readConnectedAddress(address, effects_.context) || !settingsOperations_.targetMatches(address.c_str())) {
-        // A read-only boot keeps this connection for alerts even when an old
-        // capture could not establish which detector operation came last.
+        // An ambiguous Capture has no known target to disconnect.
         if (settingsOperations_.requiresReadOnlyDetectorBoot()) return StableAdmission::OwnedOrBlocked;
-        // A target-bound job owns detector mutation admission until it finishes
-        // and any durable return-to-maintenance intent has been acknowledged.
-        // Ordinary Auto-Push must not mutate another V1 in that interval.
+        // The job owns its target until its return is acknowledged.
         settingsWrongDetectorDisconnectPending_ = ble_.isConnected();
         return StableAdmission::OwnedOrBlocked;
     }
     if (operation.kind == V1SettingsOperationStore::Kind::CaptureProfile) {
-        const uint32_t session = ble_.sessionGeneration();
         captureReadySession_ = session;
         if (!settingsRecaptureStarted_ || captureSessionGeneration_ != session ||
             captureProxyEpoch_ != ble_.proxyConnectionEpoch() || ble_.isProxyClientConnected()) {
             return StableAdmission::OwnedOrBlocked;
         }
     }
-    if (operation.state == V1SettingsOperationStore::State::Recapturing) {
-        settingsFreshObservationGate_.noteFollowupComplete(
-            static_cast<uint32_t>(millis()), ble_.sessionGeneration());
-        return StableAdmission::OwnedOrBlocked;
+    using State = V1SettingsOperationStore::State;
+    if (operation.state == State::Recapturing || operation.state == State::WaitingForDetector ||
+        operation.state == State::Preparing) {
+        settingsFreshObservationGate_.noteFollowupComplete(static_cast<uint32_t>(millis()), session);
     }
-    if (operation.state != V1SettingsOperationStore::State::WaitingForDetector &&
-        operation.state != V1SettingsOperationStore::State::Preparing) return StableAdmission::OwnedOrBlocked;
-    settingsFreshObservationGate_.noteFollowupComplete(
-        static_cast<uint32_t>(millis()), ble_.sessionGeneration());
     return StableAdmission::OwnedOrBlocked;
 }

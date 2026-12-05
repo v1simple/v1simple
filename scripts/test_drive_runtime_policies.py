@@ -62,7 +62,8 @@ def run(build: Path, names: list[str], source_root: Path = ROOT) -> None:
     persistence = function(shared, "bool preparePersistenceForShutdown(")
     persistence = persistence.replace("ProductEventLog&", "ShutdownEvents&").replace("HealthJournal&", "ShutdownHealth&")
     (build / "shutdown_persistence.inc").write_text(persistence)
-    (build / "shutdown_drive.inc").write_text(function(source, "bool DriveRuntime::preparePersistenceForShutdownPhase("))
+    (build / "shutdown_drive.inc").write_text(function(source, "bool DriveRuntime::flushDetectorCatalog(") + "\n" +
+                                              function(source, "bool DriveRuntime::preparePersistenceForShutdownPhase("))
     compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
     deps = ROOT / ".pio/libdeps/native-sanitized"
     flags = ["-std=c++17", "-DUNIT_TEST", f'-DPROJECT_DIR="{ROOT}"',

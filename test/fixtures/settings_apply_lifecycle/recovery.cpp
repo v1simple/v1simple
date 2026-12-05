@@ -32,6 +32,7 @@ struct OperationFixture {
     int activeSlot = 0;
     unsigned captureCalls = 0, persistCalls = 0, restartCalls = 0;
     uint32_t lastBoundary = 0;
+    bool reconnectDuringCopy = false;
     bool lastFlush = false, acknowledgeOnRestart = false;
     std::vector<std::string> effects;
     SettingsOperationCoordinator coordinator;
@@ -48,6 +49,7 @@ struct OperationFixture {
             ++self.captureCalls;
             self.lastBoundary = boundary;
             self.effects.push_back("capture");
+            if (self.reconnectDuringCopy) ble.setSessionGeneration(ble.sessionGeneration() + 1);
             return self.captured;
         },
         [](const String&, const V1DetectorSnapshot& snapshot, bool flush, void* context) {
@@ -522,6 +524,45 @@ void stageRecapture(OperationFixture& outer, uint32_t now = 100) {
                           outer.coordinator.onStableConnection());
 }
 
+void checkReconnectDuringSnapshotCopy(bool recapturing) {
+    OperationFixture f;
+    if (recapturing) {
+        stageRecapture(f);
+    } else {
+        TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, f.settingsOperations_.begin());
+        configureProfile();
+        stageSnapshot(f.captured);
+        TEST_ASSERT_TRUE(f.coordinator.beginSlotApply(0));
+        f.tick(100);
+        (void)f.coordinator.onStableConnection();
+    }
+
+    const auto prior = f.settingsOperations_.snapshot().state;
+    f.reconnectDuringCopy = true;
+    f.tick(101);
+    TEST_ASSERT_EQUAL_UINT(0, f.persistCalls);
+    TEST_ASSERT_EQUAL_INT(prior, f.settingsOperations_.snapshot().state);
+    TEST_ASSERT_FALSE(module.isActive());
+
+    f.reconnectDuringCopy = false;
+    f.tick(102);
+    f.captured.sessionGeneration = ble.sessionGeneration();
+    (void)f.coordinator.onStableConnection();
+    f.tick(103);
+    TEST_ASSERT_EQUAL_UINT(1, f.persistCalls);
+    TEST_ASSERT_EQUAL_UINT32(ble.sessionGeneration(), f.persisted.sessionGeneration);
+    TEST_ASSERT_EQUAL_INT(recapturing ? Store::State::Succeeded : Store::State::Running,
+                          f.settingsOperations_.snapshot().state);
+}
+
+void test_preapply_discards_snapshot_from_retired_connection() {
+    checkReconnectDuringSnapshotCopy(false);
+}
+
+void test_recapture_discards_snapshot_from_retired_connection() {
+    checkReconnectDuringSnapshotCopy(true);
+}
+
 void test_recapture_persist_effect_distinguishes_record_and_flush_failures() {
     using Result = SettingsOperationCoordinator::SnapshotPersistResult;
     for (const auto result : {Result::StoreUnavailable, Result::FlushFailed, Result::Ok}) {
@@ -869,6 +910,8 @@ int main() {
     RUN_TEST(test_factory_not_yet_retains_fifty_millisecond_retry_pacing);
     RUN_TEST(test_boot_recovery_retry_boundary_survives_clock_wrap);
 
+    RUN_TEST(test_preapply_discards_snapshot_from_retired_connection);
+    RUN_TEST(test_recapture_discards_snapshot_from_retired_connection);
     RUN_TEST(test_recapture_persist_effect_distinguishes_record_and_flush_failures);
     RUN_TEST(test_recapture_incomplete_wait_is_five_seconds_and_does_not_extend_on_callback);
     RUN_TEST(test_wrong_target_disconnects_once_without_snapshot_or_apply);

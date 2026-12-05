@@ -167,10 +167,11 @@ describe('profiles route page', () => {
     });
 
     it('keeps the copy editor open when another save takes the chosen name', async () => {
-        installDefaultFetch([{
-            method: 'POST', match: '/api/v1/profile',
-            respond: jsonResponse({ error: 'Profile already exists' }, 409)
-        }]);
+        installDefaultFetch([
+            { method: 'GET', match: '/api/v1/profile?name=Daily%20Drive',
+                respond: jsonResponse(savedProfileBody({ name: 'Daily Drive', settings: { xBand: true } })) },
+            { method: 'POST', match: '/api/v1/profile', respond: jsonResponse({ error: 'Profile already exists' }, 409) }
+        ]);
         const { unmount } = render(Page);
 
         const row = (await screen.findByText('Daily Drive')).closest('.surface-panel');

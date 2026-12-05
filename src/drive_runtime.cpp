@@ -166,6 +166,12 @@ bool DriveRuntime::requestMaintenanceBootRestart() {
     return false;
 }
 
+bool DriveRuntime::flushDetectorCatalog() {
+    if (!storage_.isSDCard()) return devices_.flushPendingSave();
+    StorageManager::SDTryLock lock(storage_.getSDMutex(), /*checkDmaHeap=*/false);
+    return lock && devices_.flushPendingSave();
+}
+
 bool DriveRuntime::commitMaintenanceRestart() {
     // Drive defers new detector snapshots. Finish the pending save before arming the reboot.
     if (!settleV1DeviceStoreSave(devices_)) {
@@ -173,13 +179,7 @@ bool DriveRuntime::commitMaintenanceRestart() {
         return false;
     }
     if (devices_.hasPendingPrimarySave()) {
-        bool snapshotSaved = false;
-        if (storage_.isSDCard()) {
-            StorageManager::SDTryLock sdLock(storage_.getSDMutex(), /*checkDmaHeap=*/false);
-            snapshotSaved = sdLock && devices_.flushPendingSave();
-        } else {
-            snapshotSaved = devices_.flushPendingSave();
-        }
+        const bool snapshotSaved = flushDetectorCatalog();
         if (!snapshotSaved && devices_.hasPendingPrimarySave()) {
             Serial.println("[MaintBoot] ERROR: pending detector snapshot save failed; restart cancelled");
             return false;
@@ -823,18 +823,9 @@ bool DriveRuntime::preparePersistenceForShutdownPhase() {
         Serial.println("[Battery] WARN: detector snapshot writer timed out; skipping final saves");
     }
     if (!preparePersistenceForShutdown(events_, settings_, detectorWriterSettled)) return false;
-    if (!devices_.hasPendingSave()) return true;
-    bool devicesCommitted = false;
-    if (storage_.isSDCard()) {
-        StorageManager::SDTryLock lock(storage_.getSDMutex(), /*checkDmaHeap=*/false);
-        devicesCommitted = lock && devices_.flushPendingSave();
-    } else {
-        devicesCommitted = devices_.flushPendingSave();
-    }
-    if (!devicesCommitted) {
-        Serial.println("[Battery] ERROR: Final detector snapshot commit failed; shutdown remains unclean");
-    }
-    return devicesCommitted;
+    if (!devices_.hasPendingSave() || flushDetectorCatalog()) return true;
+    Serial.println("[Battery] ERROR: Final detector snapshot commit failed; shutdown remains unclean");
+    return false;
 }
 
 void DriveRuntime::disconnectDriveBleForShutdown() {
@@ -1025,12 +1016,8 @@ SettingsOperationCoordinator::SnapshotPersistResult DriveRuntime::persistDetecto
     using Result = SettingsOperationCoordinator::SnapshotPersistResult;
     if (!devices_.recordSnapshotInMemory(address, snapshot)) return Result::StoreUnavailable;
     if (!flushImmediately) return Result::Ok;
-    if (!settleV1DeviceStoreSave(devices_)) return Result::FlushFailed;
-    if (storage_.isSDCard()) {
-        StorageManager::SDTryLock lock(storage_.getSDMutex(), /*checkDmaHeap=*/false);
-        return lock && devices_.flushPendingSave() ? Result::Ok : Result::FlushFailed;
-    }
-    return devices_.flushPendingSave() ? Result::Ok : Result::FlushFailed;
+    if (!settleV1DeviceStoreSave(devices_) || !flushDetectorCatalog()) return Result::FlushFailed;
+    return Result::Ok;
 }
 
 bool DriveRuntime::beginTripleTapProfileCycle(int newSlot) {

@@ -136,7 +136,20 @@ export function fromApiDetectorConfiguration(api = {}) {
     };
 }
 
-export function toApiDetectorConfiguration(ui = {}) {
+function toApiCustomFrequencies(ui, sourceSlots) {
+    if (ui.customFrequencyPolicy !== 'value') return { policy: 'unchanged' };
+    const active = activeCustomFrequencyDefinitions(ui.customFrequencyDefinitions);
+    // The editor shows active ranges only. Preserve the detector's complete
+    // slot layout when saving a profile whose ranges are unchanged.
+    if (Array.isArray(sourceSlots) &&
+        JSON.stringify(active) === JSON.stringify(activeCustomFrequencyDefinitions(sourceSlots))) {
+        return { policy: 'value', definitions: sourceSlots.map(({ index, lowerMHz, upperMHz }) =>
+            ({ index, lowerMHz, upperMHz })) };
+    }
+    return { policy: 'value', definitions: active };
+}
+
+export function toApiDetectorConfiguration(ui = {}, sourceSlots) {
     const modePolicy = ui.modePolicy === 'value' ? 'value' : 'unchanged';
     const volumePolicy = ['temporary', 'saved'].includes(ui.volumePolicy)
         ? ui.volumePolicy
@@ -161,12 +174,7 @@ export function toApiDetectorConfiguration(ui = {}) {
                       : 'restore_saved'
               },
         bluetoothLed: ['off', 'on'].includes(ui.bluetoothLed) ? ui.bluetoothLed : 'unchanged',
-        customFrequencies: ui.customFrequencyPolicy === 'value'
-            ? {
-                  policy: 'value',
-                  definitions: activeCustomFrequencyDefinitions(ui.customFrequencyDefinitions)
-              }
-            : { policy: 'unchanged' }
+        customFrequencies: toApiCustomFrequencies(ui, sourceSlots)
     };
 }
 

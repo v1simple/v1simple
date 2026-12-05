@@ -501,7 +501,9 @@ SettingsOperationCoordinator::StableAdmission SettingsOperationCoordinator::onSt
     const V1SettingsOperationStore::Snapshot operation = settingsOperations_.snapshot();
     String address;
     if (!effects_.readConnectedAddress(address, effects_.context) || !settingsOperations_.targetMatches(address.c_str())) {
-        if (operation.kind == V1SettingsOperationStore::Kind::CaptureProfile) return StableAdmission::OwnedOrBlocked;
+        // A read-only boot keeps this connection for alerts even when an old
+        // capture could not establish which detector operation came last.
+        if (settingsOperations_.requiresReadOnlyDetectorBoot()) return StableAdmission::OwnedOrBlocked;
         // A target-bound job owns detector mutation admission until it finishes
         // and any durable return-to-maintenance intent has been acknowledged.
         // Ordinary Auto-Push must not mutate another V1 in that interval.

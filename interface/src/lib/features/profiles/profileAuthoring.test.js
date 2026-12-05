@@ -39,6 +39,54 @@ function submit(state, creating) {
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
+describe('saved sweep slot fidelity', () => {
+    const slots = [
+        { index: 0, lowerMHz: 0, upperMHz: 0 },
+        { index: 1, lowerMHz: 23910, upperMHz: 24250 },
+        { index: 2, lowerMHz: 0, upperMHz: 0 },
+        { index: 3, lowerMHz: 33800, upperMHz: 34000 },
+        { index: 4, lowerMHz: 0, upperMHz: 0 }
+    ];
+    const sparse = { ...document, detector: { ...document.detector,
+        customFrequencies: { policy: 'value', definitions: slots } } };
+    const postedSweeps = () => JSON.parse(fetch.mock.lastCall[1].body).detector.customFrequencies;
+
+    it.each(['edit', 'copy'])('preserves every slot through %s and a subsequent in-place edit', async (kind) => {
+        const state = pendingSave();
+        if (kind === 'copy') {
+            state.owner.beginCopy(sparse, []);
+            state.owner.namingDialog.name = 'New copy';
+            state.owner.namingDialog.description = 'Copy description';
+        } else {
+            state.owner.beginEdit(sparse);
+            state.owner.draft.description = 'Edited description';
+        }
+        const saving = kind === 'copy' ? state.owner.saveNewName([]) : state.owner.saveEdit();
+        expect(postedSweeps().definitions).toEqual(slots);
+        state.resolve(acknowledged());
+        await saving;
+        state.owner.reedit();
+        state.owner.draft.detector.display = 'on';
+        await state.owner.saveEdit();
+        expect(postedSweeps().definitions).toEqual(slots);
+    });
+
+    it('uses newly authored sweep positions for later edits', async () => {
+        const state = pendingSave();
+        state.owner.beginEdit(sparse);
+        state.owner.draft.detector.customFrequencyDefinitions[1].lowerMHz = 33850;
+        const saving = state.owner.saveEdit();
+        const authored = [{ ...slots[1], index: 0 }, { ...slots[3], index: 1, lowerMHz: 33850 }];
+        expect(postedSweeps().definitions).toEqual(authored);
+        state.resolve(acknowledged());
+        await saving;
+        state.owner.reedit();
+        state.owner.draft.description = 'After changing a range';
+        await state.owner.saveEdit();
+        expect(postedSweeps().definitions).toEqual(authored);
+    });
+});
+
 describe('profile authoring submitted contents and completion policies', () => {
     // Literal outcomes characterized against the old page's actual preparation
     // and comparison expressions. The two policies are intentionally distinct.

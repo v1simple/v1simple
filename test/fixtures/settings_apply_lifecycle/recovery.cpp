@@ -5,6 +5,7 @@
 #undef setUp
 #include "src/runtime_coordinator.h"
 #include "src/v1_settings_operation.cpp"
+#include "legacy_capture.h"
 
 #include "src/modules/settings_operation/settings_operation_coordinator.cpp"
 
@@ -464,6 +465,33 @@ void test_unreadable_pending_job_blocks_connection_apply_without_losing_alerts_t
     TEST_ASSERT_EQUAL_UINT(0, ble.disconnectCalls);
 }
 
+void test_ambiguous_legacy_capture_blocks_apply_and_keeps_other_detector_connected_for_alerts() {
+    OperationFixture outer;
+    auto& store = outer.settingsOperations_;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started,
+        store.startProfileApply("Road", legacy_capture_fixture::captureTarget, true, true).status);
+    TEST_ASSERT_TRUE(store.finish(Store::State::Failed, Store::Reason::DetectorTimeout));
+    TEST_ASSERT_TRUE(store.acknowledgeReturnToMaintenance());
+    legacy_capture_fixture::installLegacyCapture(false, true);
+
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    outer.coordinator.beginNormalBoot();
+    TEST_ASSERT_EQUAL_INT(Store::Kind::ApplyProfile, store.snapshot().kind);
+    TEST_ASSERT_TRUE(store.requiresReadOnlyDetectorBoot());
+    outer.address = "11:22:33:44:55:66";
+    TEST_ASSERT_FALSE(outer.coordinator.beginSlotApply(1));
+    TEST_ASSERT_EQUAL_INT(SettingsOperationCoordinator::StableAdmission::OwnedOrBlocked,
+                          outer.coordinator.onStableConnection());
+    outer.tick(100);
+    TEST_ASSERT_EQUAL_UINT(0, ble.disconnectCalls);
+    TEST_ASSERT_TRUE(ble.isConnected());
+    observeFadeAlert(true, 1500);
+    TEST_ASSERT_EQUAL_UINT32(1, parser.getAlertCount());
+    TEST_ASSERT_EQUAL_UINT(0, ble.setVolumeCalls);
+    TEST_ASSERT_FALSE(module.isActive());
+}
+
 void test_known_empty_job_still_allows_connection_autopush() {
     mock_preferences::reset();
     mock_nvs::reset();
@@ -849,6 +877,7 @@ int main() {
     RUN_TEST(test_terminal_ack_failure_preserves_return_intent);
 
     RUN_TEST(test_unreadable_pending_job_blocks_connection_apply_without_losing_alerts_then_recovers);
+    RUN_TEST(test_ambiguous_legacy_capture_blocks_apply_and_keeps_other_detector_connected_for_alerts);
     RUN_TEST(test_known_empty_job_still_allows_connection_autopush);
     RUN_TEST(test_factory_reset_lost_ack_cannot_replay_after_reconnect_or_persistence_failure);
     RUN_TEST(test_factory_reset_delayed_ack_does_not_latch_or_publish_sent_early);

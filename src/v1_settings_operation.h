@@ -218,6 +218,9 @@ class V1SettingsOperationStore {
         uint32_t operationId = 0;
         uint32_t executorOperationId = 0;
         uint32_t captureBootId = 0;
+        // The next ID that mutation-only firmware could allocate at capture start.
+        // Zero identifies captures written before this information was recorded.
+        uint32_t captureNextMutationId = 0;
         Kind kind = Kind::None;
         Source source = Source::MaintenanceUi;
         State state = State::None;
@@ -264,6 +267,11 @@ class V1SettingsOperationStore {
     // A terminal maintenance-owned operation keeps admission until its durable
     // return intent is acknowledged, so ordinary Auto-Push cannot race/replay it.
     bool requiresExclusiveDetectorAdmission() const;
+    bool requiresReadOnlyDetectorBoot() const {
+        // An unreadable job may be a pending capture, even when its kind is unknown.
+        return !snapshot_.valid || legacyCaptureBootGuard_ ||
+               (snapshot_.kind == Kind::CaptureProfile && requiresExclusiveDetectorAdmission());
+    }
     bool targetMatches(const char* canonicalAddress) const;
 
     static bool isCanonicalAddress(const char* address);
@@ -296,7 +304,11 @@ class V1SettingsOperationStore {
     static uint32_t calculateCrc(const uint8_t* data, size_t length);
     static bool decodeRecord(const Record& record, Snapshot& snapshot);
     static Record encodeRecord(const Snapshot& snapshot);
+    static bool persistRecord(const Record& record);
 
     Snapshot snapshot_{};
+    uint32_t mutationId_ = 0;
+    uint32_t highestId_ = 0;
+    bool legacyCaptureBootGuard_ = false;
     LoadStatus loadStatus_ = LoadStatus::Ready;
 };

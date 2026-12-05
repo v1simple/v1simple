@@ -117,9 +117,7 @@ void DriveRuntime::initializeStorageAndProfiles() {
 }
 
 void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs) {
-    const auto& operation = settingsOperations_.snapshot();
-    ble_.setProfileCaptureBoot(operation.kind == V1SettingsOperationStore::Kind::CaptureProfile &&
-                               settingsOperations_.requiresExclusiveDetectorAdmission());
+    ble_.setLocalDetectorReadOnly(settingsOperations_.requiresReadOnlyDetectorBoot());
     const V1Settings& preInitSettings = settings_.get();
     Serial.printf("[BootTiming] checkpoint=ble_preinit_begin total=%lu\n",
                   static_cast<unsigned long>(millis() - setupStartMs));

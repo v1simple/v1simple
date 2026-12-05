@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <nvs.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <type_traits>
@@ -36,6 +37,9 @@ struct V1SettingsOperationStore::Record {
     uint32_t operationId = 0;
     uint32_t executorOperationId = 0;
     char targetAddress[18] = {0};
+    // Capture has an empty profile name. The four bytes following its NUL
+    // retain the mutation counter in the same CRC-protected, atomic record.
+    // Earlier capture readers preserve these bytes and still see an empty name.
     char profileName[65] = {0};
     uint8_t requestedMask = 0;
     uint8_t sentMask = 0;
@@ -121,12 +125,12 @@ bool V1SettingsOperationStore::decodeRecord(const Record& record, Snapshot& snap
         return false;
     }
     const size_t profileLength = strnlen(record.profileName, sizeof(record.profileName));
+    if (profileLength == sizeof(record.profileName)) return false;
     String canonicalProfile;
     const bool profileCanonical = profileLength > 0 &&
         canonicalizeProfileName(String(record.profileName), canonicalProfile) == ProfileNameStatus::Valid &&
         canonicalProfile == record.profileName;
-    if (profileLength == sizeof(record.profileName) ||
-        (record.kind == static_cast<uint8_t>(Kind::ApplyProfile) && !profileCanonical) ||
+    if ((record.kind == static_cast<uint8_t>(Kind::ApplyProfile) && !profileCanonical) ||
         (record.kind != static_cast<uint8_t>(Kind::ApplyProfile) && profileLength != 0)) return false;
     constexpr uint8_t kComponentMask = static_cast<uint8_t>((1u << kComponentCount) - 1u);
     if ((record.requestedMask & ~kComponentMask) != 0 || (record.sentMask & ~record.requestedMask) != 0 ||
@@ -196,6 +200,10 @@ bool V1SettingsOperationStore::decodeRecord(const Record& record, Snapshot& snap
     // that stored the target snapshot while ordinary snapshot writes were blocked.
     snapshot.executorOperationId = capture ? 0 : record.executorOperationId;
     snapshot.captureBootId = capture ? record.executorOperationId : 0;
+    if (capture) {
+        std::memcpy(&snapshot.captureNextMutationId, record.profileName + 1, sizeof(uint32_t));
+        if (snapshot.captureNextMutationId > record.operationId) return false;
+    }
     snapshot.kind = static_cast<Kind>(record.kind);
     snapshot.source = static_cast<Source>(record.source);
     snapshot.state = static_cast<State>(record.state);
@@ -204,8 +212,7 @@ bool V1SettingsOperationStore::decodeRecord(const Record& record, Snapshot& snap
     snapshot.returnToMaintenance = (record.flags & kReturnToMaintenance) != 0;
     std::memcpy(snapshot.targetAddress, record.targetAddress, sizeof(snapshot.targetAddress));
     snapshot.targetAddress[sizeof(snapshot.targetAddress) - 1u] = '\0';
-    std::memcpy(snapshot.profileName, record.profileName, sizeof(snapshot.profileName));
-    snapshot.profileName[sizeof(snapshot.profileName) - 1u] = '\0';
+    if (!capture) std::memcpy(snapshot.profileName, record.profileName, sizeof(snapshot.profileName));
     for (size_t index = 0; index < kComponentCount; ++index) {
         const uint8_t bit = static_cast<uint8_t>(1u << index);
         snapshot.components[index].requested = (record.requestedMask & bit) != 0;
@@ -234,6 +241,9 @@ V1SettingsOperationStore::Record V1SettingsOperationStore::encodeRecord(const Sn
     record.targetAddress[sizeof(record.targetAddress) - 1u] = '\0';
     std::memcpy(record.profileName, snapshot.profileName, sizeof(record.profileName));
     record.profileName[sizeof(record.profileName) - 1u] = '\0';
+    if (snapshot.kind == Kind::CaptureProfile) {
+        std::memcpy(record.profileName + 1, &snapshot.captureNextMutationId, sizeof(uint32_t));
+    }
     for (size_t index = 0; index < kComponentCount; ++index) {
         const uint8_t bit = static_cast<uint8_t>(1u << index);
         if (snapshot.components[index].requested) record.requestedMask |= bit;
@@ -247,6 +257,7 @@ V1SettingsOperationStore::Record V1SettingsOperationStore::encodeRecord(const Sn
 }
 
 V1SettingsOperationStore::LoadStatus V1SettingsOperationStore::begin() {
+    legacyCaptureBootGuard_ = false;
     nvs_handle_t handle;
     // Read/write permits a genuinely new namespace. Use checked NVS results:
     // Preferences::isKey() also returns false when its type probe cannot read.
@@ -273,41 +284,73 @@ V1SettingsOperationStore::LoadStatus V1SettingsOperationStore::begin() {
     nvs_close(handle);
     loadStatus_ = mutationStatus == LoadStatus::Ready ? captureStatus : mutationStatus;
     snapshot_ = Snapshot{};
-    if (loadStatus_ == LoadStatus::Ready) {
-        // If an older firmware generated the same identity, prefer its record
-        // and withhold the capture result rather than misattribute an operation.
-        snapshot_ = capture.operationId > mutation.operationId ? capture : mutation;
-    } else {
+    if (loadStatus_ == LoadStatus::Ready && capture.captureNextMutationId != 0 &&
+        capture.captureNextMutationId - 1u > mutation.operationId) {
+        // A mutation this capture previously observed is missing or rolled back.
+        loadStatus_ = LoadStatus::Corrupt;
+    }
+    if (loadStatus_ != LoadStatus::Ready) {
         snapshot_.valid = false;
         if (loadStatus_ == LoadStatus::Corrupt) {
             snapshot_.available = true;
             snapshot_.reason = Reason::InvalidRecord;
         }
+        return loadStatus_;
+    }
+    mutationId_ = mutation.operationId;
+    highestId_ = std::max(mutationId_, capture.operationId);
+    snapshot_ = mutation;
+    if (capture.operationId > mutationId_) {
+        // A downgrade can allocate IDs below the last capture. A changed
+        // mutation counter establishes that its record was written later.
+        if (capture.captureNextMutationId != 0) {
+            if (capture.captureNextMutationId - 1u == mutationId_) snapshot_ = capture;
+        } else if (!mutation.available) {
+            snapshot_ = capture;
+        } else if (capture.returnToMaintenance) {
+            // These installed records cannot establish which came last. Keep
+            // the mutation authoritative. If it has already settled, honor the
+            // old read-only boot intent without executing the abandoned request.
+            legacyCaptureBootGuard_ = !requiresExclusiveDetectorAdmission();
+            capture.state = State::Failed;
+            capture.reason = Reason::Interrupted;
+            capture.captureBootId = 0;
+            capture.returnToMaintenance = false;
+            // Preserve the high-water ID. A failed write repeats this guard on
+            // the next boot; neither path publishes the ambiguous capture.
+            (void)persistRecord(encodeRecord(capture));
+        }
     }
     return loadStatus_;
+}
+
+bool V1SettingsOperationStore::persistRecord(const Record& record) {
+    Preferences preferences;
+    if (!preferences.begin(kNamespace, false)) return false;
+    const char* key = record.kind == static_cast<uint8_t>(Kind::CaptureProfile) ? kCaptureKey : kRecordKey;
+    const bool written = preferences.putBytes(key, &record, sizeof(record)) == sizeof(record);
+    preferences.end();
+    return written;
 }
 
 bool V1SettingsOperationStore::writeRecord(const Snapshot& snapshot) {
     const Record record = encodeRecord(snapshot);
     Snapshot validated;
-    if (!decodeRecord(record, validated)) return false;
-    Preferences preferences;
-    if (!preferences.begin(kNamespace, false)) return false;
-    const char* key = snapshot.kind == Kind::CaptureProfile ? kCaptureKey : kRecordKey;
-    const bool written = preferences.putBytes(key, &record, sizeof(record)) == sizeof(record);
-    preferences.end();
-    if (written) {
-        snapshot_ = validated;
-        loadStatus_ = LoadStatus::Ready;
-    }
-    return written;
+    if (!decodeRecord(record, validated) || !persistRecord(record)) return false;
+    snapshot_ = validated;
+    highestId_ = std::max(highestId_, validated.operationId);
+    if (validated.kind != Kind::CaptureProfile) mutationId_ = validated.operationId;
+    loadStatus_ = LoadStatus::Ready;
+    return true;
 }
 
 V1SettingsOperationStore::StartResult V1SettingsOperationStore::start(
     Kind kind, int slot, const char* profileName, const char* canonicalAddress, Source source,
     bool pendingNormalBoot, bool returnToMaintenance) {
     if (loadStatus_ != LoadStatus::Ready) return {StartStatus::StorageUnavailable, 0};
-    if (requiresExclusiveDetectorAdmission()) return {StartStatus::Active, snapshot_.operationId};
+    if (requiresExclusiveDetectorAdmission() && !(legacyCaptureBootGuard_ && source == Source::MaintenanceUi)) {
+        return {StartStatus::Active, snapshot_.operationId};
+    }
     const bool validSource = source == Source::MaintenanceUi || source == Source::TripleTap;
     if (!validSource || !isCanonicalAddress(canonicalAddress) ||
         (kind == Kind::ApplySlot && (slot < 0 || slot > 2)) ||
@@ -331,9 +374,10 @@ V1SettingsOperationStore::StartResult V1SettingsOperationStore::start(
     Snapshot candidate{};
     candidate.available = true;
     candidate.valid = true;
-    if (!nextOperationId(snapshot_.operationId, candidate.operationId)) {
+    if (!nextOperationId(highestId_, candidate.operationId)) {
         return {StartStatus::IdentityExhausted, 0};
     }
+    if (kind == Kind::CaptureProfile) candidate.captureNextMutationId = mutationId_ + 1u;
     candidate.kind = kind;
     candidate.source = source;
     candidate.state = pendingNormalBoot ? State::PendingNormalBoot : State::WaitingForDetector;
@@ -343,6 +387,7 @@ V1SettingsOperationStore::StartResult V1SettingsOperationStore::start(
     std::memcpy(candidate.targetAddress, canonicalAddress, 18u);
     if (kind == Kind::ApplyProfile) std::memcpy(candidate.profileName, profileName, std::strlen(profileName) + 1u);
     if (!writeRecord(candidate)) return {StartStatus::StorageUnavailable, 0};
+    legacyCaptureBootGuard_ = false;
     return {StartStatus::Started, candidate.operationId};
 }
 
@@ -461,6 +506,7 @@ bool V1SettingsOperationStore::isTerminal() const {
 }
 
 bool V1SettingsOperationStore::requiresExclusiveDetectorAdmission() const {
+    if (legacyCaptureBootGuard_) return true;
     if (!snapshot_.available || !snapshot_.valid) return false;
     return isActive() || (isTerminal() && snapshot_.returnToMaintenance);
 }

@@ -127,7 +127,8 @@ class V1BLEClient {
         return proxyEnabled_ && proxyQueueLifetime_.accepts(proxyPhoneAdmissionEpoch_.load(std::memory_order_acquire));
     }
     uint32_t proxyConnectionEpoch() const { return proxyPhoneGenerationCounter_.load(std::memory_order_acquire); }
-    void setProfileCaptureBoot(bool active) { profileCaptureBoot_ = active; }
+    // Set before BLE starts. Companion writes use their own command path.
+    void setLocalDetectorReadOnly(bool active) { localDetectorReadOnly_ = active; }
     bool hasProxyClientConnectedThisBoot() const { return proxyClientConnectedOnceThisBoot_; }
     bool isProxyEnabled() const { return proxyEnabled_; }
     bool setProxyRuntimeEnabled(bool enabled, const char* proxyName = nullptr);
@@ -898,7 +899,7 @@ class V1BLEClient {
     void processSubscribing();
     void processSubscribeYield();
     void processConnectedFollowup();
-    bool profileCaptureBoot_ = false;
+    bool localDetectorReadOnly_ = false;
     void applyDeferredRuntimeEvents(SettingsManager& settings);
     void drainCommandAndFollowupWork();
     void arbitrateProxyRuntime(uint64_t now);

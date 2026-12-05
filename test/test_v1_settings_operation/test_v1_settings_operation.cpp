@@ -6,6 +6,8 @@
 #include <Preferences.h>
 #include <nvs.h>
 
+#include "../fixtures/settings_apply_lifecycle/legacy_capture.h"
+
 #include "../../src/v1_settings_operation.h"
 #include "../../src/v1_settings_operation.cpp"
 
@@ -509,7 +511,7 @@ void test_short_and_crc_corrupt_records_fail_closed_and_block_new_admission() {
     corruptAndVerify(false);
 }
 
-void test_checksum_valid_unterminated_target_address_fails_closed() {
+void test_checksum_valid_unterminated_record_strings_fail_closed() {
     V1SettingsOperationStore writer;
     TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::LoadStatus::Ready, writer.begin());
     TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::StartStatus::Started,
@@ -527,7 +529,6 @@ void test_checksum_valid_unterminated_target_address_fails_closed() {
         }
     }
     TEST_ASSERT_LESS_THAN(blob.size(), addressOffset);
-    blob[addressOffset + 17u] = 'A';
 
     const auto crc32 = [](const uint8_t* data, size_t length) {
         uint32_t crc = 0xFFFFFFFFu;
@@ -540,18 +541,26 @@ void test_checksum_valid_unterminated_target_address_fails_closed() {
         return crc ^ 0xFFFFFFFFu;
     };
     TEST_ASSERT_GREATER_OR_EQUAL_UINT(sizeof(uint32_t), blob.size());
-    const uint32_t checksum = crc32(blob.data(), blob.size() - sizeof(uint32_t));
-    std::memcpy(blob.data() + blob.size() - sizeof(uint32_t), &checksum, sizeof(checksum));
-    auto& entry = mock_preferences::ensureNamespace(
-        V1SettingsOperationStore::namespaceForTest())[
-            V1SettingsOperationStore::recordKeyForTest()];
-    entry.type = PT_BLOB;
-    entry.value = std::move(blob);
+    for (bool unterminatedProfile : {false, true}) {
+        auto invalid = blob;
+        if (unterminatedProfile) {
+            // No later field supplies an accidental terminator after the name.
+            std::fill(invalid.begin() + addressOffset + sizeof(address), invalid.end(), 'A');
+        } else {
+            invalid[addressOffset + sizeof(address) - 1u] = 'A';
+        }
+        const uint32_t checksum = crc32(invalid.data(), invalid.size() - sizeof(uint32_t));
+        std::memcpy(invalid.data() + invalid.size() - sizeof(checksum), &checksum, sizeof(checksum));
+        auto& entry = mock_preferences::ensureNamespace(
+            V1SettingsOperationStore::namespaceForTest())[V1SettingsOperationStore::recordKeyForTest()];
+        entry.type = PT_BLOB;
+        entry.value = std::move(invalid);
 
-    V1SettingsOperationStore corrupted;
-    TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::LoadStatus::Corrupt, corrupted.begin());
-    TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::StartStatus::StorageUnavailable,
-        corrupted.startProfileApply("Other", "AA:BB:CC:DD:EE:FF", true, true).status);
+        V1SettingsOperationStore corrupted;
+        TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::LoadStatus::Corrupt, corrupted.begin());
+        TEST_ASSERT_EQUAL_INT(V1SettingsOperationStore::StartStatus::StorageUnavailable,
+            corrupted.startProfileApply("Other", "AA:BB:CC:DD:EE:FF", true, true).status);
+    }
 }
 
 void test_failed_nvs_update_does_not_publish_false_state() {
@@ -734,8 +743,147 @@ void test_capture_preserves_legacy_mutation_record_and_newest_operation_wins() {
     TEST_ASSERT_EQUAL_UINT32(0, reloaded.snapshot().captureBootId);
 }
 
+namespace {
+using Store = V1SettingsOperationStore;
+using legacy_capture_fixture::captureTarget;
+using legacy_capture_fixture::installLegacyCapture;
+
+void settleMutation(Store& store) {
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started,
+        store.startApply(0, captureTarget, Store::Source::TripleTap, false, false).status);
+    TEST_ASSERT_TRUE(store.finish(Store::State::Failed, Store::Reason::DetectorTimeout));
+}
+}
+
+void test_mutation_after_downgrade_owns_status_and_new_ids_clear_both_records() {
+    for (unsigned captureCount : {1u, 2u}) {
+        for (bool completed : {false, true}) {
+            setUp();
+            Store legacy;
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, legacy.begin());
+            settleMutation(legacy);
+            Store current;
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, current.begin());
+            for (unsigned index = 0; index < captureCount; ++index) {
+                TEST_ASSERT_EQUAL_UINT32(2u + index, current.startProfileCapture(captureTarget).operationId);
+                TEST_ASSERT_TRUE(current.beginNormalBoot());
+                TEST_ASSERT_TRUE(current.finishProfileCapture(40u + index, true));
+                TEST_ASSERT_TRUE(current.acknowledgeReturnToMaintenance());
+            }
+            // The installed mutation-only reader sees exactly the mutation
+            // record legacy already holds. Its next Apply has ID 2 in both cases.
+            TEST_ASSERT_EQUAL_UINT32(2, legacy.startProfileApply("Road", captureTarget, true, true).operationId);
+            if (completed) {
+                TEST_ASSERT_TRUE(legacy.finish(Store::State::Failed, Store::Reason::DetectorTimeout));
+                TEST_ASSERT_TRUE(legacy.acknowledgeReturnToMaintenance());
+            }
+            Store upgraded;
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, upgraded.begin());
+            TEST_ASSERT_EQUAL_INT(Store::Kind::ApplyProfile, upgraded.snapshot().kind);
+            TEST_ASSERT_EQUAL_UINT32(2, upgraded.snapshot().operationId);
+            TEST_ASSERT_EQUAL_INT(completed ? Store::State::Failed : Store::State::PendingNormalBoot,
+                                  upgraded.snapshot().state);
+            TEST_ASSERT_EQUAL(!completed, upgraded.requiresExclusiveDetectorAdmission());
+            if (!completed) {
+                TEST_ASSERT_TRUE(upgraded.finish(Store::State::Failed, Store::Reason::DetectorTimeout));
+                TEST_ASSERT_TRUE(upgraded.acknowledgeReturnToMaintenance());
+            }
+            mock_preferences::set_fail_writes(true);
+            TEST_ASSERT_EQUAL_INT(Store::StartStatus::StorageUnavailable,
+                                  upgraded.startProfileCapture(captureTarget).status);
+            mock_preferences::set_fail_writes(false);
+            Store retry;
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, retry.begin());
+            TEST_ASSERT_EQUAL_INT(Store::Kind::ApplyProfile, retry.snapshot().kind);
+            TEST_ASSERT_EQUAL_UINT32(2u + captureCount, retry.startProfileCapture(captureTarget).operationId);
+        }
+    }
+}
+
+void test_ambiguous_unmarked_capture_is_retired_without_replacing_mutation_status() {
+    for (bool completed : {false, true}) {
+        for (bool failRetirement : {false, true}) {
+            setUp();
+            Store store;
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+            settleMutation(store);
+            settleMutation(store);
+            installLegacyCapture(completed, true);
+            const auto original = mock_preferences::getBlob("v1setjob", "capture");
+
+            mock_preferences::set_fail_writes(failRetirement);
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+            TEST_ASSERT_EQUAL_INT(Store::Kind::ApplySlot, store.snapshot().kind);
+            TEST_ASSERT_EQUAL_UINT32(2, store.snapshot().operationId);
+            TEST_ASSERT_EQUAL_UINT32(0, store.snapshot().captureBootId);
+            TEST_ASSERT_TRUE(store.requiresReadOnlyDetectorBoot());
+            TEST_ASSERT_TRUE(store.requiresExclusiveDetectorAdmission());
+            TEST_ASSERT_TRUE(store.beginNormalBoot());
+            TEST_ASSERT_TRUE(store.requiresReadOnlyDetectorBoot());
+            TEST_ASSERT_EQUAL_INT(Store::StartStatus::Active,
+                store.startApply(0, captureTarget, Store::Source::TripleTap, false, false).status);
+            TEST_ASSERT_TRUE(store.acknowledgeReturnToMaintenance());
+            TEST_ASSERT_EQUAL_INT(Store::Kind::ApplySlot, store.snapshot().kind);
+            TEST_ASSERT_EQUAL(failRetirement, original == mock_preferences::getBlob("v1setjob", "capture"));
+
+            mock_preferences::set_fail_writes(false);
+            Store reboot;
+            TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, reboot.begin());
+            TEST_ASSERT_EQUAL(failRetirement, reboot.requiresReadOnlyDetectorBoot());
+            TEST_ASSERT_EQUAL_INT(Store::Kind::ApplySlot, reboot.snapshot().kind);
+            TEST_ASSERT_EQUAL_UINT32(4, reboot.startProfileCapture(captureTarget).operationId);
+        }
+    }
+}
+
+void test_unmarked_capture_survives_alone_and_never_displaces_pending_mutation() {
+    Store store;
+    installLegacyCapture(true, false);
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    TEST_ASSERT_EQUAL_UINT32(42, store.snapshot().captureBootId);
+    installLegacyCapture(false, true);
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    TEST_ASSERT_TRUE(store.requiresReadOnlyDetectorBoot());
+    TEST_ASSERT_TRUE(store.beginNormalBoot());
+    TEST_ASSERT_TRUE(store.finishProfileCapture(51, true));
+    TEST_ASSERT_TRUE(store.acknowledgeReturnToMaintenance());
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    TEST_ASSERT_EQUAL_UINT32(51, store.snapshot().captureBootId);
+
+    setUp();
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    settleMutation(store);
+    TEST_ASSERT_EQUAL_UINT32(2, store.startProfileApply("Road", captureTarget, true, true).operationId);
+    installLegacyCapture(false, true);
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    TEST_ASSERT_EQUAL_INT(Store::Kind::ApplyProfile, store.snapshot().kind);
+    TEST_ASSERT_EQUAL_INT(Store::State::PendingNormalBoot, store.snapshot().state);
+    TEST_ASSERT_TRUE(store.requiresExclusiveDetectorAdmission());
+    TEST_ASSERT_FALSE(store.requiresReadOnlyDetectorBoot());
+}
+
+void test_capture_detects_loss_of_preceding_mutation_and_recovers_when_restored() {
+    Store store;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    settleMutation(store);
+    TEST_ASSERT_EQUAL_UINT32(2, store.startProfileCapture(captureTarget).operationId);
+    auto& entries = mock_preferences::ensureNamespace("v1setjob");
+    auto mutation = entries.at("record");
+    entries.erase("record");
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Corrupt, store.begin());
+    TEST_ASSERT_TRUE(store.requiresReadOnlyDetectorBoot());
+    entries["record"] = mutation;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, store.begin());
+    TEST_ASSERT_EQUAL_INT(Store::Kind::CaptureProfile, store.snapshot().kind);
+    TEST_ASSERT_EQUAL_UINT32(2, store.snapshot().operationId);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_mutation_after_downgrade_owns_status_and_new_ids_clear_both_records);
+    RUN_TEST(test_ambiguous_unmarked_capture_is_retired_without_replacing_mutation_status);
+    RUN_TEST(test_unmarked_capture_survives_alone_and_never_displaces_pending_mutation);
+    RUN_TEST(test_capture_detects_loss_of_preceding_mutation_and_recovers_when_restored);
     RUN_TEST(test_capture_preserves_legacy_mutation_record_and_newest_operation_wins);
     RUN_TEST(test_component_outcomes_preserve_numeric_names_and_installed_record_bytes);
     RUN_TEST(test_fresh_namespace_is_ready_and_can_create_first_operation);
@@ -754,7 +902,7 @@ int main() {
     RUN_TEST(test_destructive_send_latch_blocks_resend_after_persistence_failure);
     RUN_TEST(test_fresh_observation_gate_waits_once_for_late_parser_evidence);
     RUN_TEST(test_short_and_crc_corrupt_records_fail_closed_and_block_new_admission);
-    RUN_TEST(test_checksum_valid_unterminated_target_address_fails_closed);
+    RUN_TEST(test_checksum_valid_unterminated_record_strings_fail_closed);
     RUN_TEST(test_failed_nvs_update_does_not_publish_false_state);
     RUN_TEST(test_return_ack_is_durable_and_not_replayed_on_later_normal_boot);
     RUN_TEST(test_failed_return_ack_preserves_retryable_return_intent);

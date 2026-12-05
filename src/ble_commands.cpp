@@ -40,7 +40,7 @@ void V1BLEClient::commandTaskFunc(void* param) {
     bool deferred = false;
     if (accepted && context.characteristic &&
         (!context.requiresContinuousAlertInput || self->permitsInTheBoxMute(context.alertInputRevision))) {
-        const bool companionTookControl = self->profileCaptureBoot_ &&
+        const bool companionTookControl = self->localDetectorReadOnly_ &&
             context.commandOwner == V1CommandOwner::ConnectedFollowup &&
             self->proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0;
         if (companionTookControl ||
@@ -159,7 +159,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         commandActive_ = false;
         return SendResult::SENT;
     }
-    if (profileCaptureBoot_ && commandOwner_ == V1CommandOwner::ConnectedFollowup &&
+    if (localDetectorReadOnly_ && commandOwner_ == V1CommandOwner::ConnectedFollowup &&
         proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0) return SendResult::NOT_YET;
     if (discoveryTaskRunning_.load(std::memory_order_acquire))
         return SendResult::NOT_YET;
@@ -228,10 +228,10 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
 }
 
 SendResult V1BLEClient::sendCommandWithResult(const uint8_t* data, size_t length) {
-    // The capture boot has no authority to program the detector, including
+    // Read-only Drive boots cannot program the detector, including
     // writes from ordinary runtime policies such as speed mute or volume fade.
     // Companion commands retain their existing separate transport entry point.
-    if (profileCaptureBoot_) {
+    if (localDetectorReadOnly_) {
         if (!data || length != 7 || data[4] != 1) return SendResult::FAILED;
         switch (data[3]) {
         case PACKET_ID_REQ_START_ALERT:

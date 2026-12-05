@@ -104,13 +104,10 @@ async function postProfileSave(name, prepared, { createOnly, editRevision, exact
         ...(createOnly ? { createOnly: true } : { editRevision }),
         description: prepared.description,
         schemaVersion: 4,
-        detector: toApiDetectorConfiguration(prepared.savedDetector),
+        detector: prepared.wireDetector,
         inTheBox: toApiInTheBoxSettings(prepared.savedInTheBox),
         settings: exactCapture ? { bytes: prepared.savedSettings.baseBytes } : toApiSettings(prepared.savedSettings)
     };
-    if (prepared.capturedSweepSlots) {
-        payload.detector.customFrequencies.definitions = prepared.capturedSweepSlots;
-    }
     const result = await fetchWithTimeout('/api/v1/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -173,6 +170,7 @@ function decodedProfile(data) {
         ...data,
         settings: fromApiSettings(data.settings || {}),
         detector: fromApiDetectorConfiguration(data.detector || {}),
+        sweepSlots: data.detector?.customFrequencies?.definitions,
         inTheBox: fromApiInTheBoxSettings(data.inTheBox)
     };
 }
@@ -272,7 +270,8 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         const prepared = {
             description: description.description,
             savedSettings: cloneSettings(settings),
-            capturedSweepSlots: exactCapture ? source.capturedSweepSlots : null,
+            wireDetector: toApiDetectorConfiguration(detector,
+                source?.detector?.customFrequencyPolicy === 'value' ? source.sweepSlots : undefined),
             savedDetector: cloneDetectorConfiguration(detector),
             savedInTheBox: cloneInTheBoxSettings(inTheBox)
         };
@@ -282,6 +281,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             profile: {
                 ...source, draft: false, name, description: prepared.description,
                 settings: prepared.savedSettings, detector: prepared.savedDetector,
+                sweepSlots: prepared.wireDetector.customFrequencies.definitions,
                 inTheBox: prepared.savedInTheBox
             }
         };
@@ -320,8 +320,8 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                         ? decodedProfile(result.data) : null;
                     if (!saved || JSON.stringify(saved.settings.baseBytes) !== JSON.stringify(payload.settings.bytes) ||
                         saved.description !== payload.description ||
-                        (prepared.capturedSweepSlots && !sweepSlotsEqual(prepared.capturedSweepSlots,
-                            result.data.detector?.customFrequencies?.definitions)) ||
+                        (payload.detector.customFrequencies.policy === 'value' &&
+                            !sweepSlotsEqual(payload.detector.customFrequencies.definitions, saved.sweepSlots)) ||
                         !detectorConfigurationsEqual(saved.detector, prepared.savedDetector) ||
                         !inTheBoxConfigurationsEqual(saved.inTheBox, prepared.savedInTheBox)) {
                         throw new Error('Saved settings differ or are unavailable');
@@ -389,16 +389,13 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             begin({ available: true, draft: true, captured: true, name: '', description: '',
                 settings: fromApiSettings(snapshot.settings),
                 detector: detectorConfigurationFromSnapshot(snapshot),
+                sweepSlots: snapshot.observations?.customFrequencies?.effectiveDefinitions,
                 inTheBox: createDefaultInTheBoxSettings() }, 'captured');
         },
         beginFreshCapture(snapshot, detector) {
-            // The editor lists active ranges. An exact capture also owns the empty slots between them.
-            const capturedSweepSlots = detector.customFrequencyPolicy === 'value'
-                ? snapshot.observations.customFrequencies.effectiveDefinitions.map(({ index, lowerMHz, upperMHz }) =>
-                    ({ index, lowerMHz, upperMHz }))
-                : null;
             begin({ available: true, draft: true, name: '', description: '',
-                settings: fromApiSettings(snapshot.settings), detector, capturedSweepSlots,
+                settings: fromApiSettings(snapshot.settings), detector,
+                sweepSlots: snapshot.observations?.customFrequencies?.effectiveDefinitions,
                 inTheBox: createDefaultInTheBoxSettings() }, 'fresh-capture');
             openNamingDialog();
         },

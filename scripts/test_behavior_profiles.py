@@ -261,6 +261,39 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
             finally:
                 context.close()
 
+    def test_description_edit_and_copy_preserve_sparse_sweep_slots(self):
+        from playwright.sync_api import expect
+        with self.driver() as (driver, state):
+            slots = [{"index": 0, "lowerMHz": 23910, "upperMHz": 24250},
+                     {"index": 1, "lowerMHz": 0, "upperMHz": 0},
+                     {"index": 2, "lowerMHz": 33800, "upperMHz": 33900}]
+            state["profiles"]["Original"]["detector"]["customFrequencies"] = {
+                "policy": "value", "definitions": slots}
+            with driver._browser.new_context(service_workers="block") as context:
+                page = context.new_page()
+                page.set_default_timeout(driver.timeout_ms)
+                page.goto(driver.base_url + "/profiles", wait_until="domcontentloaded")
+                row = page.locator(".surface-panel").filter(has=page.get_by_text("Original", exact=True)).first
+                row.get_by_role("button", name="Edit", exact=True).click()
+                editor = page.locator("#profile-editor")
+                editor.get_by_label("Description", exact=True).fill("Only the description changed")
+                editor.get_by_role("button", name="Save Profile", exact=True).click()
+                expect(page.get_by_text('Profile "Original" saved', exact=True)).to_be_visible()
+                page.get_by_text("Browse saved profiles", exact=False).click()
+                row.get_by_role("button", name="Copy", exact=True).click()
+                page.get_by_label("Profile Name", exact=True).fill("Duplicate")
+                page.get_by_role("button", name="Save", exact=True).click()
+                expect(page.get_by_text('Profile "Duplicate" saved', exact=True)).to_be_visible()
+
+                self.assertEqual([post["path"] for post in state["posts"]], ["/api/v1/profile"] * 2)
+                for post, name in zip(state["posts"], ("Original", "Duplicate")):
+                    payload = json.loads(post["body"])
+                    self.assertEqual(payload["name"], name)
+                    self.assertEqual(payload["detector"]["customFrequencies"]["definitions"], slots)
+                    reopened = context.request.get(driver.base_url + "/api/v1/profile", params={"name": name})
+                    self.assertTrue(reopened.ok)
+                    self.assertEqual(reopened.json()["detector"]["customFrequencies"]["definitions"], slots)
+
     def test_complete_real_page_storage_roundtrip_preserves_original(self):
         with self.driver() as (driver, state):
             original = deepcopy(state["profiles"])

@@ -99,13 +99,24 @@ executes both actual runtime adapters with the real stores, including unavailabl
 storage, fallback/deletion authority, interrupted restore and ordered display,
 audio and GPS effects; hardware effects are host substitutes.
 
-`V1SettingsOperationStore::begin()` reads its durable record with checked NVS
-results. Only `ESP_ERR_NVS_NOT_FOUND` establishes an empty operation store.
-An unavailable read blocks new Apply and factory-reset requests; invalid record
-types, lengths and contents remain corrupt. Neither condition overwrites the
-retained bytes. The operation API reports unavailable storage rather than no
-operation. A later successful initialization recovers the original operation ID
-and target; this owner does not poll or automatically repeat detector writes.
+`V1SettingsOperationStore::begin()` reads the capture record and the record
+shared by Apply and factory reset. Both keys must be absent for the store to
+be empty. An unavailable read or corrupt record blocks new operations and
+preserves the stored bytes. Drive starts that boot with local detector
+commands restricted to reads and alert setup. This also blocks speed-controlled
+volume writes. Alerts and companion commands remain available. A later boot
+with readable records resumes the policy for the recovered operation.
+
+A new capture records the mutation counter it observed at creation. If older
+firmware subsequently starts an Apply or factory reset, the changed counter
+restores that operation's status and admission on reinstall, even when its ID
+is lower than the capture's. The next operation uses an ID above both records.
+Older captures lack that counter. When both records exist and their order is
+ambiguous, the store keeps the Apply or factory-reset result. A user who still
+wants the capture can request a fresh read in Maintenance. If that older
+capture still owns a return and the mutation has settled, Drive keeps local
+writes blocked for the migration boot. A failed write retiring the old intent
+repeats that protection on the next boot.
 
 `SettingsOperationCoordinator::onStableConnection()` blocks ordinary connection
 Auto-Push while the operation snapshot is invalid. Drive applies the detector's

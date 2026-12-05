@@ -18,6 +18,7 @@ unsigned long mockMicros = 0;
 #include "../../src/ble_client.h"
 #undef private
 #include "../../include/config.h"
+#include "../../src/v1_settings_operation.cpp"
 #include "../../src/packet_parser.cpp"
 #include "../../src/packet_parser_alerts.cpp"
 #include "../mocks/modules/power/power_module.h"
@@ -285,7 +286,7 @@ void test_delayed_ack_keeps_notifications_and_loop_work_responsive() {
 
 void test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation() {
     CommandFixture f;
-    f.client.setProfileCaptureBoot(true);
+    f.client.setLocalDetectorReadOnly(true);
     TEST_ASSERT_EQUAL(SendResult::FAILED, sendMute(f));
     TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setVolumeResult(4, 1));
     TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setModeResult(2));
@@ -665,6 +666,59 @@ struct SpeedTransport {
         TEST_ASSERT_EQUAL_UINT8(2,transport.command.lastWriteValue()[6]);
     }
 };
+
+void test_unreadable_capture_boot_blocks_speed_volume_and_preserves_alert_and_phone_commands() {
+    using Store = V1SettingsOperationStore;
+    mock_preferences::reset();
+    mock_nvs::reset();
+    Store writer;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, writer.begin());
+    TEST_ASSERT_FALSE(writer.requiresReadOnlyDetectorBoot());
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started,
+                          writer.startProfileCapture("AA:BB:CC:DD:EE:01").status);
+
+    // An unreadable capture and a corrupt capture each leave the boot without a known operation kind.
+    for (const int error : {ESP_FAIL, ESP_ERR_NVS_TYPE_MISMATCH}) {
+        mock_preferences::set_scalar_read_fault(Store::namespaceForTest(), "capture", PT_BLOB, error, 1);
+        Store boot;
+        const auto expected = error == ESP_FAIL ? Store::LoadStatus::Unavailable : Store::LoadStatus::Corrupt;
+        TEST_ASSERT_EQUAL_INT(expected, boot.begin());
+        TEST_ASSERT_FALSE(boot.beginNormalBoot());
+        SpeedTransport runtime;
+        auto& link = runtime.transport;
+        link.client.setLocalDetectorReadOnly(boot.requiresReadOnlyDetectorBoot());
+        runtime.volume(6, 2, 10000);
+        runtime.tick(10000, 20);
+        completePendingTask();
+        TEST_ASSERT_EQUAL_UINT32(0, link.command.writeValueCalls());
+
+        TEST_ASSERT_FALSE(link.client.requestAlertData());
+        completePendingTask();
+        TEST_ASSERT_TRUE(link.client.requestAlertData());
+        TEST_ASSERT_EQUAL_UINT32(1, link.command.writeValueCalls());
+        TEST_ASSERT_EQUAL_UINT8(PACKET_ID_REQ_START_ALERT, link.command.lastWriteValue()[3]);
+
+        mockMillis += 5;  // Observe the short command channel pacing interval.
+        preparePhone(link);
+        TEST_ASSERT_TRUE(link.client.enqueuePhoneCommand(muteOn, sizeof(muteOn), 0xB6D4));
+        TEST_ASSERT_EQUAL_INT(0, link.client.processPhoneCommandQueue());
+        completePendingTask();
+        TEST_ASSERT_EQUAL_INT(1, link.client.processPhoneCommandQueue());
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOn, link.command.lastWriteValue().data(), sizeof(muteOn));
+    }
+
+    Store recovered;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, recovered.begin());
+    TEST_ASSERT_TRUE(recovered.beginNormalBoot());
+    TEST_ASSERT_TRUE(recovered.requiresReadOnlyDetectorBoot());
+    TEST_ASSERT_TRUE(recovered.finishProfileCapture(7, true));
+    TEST_ASSERT_TRUE(recovered.requiresReadOnlyDetectorBoot());
+    TEST_ASSERT_TRUE(recovered.acknowledgeReturnToMaintenance());
+    TEST_ASSERT_FALSE(recovered.requiresReadOnlyDetectorBoot());
+    TEST_ASSERT_EQUAL_INT(Store::StartStatus::Started,
+                          recovered.startProfileApply("Road", "AA:BB:CC:DD:EE:01", true, true).status);
+    TEST_ASSERT_FALSE(recovered.requiresReadOnlyDetectorBoot());
+}
 
 void test_restore_echo_before_retry_keeps_connection() {
     SpeedTransport f;
@@ -1896,6 +1950,7 @@ void test_refused_scan_start_waits_for_next_retry();
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation);
+    RUN_TEST(test_unreadable_capture_boot_blocks_speed_volume_and_preserves_alert_and_phone_commands);
     RUN_TEST(test_manual_obd_gets_one_turn_after_an_empty_v1_scan);
     RUN_TEST(test_manual_obd_waits_for_an_already_matched_v1_target);
     RUN_TEST(test_refused_scan_start_waits_for_next_retry);

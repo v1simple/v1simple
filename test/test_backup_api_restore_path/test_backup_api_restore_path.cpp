@@ -302,6 +302,8 @@ void test_restore_crc_mismatch_returns_400_without_delegating_apply() {
 }
 
 void test_restore_present_markers_never_downgrade_to_legacy_absence() {
+    const std::string futureBackup = R"({"_type":"v1simple_backup","_version":)" +
+        std::to_string(SD_BACKUP_VERSION + 1) + R"(,"brightness":77})";
     const char* invalidBodies[] = {
         "{\"_type\":null,\"brightness\":77}",
         "{\"_type\":12,\"brightness\":77}",
@@ -313,7 +315,7 @@ void test_restore_present_markers_never_downgrade_to_legacy_absence() {
         "{\"_type\":\"v1simple_backup\",\"_version\":\"20\",\"brightness\":77}",
         "{\"_type\":\"v1simple_backup\",\"_version\":-1,\"brightness\":77}",
         "{\"_type\":\"v1simple_backup\",\"_version\":1.5,\"brightness\":77}",
-        "{\"_type\":\"v1simple_backup\",\"_version\":24,\"brightness\":77}",
+        futureBackup.c_str(),
         "{\"_type\":\"v1simple_backup\",\"_version\":2147483647,\"brightness\":77}",
     };
     for (const char* body : invalidBodies) {

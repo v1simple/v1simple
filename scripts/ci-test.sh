@@ -222,7 +222,8 @@ run_step "Car install image header" python3 scripts/check_release_image_info.py 
   --pio "$PIO_CMD" --env esp32-s3-car-install --image "$CAR_BUILD_DIR/firmware.bin"
 
 section "Production Build"
-run_step "Production artifact build" ./scripts/build_production_artifacts.sh
+run_step "Production artifact build" env V1_RELEASE_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}" \
+  ./scripts/build_production_artifacts.sh
 run_step "HTTP transfer lifecycle with pinned transport" python3 scripts/test_http_transfer_lifecycle.py
 
 END_TIME=$(date +%s)

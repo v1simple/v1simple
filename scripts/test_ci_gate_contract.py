@@ -102,6 +102,9 @@ def test_release_publication_is_owned_by_tested_script() -> None:
             < hosted_ci.index("name: qualified-standard-release"),
             "only the checked build may become the qualified candidate package")
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
+    require("V1_CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}" in hosted_ci
+            and 'env V1_RELEASE_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}"' in gate,
+            "candidate version must reach the production build without changing fixture defaults")
     require(
         gate.count("python3 scripts/test_release_publication.py") == 1,
         "authoritative gate must run publication decision regressions",

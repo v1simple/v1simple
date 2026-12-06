@@ -101,7 +101,7 @@ jobs:
       - name: Run ci-test.sh
         env:
           PLATFORMIO_RUN_JOBS: '1'
-          V1_RELEASE_VERSION: ${{ steps.candidate.outputs.version }}
+          V1_CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
           python3 scripts/check_platformio_core_version.py --pio pio
           python3 scripts/check_esptool_version.py --python python3

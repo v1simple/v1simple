@@ -16,6 +16,7 @@ Keep V1Simple simple, in code and docs.
 - Work on local `main` unless asked otherwise. Do not push.
 - Never use `--no-verify` for a real commit or push, change the tracked hook
   path, or override the verified `origin` destination.
-- Run proportionate checks while working. Run the full gate before a push or
-  release, not as routine handoff ceremony. Release changes also require
-  production-build and artifact checks.
+- Run targeted local checks while working. A push to `release-candidate`
+  runs the full gate on GitHub before promotion to `main`. Run the full local
+  gate before pushing directly to `main`. Release workflow changes also require
+  production-build and package checks.

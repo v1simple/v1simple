@@ -38,4 +38,4 @@ Check out the release tag, install [prerequisites](DEVELOPMENT.md#build-from-sou
 ./build.sh --car --upload
 ```
 
-`esp32-s3-car-install` disables software shutdown. This app-only update preserves settings, internal profiles, audio and SD on the supported layout. **`--all` overwrites LittleFS. `--reset` erases flash.**
+`esp32-s3-car-install` disables software shutdown. On the supported layout, this command writes the bootloader, partition table and app. Settings, internal profiles, audio and SD are preserved. **`--all` overwrites LittleFS. `--reset` erases flash.**

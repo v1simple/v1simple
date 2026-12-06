@@ -467,15 +467,19 @@ final class V1Peripheral {
         for _ in 0..<expected {
             precondition(arrived.wait(timeout: .now() + 2) == .success, "missing emission")
         }
-        if holdMode || ["quiet-tail", "quiet-zero-tail"].contains(mode) {
+        if options.quietAfterComplete {
             let deadline = nowSeconds() + 2
             while player.snapshot.phase != .finished {
                 precondition(nowSeconds() < deadline, "quiet tail did not reach finished phase")
                 Thread.sleep(forTimeInterval: 0.001)
             }
             Thread.sleep(forTimeInterval: 0.2)
-        } else if tailMode {
-            precondition(finishedIdle.wait(timeout: .now() + 2) == .success, "missing finished idle")
+        } else if holdMode || tailMode {
+            let expectedIdleFrames = holdMode ? 3 : 1
+            let deadline = DispatchTime.now() + 2
+            for _ in 0..<expectedIdleFrames {
+                precondition(finishedIdle.wait(timeout: deadline) == .success, "missing finished idle")
+            }
         }
         player.stop()
         Thread.sleep(forTimeInterval: 0.03)

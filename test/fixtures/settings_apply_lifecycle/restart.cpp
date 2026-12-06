@@ -1,3 +1,5 @@
+#include <utility>
+
 #define main original_suite_main
 #include "test/test_auto_push_module/test_auto_push_module.cpp"
 #undef main

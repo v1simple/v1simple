@@ -6,9 +6,13 @@ import hashlib
 import json
 import re
 import sys
+from time import sleep
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 import package_release_artifacts as package
-from github_release import ReleaseError, numeric_id
+from github_release import ReleaseError, numeric_id, signature
 
 
 def expected_inventory(raw):
@@ -68,9 +72,7 @@ def complete_release(api, tag, sha, expected, directory, require_current):
                 f"[corresponding source with rebuild instructions]({prefix}/{package.sources.ARCHIVE_NAME}).")
         created = api.change("POST", "", {"tag_name": tag, "target_commitish": sha, "name": tag,
                                           "draft": True, "generate_release_notes": True, "body": body})
-        release = api.lookup(tag)
-        if release is None or (created is not None and numeric_id(release) != numeric_id(created)):
-            raise ReleaseError(f"could not confirm creation of the {tag} draft")
+        release = api.confirm_creation(tag, sha, created)
 
     release_id = numeric_id(release)
     observed_public = not release["draft"]
@@ -140,4 +142,30 @@ def confirm_pages(api, receipt, require_current):
     current = verified_assets(api, receipt["release_id"], receipt["assets"], download=False)
     if current != receipt["snapshot"]:
         raise ReleaseError("public asset IDs or metadata changed before deployment")
+    require_current()
+
+
+def verify_live_installer(api, receipt, site_url, require_current):
+    site = urlsplit(site_url)
+    if site.scheme != "https" or not site.hostname or site.username or site.query or site.fragment:
+        raise ReleaseError("Pages did not return a public HTTPS installer URL")
+    require_current()
+    require_public(api, receipt["tag"], receipt["release_id"])
+    for name in package.INSTALLER_ASSETS:
+        url = site_url.rstrip("/") + "/" + name
+        for delay in (0, 2, 4, 8, 16, 30):
+            if delay:
+                sleep(delay)
+            try:
+                request = Request(url, headers={"Cache-Control": "no-cache"})
+                with urlopen(request, timeout=30) as response:
+                    if signature(response) == receipt["assets"][name]:
+                        break
+            except HTTPError as error:
+                if error.code not in {404, 429, 500, 502, 503, 504}:
+                    raise ReleaseError(f"public installer request for {name} failed with HTTP {error.code}") from error
+            except URLError:
+                continue
+        else:
+            raise ReleaseError(f"public installer does not serve the qualified {name}")
     require_current()

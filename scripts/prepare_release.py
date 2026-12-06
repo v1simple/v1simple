@@ -255,8 +255,8 @@ def prepare_release(root: Path, resume_tag: str = "") -> dict[str, str]:
     return values
 
 
-def select_for_run(root: Path, event_sha: str, run_id: str) -> dict[str, str]:
-    """Select only the current push or its original Release run."""
+def select_for_run(root: Path, event_sha: str, run_id: str, *, candidate: bool = False) -> dict[str, str]:
+    """Select the current qualified candidate or its original Release run."""
     if not event_sha or resolve_commit(root, "HEAD") != event_sha:
         raise ReleasePreparationError("checkout differs from the triggering CI commit")
     match = release_for_run_id(root, run_id)
@@ -266,9 +266,18 @@ def select_for_run(root: Path, event_sha: str, run_id: str) -> dict[str, str]:
     if main is None:
         raise ReleasePreparationError("remote main is unavailable")
     if main != event_sha:
-        require_ancestor(root, event_sha, main)
-        print("::notice::main advanced since the triggering CI run")
-        return {"selected": "false"}
+        if not candidate:
+            require_ancestor(root, event_sha, main)
+            print("::notice::main advanced since the triggering CI run")
+            return {"selected": "false"}
+        if resolve_commit(root, "refs/remotes/origin/release-candidate") != event_sha:
+            print("::notice::release-candidate changed since this CI run")
+            return {"selected": "false"}
+        intervened = git(root, "merge-base", "--is-ancestor", event_sha, main, check=False)
+        if intervened.returncode == 0:
+            print("::notice::main advanced beyond this candidate")
+            return {"selected": "false"}
+        require_ancestor(root, main, event_sha)
     resume = match[0].name if match else ""
     for tag in strict_version_tags(root):
         if resume and tag.version > match[0].version:
@@ -296,6 +305,7 @@ def parse_args() -> argparse.Namespace:
     operation.add_argument("--prepare", action="store_true")
     operation.add_argument("--local-version", action="store_true", help="Print the build.sh firmware version")
     operation.add_argument("--select-for-run", metavar="RUN_ID")
+    parser.add_argument("--candidate", action="store_true", help="Select an exact release-candidate CI result")
     parser.add_argument("--event-sha", default=os.environ.get("EVENT_SHA", ""))
     operation.add_argument("--lookup-run-id", metavar="RUN_ID")
     operation.add_argument("--latest-tag", action="store_true")
@@ -319,7 +329,7 @@ def main() -> int:
             print(local_version(args.root))
             return 0
         if args.select_for_run:
-            values = select_for_run(args.root.resolve(), args.event_sha, args.select_for_run)
+            values = select_for_run(args.root.resolve(), args.event_sha, args.select_for_run, candidate=args.candidate)
         elif args.latest_tag:
             if args.resume_tag:
                 raise ReleasePreparationError("--resume-tag is valid only with --prepare")

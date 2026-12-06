@@ -2,6 +2,7 @@
 """Exercise release CLI operations against disposable Git refs and a recording GitHub API."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import package_release_artifacts as package
 import github_release
+import release_delivery
 import test_release_artifacts as fixtures
 from test_release_publication import TempPublicationRepo
 
@@ -36,6 +38,8 @@ class ReleaseFixture(ThreadingHTTPServer):
         self.writes = []
         self.upload_types = {}
         self.lose_response = set()
+        self.hidden_draft_reads = 0
+        self.hidden_draft_listings = 0
         self.fail_upload = None
         self.bad_body = None
         self.on_download = None
@@ -67,8 +71,14 @@ class ReleaseFixture(ThreadingHTTPServer):
                     return 200, self.release
                 return 404, {}
             if path == "":
+                if self.release and self.release["draft"] and self.hidden_draft_listings:
+                    self.hidden_draft_listings -= 1
+                    return 200, []
                 return 200, [self.release] if self.release else []
             if path == "/42":
+                if self.release and self.release["draft"] and self.hidden_draft_reads:
+                    self.hidden_draft_reads -= 1
+                    return 404, {}
                 return 200, self.release
             if path == "/42/assets":
                 # Force pagination even for small packages.
@@ -198,6 +208,7 @@ class DeliveryTests(unittest.TestCase):
     def test_new_release_and_two_pages_attempts(self):
         self.cli()
         self.api.lose_response = {"POST", "PATCH"}
+        self.api.hidden_draft_listings = 1
         receipt = self.complete()["receipt"]
         self.assertEqual(len(self.api.writes), len(self.expected) + 2)
         self.assertIn("LGPL-2.1.txt", self.api.release["body"])
@@ -222,6 +233,69 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(original_ids, {n: a[0]["id"] for n, a in self.api.assets.items()})
         self.api.put("LICENSE", (self.package / "LICENSE").read_bytes())
         self.assertIn("changed", self.cli("--delivery", "confirm", success=False))
+
+    def test_created_draft_is_confirmed_by_id_before_it_appears_in_listings(self):
+        self.cli()
+        self.api.hidden_draft_reads = 1
+        self.api.hidden_draft_listings = 3
+        self.complete()
+        self.assertEqual(self.api.hidden_draft_reads, 0)
+        self.assertEqual(self.api.hidden_draft_listings, 3)
+        self.assertEqual(self.api.writes.count(("POST", "", "")), 1)
+        self.assertFalse(self.api.release["draft"])
+
+    def test_candidate_promotion_uses_qualified_package_and_resumes_same_tag(self):
+        previous_main = self.repo.head
+        (self.repo.root / "include").mkdir()
+        (self.repo.root / "include/config.h").write_text('#define FIRMWARE_VERSION "2.0.3"\n')
+        self.repo.git("add", "include/config.h")
+        self.repo.git("commit", "-qm", "release candidate")
+        self.repo.git("push", "-q", "origin", "HEAD:refs/heads/release-candidate")
+        self.env.update(BASE_SHA=self.repo.head, RELEASE_SHA=self.repo.head, GITHUB_TOKEN="fixture")
+
+        candidate = self.work / "candidate-package"
+        shutil.copytree(self.package, candidate)
+        (candidate / "qualification.json").write_text(json.dumps(
+            {"source_sha": self.repo.head, "tag": TAG, "assets": self.expected}))
+        firmware = candidate / "firmware-update.bin"
+        original = firmware.read_bytes()
+        firmware.write_bytes(b"incorrect artifact")
+        error = self.cli("--qualified-candidate", "--directory", str(candidate), success=False)
+        self.assertIn("differ from the qualified attachments", error)
+        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
+        self.assertEqual(self.repo.git_at(self.repo.remote, "tag"), "")
+        firmware.write_bytes(original)
+
+        self.repo.git_at(self.repo.remote, "update-ref", "refs/heads/release-candidate", previous_main)
+        self.assertEqual(self.cli("--qualified-candidate", "--directory", str(candidate)), {})
+        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
+        self.repo.git("push", "-q", "origin", "HEAD:refs/heads/release-candidate")
+        reserved = self.cli("--qualified-candidate", "--directory", str(candidate))
+        self.assertEqual(json.loads(reserved["expected"]), self.expected)
+        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), self.repo.head)
+        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", TAG + "^{}"), self.repo.head)
+        self.assertTrue(self.cli("--delivery", "complete", "--directory", str(candidate))["receipt"])
+        self.api.writes.clear()
+        self.env["RESUME_OBJECT"] = reserved["tag_object"]
+        self.assertEqual(self.cli("--qualified-candidate", "--directory", str(candidate)), reserved)
+        self.assertTrue(self.cli("--delivery", "complete", "--directory", str(candidate))["receipt"])
+        self.assertEqual(self.api.writes, [])
+
+    def test_live_installer_retries_stale_manifest_and_checks_every_asset(self):
+        reads = []
+        first = package.INSTALLER_ASSETS[0]
+
+        def download(request, timeout):
+            name = request.full_url.rsplit("/", 1)[-1]
+            stale = name == first and not reads
+            reads.append(name)
+            return io.BytesIO(b"stale bytes" if stale else (self.package / name).read_bytes())
+
+        receipt = {"tag": TAG, "release_id": 42, "assets": self.expected}
+        with patch.object(release_delivery, "urlopen", side_effect=download), \
+             patch.object(release_delivery, "sleep"), patch.object(release_delivery, "require_public"):
+            release_delivery.verify_live_installer(None, receipt, "https://installer.example/", lambda: None)
+        self.assertEqual(reads, [first, *package.INSTALLER_ASSETS])
 
     def test_partial_draft_interruption_and_uncertain_upload(self):
         self.cli()

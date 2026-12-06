@@ -77,6 +77,13 @@ def check_reproducible_linux_contract(path: Path) -> list[str]:
     linux_runner = host_tools.load().get("linux_runner")
     if "ubuntu-latest" in text:
         errors.append(f"{relative}: Linux jobs must pin {linux_runner}")
+    if relative.endswith("/release.yml"):
+        if text.count(f"runs-on: {linux_runner}") != 3:
+            errors.append(f"{relative}: expected three pinned Linux runners")
+        if any(command in text for command in ("bootstrap_linux_validation.sh", "build_production_artifacts.sh",
+                                               "package_release_artifacts.py")):
+            errors.append(f"{relative}: release must consume the package built by candidate CI")
+        return errors
 
     for declaration, label in ((PYTHON_INPUT, "Python"), (NODE_INPUT, "Node.js")):
         if text.count(declaration) != 1:
@@ -100,18 +107,16 @@ def check_reproducible_linux_contract(path: Path) -> list[str]:
         elif text.index(mac_read) > text.index(mac_input):
             errors.append(f"{relative}: read the Xcode selection before using it")
 
-    profile = "ci" if relative.endswith("/ci.yml") else "release"
-    bootstrap_call = f"./scripts/bootstrap_linux_validation.sh {profile}"
+    bootstrap_call = "./scripts/bootstrap_linux_validation.sh ci"
     if text.count(bootstrap_call) != 1:
-        errors.append(f"{relative}: expected one {profile} bootstrap invocation")
+        errors.append(f"{relative}: expected one ci bootstrap invocation")
     if "pip install" in text or "apt-get install" in text:
         errors.append(f"{relative}: dependency installation must stay in the bootstrap owner")
 
-    expected_runner_count = 1 if relative.endswith("/ci.yml") else 3
     actual_runner_count = text.count(f"runs-on: {linux_runner}")
-    if actual_runner_count != expected_runner_count:
+    if actual_runner_count != 1:
         errors.append(
-            f"{relative}: expected {expected_runner_count} pinned Linux runners, "
+            f"{relative}: expected one pinned Linux runner, "
             f"found {actual_runner_count}"
         )
 

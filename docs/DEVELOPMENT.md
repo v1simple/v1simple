@@ -85,6 +85,20 @@ owner-only private-term list at `~/.config/v1simple/privacy_terms.txt`; keep
 site-specific names, addresses, networks, and device identifiers there, never
 in this repository.
 
+### Publish a release
+
+Push a clean, reviewed commit to request publication.
+
+```sh
+git push origin HEAD:release-candidate
+```
+
+GitHub CI qualifies the exact commit and saves the versioned standard package.
+After CI passes, Release advances `main` to that commit and publishes the saved
+package. The Release summary links to the public release and verified installer.
+A failed CI run leaves the candidate on `release-candidate`. If delivery is
+interrupted, rerun the original Release job to resume its tag and draft.
+
 ### Local checks
 
 From a clean checkout, run Linux preflight (Docker or Podman) and native macOS replay in parallel.

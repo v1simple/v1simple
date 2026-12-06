@@ -42,16 +42,21 @@ def main() -> int:
     release = (ROOT / ".github/workflows/release.yml").read_text()
     for name, source in (("ci.yml", ci), ("release.yml", release)):
         require(not check_fixture(".github/workflows/" + name, source), "valid declared workflow rejected")
-    broken = release.replace("ubuntu-24.04", "ubuntu-latest").replace(
+    broken = ci.replace("ubuntu-24.04", "ubuntu-latest").replace(
         checker.PIO_CACHE_HASH, "hashFiles('platformio.ini')").replace(
         "          key:", "          restore-keys: old-pio\n          key:")
     broken = broken.replace(checker.PYTHON_INPUT, "python-version: '3.11'").replace(
         checker.NODE_INPUT, "node-version: '22.23.1'")
-    broken = broken.replace("./scripts/bootstrap_linux_validation.sh release", 'pip install "platformio==6.2.0"')
-    errors = "\n".join(check_fixture(".github/workflows/release.yml", broken))
+    broken = broken.replace("./scripts/bootstrap_linux_validation.sh ci", 'pip install "platformio==6.2.0"')
+    errors = "\n".join(check_fixture(".github/workflows/ci.yml", broken))
     for expected in ("must pin", "patch and verifier inputs", "must not restore", "Python setup", "Node.js setup",
                      "bootstrap invocation", "bootstrap owner"):
         require(expected in errors, "missing independent rejection: " + expected)
+    rebuild = release.replace("      - name: Download the qualified candidate package",
+                              "      - run: ./scripts/build_production_artifacts.sh\n"
+                              "      - name: Download the qualified candidate package")
+    require(any("consume the package" in error for error in check_fixture(".github/workflows/release.yml", rebuild)),
+            "release accepted a second production build")
     for wrong in ("", "python3 -m missing_reader"):
         errors = check_fixture(".github/workflows/ci.yml", ci.replace(checker.HOST_OUTPUT_COMMAND, wrong))
         require(any("declaration read" in error for error in errors), "missing bootstrap read accepted")

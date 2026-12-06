@@ -74,14 +74,15 @@ def test_release_publication_is_owned_by_tested_script() -> None:
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(
         encoding="utf-8"
     )
-    invocation = "run: python3 scripts/release_publication.py\n"
+    invocation = "run: python3 scripts/release_publication.py --qualified-candidate"
     require(
         workflow.count(invocation) == 1,
         "release workflow must invoke the tested publication owner exactly once",
     )
     steps = (
-        "--select-for-run", "--github-output", invocation, "--delivery complete",
+        "--select-for-run", "uses: actions/download-artifact@", invocation, "--delivery complete",
         "--delivery pages", "uses: actions/upload-pages-artifact@", "--delivery confirm", "uses: actions/deploy-pages@",
+        "--delivery verify",
     )
     positions = [workflow.index(step) for step in steps]
     require(positions == sorted(positions), "publication must verify the package before Pages upload and deployment")
@@ -93,6 +94,13 @@ def test_release_publication_is_owned_by_tested_script() -> None:
     require(workflow.count("name: ${{ env.PAGES_ARTIFACT }}") == 2,
             "upload and deploy must select the same attempt-specific installer")
     require("git push" not in workflow, "release workflow must not carry inline push policy")
+    require("branches: [release-candidate]" in workflow and "github.event.workflow_run.conclusion == 'success'" in workflow
+            and "run-id: ${{ github.event.workflow_run.id }}" in workflow,
+            "release must consume the artifact of the exact successful candidate CI run")
+    hosted_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    require(hosted_ci.index("Check built pages in Chromium") < hosted_ci.index("--qualification")
+            < hosted_ci.index("name: qualified-standard-release"),
+            "only the checked build may become the qualified candidate package")
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
     require(
         gate.count("python3 scripts/test_release_publication.py") == 1,

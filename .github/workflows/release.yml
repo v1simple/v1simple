@@ -1,13 +1,13 @@
 name: Release
 
-# Releases use successful CI on the current public main. Rerun the original
-# Actions run to resume its reservation and unfinished delivery.
+# Release promotes the package produced by successful release-candidate CI.
+# Rerun this Actions run to resume its reservation and unfinished delivery.
 
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [main]
+    branches: [release-candidate]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
       ${{
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_branch == 'release-candidate' &&
         github.event.workflow_run.head_repository.full_name == github.repository
       }}
     runs-on: ubuntu-24.04
@@ -30,8 +30,6 @@ jobs:
     outputs:
       selected: ${{ steps.version.outputs.selected }}
       tag: ${{ steps.version.outputs.tag }}
-      version: ${{ steps.version.outputs.version }}
-      source_version: ${{ steps.version.outputs.source_version }}
       resume_object: ${{ steps.version.outputs.resume_object }}
 
     steps:
@@ -54,20 +52,20 @@ jobs:
             exit 1
           fi
           if [ "$TRIGGERING_CI_EVENT" != "push" ] \
-            || [ "$TRIGGERING_CI_BRANCH" != "main" ] \
+            || [ "$TRIGGERING_CI_BRANCH" != "release-candidate" ] \
             || [ "$TRIGGERING_CI_CONCLUSION" != "success" ] \
             || [ "$TRIGGERING_CI_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::Release input must be a successful same-repository push CI run on main."
+            echo "::error::Release input must be a successful same-repository push CI run on release-candidate."
             exit 1
           fi
-          git fetch --force origin main
+          git fetch --prune origin
           git fetch --force --tags origin
 
       - name: Select current release
         id: version
         env:
           EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: python3 scripts/prepare_release.py --select-for-run "$GITHUB_RUN_ID"
+        run: python3 scripts/prepare_release.py --select-for-run "$GITHUB_RUN_ID" --candidate
 
   release:
     needs: select
@@ -76,6 +74,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+      actions: read
     outputs:
       receipt: ${{ steps.publication.outputs.receipt }}
       deploy_pages: ${{ steps.publication.outputs.deploy_pages }}
@@ -92,81 +91,31 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Read qualified host tools
-        id: host_tools
-        run: python3 scripts/host_tools.py workflow linux >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Download the qualified candidate package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version: ${{ steps.host_tools.outputs.node }}
-          cache: 'npm'
-          cache-dependency-path: interface/package-lock.json
+          name: qualified-standard-release
+          path: ${{ runner.temp }}/qualified-release
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: ${{ steps.host_tools.outputs.python }}
-
-      - name: Cache PlatformIO
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.platformio/packages
-            ~/.platformio/platforms
-            ~/.platformio/.cache
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini', 'scripts/patch_*.py', 'scripts/verify_esp32s3_framework.py', 'scripts/check_platformio_core_version.py', 'config/host_tools.json', 'scripts/host_tools.py', 'scripts/build_context.py') }}
-
-      - name: Install release toolchain
-        run: ./scripts/bootstrap_linux_validation.sh release
-
-      - name: Verify exact release tool versions
-        run: |
-          python3 scripts/check_platformio_core_version.py --pio pio
-          python3 scripts/check_esptool_version.py --python python3
-
-      - name: Build and validate production artifacts
-        env:
-          PLATFORMIO_RUN_JOBS: '1'
-          V1_RELEASE_VERSION: ${{ needs.select.outputs.version }}
-        run: ./scripts/build_production_artifacts.sh
-
-      - name: Validate release firmware version
-        env:
-          EXPECTED_VERSION: ${{ needs.select.outputs.version }}
-          SOURCE_VERSION: ${{ needs.select.outputs.source_version }}
-        run: |
-          python3 scripts/check_release_firmware_version.py \
-            --firmware .pio/build/waveshare-349/firmware.bin \
-            --expected "$EXPECTED_VERSION" \
-            --source "$SOURCE_VERSION"
-
-      - name: Package release artifacts
-        id: package
-        run: python3 scripts/package_release_artifacts.py --env waveshare-349 --version "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
-
-      - name: Upload image-info report
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-image-info-report-${{ needs.select.outputs.tag }}-${{ github.run_attempt }}
-          path: release/merged-firmware-image-info.txt
-          if-no-files-found: error
-
-      - name: Reserve qualified release tag
+      - name: Promote candidate and reserve its release tag
         id: reserve
         env:
           GIT_COMMITTER_EMAIL: noreply@example.invalid
           GIT_COMMITTER_NAME: v1simple
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESUME_OBJECT: ${{ needs.select.outputs.resume_object }}
-        run: python3 scripts/release_publication.py
+        run: python3 scripts/release_publication.py --qualified-candidate --directory "$RUNNER_TEMP/qualified-release"
 
       - name: Complete draft or verify public release
         id: publication
         if: steps.reserve.outputs.deploy_pages == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EXPECTED_ASSETS: ${{ steps.package.outputs.expected }}
+          EXPECTED_ASSETS: ${{ steps.reserve.outputs.expected }}
           RESERVED_OBJECT: ${{ steps.reserve.outputs.tag_object }}
-        run: python3 scripts/release_publication.py --delivery complete
+        run: python3 scripts/release_publication.py --delivery complete --directory "$RUNNER_TEMP/qualified-release"
 
   deploy-pages:
     needs: [select, release]
@@ -233,3 +182,10 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: ${{ env.PAGES_ARTIFACT }}
+
+      - name: Verify the live release installer
+        if: steps.deployment.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTALLER_URL: ${{ steps.deployment.outputs.page_url }}
+        run: python3 scripts/release_publication.py --delivery verify

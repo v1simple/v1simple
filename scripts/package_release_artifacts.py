@@ -189,6 +189,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--github-output", type=Path, help="Emit the validated standard attachment hashes")
+    parser.add_argument("--qualification", action="store_true", help="Record the qualified commit and attachment hashes")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--release-dir", type=Path, default=DEFAULT_RELEASE_DIR)
     parser.add_argument("--env", default=os.environ.get("PIO_ENV", "waveshare-349"))
@@ -201,7 +202,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        if args.github_output and (args.env != "waveshare-349" or args.build_dir is not None):
+        if (args.github_output or args.qualification) and (args.env != "waveshare-349" or args.build_dir is not None):
             raise ValueError("public installer requires the standard production build directory")
         explicit = (args.flash_mode, args.flash_freq, args.flash_size)
         if any(explicit) and not all(explicit):
@@ -221,6 +222,10 @@ def main() -> int:
         )
         if args.github_output:
             write_outputs(args.github_output, {"expected": json.dumps(package_inventory(args.release_dir))})
+        if args.qualification:
+            receipt = {"source_sha": sources.clean_source_sha(ROOT), "tag": args.version,
+                       "assets": package_inventory(args.release_dir)}
+            (args.release_dir / "qualification.json").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"[release-package] {exc}", file=sys.stderr)
         return 1

@@ -389,8 +389,11 @@ def parse_args() -> argparse.Namespace:
         "--release-run-id", default=os.environ.get("RELEASE_RUN_ID", "")
     )
     parser.add_argument("--remote", default="origin")
-    parser.add_argument("--check-eligibility", action="store_true")
-    parser.add_argument("--delivery", choices=("complete", "pages", "confirm"))
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--check-eligibility", action="store_true")
+    operation.add_argument("--qualified-candidate", action="store_true",
+                           help="Promote the package qualified by candidate CI")
+    operation.add_argument("--delivery", choices=("complete", "pages", "confirm", "verify"))
     parser.add_argument("--directory", type=Path, default=ROOT / "release")
     parser.add_argument(
         "--github-output",
@@ -404,6 +407,44 @@ def parse_args() -> argparse.Namespace:
 
 class Superseded(Exception):
     pass
+
+
+def promote_candidate(args):
+    publication_inputs_are_valid(args.release_sha, args.base_sha, args.release_tag, args.release_run_id)
+    receipt = json.loads((args.directory / "qualification.json").read_text(encoding="utf-8"))
+    if receipt["source_sha"] != args.release_sha or receipt["tag"] != args.release_tag:
+        raise PublicationError("candidate package differs from the selected commit or release version")
+    expected = release_delivery.expected_inventory(json.dumps(receipt["assets"]))
+    if release_delivery.package.package_inventory(args.directory) != expected:
+        raise PublicationError("candidate package bytes differ from the qualified attachments")
+
+    refspec = "+refs/heads/*:refs/remotes/origin/*"
+    run_git(args.root, "fetch", "--prune", "--tags", args.remote, refspec)
+    selection = prepare_release.select_for_run(args.root, args.release_sha, args.release_run_id, candidate=True)
+    if selection["selected"] != "true":
+        raise Superseded("the qualified candidate is no longer current")
+    if selection["tag"] != args.release_tag or selection["resume_object"] != os.environ.get("RESUME_OBJECT", ""):
+        raise PublicationError("release selection changed since qualification")
+    if run_git(args.root, "status", "--porcelain").stdout.strip():
+        raise PublicationError("promotion requires a clean checkout")
+
+    main_ref = "refs/heads/main"
+    refs = run_git(args.root, "ls-remote", args.remote, main_ref, "refs/heads/release-candidate").stdout
+    heads = dict(line.split("\t")[::-1] for line in refs.splitlines())
+    main = resolve_commit(args.root, "refs/remotes/origin/main")
+    if heads.get(main_ref) != main:
+        raise Superseded("main changed before promotion")
+    if main != args.release_sha:
+        if heads.get("refs/heads/release-candidate") != args.release_sha:
+            raise Superseded("release-candidate changed before promotion")
+        token = os.environ["GITHUB_TOKEN"]
+        auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        run_git(args.root, "push", args.remote, f"{args.release_sha}:{main_ref}", check=False,
+                extra_config=(f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth}",))
+        promoted = run_git(args.root, "ls-remote", args.remote, main_ref).stdout.split()
+        if promoted != [args.release_sha, main_ref]:
+            raise PublicationError("could not confirm promotion of the qualified commit to main")
+    return expected
 
 
 def deliver(args):
@@ -438,6 +479,15 @@ def deliver(args):
         release_delivery.expected_inventory(json.dumps(receipt["assets"]))
         if args.delivery == "pages":
             release_delivery.recover_pages(api, receipt, args.directory, require_current)
+        elif args.delivery == "verify":
+            site = os.environ["INSTALLER_URL"]
+            release_delivery.verify_live_installer(api, receipt, site, require_current)
+            summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                with Path(summary).open("a", encoding="utf-8") as output:
+                    output.write(f"### Verified {args.release_tag}\n\n"
+                                 f"Commit `{args.release_sha}` · [Release](https://github.com/{api.repository}/"
+                                 f"releases/tag/{args.release_tag}) · [Installer]({site})\n")
         else:
             release_delivery.confirm_pages(api, receipt, require_current)
         write_outputs(args.github_output, {"eligible": "true"})
@@ -449,6 +499,7 @@ def main() -> int:
         if args.delivery:
             deliver(args)
             return 0
+        expected = promote_candidate(args) if args.qualified_candidate else None
         result = publish_release(
             args.root,
             release_sha=args.release_sha,
@@ -464,6 +515,8 @@ def main() -> int:
         )
         if result.deploy_pages and not args.check_eligibility:
             write_outputs(args.github_output, {"tag_object": result.tag_object})
+            if expected is not None:
+                write_outputs(args.github_output, {"expected": json.dumps(expected)})
     except Superseded as exc:
         print(f"::notice::{exc}")
     except (OSError, ValueError, KeyError, TypeError, HTTPException, RuntimeError) as exc:

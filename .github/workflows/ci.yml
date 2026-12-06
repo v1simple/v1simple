@@ -1,11 +1,10 @@
 name: CI
 
-# One authoritative gate per public main revision. Development branches remain
-# local-only; a successful push-origin run is the only input to Release.
+# A push to release-candidate qualifies the package before Release advances main.
 
 on:
   push:
-    branches: [main]
+    branches: [main, release-candidate]
   workflow_dispatch:
 
 permissions:
@@ -94,9 +93,15 @@ jobs:
           set -o pipefail
           ./scripts/bootstrap_linux_validation.sh ci 2>&1 | tee linux-bootstrap.log
 
+      - name: Select candidate version
+        id: candidate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release-candidate'
+        run: python3 scripts/prepare_release.py --prepare
+
       - name: Run ci-test.sh
         env:
           PLATFORMIO_RUN_JOBS: '1'
+          V1_RELEASE_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
           python3 scripts/check_platformio_core_version.py --pio pio
           python3 scripts/check_esptool_version.py --python python3
@@ -105,6 +110,30 @@ jobs:
 
       - name: Check built pages in Chromium
         run: ./scripts/test_built_pages.sh
+
+      - name: Package the qualified standard build
+        if: steps.candidate.outcome == 'success'
+        env:
+          CANDIDATE_TAG: ${{ steps.candidate.outputs.tag }}
+          CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
+          SOURCE_VERSION: ${{ steps.candidate.outputs.source_version }}
+        run: |
+          python3 scripts/check_release_firmware_version.py \
+            --firmware .pio/build/waveshare-349/firmware.bin \
+            --expected "$CANDIDATE_VERSION" --source "$SOURCE_VERSION"
+          python3 scripts/package_release_artifacts.py --env waveshare-349 \
+            --version "$CANDIDATE_TAG" --qualification --release-dir "$RUNNER_TEMP/qualified-release"
+
+      - name: Save the qualified release package
+        if: steps.candidate.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualified-standard-release
+          path: |
+            ${{ runner.temp }}/qualified-release/
+            !${{ runner.temp }}/qualified-release/pages/**
+          if-no-files-found: error
+          overwrite: true
 
       - name: Upload log on failure
         if: failure()

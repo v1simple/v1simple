@@ -7,6 +7,7 @@ import json
 import os
 from contextlib import nullcontext
 from http.client import HTTPException
+from time import sleep
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -90,11 +91,29 @@ class Releases:
             raise ReleaseError(f"unexpected Release tag or status for {tag}")
         return release
 
-    def by_id(self, release_id, tag):
-        release = self.check_release(self.get(f"/{release_id}"), tag)
+    def by_id(self, release_id, tag, *, missing_ok=False):
+        release = self.get(f"/{release_id}", missing_ok=missing_ok)
+        if release is None:
+            return None
+        self.check_release(release, tag)
         if numeric_id(release) != release_id:
             raise ReleaseError(f"Release ID changed for {tag}")
         return release
+
+    def confirm_creation(self, tag, sha, acknowledgement):
+        release_id = None if acknowledgement is None else numeric_id(self.check_release(acknowledgement, tag))
+        for delay in (0, 1, 2, 4, 8, 16, 30):
+            if delay:
+                sleep(delay)
+            if release_id is None:
+                release = self.lookup(tag)
+            else:
+                release = self.by_id(release_id, tag, missing_ok=True)
+            if release is not None:
+                if release.get("target_commitish") != sha:
+                    raise ReleaseError(f"new Release {tag} targets a different commit")
+                return release
+        raise ReleaseError(f"could not confirm creation of the {tag} draft")
 
     def assets(self, release_id, expected):
         result = {}

@@ -11,7 +11,7 @@
 #   1. non-fast-forward (force) pushes to any branch
 #   2. ref deletions
 #   3. pushing local-only history branches (backup/*, pre-squash-*, refs/codex/*)
-#   4. publishing branches outside the main-only allowlist
+#   4. publishing branches outside the release allowlist
 #   5. publishing commit or tag history with a non-public email identity
 #   6. publishing tracked private, replay, or capture content
 #   7. pushing main without a successful full local gate at that exact commit
@@ -92,11 +92,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     :
   else
     case "$remote_ref" in
-      refs/heads/main)
+      refs/heads/main|refs/heads/release-candidate)
         ;;
       *)
         fail "a destination ref is outside the public ref allowlist."
-        echo "    Public publication is restricted to main and semantic release tags." >&2
+        echo "    Public publication is restricted to main, release-candidate and semantic release tags." >&2
         blocked=1
         continue
         ;;

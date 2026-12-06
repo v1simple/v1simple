@@ -383,6 +383,18 @@ def test_pre_push_blocks_non_public_branch() -> None:
         assert "outside the public ref allowlist" in completed.stderr
 
 
+def test_pre_push_allows_safe_release_candidate_before_ci() -> None:
+    with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
+        repo = make_repo(Path(raw))
+        completed = invoke_pre_push(
+            repo,
+            local_ref="refs/heads/main",
+            local_sha=git(repo, "rev-parse", "HEAD"),
+            remote_ref="refs/heads/release-candidate",
+        )
+        assert completed.returncode == 0, completed.stderr
+
+
 def test_pre_push_blocks_unsafe_committed_content_without_echoing_it() -> None:
     with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
         repo = make_repo(Path(raw))
@@ -441,6 +453,7 @@ def main() -> int:
         test_pre_push_requires_exact_local_hooks_path,
         test_pre_push_blocks_personal_history_without_echoing_it,
         test_pre_push_blocks_non_public_branch,
+        test_pre_push_allows_safe_release_candidate_before_ci,
         test_pre_push_blocks_unsafe_committed_content_without_echoing_it,
         test_pre_push_blocks_committed_replay_data_without_echoing_it,
     )

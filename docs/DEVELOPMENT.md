@@ -87,7 +87,8 @@ in this repository.
 
 ### Publish a release
 
-Push a clean, reviewed commit to request publication.
+Run the checks relevant to your change, then push the clean, reviewed commit
+to request publication.
 
 ```sh
 git push origin HEAD:release-candidate
@@ -96,8 +97,8 @@ git push origin HEAD:release-candidate
 GitHub CI qualifies the exact commit and saves the versioned standard package.
 After CI passes, Release advances `main` to that commit and publishes the saved
 package. The Release summary links to the public release and verified installer.
-A failed CI run leaves the candidate on `release-candidate`. If delivery is
-interrupted, rerun the original Release job to resume its tag and draft.
+A failed CI run leaves the candidate on `release-candidate`. See
+[Releases](#releases) for CI retries and interrupted deliveries.
 
 ### Local checks
 
@@ -132,7 +133,7 @@ the native macOS gate for the Swift, Bluetooth and recorder checks. Tests and
 analysis failures stop the gate.
 
 ```sh
-./scripts/ci-test.sh  # complete pre-push/release code, test, and build gate
+./scripts/ci-test.sh  # full local gate, required for direct pushes to main
 # Uploads a test application; without DEVICE_PORT it can select the first compatible port.
 DEVICE_PORT=/dev/cu.usbmodemXXXX ./scripts/run_device_tests.sh --quick
 # Uploads the current checkout's application, then collects replay/camera evidence.
@@ -187,7 +188,7 @@ The command runs once; schedule it locally for recurring cleanup.
 
 Keep changes focused, read [AGENTS.md](../AGENTS.md), run checks proportionate to
 the change, inspect the final diff, and state whether hardware or camera
-evidence was collected. Run the complete gate before a push or release.
+evidence was collected.
 
 For maintenance, the [behavior traces](behavior/README.md) connect the
 repaired profile, protocol, ALP and camera paths to their owners and focused
@@ -195,7 +196,10 @@ tests, with explicit limits on what each fix proves and a bounded agent prompt.
 
 ## Releases
 
-Check privacy and run `./scripts/ci-test.sh` on the exact clean commit, including docs changes. The push hook checks its marker. After an authorized push, review Linux, macOS, CodeQL and Code Quality. Only successful push CI on this repository’s current `main` qualifies. Local edition audits may overlap hosted CI.
+Follow [Publish a release](#publish-a-release) for the normal candidate push.
+Review the Linux, macOS, CodeQL and Code Quality results after the push.
+For a direct push to `main`, the push hook requires the full local gate to
+have passed on the exact commit, including documentation-only changes.
 
 **Retry unchanged CI inputs.** Set `run`, `attempt`, `sha` to run ID, attempt and full commit. Save evidence under a new external `receipts` directory. Download the Linux artifact if available.
 
@@ -208,7 +212,7 @@ gh run download "$run" --name "ci-test-log-$sha-attempt-$attempt" \
   --dir "$receipts/run-$run-attempt-$attempt"
 ```
 
-When authorized, use `gh run rerun "$run" --job "$job"` for one job’s `databaseId` and dependents, or `gh run rerun "$run" --failed` for several. Keep passing jobs. Missing runs/scans need authoritative replacements. Changed inputs require focused regression, exact native gate and push CI on the new SHA.
+When authorized, use `gh run rerun "$run" --job "$job"` for one job’s `databaseId` and dependents, or `gh run rerun "$run" --failed` for several. Keep passing jobs. If the fix changes the candidate, check the affected behavior and push the new commit to `release-candidate` for fresh CI.
 
 **Publish or resume.** Default is the next patch after the newest strict semantic-version tag. Set `FIRMWARE_VERSION` to exactly the next minor or major for that increment. Release verifies embedded version and reserves an annotated tag on the CI commit. Release and Pages recheck remote `main` and tags after reservation and before publication. Concurrent pushes can leave unused tags or arrive after the last check.
 

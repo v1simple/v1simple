@@ -261,8 +261,10 @@ def _non_target_version_rejection(row):
     return raw[1]-0xD0
 
 
-def audit_model(events, seed, anchor_index, *, closed=False):
+def audit_model(events, seed, anchor_index, *, closed=False, stopped_model_return=False):
     """No implicit app policy may be silently absorbed as the original model."""
+    if stopped_model_return and not closed:
+        raise Incomplete("Transient mute recovery requires a closed replay session")
     if type(anchor_index) is not int or not 0 <= anchor_index < len(events):
         raise Incomplete("alert model has no pre-Connect callback anchor")
     stop = [i for i,row in enumerate(events) if row.get("state") == "stopping"]
@@ -288,6 +290,7 @@ def audit_model(events, seed, anchor_index, *, closed=False):
     display_on = bool(prior_displays and len(prior_displays[-1]) == 15
                       and prior_displays[-1][10]&0x04 and not prior_displays[-1][10]&1)
     display_commands, non_target_rejections = [],[]
+    transient_mutes = []
     for row in events[anchor_index:end]:
         state = row.get("state")
         if state == "session_transport" and row.get("active") is not True:
@@ -297,7 +300,10 @@ def audit_model(events, seed, anchor_index, *, closed=False):
         if state == "notification_accepted":
             packet = _packet(row)
             if packet is not None and packet[3] == 0x31:
-                if len(packet) != 15 or packet[10]&0x04 == 0 or packet[10]&1 or packet[8]&0x10 or packet[9]&0x10:
+                if len(packet) != 15 or packet[10]&0x04 == 0:
+                    raise Incomplete("display policy differs from the original on state")
+                mute_bits = (bool(packet[10]&1), bool(packet[8]&0x10), bool(packet[9]&0x10))
+                if any(mute_bits) and not (transient_mutes and all(mute_bits)):
                     raise Incomplete("display policy or mute state differs from the original on/unmuted state")
                 display_on = True
         if state != "detector_command":
@@ -319,18 +325,24 @@ def audit_model(events, seed, anchor_index, *, closed=False):
             non_target_rejections.append(row)
         pid = row.get("commandID")
         if pid == 0x13 or pid in MUTATIONS:
-            if pid != 0x33 or not display_on or not _command_valid(row,0x33,b""):
+            if stopped_model_return and pid == 0x34 and _command_valid(row,0x34,b""):
+                transient_mutes.append(row)
+            elif pid == 0x33 and display_on and _command_valid(row,0x33,b""):
+                display_commands.append(row)
+            else:
                 raise Incomplete("unselected app/detector mutation occurred during the passive alert matrix")
-            display_commands.append(row)
         sequence,stamp = seq,now
     if sequence is None:
         raise Incomplete("alert history contains no original modeled callback")
-    return {"generation":generation,"last_command_sequence":sequence,
+    result = {"generation":generation,"last_command_sequence":sequence,
             "display_on_noop_commands":display_commands,"all_model_fields_original":True,
             "non_target_rejections":non_target_rejections,
             "non_target_device_ids":[_non_target_version_rejection(row) for row in non_target_rejections],
             "non_target_scope":"canonical empty rejected version probes to defined non-detector IDs00..07; no successful reply claim; startup enumeration is not asserted",
             "scope":"original full callback model; canonical already-on display policy recorded separately"}
+    if stopped_model_return:
+        result["stopped_session_mutes"] = transient_mutes
+    return result
 
 
 def _scenario(path, events):
@@ -832,7 +844,27 @@ def assert_restored(runner):
     marker=Path(runner.directory)/RECOVERY_MARKER
     if not marker.exists():return "not_needed"
     value=json.loads(marker.read_bytes())
-    if (value.get("schema")!=1 or value.get("identity")!=_identity(runner.expected)
-            or value.get("source_started") is True and value.get("restoration")!="verified"):
+    if value.get("schema")!=1 or value.get("identity")!=_identity(runner.expected):
         raise Incomplete("broader-alert source model remains unverified before app stop")
+    if value.get("source_started") is True and value.get("restoration")!="verified":
+        from jbv1_fixture import admit_model_copy
+        directory = marker.parent
+        proof = json.loads((directory/"jbv1/alerts.json").read_bytes())
+        seed = admit_model_copy(directory, FIXTURE_SUITE, value["original_model"], loader=load_alert_model)
+        replay_bytes = (directory/"jbv1/replay/behavior_replay_result.json").read_bytes()
+        digest = hashlib.sha256(replay_bytes).hexdigest()
+        replay = json.loads(replay_bytes)
+        final_model = json.loads((directory/"jbv1/replay/detector-state.json").read_bytes())
+        if (proof.get("identity") != value["identity"] or proof.get("replay_sha256") != digest
+                or replay.get("graceful_stop_confirmed") is not True or replay.get("errors") != []
+                or not _exact(replay.get("returncode"), 0) or not _exact(final_model, seed)
+                or not _exact(proof.get("detector_before_phone"), seed)):
+            raise Incomplete("Stopped broader-alert replay did not preserve its original model")
+        events = replay["events"]
+        anchor = proof.get("upstream_anchor_index")
+        audit = audit_model(events, seed, anchor, closed=True, stopped_model_return=True)
+        if not _exact(events[anchor], proof.get("upstream_anchor")):
+            raise Incomplete("Stopped broader-alert replay lost its bound pre-Connect callback")
+        atomic_json(directory/"jbv1/alerts-model-return.json", {
+            "scope": "persisted fixture after replay exit", "replay_sha256": digest, "audit": audit})
     return "verified"

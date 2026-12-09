@@ -200,6 +200,22 @@ class OriginalModelTests(unittest.TestCase):
         result=subject.audit_model(self.history(),MODEL,1,closed=True)
         self.assertIs(result["all_model_fields_original"],True)
 
+    def test_stopped_model_return_can_explain_volatile_mute_without_passing_alerts(self):
+        rows = self.history()
+        rows[2] = command(0x34, when=6*NS, seq=2)
+        with self.assertRaises(subject.Incomplete):
+            subject.audit_model(rows, MODEL, 1, closed=True)
+        result = subject.audit_model(rows, MODEL, 1, closed=True, stopped_model_return=True)
+        self.assertEqual(result["stopped_session_mutes"], [rows[2]])
+        for bad in (command(0x34, when=6*NS, seq=2, payload=b"x"),
+                    command(0x13, when=6*NS, seq=2),
+                    command(0x34, when=6*NS, seq=2, model={**MODEL, "mode": 8})):
+            with self.subTest(bad=bad), self.assertRaises(subject.Incomplete):
+                subject.audit_model([rows[0], rows[1], bad, *rows[3:]], MODEL, 1,
+                                    closed=True, stopped_model_return=True)
+        with self.assertRaises(subject.Incomplete):
+            subject.audit_model(rows[:-1], MODEL, 1, closed=True, stopped_model_return=True)
+
     def test_exact_non_detector_version_rejection_is_recorded_without_response_claim(self):
         rejected=command(1,when=6*NS,seq=2)
         rejected.update(commandHex="AAD0E6010162AB",accepted=False,rejectionReason="invalidRequestHeader")

@@ -1063,8 +1063,8 @@ sys.exit(int(sys.argv[3]))
                 launch.assert_not_called()
 
     def test_deadline_stops_and_reaps_decoder(self):
-        with mock.patch.object(subject.time, "monotonic", side_effect=[0., 121.]):
-            with self.assertRaisesRegex(subject.CaptureError, "120 seconds"):
+        with mock.patch.object(subject.time, "monotonic", side_effect=[0., 121., 241.]):
+            with self.assertRaisesRegex(subject.CaptureError, "240 seconds"):
                 self.decode()
         self.assertEqual(len(self.processes), 1)
         self.assertIsNotNone(self.processes[0].poll())

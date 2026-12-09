@@ -35,6 +35,7 @@ from camera_timing import load_frame_sidecar
 from run_window import V1RadioLease
 
 AUTHORED_REPLAY_SCENARIOS = frozenset(("audio", "warning", "jbv1", "jbv1-timing", "jbv1-programming"))
+NATIVE_DECODE_TIMEOUT_SECONDS = 240
 
 
 class CaptureError(RuntimeError):
@@ -287,7 +288,7 @@ class RecordedFrames:
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + NATIVE_DECODE_TIMEOUT_SECONDS
         frame_bytes = 1280 * 720 * 3
         pixels = bytearray()
         lines = bytearray()
@@ -307,7 +308,7 @@ class RecordedFrames:
             while selector.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise CaptureError("native warning decoder exceeded 120 seconds")
+                    raise CaptureError(f"native warning decoder exceeded {NATIVE_DECODE_TIMEOUT_SECONDS} seconds")
                 events = selector.select(min(remaining, 1.0))
                 for key, _ in events:
                     stream = key.fileobj

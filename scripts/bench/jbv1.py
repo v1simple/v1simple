@@ -259,6 +259,9 @@ def _restore_app(runner, path):
             from importlib import import_module
             import_module(module).assert_restored(runner)
             guarded_modules.add(module)
+    if (Path(runner.directory)/"jbv1-silent-ride.json").exists():
+        from jbv1_silent_ride import restore
+        restore(runner)
     observation = ({"observation_backend": saved["observation_backend"],
                     "observer_apk_sha256": saved.get("observer_apk_sha256")}
                    if "observation_backend" in saved else {})

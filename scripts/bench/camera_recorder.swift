@@ -1361,6 +1361,20 @@ func testTimingSidecar() throws {
     try require(try finish(finalizationFailure) != nil, 12)
 }
 
+// Keep a briefly busy encoder from discarding a real exposure. The delegate
+// holds only this callback's buffer and gives up before half a frame elapses.
+func acceptCameraFrame(frameRate: Int32, attempt: () throws -> Bool) rethrows -> Bool {
+    let budget = min(UInt64(2_000_000), 500_000_000 / UInt64(max(1, frameRate)))
+    let deadline = DispatchTime.now().uptimeNanoseconds + budget
+    if try attempt() { return true }
+    while DispatchTime.now().uptimeNanoseconds < deadline {
+        Thread.sleep(forTimeInterval: 0.00025)
+        if DispatchTime.now().uptimeNanoseconds >= deadline { break }
+        if try attempt() { return true }
+    }
+    return false
+}
+
 final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let queue = DispatchQueue(label: "v1simple.camera.frames")
 
@@ -1573,7 +1587,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             return
         }
 #if compiler(<6.4)
-        guard writerInput.isReadyForMoreMediaData else {
+        guard acceptCameraFrame(frameRate: frameRate, attempt: { writerInput.isReadyForMoreMediaData }) else {
             recordWriterDrop(
                 &prepared,
                 reason: "writer_backpressure",
@@ -1603,7 +1617,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 #if compiler(>=6.4)
         let ready = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>(unsafeBuffer: retimed)
         do {
-            guard try writerReceiver.appendImmediately(ready) else {
+            guard try acceptCameraFrame(frameRate: frameRate, attempt: { try writerReceiver.appendImmediately(ready) }) else {
                 recordWriterDrop(
                     &prepared,
                     reason: "writer_backpressure",

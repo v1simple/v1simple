@@ -1339,6 +1339,8 @@ def main(argv=None, *, held_lease=None):
     from jbv1 import SUPPORTED_CORE_PACKAGES
     parser.add_argument("--jbv1-version", choices=sorted(pair[0] for pair in SUPPORTED_CORE_PACKAGES),
                         help="select the installed app build for version-bound JBV1 observations")
+    parser.add_argument("--jbv1-alert-policy", choices=("installed", "unmuted"),
+                        help="test installed Silent Ride or temporarily disable its X, K and Laser switches")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
     parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
@@ -1357,6 +1359,8 @@ def main(argv=None, *, held_lease=None):
     if args.replay_address and (args.command != "run" or args.suite not in JBV1_SUITES
             or not args.real_v1_off or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", args.replay_address)):
         parser.error("replay-address requires a JBV1 run, --real-v1-off and an uppercase Bluetooth address")
+    if args.jbv1_alert_policy and (args.command != "run" or args.suite != "jbv1-alerts" or args.jbv1_version != "2026.11.30"):
+        parser.error("jbv1-alert-policy requires a jbv1-alerts run for JBV1 2026.11.30")
     if args.jbv1_profile_option is not None:
         if args.command != "run" or args.suite != "jbv1-profiles" or len(args.jbv1_profile_option) != 1:
             parser.error("jbv1-profile-option is a single jbv1-profiles run-only selection")

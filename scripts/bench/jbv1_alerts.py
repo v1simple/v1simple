@@ -7,6 +7,7 @@ frequency. Physical Laser frames are retained but their primary is unqualified.
 from __future__ import annotations
 
 from copy import deepcopy
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
@@ -25,6 +26,7 @@ from jbv1_profiles import load_detector_model
 from jbv1_programming_contract import MUTATIONS, _exact, _native_input, find_user_bytes_baseline
 
 NS = 1_000_000_000
+SILENT_RIDE = ContextVar("jbv1_installed_silent_ride", default=False)
 CASES = (("x", 10525, 6, 0x08, 0xC1), ("k", 24199, 6, 0x04, 0xB3),
          ("laser", 0, 8, 0x01, 0xFF))
 STAGES = (("before_phone", 0), ("connected_clear", 0), ("x_live", 1),
@@ -89,6 +91,10 @@ def _read_alert_fields(snapshot):
     elif fields.get("frequency") is not None:
         fields.update(primary_label=fields["frequency"], frequency_kind="numeric_radar")
     fields.update(_timing_primary_idle(snapshot.nodes, fields))
+    if SILENT_RIDE.get():
+        from jbv1_silent_ride import muted_rows
+        speed = one("tvSpeed")
+        fields.update(muted_rows(snapshot), stationary_speed=speed.text if speed else None)
     fields["clear_semantics"] = CLEAR_SCOPE
     return fields
 
@@ -108,6 +114,8 @@ def phase_expected(index):
     if index not in (1, 3, 5):
         return {**base, "primary_idle_observed":True, "primary_idle_label":"L"}
     band, frequency, _, _, _ = CASES[(index-1)//2]
+    if SILENT_RIDE.get():
+        return {**base, "counter": "1", "stationary_speed": "0", "silent_ride_" + band: True}
     return {**base, "has_alert":True, "band":band, "counter":"1",
             "frequency":f"{frequency/1000:.3f}" if frequency else None,
             "primary_label":f"{frequency/1000:.3f}" if frequency else "LASER",
@@ -148,13 +156,18 @@ def _frame(pid, payload):
     return raw+bytes((sum(raw)%256,0xAB))
 
 
-def phase_packets(index):
+def phase_packets(index, *, muted=False):
     if index in (1,3,5):
         _, frequency, bars, mask, raw_strength = CASES[(index-1)//2]
         table = [0x11,frequency>>8,frequency&255,raw_strength,0,0x20|mask,0x80]
         display = [6,6,(1<<bars)-1,0x20|mask,0x20|mask,0x0C,0x0C,0x40]
     else:
         table, display = [0]*7, [0x38,0x38,0,0,0,0x0C,0x0C,0x40]
+    if muted:
+        display[5] |= 1
+        if index in (1, 3, 5):
+            display[3] |= 0x10
+            display[4] |= 0x10
     return (_frame(0x43,table),_frame(0x31,display))
 
 
@@ -170,12 +183,14 @@ def accepted_alert_phase(events, index, *, stimulus_sequence=None):
         if type(sequence) is not int or sequence <= old_sequence or type(stamp) is not int or stamp <= 0 or stamp < old_stamp:
             raise Incomplete("alert notification identities/clocks were reused, missing or reordered")
         previous[row["state"]] = sequence,stamp
-    packets = phase_packets(index)
     for source_index, source in enumerate(events):
         if (source.get("state") != "stimulus_requested" or source.get("expected",{}).get("phase") != f"external_{index}"
                 or (stimulus_sequence is not None and source.get("stimulusSequence") != stimulus_sequence)):
             continue
         declared = source.get("expected",{})
+        muted = declared.get("muted")
+        if SILENT_RIDE.get() and index in (1, 3, 5) and muted is False:
+            continue
         alerts = declared.get("alerts")
         wanted_alerts = []
         if index in (1,3,5):
@@ -185,7 +200,7 @@ def accepted_alert_phase(events, index, *, stimulus_sequence=None):
         actual_alerts = [{key:row.get(key) for key in wanted_alerts[0]} for row in alerts] if wanted_alerts and isinstance(alerts,list) else alerts
         if (not _exact(actual_alerts,wanted_alerts)
                 or any(row.get("photoType") is not None and (type(row["photoType"]) is not int or row["photoType"] != 0) for row in alerts)
-                or declared.get("muted") is not False
+                or type(muted) is not bool or muted and not SILENT_RIDE.get()
                 or declared.get("displayOn") is not True or declared.get("modeChar") != "L"
                 or declared.get("mainVolume") != 4 or declared.get("muteVolume") != 0
                 or any(declared.get(key) is not False for key in ("arrowBlink","bandBlink","bogeyCounterBlink"))):
@@ -197,6 +212,7 @@ def accepted_alert_phase(events, index, *, stimulus_sequence=None):
                 or abs(source["replayOffsetSeconds"]-source_id/3) > 1e-6):
             raise Incomplete("alert source phase/index/clock differs from the selected preset")
         notifications = source.get("notifications")
+        packets = phase_packets(index, muted=muted)
         if not isinstance(notifications,list) or len(notifications) != 2:
             raise Incomplete("single-alert phase lacks its complete table/display plan")
         bundle, last_global, last_requested, last_accepted = [],0,when,when
@@ -303,7 +319,8 @@ def audit_model(events, seed, anchor_index, *, closed=False, stopped_model_retur
                 if len(packet) != 15 or packet[10]&0x04 == 0:
                     raise Incomplete("display policy differs from the original on state")
                 mute_bits = (bool(packet[10]&1), bool(packet[8]&0x10), bool(packet[9]&0x10))
-                if any(mute_bits) and not (transient_mutes and all(mute_bits)):
+                idle = packet[5:10] == bytes([0x38,0x38,0,0,0])
+                if any(mute_bits) and not (transient_mutes and (all(mute_bits) or idle and mute_bits == (True,False,False))):
                     raise Incomplete("display policy or mute state differs from the original on/unmuted state")
                 display_on = True
         if state != "detector_command":
@@ -325,8 +342,10 @@ def audit_model(events, seed, anchor_index, *, closed=False, stopped_model_retur
             non_target_rejections.append(row)
         pid = row.get("commandID")
         if pid == 0x13 or pid in MUTATIONS:
-            if stopped_model_return and pid == 0x34 and _command_valid(row,0x34,b""):
+            if (stopped_model_return or SILENT_RIDE.get()) and pid == 0x34 and _command_valid(row,0x34,b""):
                 transient_mutes.append(row)
+            elif (stopped_model_return or SILENT_RIDE.get()) and transient_mutes and pid == 0x35 and _command_valid(row,0x35,b""):
+                transient_mutes.clear()
             elif pid == 0x33 and display_on and _command_valid(row,0x33,b""):
                 display_commands.append(row)
             else:
@@ -436,6 +455,15 @@ def _hold(runner, proof, phase, name, *, witness=None):
 
 
 def run_alert_matrix(runner):
+    mode = getattr(runner.args, "jbv1_alert_policy", None)
+    token = SILENT_RIDE.set(mode == "installed")
+    try:
+        return _run_alert_matrix(runner, mode)
+    finally:
+        SILENT_RIDE.reset(token)
+
+
+def _run_alert_matrix(runner, mode):
     """Use the admitted camera/DUT/app owners; all actual controls are Connect."""
     from behavior_capture import ReplaySession
     if runner.camera is None or runner.capture_finished or runner.journal is None:
@@ -466,9 +494,12 @@ def run_alert_matrix(runner):
     initial = device.snapshot()
     if initial.boot_id != info.boot_id or not _disconnected_main(initial):
         raise Incomplete("broader alerts require same-boot disconnected Main")
+    if mode:
+        from jbv1_silent_ride import prepare
+        initial = prepare(runner, device, mode)
     proof = {"schema":1,"identity":_identity(runner.expected),"scope":SCOPE,"clear_semantics":CLEAR_SCOPE,
         "checks":[],"stages":[],"phases":[],"connections":[],"collection_completed":False,"fixture":fixture,
-        "app_version":app.version_name,"app_db_metadata_fully_restored":False}
+        "app_version":app.version_name,"app_db_metadata_fully_restored":False, "alert_policy":mode}
     path = directory/PROOF_FILE
     model_owner = Path(runner.directory)/RECOVERY_MARKER
     model_return = {"schema":1,"identity":_identity(runner.expected),"original_model":deepcopy(seed),
@@ -656,6 +687,13 @@ def _source_admission(directory, proof):
     phases = {index:accepted_alert_phase(prefix,index) for index in range(7)}
     if any(value is None for value in phases.values()):
         raise Incomplete("an alert phase lacks its canonical accepted bundle")
+    if SILENT_RIDE.get():
+        for index in (1, 3, 5):
+            before_frame = prefix[:prefix.index(phases[index]["request"])]
+            commands = [row for row in before_frame if row.get("state") == "detector_command"
+                        and row.get("commandID") in (0x34, 0x35)]
+            if not commands or not _command_valid(commands[-1], 0x34, b""):
+                raise Incomplete("Silent Ride feedback has no preceding accepted mute command")
     for index,control in enumerate(controls,1):
         bounds = [control.get("request_before_ns"),control.get("request_after_ns")]
         after = control.get("after_event_index")
@@ -687,7 +725,8 @@ def _raw_observations(directory, proof):
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != row.get("ui_xml_sha256"):
             raise Incomplete("alert native source bytes changed")
-        derived = read_alert_fields(SimpleNamespace(nodes=parse_ui(raw.decode()),foreground_activity=row["foreground_activity"]))
+        decoded = raw.decode()
+        derived = read_alert_fields(SimpleNamespace(nodes=parse_ui(decoded), raw_xml=decoded, foreground_activity=row["foreground_activity"]))
         if not _exact(derived,row.get("fields")):
             raise Incomplete("stored alert fields differ from independently re-read raw native XML")
         if (row.get("observation_backend") != "observer" or row.get("observer_apk_sha256") != first.get("observer_apk_sha256")
@@ -753,7 +792,7 @@ def _regrade_native(proof, rows, prefix, phases):
     if proof["final_wire"]["query"]["hostMonotonicNs"] <= saved[-1]["closed_ns"]:
         raise Incomplete("final original query did not follow the whole alert matrix")
     return {"check":CHECKS[1],"result":"PASS","scope":SCOPE,"phases":results,
-            "policy_filtering_qualified":False,"clear_semantics":CLEAR_SCOPE}
+            "policy_filtering_qualified":SILENT_RIDE.get(),"clear_semantics":CLEAR_SCOPE}
 
 
 def grade_physical_rows(rows, *, expected=None, clear=False, reference=None, laser=False, badge="green"):
@@ -778,6 +817,19 @@ def grade_physical_rows(rows, *, expected=None, clear=False, reference=None, las
 
 
 def analyze_alert_matrix(directory, *, frames_factory=None):
+    proof = json.loads((Path(directory)/"jbv1"/PROOF_FILE).read_bytes())
+    mode = proof.get("alert_policy")
+    if mode:
+        from jbv1_silent_ride import verify_fixture
+        verify_fixture(directory, mode)
+    token = SILENT_RIDE.set(mode == "installed")
+    try:
+        return _analyze_alert_matrix(directory, frames_factory=frames_factory)
+    finally:
+        SILENT_RIDE.reset(token)
+
+
+def _analyze_alert_matrix(directory, *, frames_factory=None):
     from behavior_capture import RecordedFrames
     from behavior_visual import _reference
     directory = Path(directory)
@@ -821,7 +873,7 @@ def analyze_alert_matrix(directory, *, frames_factory=None):
         expected = None
         if index in (1,3):
             band,frequency,*_ = CASES[(index-1)//2]
-            expected = {"band":band,"frequency":f"{frequency/1000:.3f}","direction":"FRONT","counter":"1","physical_muted":False}
+            expected = {"band":band,"frequency":f"{frequency/1000:.3f}","direction":"FRONT","counter":"1","physical_muted":SILENT_RIDE.get()}
         state,rune = grade_physical_rows(pixels,expected=expected,clear=not active,reference=reference,
             laser=index == 5,badge="red" if stage["name"] == "before_phone" else "green")
         physical.append({**state,"name":stage["name"],"native_frames":len(pixels),"window_ns":bounds,"pixels_path":output.name})

@@ -92,6 +92,9 @@ def release_cases():
         if suite == "jbv1-profiles":
             for option in SELECTABLE_KEYS:
                 yield suite, option
+        elif suite == "jbv1-alerts":
+            for policy in ("installed", "unmuted"):
+                yield suite, policy
         else:
             yield suite, None
 
@@ -151,7 +154,9 @@ def run(args, *, held_lease=None):
                 if suite in MODEL_SUITES:
                     opts.extend(["--detector-model", args.sweep_write_model if suite == "jbv1-sweep-writes"
                                  else args.detector_model])
-                if option:
+                if suite == "jbv1-alerts":
+                    opts.extend(["--jbv1-alert-policy", option])
+                elif option:
                     opts.extend(["--jbv1-profile-option", option])
                 for flag, value in (("--base-url", args.base_url), ("--ssid", args.ssid), ("--replay-address", args.replay_address),
                                     ("--android-observer-apk-sha256", args.android_observer_apk_sha256)):
@@ -164,7 +169,8 @@ def run(args, *, held_lease=None):
                 then = time.monotonic()
                 code = bench.main(opts, held_lease=lease)
                 report = json.loads((child / "result.json").read_text())
-                row = {"suite": suite, "profile_option": option, "seconds": round(time.monotonic() - then, 3),
+                row = {"suite": suite, "profile_option": option if suite == "jbv1-profiles" else None,
+                       "alert_policy": option if suite == "jbv1-alerts" else None, "seconds": round(time.monotonic() - then, 3),
                        "result": report["result"], "restoration": report["restoration"],
                        "reason": report["error"]}
                 summary["runs"].append(row)

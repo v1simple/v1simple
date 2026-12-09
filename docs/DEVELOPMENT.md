@@ -115,7 +115,8 @@ and switch the physical detector off.
 ```
 
 The command compares the installed application bytes with the package, runs
-the 16 JBV1 suites including the 19 selectable profile editor cases, and repeats
+the 16 JBV1 suites including the 19 selectable profile editor cases and both
+stationary alert configurations, and repeats
 the byte comparison after the final case. Its private `qualification.json`
 records the source commit, application digest, app version, elapsed time and
 per-case results. Exit code 0 means every required case passed with verified

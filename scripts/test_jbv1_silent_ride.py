@@ -1,0 +1,82 @@
+"""Stationary alert policy, switch restoration and source feedback regressions."""
+from contextlib import ExitStack
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent/"bench"))
+from android import parse_ui
+from behavior_state import Incomplete, atomic_json
+import jbv1_alerts as alerts
+import jbv1_silent_ride as policy
+from test_jbv1_settings import node
+
+P = alerts.PACKAGE
+
+
+def snapshot(raw):
+    raw = "<hierarchy>"+raw+"</hierarchy>"
+    return SimpleNamespace(raw_xml=raw, nodes=parse_ui(raw), foreground_activity=P+"/.V1Screen")
+
+
+class SilentRideTests(unittest.TestCase):
+    def test_label_and_frequency_must_share_an_alert_row(self):
+        def row(*children):
+            return node(children="".join(children), **{"class": "android.widget.TableRow"})
+        x = node(P+":id/tvFreq", "10.525")
+        memo = node(P+":id/tvMuted", "Silent Ride")
+        for children, expected in ((row(x, memo), True), (row(x)+row(memo), False),
+                                   (row(x, memo, memo), False)):
+            ui = snapshot(node(P+":id/alertTable", children=children))
+            self.assertIs(policy.muted_rows(ui)["silent_ride_x"], expected)
+
+    def test_recovery_restores_only_intended_switches_after_an_interrupted_change(self):
+        original = {"threshold": "30", "switches": {"X band": True, "K band": True, "Laser": True, "Ka band": False}}
+        for unrelated in (False, True):
+            with self.subTest(unrelated=unrelated), tempfile.TemporaryDirectory() as tmp, ExitStack() as mocks:
+                root = Path(tmp)
+                saved = dict(schema=1, binding={"serial":"tablet"}, original=original,
+                             intents=["X band", "K band"], adb="adb", observer_sha256="a"*64)
+                atomic_json(root/policy.JOURNAL, saved)
+                current = deepcopy(original)
+                current["switches"].update({"X band":False, "Ka band":unrelated})
+                mocks.enter_context(patch.object(policy.AndroidDevice, "select"))
+                mocks.enter_context(patch.object(policy, "_binding", return_value=saved["binding"]))
+                mocks.enter_context(patch.object(policy, "_navigation"))
+                mocks.enter_context(patch.object(policy, "_witness", return_value={"xml": "fixture.xml"}))
+                cold = mocks.enter_context(patch.object(policy, "_cold_main"))
+                mocks.enter_context(patch.object(policy, "_open", side_effect=[current, deepcopy(original)]))
+                change = mocks.enter_context(patch.object(policy, "_set_band", return_value=deepcopy(original)))
+                if unrelated:
+                    with self.assertRaises(Incomplete):
+                        policy.restore(SimpleNamespace(directory=root))
+                    change.assert_not_called()
+                else:
+                    policy.restore(SimpleNamespace(directory=root))
+                    self.assertEqual(change.call_args.args[2:], ("X band", True))
+                    self.assertEqual(cold.call_count, 3)
+                    self.assertEqual(json.loads((root/policy.JOURNAL).read_bytes())["restored"], original)
+
+    def test_active_silent_ride_requires_its_own_muted_feedback(self):
+        import test_jbv1_alerts as fixtures
+        token = alerts.SILENT_RIDE.set(True)
+        self.addCleanup(alerts.SILENT_RIDE.reset, token)
+        source = fixtures.bundle(1)
+        self.assertIsNone(alerts.accepted_alert_phase(source, 1))
+        expected = alerts.phase_expected(1)
+        self.assertIs(expected["silent_ride_x"], True)
+        self.assertEqual(expected["stationary_speed"], "0")
+        for index in (1, 3, 5):
+            table, display = alerts.phase_packets(index, muted=True)
+            self.assertEqual(table, alerts.phase_packets(index)[0])
+            self.assertEqual((display[8]&16, display[9]&16, display[10]&1), (16,16,1))
+        _, clear = alerts.phase_packets(2, muted=True)
+        self.assertEqual((clear[8],clear[9],clear[10]&1), (0,0,1))
+
+if __name__ == "__main__":
+    unittest.main()

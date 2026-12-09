@@ -72,7 +72,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({suite for suite, _ in cases}, set(release.bench.JBV1_SUITES))
         self.assertEqual([option for suite, option in cases if suite == "jbv1-profiles"],
                          list(release.SELECTABLE_KEYS))
-        self.assertTrue(all(option is None for suite, option in cases if suite != "jbv1-profiles"))
+        self.assertEqual([option for suite, option in cases if suite == "jbv1-alerts"], ["installed", "unmuted"])
+        self.assertTrue(all(option is None for suite, option in cases if suite not in {"jbv1-profiles", "jbv1-alerts"}))
 
     def test_package_requires_original_application_update_and_qualified_asset_inventory(self):
         with tempfile.TemporaryDirectory() as local:

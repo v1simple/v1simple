@@ -339,6 +339,14 @@ the ordinary arguments.
   primary. Existing policies such as Silent Ride can legitimately suppress that
   primary or send ESP mute, leaving the suite INCOMPLETE. This recipe does not
   qualify policy muting or establish all-band compatibility.
+  On JBV1 2026.11.30 the release runner also selects two explicit configurations.
+  With `--jbv1-alert-policy installed`, the tablet's X, K and Laser Silent Ride
+  switches must be enabled. The test looks for the matching native alert row,
+  its Silent Ride label at zero speed and the detector's mute response.
+  With `--jbv1-alert-policy unmuted`, the runner records the original switches,
+  temporarily disables those three, and checks the visible priority alerts.
+  A cold app restart and native settings readback verify the original values
+  when the equipment is returned.
 - `--suite jbv1-live-interruption` stops the app once during a confirmed live
   Ka warning. It brackets a stopped-process observation window and grades
   every retained physical DUT-warning exposure in that window. Clear and a

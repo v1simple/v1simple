@@ -40,8 +40,17 @@ PROGRAMMING_CASES = (
      "summary_text": "laser_programming_text", "resource": "tvLaser", "text": "LASER"},
 )
 CASE_IDS = tuple(case["case_id"] for case in PROGRAMMING_CASES)
+QUICK_CHANGE_BANDS = ("x", "k")
 MAIN_CONTEXT_FIELDS = ("screen", "connected", "device_generation", "app_info", "programming_profile_label", "mode")
 SCOPE = "X, K and front Laser programming bits, each restored before the next; six-byte readback and reopened app UI; no physical detector or full app-database backup"
+
+def programming_scope(case_ids):
+    if case_ids == QUICK_CHANGE_BANDS:
+        return "X and K Quick Change with six-byte detector readback, reopened app UI and original state after each band"
+    if case_ids == CASE_IDS:
+        return SCOPE
+    raise ValueError("Unknown Quick Change case selection")
+
 
 
 def _case(case_id):
@@ -424,18 +433,19 @@ class _Navigation:
 
 
 class _Owner:
-    def __init__(self, runner, navigation, initial, binding):
+    def __init__(self, runner, navigation, initial, binding, *, case_ids=CASE_IDS):
         self.runner, self.navigation, self.driver = runner, navigation, navigation.driver
         self.proof = navigation.proof
         self.path = Path(runner.directory) / RECOVERY_FILE
         if self.path.exists():
             raise Incomplete("detector programming ownership already exists")
         self.original = deepcopy(initial["model"])
-        self.data = {"schema": 1, "scope": SCOPE, "binding": deepcopy(binding),
+        self.case_ids = case_ids
+        self.data = {"schema": 1, "scope": programming_scope(case_ids), "binding": deepcopy(binding),
                      "original_model": self.original, "baseline": deepcopy(initial),
                      "anchor_index": initial["wire"]["baseline_event_index"],
                      "generation": initial["wire"]["transport_generation"], "intents": [],
-                     "selected_cases": list(CASE_IDS), "case_results": [],
+                     "selected_cases": list(case_ids), "case_results": [],
                      "restoration": "required", "collection_completed": False}
         self.save()
 
@@ -640,9 +650,9 @@ class _Owner:
     def run_case(self, baseline, case_id):
         case = _case(case_id)
         completed = self.data["case_results"]
-        expected_prefix = list(CASE_IDS[:len(completed)])
+        expected_prefix = list(self.case_ids[:len(completed)])
         if ([row.get("case_id") for row in completed] != expected_prefix
-                or len(completed) >= len(CASE_IDS) or case_id != CASE_IDS[len(completed)]
+                or len(completed) >= len(self.case_ids) or case_id != self.case_ids[len(completed)]
                 or any(row.get("result") != "PASS" for row in completed)
                 or completed and self.data["restoration"] != "verified"
                 or not _same(self.current(), self.original) or not _same(baseline["model"], self.original)):
@@ -686,12 +696,13 @@ class _Owner:
 
     def aggregate_checks(self):
         rows, intents = self.data["case_results"], self.data["intents"]
-        complete = (self.data.get("selected_cases") == list(CASE_IDS)
-                    and [row.get("case_id") for row in rows] == list(CASE_IDS)
-                    and len(intents) == 2 * len(CASE_IDS)
+        complete = (self.data.get("selected_cases") == list(self.case_ids)
+                    and [row.get("case_id") for row in rows] == list(self.case_ids)
+                    and len(intents) == 2 * len(self.case_ids)
                     and self.data.get("qualification_evidence") != "unverified")
         if complete:
-            for index, case in enumerate(PROGRAMMING_CASES):
+            for index, case_id in enumerate(self.case_ids):
+                case = _case(case_id)
                 row, write, restore = rows[index], intents[index * 2], intents[index * 2 + 1]
                 complete &= (row.get("owned_bit") == list(case["owned_bit"]) and row.get("ui_field") == case["field"]
                     and row.get("result") == "PASS" and row.get("write_intent_id") == write["id"]
@@ -716,7 +727,7 @@ class _Owner:
             status = "FAIL" if failures else "PASS" if complete else "INCOMPLETE"
             if check == RESTORATION_CHECK and self.data["restoration"] != "verified":
                 status = "FAIL" if failures else "INCOMPLETE"
-            result.append({"check": check, "result": status, "scope": SCOPE, "required_cases": list(CASE_IDS),
+            result.append({"check": check, "result": status, "scope": programming_scope(self.case_ids), "required_cases": list(self.case_ids),
                            "cases": deepcopy(rows), "evidence": RECOVERY_FILE})
         return result
 
@@ -763,7 +774,9 @@ def run_programming(runner):
         "boot_id": info.boot_id, "observation_backend": backend, "observer_apk_sha256": digest,
         "baseline": {"connected": False, "foreground_activity": initial.foreground_activity},
         "settings_intents": [], "app_mute_intents": [], "restoration": "required", "stage": "backed_up"})
-    proof = {"schema": 1, "scope": SCOPE, "identity": _identity(runner.expected), "checks": [],
+    case_ids = QUICK_CHANGE_BANDS if getattr(runner.args, "jbv1_quick_change_bands", False) else CASE_IDS
+    scope = programming_scope(case_ids)
+    proof = {"schema": 1, "scope": scope, "identity": _identity(runner.expected), "checks": [],
              "app_lifecycle": [], "collection_completed": False}
     path = directory / "programming.json"
     driver = ProgrammingDriver(device, directory / "android", session_id="programming-" + str(time.monotonic_ns()),
@@ -771,7 +784,7 @@ def run_programming(runner):
     driver._record(initial, "original_disconnected_main")
     navigation = _Navigation(runner, driver, proof, path)
     navigation.save()
-    runner.plan["jbv1"] = {"proof_file": "jbv1/programming.json", "scope": SCOPE}
+    runner.plan["jbv1"] = {"proof_file": "jbv1/programming.json", "scope": scope}
     atomic_json(Path(runner.directory) / "observations.json", runner.plan)
     owner, failure, normal = None, None, None
     try:
@@ -808,12 +821,12 @@ def run_programming(runner):
         binding = {"identity": _identity(runner.expected), "serial": info.serial, "boot_id": info.boot_id,
                    "package": PACKAGE, "version_name": app.version_name, "version_code": app.version_code,
                    "observer_apk_sha256": original["witness"]["observer_apk_sha256"]}
-        owner = _Owner(runner, navigation, original, binding)
+        owner = _Owner(runner, navigation, original, binding, case_ids=case_ids)
         runner._jbv1_programming_owner = owner
         proof["checks"].append({"check": SNAPSHOT_CHECK, "result": "PASS", "evidence": RECOVERY_FILE,
                                 "baseline": original, "scope": "actual six-byte query, complete model and original app summary"})
         next_baseline = original
-        for case_id in CASE_IDS:
+        for case_id in case_ids:
             case_result = owner.run_case(next_baseline, case_id)
             next_baseline = case_result["restoration"]["readback"]
         for result in owner.aggregate_checks():

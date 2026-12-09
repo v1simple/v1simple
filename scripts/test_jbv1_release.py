@@ -27,6 +27,8 @@ class ReleaseTests(unittest.TestCase):
                 identity = dict(source_sha="a" * 40, app_sha256="b" * 64, image="c" * 9, tag="v2.5.2")
                 def fake_suite(options, *, held_lease):
                     self.assertIsNotNone(held_lease)
+                    self.assertEqual("--jbv1-quick-change-bands" in options,
+                                     options[options.index("--suite") + 1] == "jbv1-programming")
                     out = Path(options[options.index("--out-dir") + 1])
                     out.mkdir()
                     (out / "result.json").write_text(json.dumps(

@@ -167,6 +167,11 @@ was delivered but its UI qualification failed, independent recovery can verify
 the equipment without repeating input; the failed transaction stays incomplete.
 The three-case aggregate still needs every case's write and UI proof.
 
+The 2026.11.30 release set uses `--jbv1-quick-change-bands` to qualify X
+and K on this screen. It qualifies front Laser through the full profile
+editor's Save control in `jbv1-profiles`. Each route requires the actual
+detector write, fresh readback and restoration.
+
 The programming recipe requires the observed **Unknown** generated-profile
 label and the settings-strip long-press policy **V1 Quick Change**. It uses a
 separate explicit area-hold gesture because the strip advertises no accessibility

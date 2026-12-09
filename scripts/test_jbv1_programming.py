@@ -235,12 +235,26 @@ class ProgrammingRig:
             observation["fields"][case["field"]] = (None if case["field"] in self.unknown_fields else
                 bool(self.model["userBytes"][case["owned_bit"][0]] & (1 << case["owned_bit"][1])))
 
-    def owner(self):
+    def owner(self, *, case_ids=subject.CASE_IDS):
         return subject._Owner(self, self.navigation, self.initial,
-                              {"identity": self.proof["identity"], "boot_id": "fixture-boot"})
+                              {"identity": self.proof["identity"], "boot_id": "fixture-boot"}, case_ids=case_ids)
 
 
 class ProgrammingOwnerTests(unittest.TestCase):
+    def test_release_quick_change_requires_both_radar_writes_and_both_returns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rig = ProgrammingRig(directory)
+            with patch.object(subject.time, "monotonic_ns", rig.clock):
+                owner = rig.owner(case_ids=subject.QUICK_CHANGE_BANDS)
+                x = owner.run_case(rig.initial, "x")
+                self.assertTrue(all(row["result"] == "INCOMPLETE" for row in owner.aggregate_checks()))
+                owner.run_case(x["restoration"]["readback"], "k")
+                for check in owner.aggregate_checks():
+                    self.assertEqual(check["result"], "PASS")
+                    self.assertEqual(check["required_cases"], ["x", "k"])
+                self.assertEqual(rig.input_cases, ["x", "x", "k", "k"])
+                self.assertEqual(rig.model, contract.MODEL)
+
     def test_three_cases_each_restore_original_before_next_and_aggregates_require_exact_complete_set(self):
         with tempfile.TemporaryDirectory() as directory:
             rig = ProgrammingRig(directory)

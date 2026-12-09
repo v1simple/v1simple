@@ -154,6 +154,8 @@ def run(args, *, held_lease=None):
                 if suite in MODEL_SUITES:
                     opts.extend(["--detector-model", args.sweep_write_model if suite == "jbv1-sweep-writes"
                                  else args.detector_model])
+                if suite == "jbv1-programming":
+                    opts.append("--jbv1-quick-change-bands")
                 if suite == "jbv1-alerts":
                     opts.extend(["--jbv1-alert-policy", option])
                 elif option:

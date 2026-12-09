@@ -15,7 +15,7 @@ from behavior_state import Incomplete, atomic_json
 from build_context import read_partitions
 from check_release_firmware_version import require_release_firmware_version
 from jbv1_release_status import APP_BUILD, STATUS_CONTEXT, status_description
-from jbv1 import PACKAGE
+from jbv1 import PACKAGE, TIMING_CHECKS
 from jbv1_profile_options import SELECTABLE_KEYS
 from jbv1_quiet import load_detector_model as load_two_slot_model
 from jbv1_sweep_write_recipe import load_detector_model as load_six_slot_model
@@ -106,6 +106,20 @@ def retry_camera_gap(report, code):
             and all(check.get("result") != "FAIL" for check in report.get("checks", [])))
 
 
+def retry_timing_sample(report, code):
+    if (code != 2 or report.get("scope") != "jbv1-timing" or report.get("error") is not None
+            or report.get("result") != "INCOMPLETE" or report.get("restoration") != "verified"):
+        return False
+    checks = {row["check"]: row for row in report["checks"]}
+    android = checks.get("jbv1_timing_android", {})
+    return (set(checks) == set(TIMING_CHECKS)
+            and all(row["result"] == "PASS" for key, row in checks.items() if key != "jbv1_timing_android")
+            and android.get("result") == "INCOMPLETE"
+            and android.get("reason") == "observed identity lacks source-causal timing evidence"
+            and android.get("observed_sequence") == android.get("expected_sequence")
+            and bool(android.get("causal_errors")))
+
+
 def post_status(repository, identity, state):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, flags=re.ASCII):
         raise ValueError("Use an owner/repository for the bench status")
@@ -153,6 +167,7 @@ def run(args, *, held_lease=None):
             verify_flash(*target, package / APP_IMAGE)
             require_normal(target, identity)
             retry_used = False
+            incomplete_cases = []
             for suite, option in release_cases():
                 name = f"{suite}-{option}" if option else suite
                 opts = ["run", "--suite", suite, "--git", identity["source_sha"][:7], "--image", identity["image"],
@@ -189,9 +204,15 @@ def run(args, *, held_lease=None):
                     atomic_json(output, summary)
                     if code == 0 and row["result"] == "PASS" and row["restoration"] == "verified":
                         break
-                    if not retry_used and retry_camera_gap(report, code):
+                    if not retry_used and (retry_camera_gap(report, code) or retry_timing_sample(report, code)):
                         retry_used = True
                         continue
+                    if (code == 2 and row["result"] == "INCOMPLETE" and row["restoration"] == "verified"
+                            and all(check.get("result") != "FAIL" for check in report.get("checks", []))):
+                        incomplete_cases.append(name)
+                        summary["incomplete_cases"] = incomplete_cases
+                        atomic_json(output, summary)
+                        break
                     summary["result"] = "FAIL" if row["result"] == "FAIL" else "INCOMPLETE"
                     return 1 if summary["result"] == "FAIL" else 2
             check_app(device)
@@ -199,6 +220,9 @@ def run(args, *, held_lease=None):
             require_normal(target, identity)
             if read_package(package) != identity:
                 raise Incomplete("Package changed during the bench run")
+            if incomplete_cases:
+                summary.pop("active_suite", None)
+                return 2
         summary["result"] = "PASS"
         summary.pop("active_suite", None)
         if posted_pending:

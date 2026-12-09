@@ -57,12 +57,14 @@ class ReleaseTests(unittest.TestCase):
                 suite = stack.enter_context(patch.object(release.bench, "main", side_effect=fake_suite))
                 incomplete = flash_changes or gaps == 2
                 self.assertEqual(release.run(args), 2 if incomplete else 0)
-                self.assertEqual(suite.call_count, 2 if gaps == 2 else len(list(release.release_cases())) + gaps)
-                self.assertEqual(flash.call_count, 1 if gaps == 2 else 2)
+                self.assertEqual(suite.call_count, len(list(release.release_cases())) + int(gaps > 0))
+                self.assertEqual(flash.call_count, 2)
                 self.assertEqual([call.args[2] for call in status.call_args_list],
                                  ["pending", "error" if incomplete else "success"])
                 receipt = json.loads((directory / "qualification.json").read_text())
                 self.assertEqual(receipt["decision"], "INCONCLUSIVE" if incomplete else "READY")
+                if gaps == 2:
+                    self.assertEqual(receipt["incomplete_cases"], ["jbv1"])
                 if gaps:
                     first, second = receipt["runs"][:2]
                     self.assertEqual((first["result"], first["attempt"], second["attempt"]), ("INCOMPLETE", 1, 2))
@@ -74,6 +76,21 @@ class ReleaseTests(unittest.TestCase):
         for change in (dict(result="FAIL"), dict(restoration="unverified"), dict(error="missing app alert"),
                        dict(checks=[{"result": "FAIL"}])):
             self.assertFalse(release.retry_camera_gap({**report, **change}, 2))
+
+    def test_timing_retry_requires_the_expected_sequence_and_independent_passes(self):
+        report = dict(scope="jbv1-timing", error=None, result="INCOMPLETE", restoration="verified",
+                      checks=[dict(check=name, result="PASS") for name in release.TIMING_CHECKS])
+        android = next(row for row in report["checks"] if row["check"] == "jbv1_timing_android")
+        android.update(result="INCOMPLETE", reason="observed identity lacks source-causal timing evidence",
+                       observed_sequence=["clear", "34.800", "clear"], expected_sequence=["clear", "34.800", "clear"],
+                       causal_errors=[{"phase_index": 1}])
+        self.assertTrue(release.retry_timing_sample(report, 2))
+        self.assertFalse(release.retry_timing_sample({**report, "restoration": "unverified"}, 2))
+        android["observed_sequence"] = ["clear"]
+        self.assertFalse(release.retry_timing_sample(report, 2))
+        android["observed_sequence"] = android["expected_sequence"]
+        report["checks"][0]["result"] = "FAIL"
+        self.assertFalse(release.retry_timing_sample(report, 2))
 
     def test_only_latest_trusted_status_for_this_app_can_pass(self):
         digest = "4" * 64

@@ -99,6 +99,12 @@ def release_cases():
             yield suite, None
 
 
+def retry_camera_gap(report, code):
+    return (code == 2 and report["result"] == "INCOMPLETE" and report["restoration"] == "verified"
+            and report["error"] == "Visual analysis incomplete: native warning window has a missing source frame or timing gap"
+            and all(check.get("result") != "FAIL" for check in report.get("checks", [])))
+
+
 def post_status(repository, identity, state):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, flags=re.ASCII):
         raise ValueError("Use an owner/repository for the bench status")
@@ -145,12 +151,12 @@ def run(args, *, held_lease=None):
             require_normal(target, identity)
             verify_flash(*target, package / APP_IMAGE)
             require_normal(target, identity)
+            retry_used = False
             for suite, option in release_cases():
                 name = f"{suite}-{option}" if option else suite
-                child = directory / name
                 opts = ["run", "--suite", suite, "--git", identity["source_sha"][:7], "--image", identity["image"],
                         "--port", target.port, "--jbv1-version", APP_BUILD[0], "--android-serial",
-                        args.android_serial, "--adb", args.adb, "--real-v1-off", "--out-dir", str(child)]
+                        args.android_serial, "--adb", args.adb, "--real-v1-off"]
                 if suite in MODEL_SUITES:
                     opts.extend(["--detector-model", args.sweep_write_model if suite == "jbv1-sweep-writes"
                                  else args.detector_model])
@@ -164,20 +170,27 @@ def run(args, *, held_lease=None):
                                     ("--android-observer-apk-sha256", args.android_observer_apk_sha256)):
                     if value:
                         opts.extend([flag, value])
-                require_usb_target(*target)
-                check_app(device)
-                summary["active_suite"] = name
-                atomic_json(output, summary)
-                then = time.monotonic()
-                code = bench.main(opts, held_lease=lease)
-                report = json.loads((child / "result.json").read_text())
-                row = {"suite": suite, "profile_option": option if suite == "jbv1-profiles" else None,
-                       "alert_policy": option if suite == "jbv1-alerts" else None, "seconds": round(time.monotonic() - then, 3),
-                       "result": report["result"], "restoration": report["restoration"],
-                       "reason": report["error"]}
-                summary["runs"].append(row)
-                atomic_json(output, summary)
-                if code or row["result"] != "PASS" or row["restoration"] != "verified":
+                for attempt in (1, 2):
+                    child = directory / (name if attempt == 1 else name + "-retry")
+                    require_usb_target(*target)
+                    check_app(device)
+                    summary["active_suite"] = child.name
+                    atomic_json(output, summary)
+                    then = time.monotonic()
+                    code = bench.main([*opts, "--out-dir", str(child)], held_lease=lease)
+                    report = json.loads((child / "result.json").read_text())
+                    row = {"suite": suite, "attempt": attempt, "directory": child.name,
+                           "profile_option": option if suite == "jbv1-profiles" else None,
+                           "alert_policy": option if suite == "jbv1-alerts" else None,
+                           "seconds": round(time.monotonic() - then, 3), "result": report["result"],
+                           "restoration": report["restoration"], "reason": report["error"]}
+                    summary["runs"].append(row)
+                    atomic_json(output, summary)
+                    if code == 0 and row["result"] == "PASS" and row["restoration"] == "verified":
+                        break
+                    if not retry_used and retry_camera_gap(report, code):
+                        retry_used = True
+                        continue
                     summary["result"] = "FAIL" if row["result"] == "FAIL" else "INCOMPLETE"
                     return 1 if summary["result"] == "FAIL" else 2
             check_app(device)

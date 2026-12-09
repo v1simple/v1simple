@@ -16,8 +16,8 @@ from package_release_artifacts import RELEASE_ASSETS
 class ReleaseTests(unittest.TestCase):
     def test_package_is_verified_again_before_only_success_status(self):
         from usb_target import UsbTarget
-        for flash_changes in (False, True):
-            with self.subTest(flash_changes=flash_changes), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        for flash_changes, gaps in ((False, 0), (True, 0), (False, 1), (False, 2)):
+            with self.subTest(flash_changes=flash_changes, gaps=gaps), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
                 base = Path(temp).resolve()
                 directory = base / "qualification"
                 args = SimpleNamespace(out_dir=str(directory), package=base, detector_model="two",
@@ -25,12 +25,19 @@ class ReleaseTests(unittest.TestCase):
                     android_serial="tablet", android_observer_apk_sha256=None, ssid=None, base_url=None,
                     replay_address=None)
                 identity = dict(source_sha="a" * 40, app_sha256="b" * 64, image="c" * 9, tag="v2.5.2")
+                remaining_gaps = gaps
                 def fake_suite(options, *, held_lease):
+                    nonlocal remaining_gaps
                     self.assertIsNotNone(held_lease)
                     self.assertEqual("--jbv1-quick-change-bands" in options,
                                      options[options.index("--suite") + 1] == "jbv1-programming")
                     out = Path(options[options.index("--out-dir") + 1])
                     out.mkdir()
+                    if remaining_gaps:
+                        remaining_gaps -= 1
+                        (out / "result.json").write_text(json.dumps(dict(result="INCOMPLETE", restoration="verified",
+                            error="Visual analysis incomplete: native warning window has a missing source frame or timing gap")))
+                        return 2
                     (out / "result.json").write_text(json.dumps(
                         dict(result="PASS", restoration="verified", error=None)))
                     return 0
@@ -48,13 +55,25 @@ class ReleaseTests(unittest.TestCase):
                 flash = stack.enter_context(patch.object(release, "verify_flash", side_effect=[
                     None, release.Incomplete("installed bytes differ") if flash_changes else None]))
                 suite = stack.enter_context(patch.object(release.bench, "main", side_effect=fake_suite))
-                self.assertEqual(release.run(args), 2 if flash_changes else 0)
-                self.assertEqual(suite.call_count, len(list(release.release_cases())))
-                self.assertEqual(flash.call_count, 2)
+                incomplete = flash_changes or gaps == 2
+                self.assertEqual(release.run(args), 2 if incomplete else 0)
+                self.assertEqual(suite.call_count, 2 if gaps == 2 else len(list(release.release_cases())) + gaps)
+                self.assertEqual(flash.call_count, 1 if gaps == 2 else 2)
                 self.assertEqual([call.args[2] for call in status.call_args_list],
-                                 ["pending", "error" if flash_changes else "success"])
+                                 ["pending", "error" if incomplete else "success"])
                 receipt = json.loads((directory / "qualification.json").read_text())
-                self.assertEqual(receipt["decision"], "INCONCLUSIVE" if flash_changes else "READY")
+                self.assertEqual(receipt["decision"], "INCONCLUSIVE" if incomplete else "READY")
+                if gaps:
+                    first, second = receipt["runs"][:2]
+                    self.assertEqual((first["result"], first["attempt"], second["attempt"]), ("INCOMPLETE", 1, 2))
+                    self.assertEqual(second["directory"], first["directory"] + "-retry")
+
+    def test_camera_retry_requires_verified_return_and_no_failed_behavior(self):
+        report = dict(result="INCOMPLETE", restoration="verified",
+                      error="Visual analysis incomplete: native warning window has a missing source frame or timing gap")
+        for change in (dict(result="FAIL"), dict(restoration="unverified"), dict(error="missing app alert"),
+                       dict(checks=[{"result": "FAIL"}])):
+            self.assertFalse(release.retry_camera_gap({**report, **change}, 2))
 
     def test_only_latest_trusted_status_for_this_app_can_pass(self):
         digest = "4" * 64

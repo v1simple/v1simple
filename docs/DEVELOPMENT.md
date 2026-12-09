@@ -121,6 +121,8 @@ the byte comparison after the final case. Its private `qualification.json`
 records the source commit, application digest, app version, elapsed time and
 per-case results. Exit code 0 means every required case passed with verified
 restoration. Exit code 1 indicates a behavior failure and 2 an inconclusive run.
+The entire run permits one fresh attempt of a case whose camera continuity
+check was inconclusive after verified restoration. Both attempts are retained.
 If the DUT last used a different detector, supply `--replay-address` with the
 known Bluetooth address of the controlled replay. The runner can then account
 for a change to the last-connected address when a fresh capture on that DUT

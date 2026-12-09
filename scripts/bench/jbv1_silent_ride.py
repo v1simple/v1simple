@@ -172,11 +172,11 @@ def restore(runner):
     atomic_json(path, saved)
 
 
-def muted_rows(ui):
+def muted_rows(ui, *, k_mhz=24199):
     """Read the alert identity and Silent Ride memo from the same native table row."""
     nodes = _original_nodes(ui)
     found = {"silent_ride_x": False, "silent_ride_k": False, "silent_ride_laser": False}
-    labels = {"10.525": "x", "24.199": "k", "laser": "laser"}
+    labels = {"10.525": "x", f"{k_mhz / 1000:.3f}": "k", "laser": "laser"}
     for index, node in enumerate(nodes):
         if (node.class_name != "android.widget.TableRow" or node.parent_index is None or not node.visible
                 or nodes[node.parent_index].resource_id != PACKAGE+":id/alertTable"):

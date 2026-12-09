@@ -345,6 +345,8 @@ the ordinary arguments.
   its Silent Ride label at zero speed and the detector's mute response.
   With `--jbv1-alert-policy unmuted`, the runner records the original switches,
   temporarily disables those three, and checks the visible priority alerts.
+  Both configurations use the same 24.075 GHz K alert. A location lockout
+  on that frequency makes the K policy check inconclusive.
   A cold app restart and native settings readback verify the original values
   when the equipment is returned.
 - `--suite jbv1-live-interruption` stops the app once during a confirmed live

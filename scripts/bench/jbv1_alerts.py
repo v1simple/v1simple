@@ -29,6 +29,8 @@ NS = 1_000_000_000
 SILENT_RIDE = ContextVar("jbv1_installed_silent_ride", default=False)
 CASES = (("x", 10525, 6, 0x08, 0xC1), ("k", 24199, 6, 0x04, 0xB3),
          ("laser", 0, 8, 0x01, 0xFF))
+POLICY_CASES = (CASES[0], ("k", 24075, 6, 0x04, 0xB3), CASES[2])
+ALERT_CASES = ContextVar("jbv1_alert_cases", default=CASES)
 STAGES = (("before_phone", 0), ("connected_clear", 0), ("x_live", 1),
           ("x_clear", 2), ("k_live", 3), ("k_clear", 4),
           ("laser_live", 5), ("final_clear", 6))
@@ -47,7 +49,7 @@ def alert_scenario():
     samples = []
     for phase in range(7):
         active = phase in (1, 3, 5)
-        band, frequency, bars, _, _ = CASES[(phase-1)//2] if active else ("laser", 0, 0, 1, 0)
+        band, frequency, bars, _, _ = ALERT_CASES.get()[(phase-1)//2] if active else ("laser", 0, 0, 1, 0)
         for tick in range(360):
             row = {"offsetSeconds": (phase*360+tick)/3, "strength": bars,
                    "direction": "FRONT", "muteState": "off", "active": active,
@@ -94,7 +96,7 @@ def _read_alert_fields(snapshot):
     if SILENT_RIDE.get():
         from jbv1_silent_ride import muted_rows
         speed = one("tvSpeed")
-        fields.update(muted_rows(snapshot), stationary_speed=speed.text if speed else None)
+        fields.update(muted_rows(snapshot, k_mhz=ALERT_CASES.get()[1][1]), stationary_speed=speed.text if speed else None)
     fields["clear_semantics"] = CLEAR_SCOPE
     return fields
 
@@ -113,7 +115,7 @@ def phase_expected(index):
     base = {"screen":"v1", "connected":True, "mode":"L"}
     if index not in (1, 3, 5):
         return {**base, "primary_idle_observed":True, "primary_idle_label":"L"}
-    band, frequency, _, _, _ = CASES[(index-1)//2]
+    band, frequency, _, _, _ = ALERT_CASES.get()[(index-1)//2]
     if SILENT_RIDE.get():
         return {**base, "counter": "1", "stationary_speed": "0", "silent_ride_" + band: True}
     return {**base, "has_alert":True, "band":band, "counter":"1",
@@ -158,7 +160,7 @@ def _frame(pid, payload):
 
 def phase_packets(index, *, muted=False):
     if index in (1,3,5):
-        _, frequency, bars, mask, raw_strength = CASES[(index-1)//2]
+        _, frequency, bars, mask, raw_strength = ALERT_CASES.get()[(index-1)//2]
         table = [0x11,frequency>>8,frequency&255,raw_strength,0,0x20|mask,0x80]
         display = [6,6,(1<<bars)-1,0x20|mask,0x20|mask,0x0C,0x0C,0x40]
     else:
@@ -194,7 +196,7 @@ def accepted_alert_phase(events, index, *, stimulus_sequence=None):
         alerts = declared.get("alerts")
         wanted_alerts = []
         if index in (1,3,5):
-            band, frequency, bars, mask, _ = CASES[(index-1)//2]
+            band, frequency, bars, mask, _ = ALERT_CASES.get()[(index-1)//2]
             wanted_alerts = [{"band":band,"bandMask":mask,"frequencyMHz":frequency,"bars":bars,
                               "direction":"FRONT","priority":True,"junk":False}]
         actual_alerts = [{key:row.get(key) for key in wanted_alerts[0]} for row in alerts] if wanted_alerts and isinstance(alerts,list) else alerts
@@ -385,7 +387,7 @@ def _scenario(path, events):
         phase = index//360
         alerts = []
         if phase in (1,3,5):
-            band,frequency,bars,mask,_ = CASES[(phase-1)//2]
+            band,frequency,bars,mask,_ = ALERT_CASES.get()[(phase-1)//2]
             alerts = [{"band":band,"bandMask":mask,"frequencyMHz":frequency,"strength":bars,
                        "direction":"FRONT","directionMask":0x20,"priority":True,"junk":False}]
         if (row.get("sourceIndex") != index or type(row.get("sourceIndex")) is not int
@@ -457,9 +459,11 @@ def _hold(runner, proof, phase, name, *, witness=None):
 def run_alert_matrix(runner):
     mode = getattr(runner.args, "jbv1_alert_policy", None)
     token = SILENT_RIDE.set(mode == "installed")
+    cases_token = ALERT_CASES.set(POLICY_CASES if mode else CASES)
     try:
         return _run_alert_matrix(runner, mode)
     finally:
+        ALERT_CASES.reset(cases_token)
         SILENT_RIDE.reset(token)
 
 
@@ -499,7 +503,8 @@ def _run_alert_matrix(runner, mode):
         initial = prepare(runner, device, mode)
     proof = {"schema":1,"identity":_identity(runner.expected),"scope":SCOPE,"clear_semantics":CLEAR_SCOPE,
         "checks":[],"stages":[],"phases":[],"connections":[],"collection_completed":False,"fixture":fixture,
-        "app_version":app.version_name,"app_db_metadata_fully_restored":False, "alert_policy":mode}
+        "app_version":app.version_name,"app_db_metadata_fully_restored":False, "alert_policy":mode,
+        "k_frequency_mhz":ALERT_CASES.get()[1][1]}
     path = directory/PROOF_FILE
     model_owner = Path(runner.directory)/RECOVERY_MARKER
     model_return = {"schema":1,"identity":_identity(runner.expected),"original_model":deepcopy(seed),
@@ -822,10 +827,16 @@ def analyze_alert_matrix(directory, *, frames_factory=None):
     if mode:
         from jbv1_silent_ride import verify_fixture
         verify_fixture(directory, mode)
+    k_mhz = proof.get("k_frequency_mhz", CASES[1][1])
+    allowed = (CASES[1][1], POLICY_CASES[1][1]) if mode else (CASES[1][1],)
+    if type(k_mhz) is not int or k_mhz not in allowed:
+        raise Incomplete("Recorded K frequency is outside the selected fixture")
     token = SILENT_RIDE.set(mode == "installed")
+    cases_token = ALERT_CASES.set(POLICY_CASES if k_mhz == POLICY_CASES[1][1] else CASES)
     try:
         return _analyze_alert_matrix(directory, frames_factory=frames_factory)
     finally:
+        ALERT_CASES.reset(cases_token)
         SILENT_RIDE.reset(token)
 
 
@@ -872,7 +883,7 @@ def _analyze_alert_matrix(directory, *, frames_factory=None):
         active = index in (1,3,5)
         expected = None
         if index in (1,3):
-            band,frequency,*_ = CASES[(index-1)//2]
+            band,frequency,*_ = ALERT_CASES.get()[(index-1)//2]
             expected = {"band":band,"frequency":f"{frequency/1000:.3f}","direction":"FRONT","counter":"1","physical_muted":SILENT_RIDE.get()}
         state,rune = grade_physical_rows(pixels,expected=expected,clear=not active,reference=reference,
             laser=index == 5,badge="red" if stage["name"] == "before_phone" else "green")

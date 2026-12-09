@@ -35,6 +35,20 @@ class SilentRideTests(unittest.TestCase):
             ui = snapshot(node(P+":id/alertTable", children=children))
             self.assertIs(policy.muted_rows(ui)["silent_ride_x"], expected)
 
+    def test_policy_k_frequency_matches_the_authored_packet_and_requires_the_silent_ride_reason(self):
+        token = alerts.ALERT_CASES.set(alerts.POLICY_CASES)
+        self.addCleanup(alerts.ALERT_CASES.reset, token)
+        self.assertEqual(alerts.alert_scenario()["samples"][3*360]["frequencyGHz"], 24.075)
+        self.assertEqual(alerts.phase_expected(3)["frequency"], "24.075")
+        table, _ = alerts.phase_packets(3)
+        self.assertEqual(int.from_bytes(table[6:8], "big"), 24075)
+        for frequency, memo, expected in (("24.075", "Silent Ride", True),
+                                          ("24.075", "LO", False), ("24.199", "Silent Ride", False)):
+            row = node(children=node(P+":id/tvFreq", frequency)+node(P+":id/tvMuted", memo),
+                       **{"class":"android.widget.TableRow"})
+            ui = snapshot(node(P+":id/alertTable", children=row))
+            self.assertIs(policy.muted_rows(ui, k_mhz=24075)["silent_ride_k"], expected)
+
     def test_recovery_restores_only_intended_switches_after_an_interrupted_change(self):
         original = {"threshold": "30", "switches": {"X band": True, "K band": True, "Laser": True, "Ka band": False}}
         for unrelated in (False, True):

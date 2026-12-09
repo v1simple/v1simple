@@ -138,7 +138,17 @@ def run(args, *, held_lease=None):
     atomic_json(output, summary)
     start = time.monotonic()
     posted_pending = False
+    selected = getattr(args, "cases", None)
     try:
+        cases = list(release_cases())
+        if selected is not None:
+            if not selected or args.status_repository or len(selected) != len(set(selected)):
+                raise Incomplete("Select distinct local bench cases without a status repository")
+            names = {f"{suite}-{option}" if option else suite: (suite, option) for suite, option in cases}
+            if any(name not in names for name in selected):
+                raise Incomplete("A selected case is outside the JBV1 release suite")
+            cases = [names[name] for name in selected]
+            summary.update(selected_cases=selected, suites=list(dict.fromkeys(suite for suite, _ in cases)))
         package = args.package.resolve()
         identity = read_package(package)
         summary.update(identity)
@@ -168,7 +178,7 @@ def run(args, *, held_lease=None):
             require_normal(target, identity)
             retry_used = False
             incomplete_cases = []
-            for suite, option in release_cases():
+            for suite, option in cases:
                 name = f"{suite}-{option}" if option else suite
                 opts = ["run", "--suite", suite, "--git", identity["source_sha"][:7], "--image", identity["image"],
                         "--port", target.port, "--jbv1-version", APP_BUILD[0], "--android-serial",
@@ -240,7 +250,8 @@ def run(args, *, held_lease=None):
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 summary["status_error"] = str(exc)
         summary["seconds"] = round(time.monotonic() - start, 3)
-        summary["decision"] = {"PASS": "READY", "FAIL": "HOLD", "INCOMPLETE": "INCONCLUSIVE"}[summary["result"]]
+        summary["decision"] = {"PASS": "SELECTED_CASES_PASS" if selected else "READY",
+                               "FAIL": "HOLD", "INCOMPLETE": "INCONCLUSIVE"}[summary["result"]]
         atomic_json(output, summary)
         print(f"JBV1 release {summary['decision']} ({output})", flush=True)
 
@@ -260,5 +271,7 @@ if __name__ == "__main__":
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--base-url")
     parser.add_argument("--ssid")
+    parser.add_argument("--case", dest="cases", action="append",
+                        help="run one named case locally on the exact package (repeatable)")
     parser.add_argument("--status-repository", help="explicit GitHub owner/repository to receive the commit status")
     raise SystemExit(run(parser.parse_args()))

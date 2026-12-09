@@ -501,29 +501,26 @@ class Navigation(SharedNavigation):
         self.proof.setdefault("app_lifecycle", [])
         self.current_count = 0
 
+    def dismiss_current(self, label, row):
+        if row["fields"].get("current_sweeps_dismissible") is not True:
+            raise Incomplete("Current Sweeps has no observed native dismiss control")
+        action = self.driver.semantic_click(
+            label + "_dismiss_current",
+            _selector("btOK", text="OK", class_name="android.widget.Button", clickable=True),
+            context=(
+                _selector("tvMessageTitle", text="Current Sweeps"),
+                _selector("tvMessage", text=row["fields"]["current_sweeps_text"]),
+            ),
+        )
+        self.save()
+        return action
+
     def catalog(self, label, *, cold=False):
         if cold:
             self.cold_main(label)
         row = self.driver.observe(label + "_before_catalog")
         if row["fields"].get("screen") == "current_sweeps":
-            if row["fields"].get("current_sweeps_dismissible") is not True:
-                raise Incomplete(
-                    "Current Sweeps has no observed native dismiss control"
-                )
-            action = self.driver.semantic_click(
-                label + "_dismiss_current",
-                _selector(
-                    "btOK",
-                    text="OK",
-                    class_name="android.widget.Button",
-                    clickable=True,
-                ),
-                context=(
-                    _selector("tvMessageTitle", text="Current Sweeps"),
-                    _selector("tvMessage", text=row["fields"]["current_sweeps_text"]),
-                ),
-            )
-            self.save()
+            action = self.dismiss_current(label, row)
             row = self.wait(
                 {"screen": "v1", "connected": True},
                 label + "_after_current",
@@ -642,6 +639,11 @@ class Navigation(SharedNavigation):
             ),
         )
         self.save()
+        row = self.driver.observe(label + "_after_catalog", deadline_ns=deadline_ns)
+        if row["fields"].get("screen") == "current_sweeps":
+            if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
+                raise Incomplete("Current Sweeps dismissal cannot fit the original response deadline")
+            action = self.dismiss_current(label, row)
         return self.wait(
             {"screen": "v1", "connected": True},
             label + "_main",

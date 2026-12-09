@@ -16,12 +16,14 @@ from package_release_artifacts import RELEASE_ASSETS
 class ReleaseTests(unittest.TestCase):
     def test_package_is_verified_again_before_only_success_status(self):
         from usb_target import UsbTarget
-        for flash_changes, gaps in ((False, 0), (True, 0), (False, 1), (False, 2)):
+        for flash_changes, gaps, selected in ((False, 0, None), (True, 0, None), (False, 1, None),
+                                               (False, 2, None), (False, 0, ["jbv1-sweep-writes"])):
             with self.subTest(flash_changes=flash_changes, gaps=gaps), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
                 base = Path(temp).resolve()
                 directory = base / "qualification"
                 args = SimpleNamespace(out_dir=str(directory), package=base, detector_model="two",
-                    sweep_write_model="six", status_repository="fixture/test", port="port", adb="adb",
+                    sweep_write_model="six", status_repository=None if selected else "fixture/test",
+                    cases=selected, port="port", adb="adb",
                     android_serial="tablet", android_observer_apk_sha256=None, ssid=None, base_url=None,
                     replay_address=None)
                 identity = dict(source_sha="a" * 40, app_sha256="b" * 64, image="c" * 9, tag="v2.5.2")
@@ -57,12 +59,16 @@ class ReleaseTests(unittest.TestCase):
                 suite = stack.enter_context(patch.object(release.bench, "main", side_effect=fake_suite))
                 incomplete = flash_changes or gaps == 2
                 self.assertEqual(release.run(args), 2 if incomplete else 0)
-                self.assertEqual(suite.call_count, len(list(release.release_cases())) + int(gaps > 0))
+                self.assertEqual(suite.call_count, len(selected or list(release.release_cases())) + int(gaps > 0))
                 self.assertEqual(flash.call_count, 2)
                 self.assertEqual([call.args[2] for call in status.call_args_list],
-                                 ["pending", "error" if incomplete else "success"])
+                                 [] if selected else ["pending", "error" if incomplete else "success"])
                 receipt = json.loads((directory / "qualification.json").read_text())
-                self.assertEqual(receipt["decision"], "INCONCLUSIVE" if incomplete else "READY")
+                self.assertEqual(receipt["decision"], "INCONCLUSIVE" if incomplete else
+                                 "SELECTED_CASES_PASS" if selected else "READY")
+                if selected:
+                    self.assertEqual(receipt["selected_cases"], selected)
+                    self.assertEqual([r["directory"] for r in receipt["runs"]], selected)
                 if gaps == 2:
                     self.assertEqual(receipt["incomplete_cases"], ["jbv1"])
                 if gaps:
@@ -76,6 +82,18 @@ class ReleaseTests(unittest.TestCase):
         for change in (dict(result="FAIL"), dict(restoration="unverified"), dict(error="missing app alert"),
                        dict(checks=[{"result": "FAIL"}])):
             self.assertFalse(release.retry_camera_gap({**report, **change}, 2))
+
+    def test_selected_cases_are_local_and_must_be_known_and_distinct(self):
+        for cases, repository in ((["jbv1"], "fixture/test"), (["typo"], None),
+                                  (["jbv1", "jbv1"], None), ([], None)):
+            with self.subTest(cases=cases, repository=repository), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp).resolve() / "qualification"
+                args = SimpleNamespace(out_dir=str(out), status_repository=repository, cases=cases)
+                with patch.object(release, "read_package") as package, patch.object(release, "post_status") as status:
+                    self.assertEqual(release.run(args), 2)
+                    package.assert_not_called()
+                    status.assert_not_called()
+                self.assertEqual(json.loads((out / "qualification.json").read_bytes())["decision"], "INCONCLUSIVE")
 
     def test_timing_retry_requires_the_expected_sequence_and_independent_passes(self):
         report = dict(scope="jbv1-timing", error=None, result="INCOMPLETE", restoration="verified",

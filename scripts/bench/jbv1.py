@@ -2115,7 +2115,7 @@ def _timing_native_frames(frames,start,end):
         raise Incomplete("JBV1 native timing watch exceeds its bounded analysis span")
     rows = []
     while start < end:
-        stop = min(end,start+10_000_000_000)
+        stop = min(end,start+4_000_000_000)
         chunk = frames.native_observations(start,stop,observe_jbv1_primary,allow_missing=True)
         if rows and chunk and rows[-1]["frame_seq"] == chunk[0]["frame_seq"]:
             if rows[-1] != chunk[0]:
@@ -2461,9 +2461,11 @@ def _badge_character_bank(width, height):
         masks = []
         for character in names:
             text = "MUTED"[:index]+character+"MUTED"[index+1:]
-            source = _muted_source_mask("badge:"+text)[:, left:right]
-            masks.append(np.asarray(Image.fromarray(source.astype(np.uint8)*255).resize(
-                (x1-x0, height), Image.Resampling.BILINEAR)) >= 100)
+            # The camera scales one word. Preserve the subpixel alignment of
+            # each glyph on that shared canvas before extracting the cell.
+            source = _muted_source_mask("badge:"+text)
+            canvas = Image.fromarray(source.astype(np.uint8)*255).resize((width, height), Image.Resampling.BILINEAR)
+            masks.append(np.asarray(canvas)[:, x0:x1] >= 100)
         bank = np.array(masks)
         result.append((x0, x1, names, bank, bank.sum(axis=(1,2))))
     return result

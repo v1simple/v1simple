@@ -911,14 +911,12 @@ class TimingCollectionTests(unittest.TestCase):
                 self.calls = []
             def native_observations(self,start,end,observe,allow_missing):
                 self.calls.append((start,end))
-                self.asserted = end-start <= 10*NS
                 return [{"frame_seq":index,"host_monotonic_ns":100*NS+index*5_000_000}
                         for index in range(3001) if start <= 100*NS+index*5_000_000 <= end]
         frames = Frames()
         rows = subject._timing_native_frames(frames,100*NS,115*NS)
         self.assertEqual([row["frame_seq"] for row in rows],list(range(3001)))
-        self.assertEqual(len(frames.calls),2)
-        self.assertTrue(frames.asserted)
+        self.assertTrue(all(end-start <= 4*NS for start,end in frames.calls))
 
     def test_failed_native_stream_is_finished_before_replay_and_original_failure_is_retained(self):
         device = AndroidRestorationTests().device()
@@ -1723,6 +1721,19 @@ class MutedPixelTests(unittest.TestCase):
                     self.assertEqual(result["badge"]["text"], "MUTED")
                     self.assertEqual(result["band"], band.lower())
                     self.assertEqual(result["direction"], direction)
+
+    def test_badge_glyphs_share_the_observed_word_scale(self):
+        import numpy as np
+        from PIL import Image
+
+        width, height = 93, 22
+        left, right, names, bank, _ = subject._badge_character_bank(width, height)[-1]
+        for word in ("MUTED", "MUTEO"):
+            with self.subTest(word=word):
+                glyphs = subject._muted_source_mask("badge:" + word).astype(np.uint8) * 255
+                canvas = Image.fromarray(glyphs).resize((width, height), Image.Resampling.BILINEAR)
+                expected = np.asarray(canvas)[:, left:right] >= 100
+                np.testing.assert_array_equal(bank[names.index(word[-1])], expected)
 
     def test_one_wrong_badge_letter_cannot_be_replaced_by_four_correct_letters(self):
         for text in ("MUTER", "MUTEO", "MOTED", "NUTED", "MUTCD"):

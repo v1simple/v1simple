@@ -121,8 +121,15 @@ the byte comparison after the final case. Its private `qualification.json`
 records the source commit, application digest, app version, elapsed time and
 per-case results. Exit code 0 means every required case passed with verified
 restoration. Exit code 1 indicates a behavior failure and 2 an inconclusive run.
-The entire run permits one fresh attempt of a case whose camera continuity
-check was inconclusive after verified restoration. Both attempts are retained.
+The run permits one fresh attempt after verified restoration when a camera
+window has a frame gap or the tablet observed the expected timing sequence
+but lacked a complete post-request sample. Both attempts are retained.
+Independent cases continue after an inconclusive measurement with verified
+restoration. An unresolved case keeps the overall result inconclusive.
+To repeat individual cases locally, pass `--case` with each case name from
+the receipt, for example `--case jbv1-timing --case jbv1-sweep-writes`.
+A successful selection records `SELECTED_CASES_PASS`. Only the full command
+can produce a release-ready decision or post a commit status.
 If the DUT last used a different detector, supply `--replay-address` with the
 known Bluetooth address of the controlled replay. The runner can then account
 for a change to the last-connected address when a fresh capture on that DUT

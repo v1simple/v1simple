@@ -354,6 +354,17 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual([kind for kind, _ in calls], ["tap", "tap"])
         self.assertEqual(navigation.wait.call_args.kwargs["deadline_ns"], 100)
 
+    def test_catalog_return_dismisses_the_observed_sweep_readback_before_waiting_for_main(self):
+        fields = {"screen": "current_sweeps", "current_sweeps_dismissible": True,
+                  "current_sweeps_text": "1: 24050 - 24150"}
+        navigation, calls = self.navigation(fields)
+        navigation.device = SimpleNamespace(timeout_s=15)
+        with patch.object(subject.time, "monotonic_ns", return_value=0):
+            navigation.leave_catalog("return", deadline_ns=20_000_000_000)
+        self.assertEqual([kind for kind, _ in calls], ["tap", "semantic"])
+        self.assertEqual(calls[-1][1].text, "OK")
+        self.assertEqual(navigation.wait.call_args.kwargs["deadline_ns"], 20_000_000_000)
+
     def test_menu_click_uses_fresh_activity_scoped_observed_caption(self):
         for screen, label in (("main", "Sweeps"), ("v1", "SWEEPS")):
             navigation, calls = self.navigation({"screen": screen})

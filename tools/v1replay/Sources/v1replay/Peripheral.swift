@@ -386,7 +386,6 @@ final class V1Peripheral: NSObject {
                       intendedHostMonotonicNs: UInt64? = nil) {
         let generation = withState { ($0.transportGeneration, $0.subscriptionGenerations[channel, default: 0]) }
         let data = Data(bytes)
-        let requestedHostMonotonicNs = hostMonotonicNanoseconds()
         let enqueue = {
             guard !self.isStopping, self.manager.state == .poweredOn,
                   self.withState({
@@ -409,8 +408,7 @@ final class V1Peripheral: NSObject {
                 purpose: .ordinary,
                 stimulusSequence: stimulusSequence,
                 emissionOrdinal: emissionOrdinal,
-                intendedHostMonotonicNs: intendedHostMonotonicNs,
-                requestedHostMonotonicNs: requestedHostMonotonicNs
+                intendedHostMonotonicNs: intendedHostMonotonicNs
             )
             self.appendPending(notification)
             self.onNotificationEvent?(notification.evidence.requestedEvent)
@@ -435,7 +433,6 @@ final class V1Peripheral: NSObject {
             ($0.transportGeneration, $0.subscriptionGenerations[.displayShort, default: 0])
         }
         let data = Data(bytes)
-        let requestedHostMonotonicNs = hostMonotonicNanoseconds()
         let ensure = {
             guard !self.isStopping,
                   self.manager.state == .poweredOn,
@@ -458,8 +455,7 @@ final class V1Peripheral: NSObject {
                     purpose: .handshakeClear,
                     stimulusSequence: nil,
                     emissionOrdinal: nil,
-                    intendedHostMonotonicNs: nil,
-                    requestedHostMonotonicNs: requestedHostMonotonicNs
+                    intendedHostMonotonicNs: nil
                 )
                 self.appendPending(notification)
                 self.onNotificationEvent?(notification.evidence.requestedEvent)
@@ -514,9 +510,11 @@ final class V1Peripheral: NSObject {
         purpose: NotificationPurpose,
         stimulusSequence: Int?,
         emissionOrdinal: Int?,
-        intendedHostMonotonicNs: UInt64?,
-        requestedHostMonotonicNs: UInt64
+        intendedHostMonotonicNs: UInt64?
     ) -> PendingNotification {
+        // Timestamp queue admission alongside its sequence. A player request
+        // dispatched from another thread can arrive after an inline BLE reply.
+        let requestedHostMonotonicNs = hostMonotonicNanoseconds()
         globalTxSequence &+= 1
         precondition(globalTxSequence > 0, "global TX sequence exhausted")
         return PendingNotification(

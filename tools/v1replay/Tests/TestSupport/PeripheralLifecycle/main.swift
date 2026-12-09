@@ -419,6 +419,25 @@ final class PeripheralLifecycleTests: XCTestCase {
         XCTAssertEqual(f.received(f.second).map { $0[5] }, [9])
     }
 
+    @objc func testRequestedEventsUseQueueAdmissionTimeForInlineAndExternalSends() {
+        let f = Fixture()
+        f.peripheral.queue.sync { f.subscribe(f.first) }
+        var requests: [ReplayNotificationEvent] = []
+        f.peripheral.onNotificationEvent = { event in
+            if event.state == ReplayNotificationEvent.State.requested.rawValue {
+                requests.append(event)
+            }
+        }
+        f.blocked {
+            f.peripheral.queue.async { f.peripheral.sendDisplay([1]) }
+            f.peripheral.sendDisplay([2])
+        }
+        XCTAssertEqual(requests.map(\.payloadHex), ["01", "02"])
+        guard requests.count == 2 else { return }
+        XCTAssertLessThan(requests[0].globalTxSequence, requests[1].globalTxSequence)
+        XCTAssertLessThanOrEqual(requests[0].hostMonotonicNs, requests[1].hostMonotonicNs)
+    }
+
     @objc func testExternalSendsCaptureLifetimeBeforeQueueHandoff() {
         let f = Fixture()
         f.peripheral.queue.sync { f.subscribe(f.first) }

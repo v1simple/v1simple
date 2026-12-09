@@ -18,7 +18,7 @@ import re
 import time
 
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
-from android import OBSERVER_VERSION
+from android import AndroidControlTargetMissing, OBSERVER_VERSION
 
 CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv1_clear",
           "jbv1_reconnect", "jbv1_setting_readback", "jbv1_voltage", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
@@ -568,6 +568,27 @@ class Jbv1Driver:
             parameters["context"] = context
         if context_mode != "positive_context":
             parameters["context_mode"] = context_mode
+        try:
+            return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
+        except AndroidControlTargetMissing as exc:
+            observed = exc.snapshot
+            original = self.observations[0] if self.observations else {}
+            if (selector != _selector("btConnect", text="Connect", clickable=True) or self.actions
+                    or SELECTED_APP_BUILD.get()[0] != "2026.11.30"
+                    or original.get("foreground_activity") != PACKAGE + "/.MainActivity"
+                    or original.get("fields", {}).get("connected") is not False
+                    or observed.boot_id != original.get("boot_id")
+                    or observed.foreground_activity != "com.zui.launcher/.drawer.DrawerLauncher"):
+                raise
+        # Disconnected Main can finish itself while the upstream fixture starts.
+        # Only the initial, undispatched Connect has this recovery.
+        atomic_json(self.directory / "initial-connect-launcher.json", observation_record(
+            observed, session_id=self.session_id, source_id="initial-connect-launcher", fields={}))
+        self.device.launch(PACKAGE)
+        fresh = self.device.snapshot()
+        if fresh.boot_id != observed.boot_id or not _disconnected_main(fresh):
+            raise Incomplete("JBV1 did not return to its original disconnected Main screen before Connect")
+        self._record(fresh, "disconnected_main_before_initial_connect")
         return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
 
     def validated_touch(self, label, selector, *, expected_checked, context, value=None):

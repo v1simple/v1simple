@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
-from android import AndroidObservationDeadline, UiSnapshot, parse_ui
+from android import AndroidControlTargetMissing, AndroidObservationDeadline, UiSnapshot, parse_ui
 from behavior_state import Incomplete, atomic_json
 import jbv1_programming as subject
 from jbv1 import SUPPORTED_VERSION
@@ -40,6 +40,37 @@ def summary(text="XO", *, visible="true", duplicate=False, activity="V1Screen", 
 
 
 class ProgrammingReaderTests(unittest.TestCase):
+    def test_idle_exit_reopens_only_the_original_disconnected_app_before_first_input(self):
+        import jbv1
+        from unittest.mock import Mock
+        raw = '<hierarchy>'+node(jbv1.PACKAGE+":id/btConnect", "Connect", clickable="true")+'</hierarchy>'
+        main = replace(image_snapshot(10, 11), foreground_activity=jbv1.PACKAGE+"/.MainActivity",
+                       raw_xml=raw, nodes=parse_ui(raw))
+        launcher = replace(main, foreground_activity="com.zui.launcher/.drawer.DrawerLauncher",
+                           raw_xml="<hierarchy/>", nodes=())
+        selector = jbv1._selector("btConnect", text="Connect", clickable=True)
+        token = jbv1.SELECTED_APP_BUILD.set(("2026.11.30", "2026113000"))
+        self.addCleanup(jbv1.SELECTED_APP_BUILD.reset, token)
+        for observed, already_acted, allowed in ((launcher, False, True), (launcher, True, False),
+                (replace(launcher, boot_id="changed"), False, False),
+                (replace(launcher, foreground_activity="unrelated/.Main"), False, False)):
+            with self.subTest(observed=observed.foreground_activity, already_acted=already_acted), tempfile.TemporaryDirectory() as tmp:
+                device = Mock()
+                device.snapshot.return_value = main
+                driver = jbv1.Jbv1Driver(device, Path(tmp)/"android", session_id="test", package=jbv1.PACKAGE,
+                                         read_fields=lambda ui: {"connected": False})
+                driver._record(main, "disconnected")
+                if already_acted:
+                    driver.actions.append({"kind": "prior"})
+                driver._semantic_control = Mock(side_effect=[AndroidControlTargetMissing(observed), "clicked"])
+                if allowed:
+                    self.assertEqual(driver.semantic_click("connect", selector), "clicked")
+                    device.launch.assert_called_once_with(jbv1.PACKAGE)
+                else:
+                    with self.assertRaises(AndroidControlTargetMissing):
+                        driver.semantic_click("connect", selector)
+                    device.launch.assert_not_called()
+
     def test_k_full_literals_are_observed_and_laser_text_alone_never_proves_front_enable(self):
         for text in ("KF", "KO", "KR", "KF+V", "KO+V", "KR+V", "K", "K+V", "Other"):
             fields = subject.read_programming_fields(summary(k_text=text))

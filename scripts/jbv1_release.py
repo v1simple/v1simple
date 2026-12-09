@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the JBV1 release suite on the installed standard candidate."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -105,7 +106,7 @@ def post_status(repository, identity, state):
                     "--silent"], input=json.dumps(body), text=True, check=True, timeout=30)
 
 
-def run(args):
+def run(args, *, held_lease=None):
     directory = bench.private_output(args.out_dir)
     summary = {"schema": 1, "result": "INCOMPLETE", "decision": "INCONCLUSIVE", "runs": [], "suites": list(bench.JBV1_SUITES),
                "version_name": APP_BUILD[0], "version_code": APP_BUILD[1]}
@@ -130,7 +131,9 @@ def run(args):
                 raise Incomplete("Publish a release status from the qualified source checkout")
             post_status(args.status_repository, identity, "pending")
             posted_pending = True
-        with bench.DutLease() as lease:
+        if held_lease is not None and held_lease.fd is None:
+            raise Incomplete("Release bench needs an active DUT lease")
+        with (bench.DutLease() if held_lease is None else nullcontext(held_lease)) as lease:
             target = find_usb_target(args.port)
             if target is None:
                 raise Incomplete("Selected release DUT is unavailable")

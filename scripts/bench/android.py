@@ -38,6 +38,14 @@ class AndroidError(RuntimeError):
     """ADB admission, observation or semantic selection failed."""
 
 
+class AndroidControlTargetMissing(AndroidError):
+    """The pre-dispatch snapshot contained no matching control."""
+
+    def __init__(self, snapshot):
+        self.snapshot = snapshot
+        super().__init__("UI selector matched 0 nodes; expected exactly one")
+
+
 class AndroidObservationError(AndroidError):
     """A failed read retains private raw evidence, without admitting its UI data."""
 
@@ -227,10 +235,12 @@ class UiSnapshot:
     observer_version: str | None = None
     observation_retries: tuple[dict[str, int | str], ...] = ()
 
-    def select_unique(self, selector: Selector) -> UiNode:
+    def select_unique(self, selector: Selector, *, before_control=False) -> UiNode:
         if all(value is None for value in vars(selector).values()):
             raise AndroidError("a UI selector must name an attribute")
         matches = [node for node in self.nodes if selector.matches(node)]
+        if before_control and not matches:
+            raise AndroidControlTargetMissing(self)
         if len(matches) != 1:
             raise AndroidError(f"UI selector matched {len(matches)} nodes; expected exactly one")
         return matches[0]
@@ -1211,7 +1221,7 @@ class AndroidDevice:
             if sdk < 34:
                 raise AndroidError("semantic freshness requires Android API34 or later")
         snapshot = self.snapshot(deadline_ns=deadline)
-        anchor = snapshot.select_unique(selector)
+        anchor = snapshot.select_unique(selector, before_control=True)
         path = [anchor]
 
         def valid_node(item: UiNode) -> bool:

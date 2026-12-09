@@ -1361,12 +1361,13 @@ func testTimingSidecar() throws {
     try require(try finish(finalizationFailure) != nil, 12)
 }
 
-// Keep a briefly busy encoder from discarding a real exposure. The delegate
-// holds only this callback's buffer and gives up before half a frame elapses.
+// At 200 fps the encoder can briefly stop accepting samples for several
+// frame periods. Preserve the original buffer and timestamps during a bounded
+// wait. If the encoder stays busy, the normal writer-drop record is emitted.
 func acceptCameraFrame(frameRate: Int32, attempt: () throws -> Bool) rethrows -> Bool {
-    let budget = min(UInt64(2_000_000), 500_000_000 / UInt64(max(1, frameRate)))
-    let deadline = DispatchTime.now().uptimeNanoseconds + budget
     if try attempt() { return true }
+    guard frameRate >= 200 else { return false }
+    let deadline = DispatchTime.now().uptimeNanoseconds + 80_000_000
     while DispatchTime.now().uptimeNanoseconds < deadline {
         Thread.sleep(forTimeInterval: 0.00025)
         if DispatchTime.now().uptimeNanoseconds >= deadline { break }
@@ -2206,7 +2207,10 @@ guard session.canAddInput(input) else {
 session.addInput(input)
 
 let videoOutput = AVCaptureVideoDataOutput()
-videoOutput.alwaysDiscardsLateVideoFrames = true
+// The high-speed recorder grades consecutive source exposures. Let the
+// provider queue them through brief encoder stalls. didDrop and the sidecar
+// still account for any exposure that the provider cannot deliver.
+videoOutput.alwaysDiscardsLateVideoFrames = options.frameRate < 200
 videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: options.pixelFormat]
 let recorder = FrameRecorder(width: options.width, height: options.height, frameRate: options.frameRate,
                              rawFrameSnapshots: rawFrameSnapshots)

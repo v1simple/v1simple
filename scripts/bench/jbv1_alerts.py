@@ -90,6 +90,15 @@ def _read_alert_fields(snapshot):
     if frequency and band and frequency.text == band.text == "LASER":
         fields.update(has_alert=True, band="laser", frequency=None, primary_label="LASER",
                       frequency_kind="positive_laser_label")
+    elif (ALERT_CASES.get() == POLICY_CASES and not SILENT_RIDE.get() and frequency and band
+            and band.text == "Learning" and fields.get("counter") == "1"):
+        # The app replaces the band caption while learning a location. The
+        # visible priority frequency still identifies either modeled radar band.
+        radar_bands = {f"{mhz/1000:.3f}": name for name, mhz, *_ in POLICY_CASES if mhz}
+        if frequency.text in radar_bands:
+            fields.update(has_alert=True, band=radar_bands[frequency.text], frequency=frequency.text,
+                          primary_label=frequency.text, frequency_kind="numeric_radar",
+                          band_evidence="visible priority frequency during Learning")
     elif fields.get("frequency") is not None:
         fields.update(primary_label=fields["frequency"], frequency_kind="numeric_radar")
     fields.update(_timing_primary_idle(snapshot.nodes, fields))

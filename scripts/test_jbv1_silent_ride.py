@@ -49,6 +49,21 @@ class SilentRideTests(unittest.TestCase):
             ui = snapshot(node(P+":id/alertTable", children=row))
             self.assertIs(policy.muted_rows(ui, k_mhz=24075)["silent_ride_k"], expected)
 
+    def test_learning_needs_the_visible_numeric_priority_field_and_single_count(self):
+        from test_jbv1_alerts import ui, xml_node
+        from jbv1 import SELECTED_APP_BUILD
+        self.addCleanup(SELECTED_APP_BUILD.reset, SELECTED_APP_BUILD.set(policy.BUILD))
+        self.addCleanup(alerts.ALERT_CASES.reset, alerts.ALERT_CASES.set(alerts.POLICY_CASES))
+        for frequency, count, expected in (("10.525", "1", "x"), ("24.075", "1", "k"),
+                                           ("10.525", "2", None), ("34.700", "1", None), (None, "1", None)):
+            native = ui(frequency=frequency, band="Learning", status=count, secondary="L", info=False,
+                        extra=xml_node("tvV1C", "GN2")+xml_node("tvJBV1info", "2026.11.30 711 v4.1038")
+                        +xml_node("tvFreq", "10.525"))
+            fields = alerts.read_alert_fields(native)
+            self.assertEqual(fields.get("band"), expected)
+            self.assertEqual(fields["priority_band_text"], "Learning")
+            self.assertEqual(fields.get("primary_label"), frequency if expected else None)
+
     def test_recovery_restores_only_intended_switches_after_an_interrupted_change(self):
         original = {"threshold": "30", "switches": {"X band": True, "K band": True, "Laser": True, "Ka band": False}}
         for unrelated in (False, True):

@@ -35,6 +35,6 @@ Use USB for setup. Verify vehicle wiring and power protection. A lithium cell ca
 
 Include the Dashboard firmware version and board revision (if known) in [bug reports](https://github.com/v1simple/v1simple/issues). [Report security issues privately](https://github.com/v1simple/v1simple/security/advisories/new).
 
-[Build and test](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md) · [USB profile backup](docs/USB_PROFILES.md) · [Security](SECURITY.md)
+[Build and test](docs/DEVELOPMENT.md) · [Bench testing](docs/BENCH_TESTING.md) · [Contributing](CONTRIBUTING.md) · [USB profile backup](docs/USB_PROFILES.md) · [Security](SECURITY.md)
 
 Independent project, unaffiliated with Valentine Research, Inc. [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

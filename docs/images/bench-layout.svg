@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" viewBox="0 0 900 560" role="img" aria-labelledby="title desc">
+  <title id="title">V1Simple test bench layout</title>
+  <desc id="desc">Top view. From left to right are the V2 candidate with a microphone, the V1 comparison board, the Valentine One Gen2 detector, and an Android tablet running JBV1. The Plugable USB hub sits above the tablet. Two cameras face the V2 display and the detector. The CAN adapter, OBDLink CX, and power relay sit along the lower edge.</desc>
+  <style>
+    text { font-family: Helvetica, Arial, sans-serif; fill: #203440; }
+    .label { font-size: 18px; font-weight: bold; text-anchor: middle; }
+    .sub { font-size: 15px; text-anchor: middle; fill: #465c65; }
+    .screen { fill: #fff; font-size: 20px; font-weight: bold; text-anchor: middle; }
+    .instrument { fill: #dce6e8; stroke: #435d65; stroke-width: 2; }
+    .dark { fill: #304952; stroke: #203440; stroke-width: 2; }
+    .view { stroke: #40817b; stroke-width: 2; stroke-dasharray: 5 6; fill: none; marker-end: url(#arrow); }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#40817b"/>
+    </marker>
+    <g id="board">
+      <rect class="instrument" x="-76" y="-30" width="152" height="60" rx="10"/>
+      <rect x="-64" y="-21" width="106" height="42" rx="5" fill="#27585b"/>
+      <circle cx="57" cy="-9" r="4" fill="#547579"/>
+      <circle cx="57" cy="9" r="4" fill="#547579"/>
+    </g>
+  </defs>
+
+  <rect x="1" y="1" width="898" height="558" rx="14" fill="#f8faf8" stroke="#cdd9da"/>
+  <text x="32" y="43" font-size="26" font-weight="bold">Bench layout</text>
+  <text x="868" y="41" text-anchor="end" font-size="15">Top view · approximate positions</text>
+  <path d="M32 62 H868" fill="none" stroke="#cdd9da"/>
+
+  <!-- Dashed arrows join each camera to its subject. -->
+  <path class="view" d="M127 313 V244"/>
+  <path class="view" d="M557 315 V219"/>
+
+  <g transform="translate(127 174)">
+    <use href="#board"/>
+    <text class="screen" x="-11" y="7">DUT V2</text>
+    <text class="sub" y="55">Candidate display</text>
+  </g>
+  <g transform="translate(338 174)">
+    <use href="#board"/>
+    <text class="screen" x="-11" y="7">DUT V1</text>
+    <text class="sub" y="55">Comparison display</text>
+  </g>
+
+  <path d="M214 125 C222 133 221 147 215 154" fill="none" stroke="#435d65" stroke-width="2"/>
+  <rect x="205" y="150" width="17" height="29" rx="8" fill="#435d65" transform="rotate(14 213 164)"/>
+  <text x="214" y="113" class="sub">Microphone</text>
+
+  <g transform="translate(557 132)">
+    <path class="dark" d="M-42 -48 Q-40 -54 -32 -54 H32 Q40 -54 42 -48 L54 30 Q55 40 45 42 Q0 50 -45 42 Q-55 40 -54 30 Z"/>
+    <path d="M-17 -39 H17 M-17 -33 H17 M-17 -27 H17" fill="none" stroke="#779096" stroke-width="2"/>
+    <text class="screen" y="13">V1G2</text>
+    <rect x="-35" y="30" width="15" height="4" rx="2" fill="#e8bb64"/>
+    <text class="sub" y="72">Valentine One Gen2</text>
+  </g>
+  <g transform="translate(755 129)">
+    <text class="label" y="-20">Plugable USB hub</text>
+    <rect class="instrument" x="-96" y="-8" width="192" height="45" rx="6"/>
+    <path d="M-82 4 h16 v7 h-16 Z M-57 4 h16 v7 h-16 Z M-32 4 h16 v7 h-16 Z M-7 4 h16 v7 h-16 Z M18 4 h16 v7 h-16 Z M43 4 h16 v7 h-16 Z M68 4 h16 v7 h-16 Z" fill="#435d65"/>
+  </g>
+  <g transform="translate(777 265)">
+    <rect class="dark" x="-64" y="-81" width="128" height="162" rx="12"/>
+    <rect x="-55" y="-68" width="110" height="133" rx="5" fill="#e9f0ef"/>
+    <circle cy="-74" r="2" fill="#a9c2c5"/>
+    <text class="label" y="-4">Android</text>
+    <text class="sub" y="18">JBV1</text>
+  </g>
+
+  <g transform="translate(127 341)">
+    <rect class="dark" x="-15" y="-28" width="30" height="21" rx="3"/>
+    <rect class="instrument" x="-28" y="-8" width="56" height="36" rx="5"/>
+    <path d="M-16 4 H16 M-16 11 H16" stroke="#859da2" stroke-width="2"/>
+    <text class="label" y="56">Display camera</text>
+  </g>
+  <g transform="translate(557 341)">
+    <rect class="instrument" x="-16" y="7" width="32" height="23" rx="5"/>
+    <rect class="dark" x="-38" y="-19" width="76" height="34" rx="15"/>
+    <circle cy="-2" r="11" fill="#b9cecf"/>
+    <circle cy="-2" r="6" fill="#203440"/>
+    <text class="label" y="56">Detector camera</text>
+  </g>
+
+  <g transform="translate(290 470)">
+    <path class="dark" d="M-23 -24 H23 V0 L16 15 H-16 L-23 0 Z"/>
+    <path d="M-13 -13 H13 M-10 -7 H10" stroke="#a6bcbf" stroke-width="2"/>
+    <text class="label" y="43">OBDLink CX</text>
+  </g>
+  <g transform="translate(469 465)">
+    <rect class="instrument" x="-38" y="-15" width="76" height="30" rx="5"/>
+    <path class="dark" d="M-49 -8 H-38 V8 H-49 Z M38 -8 H48 V8 H38 Z"/>
+    <circle cx="-19" r="3" fill="#398778"/>
+    <text class="label" y="48">CAN adapter</text>
+  </g>
+  <g transform="translate(720 463)">
+    <rect class="instrument" x="-55" y="-26" width="110" height="52" rx="5"/>
+    <path d="M-43 -14 H-21 V14 H-43 Z M-12 -14 H1 V1 H-12 Z M8 -14 H21 V1 H8 Z M28 -14 H41 V1 H28 Z" fill="#7c999c"/>
+    <text class="label" y="50">USB power relay</text>
+  </g>
+</svg>

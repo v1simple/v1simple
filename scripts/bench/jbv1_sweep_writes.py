@@ -639,13 +639,33 @@ class Navigation(SharedNavigation):
             ),
         )
         self.save()
-        row = self.driver.observe(label + "_after_catalog", deadline_ns=deadline_ns)
-        if row["fields"].get("screen") == "current_sweeps":
-            if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
-                raise Incomplete("Current Sweeps dismissal cannot fit the original response deadline")
-            action = self.dismiss_current(label, row)
+        start = action["host_bounds_ns"][1]
+        first = len(self.driver.observations)
+        main = {"screen": "v1", "connected": True}
+
+        def judge(*, deadline_ns, observed_until_ns=None):
+            rows = self.driver.observations[first:]
+            expected = main
+            if rows and rows[-1]["fields"].get("screen") == "current_sweeps":
+                expected = {"screen": "current_sweeps", "current_sweeps_dismissible": True}
+            return grade_state(
+                rows, expected, session_id=self.driver.session_id, boot_id=self.driver.boot_id,
+                package=PACKAGE, start_ns=start, deadline_ns=deadline_ns, check=label,
+                observed_until_ns=observed_until_ns,
+            )
+
+        result = _wait_app(self.runner, self.driver, None, start_ns=start,
+                           label=label + "_after_catalog", deadline_ns=deadline_ns, judge=judge)
+        self.save()
+        _require_pass(result)
+        row = result["witness"]
+        if row["fields"]["screen"] == "v1":
+            return row
+        if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
+            raise Incomplete("Current Sweeps dismissal cannot fit the original response deadline")
+        action = self.dismiss_current(label, row)
         return self.wait(
-            {"screen": "v1", "connected": True},
+            main,
             label + "_main",
             start_ns=action["host_bounds_ns"][1],
             deadline_ns=deadline_ns,

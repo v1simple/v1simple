@@ -346,24 +346,41 @@ class NavigationTests(unittest.TestCase):
         navigation.wait = Mock(return_value={"fields": {"screen": "sweeps_catalog"}})
         return navigation, calls
 
-    def test_editor_discard_and_catalog_return_use_observed_toolbar_tap_once(self):
+    def test_editor_discard_uses_observed_toolbar_tap_once(self):
         navigation, calls = self.navigation({"screen": "sweeps_editor"})
         navigation.catalog("discard")
         self.assertEqual([kind for kind, _ in calls], ["tap"])
-        navigation.leave_catalog("return", deadline_ns=100)
-        self.assertEqual([kind for kind, _ in calls], ["tap", "tap"])
-        self.assertEqual(navigation.wait.call_args.kwargs["deadline_ns"], 100)
 
-    def test_catalog_return_dismisses_the_observed_sweep_readback_before_waiting_for_main(self):
-        fields = {"screen": "current_sweeps", "current_sweeps_dismissible": True,
-                  "current_sweeps_text": "1: 24050 - 24150"}
-        navigation, calls = self.navigation(fields)
-        navigation.device = SimpleNamespace(timeout_s=15)
-        with patch.object(subject.time, "monotonic_ns", return_value=0):
-            navigation.leave_catalog("return", deadline_ns=20_000_000_000)
-        self.assertEqual([kind for kind, _ in calls], ["tap", "semantic"])
-        self.assertEqual(calls[-1][1].text, "OK")
-        self.assertEqual(navigation.wait.call_args.kwargs["deadline_ns"], 20_000_000_000)
+    def test_catalog_return_uses_first_fresh_main_or_dismisses_verified_dialog(self):
+        main = observation("main", 80)
+        dialog = observation("dialog", 60, screen="current_sweeps")
+        dialog["fields"].update(current_sweeps_dismissible=True, current_sweeps_text="1: 24050 - 24150")
+        pending = observation("pending", 40, screen="sweeps_catalog")
+        stale = observation("before_tap", 1)
+        deadline = 20_000_000_000
+        for rows, dismiss in (([main], False), ([dialog], True), ([pending, dialog], True),
+                              ([stale, pending, main], False)):
+            with self.subTest(rows=[row["source_id"] for row in rows]), TemporaryDirectory() as directory:
+                navigation, calls = self.navigation({})
+                navigation.device = SimpleNamespace(timeout_s=15)
+                navigation.runner = Mock()
+                driver = navigation.driver
+                driver.session_id, driver.boot_id = main["session_id"], main["boot_id"]
+                driver.directory, driver.observations = Path(directory), []
+                captures = iter(rows)
+                driver.observe.side_effect = lambda *a, **kw: driver.observations.append(next(captures))
+                with patch.object(subject.time, "monotonic_ns", return_value=100), patch.object(jbv1, "_pump"):
+                    witness = navigation.leave_catalog("return", deadline_ns=deadline)
+                self.assertEqual(driver.observe.call_count, len(rows))
+                self.assertEqual(driver.wait_results[0]["observation_deadline_ns"], deadline)
+                if dismiss:
+                    self.assertEqual([kind for kind, _ in calls], ["tap", "semantic"])
+                    self.assertEqual(calls[-1][1].text, "OK")
+                    self.assertEqual(navigation.wait.call_args.kwargs["deadline_ns"], deadline)
+                else:
+                    self.assertEqual([kind for kind, _ in calls], ["tap"])
+                    self.assertEqual(witness, main)
+                    navigation.wait.assert_not_called()
 
     def test_menu_click_uses_fresh_activity_scoped_observed_caption(self):
         for screen, label in (("main", "Sweeps"), ("v1", "SWEEPS")):

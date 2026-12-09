@@ -88,15 +88,16 @@ def require_normal(target, identity, *, timeout=45):
 
 
 def release_cases():
+    # Check the phone connection and both alert policies before spending
+    # hours on the independent profile editor cases.
+    yield "jbv1", None
+    for policy in ("installed", "unmuted"):
+        yield "jbv1-alerts", policy
     for suite in bench.JBV1_SUITES:
-        if suite == "jbv1-profiles":
-            for option in SELECTABLE_KEYS:
-                yield suite, option
-        elif suite == "jbv1-alerts":
-            for policy in ("installed", "unmuted"):
-                yield suite, policy
-        else:
+        if suite not in {"jbv1", "jbv1-alerts", "jbv1-profiles"}:
             yield suite, None
+    for option in SELECTABLE_KEYS:
+        yield "jbv1-profiles", option
 
 
 def retry_camera_gap(report, code):

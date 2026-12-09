@@ -328,7 +328,7 @@ def run_handoff(runner, original):
     device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb,
         observation_backend="observer", observer_apk_sha256=runner.args.android_observer_apk_sha256)
     info, package = device.info(), device.package_info(j.PACKAGE)
-    if (info.serial != runner.args.android_serial or (package.version_name, package.version_code) != ("2026.11.04", "2026110400")):
+    if (info.serial != runner.args.android_serial or (package.version_name, package.version_code) != j.SELECTED_APP_BUILD.get()):
         raise Incomplete("ownership recipe requires the explicitly selected device and supported app tuple")
     j._prepare_awake(runner, device, info, backend="observer", observer_sha256=runner.args.android_observer_apk_sha256)
     device.launch(j.PACKAGE)

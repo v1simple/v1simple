@@ -29,6 +29,20 @@ def snapshot(version, *, generation="GN2", extra=(), disconnected=False):
 
 
 class CoreVersionTests(unittest.TestCase):
+    def test_aircraft_and_radar_use_the_same_table_text_id(self):
+        def widget(resource, text="", children="", kind="android.widget.TextView"):
+            return (f'<node package="{subject.PACKAGE}" resource-id="{subject.PACKAGE}:id/{resource}" '
+                    f'class="{kind}" text="{text}" visible-to-user="true" bounds="[0,0][40,40]">'
+                    + children + "</node>")
+        def row(contents):
+            return widget("", children=contents, kind="android.widget.TableRow")
+        aircraft = row(widget("tvFreq", "AIR123") + widget("pbRange") + widget("ivHeading") + widget("tvGroupSize"))
+        for extra, expected in (("", []), (row(widget("tvFreq", "34.700")), ["34.700"]),
+                                (row(widget("tvFreq", "Unknown")), ["Unknown"])):
+            nodes = parse_ui("<hierarchy>" + widget("alertTable", children=aircraft + extra) + "</hierarchy>")
+            self.assertEqual(subject._visible_table_frequencies(nodes, "2026.11.30"), expected)
+            self.assertIn("AIR123", subject._visible_table_frequencies(nodes, "2026.11.04"))
+
     def test_both_explicit_versions_read_the_same_actual_selected_core_fields(self):
         for version, _ in CORE_PACKAGES:
             with self.subTest(version=version):
@@ -104,10 +118,14 @@ class CoreVersionTests(unittest.TestCase):
             with self.subTest(version=version, code=code):
                 self.run_gate(version, code, admitted=True)
 
-    def test_new_phone_controls_and_soft_mute_stop_before_any_wake_or_journal(self):
-        for suite in ("jbv1-controls", "jbv1-soft-mute"):
-            with self.subTest(suite=suite):
-                self.run_gate("2026.11.30", "2026113000", admitted=False, suite=suite)
+    def test_new_app_uses_version_bound_reader_for_controls(self):
+        self.run_gate("2026.11.30", "2026113000", admitted=False, suite="jbv1-controls")
+        self.run_gate("2026.11.30", "2026113000", admitted=False, suite="jbv1-soft-mute")
+        token = subject.SELECTED_APP_BUILD.set(CORE_PACKAGES[1])
+        try:
+            self.run_gate("2026.11.30", "2026113000", admitted=True, suite="jbv1-controls")
+        finally:
+            subject.SELECTED_APP_BUILD.reset(token)
 
     def test_wrong_code_cross_version_unknown_and_untyped_code_stop_before_wake_or_journal(self):
         for version, code in (("2026.11.30", "2026110400"), ("2026.11.04", "2026113000"),

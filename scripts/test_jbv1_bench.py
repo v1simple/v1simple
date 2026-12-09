@@ -922,6 +922,7 @@ class TimingCollectionTests(unittest.TestCase):
 
     def test_failed_native_stream_is_finished_before_replay_and_original_failure_is_retained(self):
         device = AndroidRestorationTests().device()
+        device.package_info = lambda pkg: SimpleNamespace(version_name=subject.SUPPORTED_VERSION, version_code="2026110400")
         initial = device.snapshot()
         device.info = lambda: SimpleNamespace(serial="fixture-tablet",boot_id="boot-one",android_release="15",sdk=35)
         device.screen_timeout_ms = lambda: 2_147_483_647

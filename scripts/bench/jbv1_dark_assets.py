@@ -13,6 +13,7 @@ from zipfile import BadZipFile,ZipFile
 import numpy as np
 from PIL import Image
 
+from jbv1 import SELECTED_APP_BUILD
 from behavior_state import Incomplete,atomic_json
 
 PACKAGE='com.johnboysoftware.jbv1'
@@ -34,7 +35,7 @@ def _sha(raw):return hashlib.sha256(raw).hexdigest()
 def _app(value):
     row=asdict(value) if is_dataclass(value) else deepcopy(value)
     _require(isinstance(row,dict) and set(row)=={'package','version_name','version_code'}
-        and row['package']==PACKAGE and (row['version_name'],row['version_code'])==VERSION,
+        and row['package']==PACKAGE and (row['version_name'],row['version_code'])==SELECTED_APP_BUILD.get(),
         'Dark references are not qualified for this actual installed app tuple')
     return row
 

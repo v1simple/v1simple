@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 import time
 
-from android import AndroidDevice, AndroidObservationDeadline, Selector
+from android import AndroidControlError, AndroidDevice, AndroidObservationDeadline, Selector
 from behavior_state import Incomplete, atomic_json
-from jbv1 import (Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SUPPORTED_VERSION,
+from jbv1 import (Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SELECTED_APP_BUILD, SUPPORTED_CORE_PACKAGES,
                   _disconnected_main, _identity, _prepare_awake, _selector)
 from jbv1_settings import (FIELD_TITLES, RECOVERY_FILE, SettingsJournal,
                            read_mute_action_dialog, read_settings_page)
@@ -33,7 +33,7 @@ def _fields(ui):
 
 def _binding(runner, device, ui):
     info,app = device.info(),device.package_info(PACKAGE)
-    if app.version_name != SUPPORTED_VERSION or info.boot_id != ui.boot_id:
+    if (app.version_name, app.version_code) not in SUPPORTED_CORE_PACKAGES or info.boot_id != ui.boot_id:
         raise Incomplete("JBV1 preference adapter version or Android boot changed")
     return {"identity":_identity(runner.expected),"serial":info.serial,"boot_id":info.boot_id,
             "package":PACKAGE,"version_name":app.version_name,"version_code":app.version_code,
@@ -126,8 +126,25 @@ class _Navigation:
             authorization = owner.authorize_enum_dialog(intent["id"],ui,binding=binding,after_ns=before)
             selector = Selector(package=PACKAGE,resource_id=authorization["resource_id"],text=authorization["text"],
                 class_name="android.widget.CheckedTextView",visible=True,checked=False)
-            action = self.driver.validated_touch("mute_action_preference",selector,value=target,expected_checked=False,
-                context=tuple(Selector(**item) for item in authorization["context"]))
+            context = tuple(Selector(**item) for item in authorization["context"])
+            try:
+                action = self.driver.validated_touch("mute_action_preference", selector, value=target,
+                                                     expected_checked=False, context=context)
+            except AndroidControlError as exc:
+                receipt = exc.control_receipt
+                if not (exc.code == "controller_rejected_or_uncertain" and receipt.get("response_admitted") is True
+                        and receipt.get("control_action") == "validated_touch"
+                        and receipt.get("control_error") == "target_not_unique"
+                        and receipt.get("action_attempted") == "false"
+                        and receipt.get("down_attempts") == receipt.get("up_attempts") == "0"):
+                    raise
+                original = read_mute_action_dialog(ui)
+                _, fresh = self.wait("mute_action_dialog_after_zero_input",
+                                     lambda current: read_mute_action_dialog(current) == original)
+                if _binding(self.runner, self.device, fresh) != binding:
+                    raise Incomplete("JBV1 preference binding changed after the zero-input refusal")
+                action = self.driver.validated_touch("mute_action_preference", selector, value=target,
+                                                     expected_checked=False, context=context)
         def intended(ui):
             try:
                 return read_settings_page(ui)["values"][field] == target
@@ -149,8 +166,10 @@ def run_preferences(runner):
     device = AndroidDevice.select(runner.args.android_serial,adb=runner.args.adb or "adb",
                                   observation_backend=backend,observer_apk_sha256=sha)
     info,app = device.info(),device.package_info(PACKAGE)
-    if app.version_name != SUPPORTED_VERSION:
+    if (app.version_name, app.version_code) not in SUPPORTED_CORE_PACKAGES:
         raise Incomplete("JBV1 preferences adapter has not been verified for this app version")
+    if (app.version_name, app.version_code) != SELECTED_APP_BUILD.get():
+        raise Incomplete("installed JBV1 differs from the selected app build")
     _prepare_awake(runner,device,info,backend=backend,observer_sha256=sha)
     device.launch(PACKAGE)
     initial = device.snapshot()

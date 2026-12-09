@@ -7,6 +7,7 @@ never promoted to an Android frame timestamp or physical BLE receipt.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache
 import hashlib
@@ -24,6 +25,9 @@ CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv
 PACKAGE = "com.johnboysoftware.jbv1"
 SUPPORTED_VERSION = "2026.11.04"
 SUPPORTED_CORE_PACKAGES = frozenset(((SUPPORTED_VERSION, "2026110400"), ("2026.11.30", "2026113000")))
+# Each suite's raw UI readers and its later regrade use the same named build.
+# Outside a selected run, historical captures retain their original adapter.
+SELECTED_APP_BUILD = ContextVar("jbv1_app_build", default=(SUPPORTED_VERSION, "2026110400"))
 RECOVERY_FILE = "jbv1-android-recovery.json"
 AWAKE_FILE = "jbv1-android-awake.json"
 TIMING_CHECKS = ("jbv1_timing_delivery", "jbv1_timing_android", "jbv1_timing_visual", "jbv1_android_restoration")
@@ -54,7 +58,7 @@ def _identity(value):
     return {key: value.get(key) for key in ("git", "image")}
 
 
-def read_v1_fields(snapshot, *, app_version=SUPPORTED_VERSION):
+def read_v1_fields(snapshot, *, app_version=None):
     """Read the supported app's actual semantic alert fields.
 
     Direction and audio icons are canvases in this app version. Their absence
@@ -73,7 +77,32 @@ def read_v1_fields(snapshot, *, app_version=SUPPORTED_VERSION):
     return fields
 
 
-def _read_v1_nodes(nodes, *, app_version=SUPPORTED_VERSION):
+def _visible_table_frequencies(nodes, app_version):
+    entries = {index: node.text for index, node in enumerate(nodes) if _selector("tvFreq").matches(node) and node.text}
+    if app_version != "2026.11.30" or all(re.fullmatch(r"\d+\.\d+", value) for value in entries.values()):
+        return list(entries.values())
+    # PAWS aircraft use the same text ID as detector frequencies. Identify
+    # their range, group and heading controls inside the same alertTable row.
+    rows, resources = {}, {}
+    for index, node in enumerate(nodes):
+        parent = node.parent_index
+        if not isinstance(parent, int) or not 0 <= parent < index:
+            continue
+        row = rows.get(parent)
+        if node.class_name == "android.widget.TableRow" and nodes[parent].resource_id == PACKAGE + ":id/alertTable":
+            row = index
+        if row is not None:
+            rows[index] = row
+            if node.visible and node.package == PACKAGE:
+                resources.setdefault(row, set()).add(node.resource_id)
+    aircraft = {PACKAGE + ":id/" + name for name in ("pbRange", "ivHeading", "tvGroupSize")}
+    return [value for index, value in entries.items()
+            if re.fullmatch(r"\d+\.\d+", value) or not aircraft <= resources.get(rows.get(index), set())]
+
+
+def _read_v1_nodes(nodes, *, app_version=None):
+    if app_version is None:
+        app_version = SELECTED_APP_BUILD.get()[0]
     def text(resource_id):
         matches = [node for node in nodes if _selector(resource_id).matches(node)]
         if len(matches) > 1:
@@ -113,7 +142,7 @@ def _read_v1_nodes(nodes, *, app_version=SUPPORTED_VERSION):
     else:
         # A locked-out/muted table row can remain visible without a priority
         # header. Its count/status2 still describes an alert, not an idle mode.
-        rows = [node.text for node in nodes if _selector("tvFreq").matches(node) and node.text]
+        rows = _visible_table_frequencies(nodes, app_version)
         positive_count = bool(status and re.fullmatch(r"[1-9][0-9]?", status))
         if rows or positive_count:
             fields.update(has_alert=True, table_frequencies=rows)
@@ -1394,8 +1423,11 @@ def run_round_trip(runner):
     info, package = device.info(), device.package_info(PACKAGE)
     if (package.version_name, package.version_code) not in SUPPORTED_CORE_PACKAGES:
         raise Incomplete("JBV1 UI adapter has not been verified for this installed app name/code pair")
-    if package.version_name != SUPPORTED_VERSION and getattr(runner.args, "suite", "jbv1") != "jbv1":
-        raise Incomplete("this JBV1 app version is admitted only for the core round-trip suite")
+    if getattr(runner.args, "jbv1_version", None) and (package.version_name, package.version_code) != SELECTED_APP_BUILD.get():
+        raise Incomplete("installed JBV1 differs from the selected app build")
+    if (getattr(runner.args, "suite", "jbv1") != "jbv1"
+            and (package.version_name, package.version_code) != SELECTED_APP_BUILD.get()):
+        raise Incomplete("this JBV1 app version requires a qualified adapter for this suite")
     _prepare_awake(runner, device, info, backend=backend, observer_sha256=observer_sha256)
     device.launch(PACKAGE)
     initial = device.snapshot()
@@ -1460,8 +1492,11 @@ def run_round_trip(runner):
         _hold_stage(runner, proof, 0, "connected_idle")
 
         phase = _wait_phase(runner, 1, advance=True)
-        alert = _wait_app(runner, driver, {"connected": True, "has_alert": True, "band": "ka",
-            "frequency": "34.700", "counter": "1"}, start_ns=phase["accepted_ns"], label="ka_live")
+        expected_alert = {"connected": True, "has_alert": True, "band": "ka", "frequency": "34.700", "counter": "1"}
+        if getattr(runner.args, "suite", "jbv1") in ("jbv1-controls", "jbv1-soft-mute"):
+            expected_alert["user_muted"] = False
+        alert = _wait_app(runner, driver, expected_alert, start_ns=phase["accepted_ns"], label="ka_live")
+        _require_pass(alert)
         _hold_stage(runner, proof, 1, "ka_live")
 
         # Exercise the mode cycle alongside the held Ka alert. Bind each
@@ -1669,7 +1704,7 @@ def run_timing_train(runner):
     device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb or "adb",
                                   observation_backend=backend, observer_apk_sha256=apk_hash)
     info, package = device.info(), device.package_info(PACKAGE)
-    if package.version_name != SUPPORTED_VERSION:
+    if (package.version_name, package.version_code) != SELECTED_APP_BUILD.get():
         raise Incomplete("JBV1 timing has no semantic adapter for this app version")
     directory = Path(runner.directory)/"jbv1"
     directory.mkdir(mode=0o700,exist_ok=False)

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from android import AndroidControlError, AndroidDevice, OBSERVER_VERSION, Selector, parse_ui
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
-from jbv1 import (Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SUPPORTED_VERSION,
+from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SUPPORTED_VERSION,
                   _bounds, _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
                   _selector, _wait_app, read_v1_fields)
 from jbv1_controls import _command_valid
@@ -883,7 +883,7 @@ def run_sweeps(runner):
     device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb or "adb",
                                   observation_backend=backend, observer_apk_sha256=digest)
     info, app = device.info(), device.package_info(PACKAGE)
-    if app.version_name != SUPPORTED_VERSION:
+    if (app.version_name, app.version_code) != SELECTED_APP_BUILD.get():
         raise Incomplete("sweep recipe has no qualified adapter for this app version")
     _prepare_awake(runner, device, info, backend=backend, observer_sha256=digest)
     device.launch(PACKAGE)

@@ -29,7 +29,7 @@ class Device:
         return SimpleNamespace(serial=self.serial,boot_id="boot-one")
 
     def package_info(self,package):
-        return SimpleNamespace(version_name=subject.SUPPORTED_VERSION,version_code="1")
+        return SimpleNamespace(version_name="2026.11.04",version_code="2026110400")
 
     def launch(self,package):
         if self.pid is None:
@@ -145,6 +145,30 @@ class Driver:
 
 
 class PreferenceRecipeTests(unittest.TestCase):
+    def test_enum_refusal_requires_proven_zero_input_before_trying_a_fresh_dialog(self):
+        original = Driver.validated_touch
+        for down_attempts in ("0", "1"):
+            with self.subTest(down_attempts=down_attempts), tempfile.TemporaryDirectory() as directory:
+                device, runner = Device(), self.runner(directory)
+                calls = []
+                def refuse_first(driver, *args, **kwargs):
+                    calls.append(args[0])
+                    if len(calls) == 1:
+                        raise subject.AndroidControlError("controller_rejected_or_uncertain", {
+                            "response_admitted": True, "control_action": "validated_touch",
+                            "control_error": "target_not_unique", "action_attempted": "false",
+                            "down_attempts": down_attempts, "up_attempts": "0"})
+                    return original(driver, *args, **kwargs)
+                first, second, third = self.patches(device)
+                with first, second, third, patch.object(Driver, "validated_touch", refuse_first):
+                    if down_attempts == "0":
+                        subject.run_preferences(runner)
+                        self.assertEqual(len(calls), 2)
+                    else:
+                        with self.assertRaises(subject.AndroidControlError):
+                            subject.run_preferences(runner)
+                        self.assertEqual(len(calls), 1)
+
     def runner(self,directory):
         return SimpleNamespace(directory=Path(directory),journal=object(),expected={"git":"fixture","image":"fixture"},
             args=SimpleNamespace(android_serial="fixture-tablet",adb="fixture-adb",android_observation="observer",

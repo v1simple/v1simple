@@ -7,4 +7,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BENCH_PYTHON="$("$ROOT_DIR/scripts/bench_python.sh" --browser)"
 unset PYTHONHOME PYTHONPATH
 export PYTHONNOUSERSITE=1
+if [[ "${1:-}" == "release" ]]; then
+    shift
+    exec "$BENCH_PYTHON" "$ROOT_DIR/scripts/jbv1_release.py" "$@"
+fi
 exec "$BENCH_PYTHON" "$ROOT_DIR/scripts/behavior_bench.py" "$@"

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_left, bisect_right
+from contextlib import nullcontext
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -48,6 +49,7 @@ VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
 JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
+MAINTENANCE_JOIN_SECONDS = 120
 AUDIO_CHECKS = audio_check_names("audio")
 
 
@@ -329,7 +331,9 @@ class Runner:
         actual = self.device.mode(target, original)
         verify_identity(actual, self.expected)
         if target == "maintenance":
-            deadline = time.monotonic() + 60
+            # Reassociation after a long normal-mode run can take over a
+            # minute. Keep this host-only wait separate from behavior timing.
+            deadline = time.monotonic() + MAINTENANCE_JOIN_SECONDS
             last = None
             while time.monotonic() < deadline:
                 try:
@@ -345,7 +349,7 @@ class Runner:
                         break
                     try_join_maintenance_wifi(ssid=self.connection["ssid"], timeout_s=min(30, remaining))
                     time.sleep(min(.25, max(0., deadline-time.monotonic())))
-            raise Incomplete("Maintenance website could not be reached and verified on the selected USB device") from last
+            raise Incomplete(f"Maintenance website could not be reached and verified on the selected USB device: {last}") from last
         return actual
 
     def pump(self):
@@ -663,7 +667,20 @@ class Runner:
                 # Android and DUT recovery are independent. An app failure must
                 # never prevent restoration of the admitted physical device.
                 android_error = exc
+        replay_address = getattr(self.args, "replay_address", None)
+        source = self.directory / "jbv1/replay/behavior_replay_result.json"
+        previous = self.status() if replay_address and source.is_file() else {}
         self.mode("maintenance")
+        if previous.get("mode") == "normal":
+            # Read the last normal boot's capture before any restoration reboot.
+            # The final settings comparison still decides whether any drift remains.
+            try:
+                captured = self.http.request("/api/v1/current")
+                atomic_json(self.directory / f"replay-target-{previous['boot']}.json", captured)
+                if captured.get("address") == replay_address:
+                    self.journal.admit_replay_target(captured, previous["boot"])
+            except (Incomplete, OSError, ValueError) as exc:
+                progress(f"Replay identity could not be confirmed: {exc}")
         self.http.request("/api/display/preview/clear", {})
         # One authoritative read follows each recovery write; a lost response
         # never causes a second mutation. Preserve third-party edits.
@@ -728,6 +745,18 @@ class Runner:
         return "verified"
 
     def execute(self):
+        requested = getattr(self.args, "jbv1_version", None)
+        if not requested:
+            return self._execute()
+        from jbv1 import SELECTED_APP_BUILD, SUPPORTED_CORE_PACKAGES
+        build = next(pair for pair in SUPPORTED_CORE_PACKAGES if pair[0] == requested)
+        token = SELECTED_APP_BUILD.set(build)
+        try:
+            return self._execute()
+        finally:
+            SELECTED_APP_BUILD.reset(token)
+
+    def _execute(self):
         completed, error, restoration = False, None, "not_needed"
         restoration_attempted = False
         browser_shutdown_confirmed = True
@@ -1290,7 +1319,7 @@ def restore_campaign(args, directory: Path, runner_factory=Runner) -> dict:
     return result
 
 
-def main(argv=None):
+def main(argv=None, *, held_lease=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.set_defaults(replay_executable=str(ROOT / "tools/v1replay/.build/v1replay"))
     parser.add_argument("command", choices=("run", "restore", "analyze"))
@@ -1307,6 +1336,9 @@ def main(argv=None):
     parser.add_argument("--jbv1-profile-option", choices=SELECTABLE_KEYS, action="append",
                         help="selected generated-profile checkbox for jbv1-profiles run (default: laser)")
     parser.add_argument("--detector-model", help="explicit canonical detector model or owned original_model JSON envelope for explicit-model JBV1 suites")
+    from jbv1 import SUPPORTED_CORE_PACKAGES
+    parser.add_argument("--jbv1-version", choices=sorted(pair[0] for pair in SUPPORTED_CORE_PACKAGES),
+                        help="select the installed app build for version-bound JBV1 observations")
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
     parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
@@ -1317,10 +1349,14 @@ def main(argv=None):
     parser.add_argument("--cycles", type=int, default=1, help="complete independent suite cycles, each restored before advancing")
     parser.add_argument("--microphone", help="explicit external acoustic capture input for audio/acceptance")
     parser.add_argument("--real-v1-off", action="store_true", help="attest the real detector is off for controlled emulator stimuli")
+    parser.add_argument("--replay-address", help="known Bluetooth address of the controlled replay for last-connected metadata")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--tolerance", type=float, default=.35,
                         help="predeclared optical observation allowance, not a device latency guarantee")
     args = parser.parse_args(argv)
+    if args.replay_address and (args.command != "run" or args.suite not in JBV1_SUITES
+            or not args.real_v1_off or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", args.replay_address)):
+        parser.error("replay-address requires a JBV1 run, --real-v1-off and an uppercase Bluetooth address")
     if args.jbv1_profile_option is not None:
         if args.command != "run" or args.suite != "jbv1-profiles" or len(args.jbv1_profile_option) != 1:
             parser.error("jbv1-profile-option is a single jbv1-profiles run-only selection")
@@ -1446,7 +1482,9 @@ def main(argv=None):
         def stop(_signal, _frame):
             raise KeyboardInterrupt("Interrupted; restoring owned settings")
         signal.signal(signal.SIGTERM, stop)
-        with DutLease():
+        if held_lease is not None and held_lease.fd is None:
+            raise Incomplete("Release qualification lost its DUT lease")
+        with (nullcontext(held_lease) if held_lease is not None else DutLease()):
             if args.command == "restore" and (directory / "campaign.json").exists():
                 result = restore_campaign(args, directory)
             elif args.command == "run" and args.cycles > 1:

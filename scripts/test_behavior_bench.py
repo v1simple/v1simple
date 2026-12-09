@@ -553,16 +553,16 @@ class MaintenanceReadinessTests(unittest.TestCase):
                 patch.object(bench, "try_join_maintenance_wifi", side_effect=recover) as rejoin:
             with self.assertRaisesRegex(bench.Incomplete, "Maintenance website"):
                 runner.mode("maintenance")
-        self.assertEqual(clock(), 60.)
-        self.assertEqual(budgets, [60., 21.75])
-        self.assertEqual([call.kwargs["timeout_s"] for call in rejoin.call_args_list], [30, 13.75])
+        self.assertEqual(clock(), bench.MAINTENANCE_JOIN_SECONDS)
+        self.assertEqual(budgets, [120., 81.75, 43.5, 5.25])
+        self.assertEqual([call.kwargs["timeout_s"] for call in rejoin.call_args_list], [30, 30, 30])
         runner.device.mode.assert_called_once()
 
     def test_late_valid_http_response_cannot_admit_maintenance(self):
         clock, runner = Clock(), self.runner()
         def late(endpoint, *, timeout_s):
-            self.assertEqual(timeout_s, 60.)
-            clock.sleep(60.1)
+            self.assertEqual(timeout_s, bench.MAINTENANCE_JOIN_SECONDS)
+            clock.sleep(timeout_s + .1)
             return snapshot()["display"]
         with patch.object(bench.time, "monotonic", clock), patch.object(bench.time, "sleep", clock.sleep), \
                 patch.object(runner.http, "request", side_effect=late), \

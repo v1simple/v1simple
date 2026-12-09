@@ -92,9 +92,12 @@ watch. Both use verified green/red icon settings owned by the restoration journa
 
 The core adapter admits exact app name/code pairs `2026.11.04/2026110400` and
 `2026.11.30/2026113000`, and binds fresh screen metadata to the installed version.
-Version admission lets the selected test run; it does not establish a compatibility
-pass. The newer pair is limited to the core suite. Timing, settings, programming,
-sweeps and popup extensions retain their own version and Android API admission.
+For a trial of an extension on the newer pair, add `--jbv1-version 2026.11.30`.
+The runner checks the installed version name and code before controlling the app.
+Each extension grades its own observations, command readbacks and restoration.
+Use one V1Simple DUT for replay. A second DUT can subscribe to the Mac detector
+before it stops advertising, making it impossible to attribute its commands
+to the selected DUT. Leave the physical Gen2 off during the replay.
 
 Build and install the current [Android observer/control helper](../../tools/android-observer/README.md)
 on the selected tablet. Both recipes default to its immediate hierarchy

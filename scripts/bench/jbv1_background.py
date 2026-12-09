@@ -201,7 +201,7 @@ def _run_background(runner,original):
     device=AndroidDevice.select(runner.args.android_serial,adb=runner.args.adb,observation_backend='observer',
                                observer_apk_sha256=runner.args.android_observer_apk_sha256)
     info,package=device.info(),device.package_info(PACKAGE)
-    if info.serial!=runner.args.android_serial or (package.version_name,package.version_code)!=('2026.11.04','2026110400'):
+    if info.serial!=runner.args.android_serial or (package.version_name,package.version_code)!=j.SELECTED_APP_BUILD.get():
         raise Incomplete('background case is selected only for the source-inspected tablet/app pair')
     timeout=device.screen_timeout_ms()
     if type(timeout) is not int or timeout<1_800_000:

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 from android import AndroidDevice, parse_ui
 from behavior_state import Incomplete, atomic_json
-from jbv1 import (Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION, _admit, _bounds,
+from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION, _admit, _bounds,
                   _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
                   _selector, _timing_primary_idle, _wait_app, observe_jbv1_primary,
                   read_v1_fields)
@@ -439,7 +439,7 @@ def run_alert_matrix(runner):
     device = AndroidDevice.select(runner.args.android_serial,adb=runner.args.adb or "adb",
         observation_backend=backend,observer_apk_sha256=digest)
     info,app = device.info(),device.package_info(PACKAGE)
-    if backend != "observer" or (app.version_name,app.version_code) != (SUPPORTED_VERSION,"2026110400"):
+    if backend != "observer" or (app.version_name,app.version_code) != SELECTED_APP_BUILD.get():
         raise Incomplete("broader alert native scope is the selected observer/tablet app tuple")
     _prepare_awake(runner,device,info,backend=backend,observer_sha256=digest)
     directory = Path(runner.directory)/"jbv1"

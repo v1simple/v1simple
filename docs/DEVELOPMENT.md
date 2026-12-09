@@ -100,6 +100,34 @@ package. The Release summary links to the public release and verified installer.
 A failed CI run leaves the candidate on `release-candidate`. See
 [Releases](#releases) for CI retries and interrupted deliveries.
 
+### Exercise the release package with JBV1
+
+Install the standard application from the extracted `qualified-standard-release`
+artifact. Use a clean bench checkout and an Android device running JBV1
+`2026.11.30` (version code `2026113000`). Connect one DUT to the replay source
+and switch the physical detector off.
+
+```sh
+./behavior-bench.sh release --package "$package" --port "$dut_port" \
+  --android-serial "$android_serial" --real-v1-off \
+  --detector-model "$two_slot_model" --sweep-write-model "$six_slot_model" \
+  --out-dir "$private_run_directory"
+```
+
+The command compares the installed application bytes with the package, runs
+the 16 JBV1 suites including the 19 selectable profile editor cases, and repeats
+the byte comparison after the final case. Its private `qualification.json`
+records the source commit, application digest, app version, elapsed time and
+per-case results. Exit code 0 means every required case passed with verified
+restoration. Exit code 1 indicates a behavior failure and 2 an inconclusive run.
+If the DUT last used a different detector, supply `--replay-address` with the
+known Bluetooth address of the controlled replay. The runner can then account
+for a change to the last-connected address when a fresh capture on that DUT
+identifies the selected peer and boot. Other settings still have to match.
+The receipt records the bench revision separately for comparisons against older
+firmware. Posting a status with `--status-repository OWNER/REPO` requires the
+bench checkout to match the package revision.
+
 ### Local checks
 
 From a clean checkout, run Linux preflight (Docker or Podman) and native macOS replay in parallel.

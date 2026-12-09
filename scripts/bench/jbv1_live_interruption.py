@@ -231,7 +231,7 @@ def prepare(runner, original, *, startup_file=STARTUP):
     device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb,
         observation_backend="observer", observer_apk_sha256=runner.args.android_observer_apk_sha256)
     info, app = device.info(), device.package_info(PACKAGE)
-    if info.serial != runner.args.android_serial or (app.version_name, app.version_code) != ("2026.11.04", "2026110400"):
+    if info.serial != runner.args.android_serial or (app.version_name, app.version_code) != j.SELECTED_APP_BUILD.get():
         raise Incomplete("live interruption requires its selected installed tablet tuple")
     timeout = device.screen_timeout_ms()
     if type(timeout) is not int or timeout < 1_800_000:

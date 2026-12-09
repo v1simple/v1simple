@@ -10,6 +10,7 @@ from android import AndroidDevice
 from behavior_capture import jbv1_programming_scenario
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
 from jbv1 import (
+    SELECTED_APP_BUILD,
     Jbv1Driver,
     PACKAGE,
     RECOVERY_FILE as APP_RECOVERY_FILE,
@@ -181,7 +182,7 @@ def run_sweep_writes(runner):
         observer_apk_sha256=digest,
     )
     info, app = device.info(), device.package_info(PACKAGE)
-    if (app.version_name, str(app.version_code)) != ("2026.11.04", "2026110400"):
+    if (app.version_name, app.version_code) != SELECTED_APP_BUILD.get():
         raise Incomplete(
             "sweep writes are not admitted for this installed package tuple"
         )

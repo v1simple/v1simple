@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from android import AndroidDevice, Selector, parse_ui
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
 from jbv1 import (
+    SELECTED_APP_BUILD,
     PACKAGE,
     SUPPORTED_VERSION,
     Jbv1Driver,
@@ -591,7 +592,7 @@ def run_profiles(runner):
     device = AndroidDevice.select(runner.args.android_serial, adb=runner.args.adb or "adb",
         observation_backend=backend, observer_apk_sha256=digest)
     info, app = device.info(), device.package_info(PACKAGE)
-    if (app.version_name, app.version_code) != (SUPPORTED_VERSION, "2026110400"):
+    if (app.version_name, app.version_code) != SELECTED_APP_BUILD.get():
         raise Incomplete("profile adapter is not qualified for this actual package tuple")
     _prepare_awake(runner, device, info, backend=backend, observer_sha256=digest)
     device.launch(PACKAGE)

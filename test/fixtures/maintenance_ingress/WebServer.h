@@ -21,9 +21,11 @@ class IPAddress {
   private:
     uint32_t value_;
 };
+constexpr uint32_t fixtureApIp = 0x0104A8C0u;  // 192.168.4.1
+constexpr uint32_t fixtureStaIp = 0x0200000Au; // 10.0.0.2
 struct SocketState {
     int fd = -1;
-    uint32_t localIp = 1;
+    uint32_t localIp = fixtureApIp;
     bool stopped = false;
     std::string response;
 };

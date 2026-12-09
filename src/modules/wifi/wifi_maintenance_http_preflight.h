@@ -2,8 +2,11 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "wifi_maintenance_write_policy.h"
+#include "wifi_maintenance_interface_policy.h"
 #include "maintenance_write_routes.h"
 
 namespace WifiMaintenanceHttpPreflight {
@@ -142,6 +145,44 @@ inline const char* findBytes(const char* data, const size_t length, const char* 
 inline bool isBodyMethod(const char* begin, const char* end) {
     return equalsIgnoreCase(begin, end, "POST") || equalsIgnoreCase(begin, end, "PUT") ||
            equalsIgnoreCase(begin, end, "PATCH") || equalsIgnoreCase(begin, end, "DELETE");
+}
+
+inline bool matchesHostAddress(const char* begin, const char* end, uint32_t ip) {
+    if (!ip) return false;
+    char address[16];
+    const int length = snprintf(address, sizeof(address), "%u.%u.%u.%u",
+                                unsigned(ip & 255), unsigned((ip >> 8) & 255),
+                                unsigned((ip >> 16) & 255), unsigned(ip >> 24));
+    return end - begin == length && memcmp(begin, address, length) == 0;
+}
+
+// Called only after preflight admits a complete header block.
+inline bool allowsRequestHost(const char* headers, size_t size, bool write,
+                              uint32_t localIp, uint32_t apIp, uint32_t staIp) {
+    if (!WifiMaintenanceInterfacePolicy::allows(localIp, apIp, staIp)) return false;
+    if (!write && localIp == apIp) return true; // captive portal probes
+    const char* limit = findBytes(headers, size, "\r\n\r\n", 4);
+    if (!limit) return false;
+    const char* line = findBytes(headers, size_t(limit + 2 - headers), "\r\n", 2);
+    if (!line) return false;
+    bool found = false;
+    for (line += 2; line < limit; ) {
+        const char* end = findBytes(line, size_t(limit + 2 - line), "\r\n", 2);
+        if (!end || *line == ' ' || *line == '\t') return false;
+        const char* colon = findBytes(line, size_t(end - line), ":", 1);
+        if (!colon || colon == line || colon[-1] == ' ' || colon[-1] == '\t') return false;
+        if (equalsIgnoreCase(line, colon, "Host")) {
+            const char* value = colon + 1;
+            const char* last = end;
+            trim(value, last);
+            if (last - value >= 3 && memcmp(last - 3, ":80", 3) == 0) last -= 3;
+            if (found || !(matchesHostAddress(value, last, apIp) || matchesHostAddress(value, last, staIp)))
+                return false;
+            found = true;
+        }
+        line = end + 2;
+    }
+    return found;
 }
 
 inline Decision applyWriteAdmission(const Decision decision, const bool admitted) {

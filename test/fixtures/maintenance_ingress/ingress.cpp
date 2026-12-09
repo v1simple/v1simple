@@ -56,7 +56,7 @@ class WiFiManager {
 static std::string request(const std::string& path, size_t length, const std::string& type = "application/json",
                            const std::string& method = "POST", const std::string& shape = "maintenance-ui",
                            const std::string& extra = "") {
-    return method + " " + path + " HTTP/1.1\r\nX-V1Simple-Request: " + shape +
+    return method + " " + path + " HTTP/1.1\r\nHost: 192.168.4.1\r\nX-V1Simple-Request: " + shape +
            "\r\nContent-Length: " + std::to_string(length) + "\r\nContent-Type: " + type + "\r\n" + extra + "\r\n";
 }
 static void expectPreflight(const std::string& value, WifiMaintenanceHttpPreflight::Decision expected,
@@ -129,8 +129,8 @@ struct Exchange {
             ingressEvents.push_back(allocated ? "allocate" : "release");
         };
         manager.install();
-        manager.server_.setMaintenanceApIp(IPAddress(1));
-        manager.server_.setLiveStaIp([] { return 2u; });
+        manager.server_.setMaintenanceApIp(IPAddress(fixtureApIp));
+        manager.server_.setLiveStaIp([] { return fixtureStaIp; });
         manager.server_.setWriteAdmission([this] {
             ingressEvents.push_back("admission");
             return manager.admitMaintenanceWriteBeforeBody();
@@ -255,6 +255,37 @@ static void actualRegistrationsAndWrappers() {
 }
 
 static void actualSocketAdmission() {
+    const uint32_t ap = fixtureApIp, sta = fixtureStaIp;
+    auto allowed = [=](uint32_t local, bool write, const std::string& fields) {
+        const std::string headers = "GET / HTTP/1.1\r\n" + fields + "\r\n";
+        return WifiMaintenanceHttpPreflight::allowsRequestHost(headers.data(), headers.size(), write, local, ap, sta);
+    };
+    for (uint32_t local : {ap, sta}) {
+        for (const char* host : {"192.168.4.1", "10.0.0.2", "192.168.4.1:80", "10.0.0.2:80"})
+            assert(allowed(local, true, std::string("hOsT: ") + host + "\r\n"));
+        for (const char* field : {"", "Host: example.invalid\r\n", "Host: 10.0.0.2:8080\r\n",
+                                 "Host: 192.168.4.1\r\nHost: 10.0.0.2\r\n",
+                                 "Host: 192.168.4.1\r\n extra\r\n"})
+            assert(!allowed(local, true, field));
+    }
+    assert(allowed(ap, false, "Host: captive.example\r\n"));
+    assert(!allowed(sta, false, "Host: captive.example\r\n"));
+    for (uint32_t local : {ap, sta}) {
+        Exchange test;
+        test.socket->localIp = local;
+        test.send("GET /generate_204 HTTP/1.1\r\nHost: captive.example\r\n\r\n");
+        if (local == ap) assert(test.count("parse") == 1);
+        else test.preflightRejected(403);
+    }
+    for (uint32_t local : {ap, sta}) {
+        Exchange test;
+        test.socket->localIp = local;
+        auto value = request("/api/v1/profile", 3);
+        value.replace(value.find("192.168.4.1"), std::string("192.168.4.1").size(), "example.invalid");
+        test.send(value + "abc");
+        test.preflightRejected(403);
+    }
+
     for (uint32_t address : {0u, 3u}) {
         Exchange test;
         test.socket->localIp = address;
@@ -265,13 +296,13 @@ static void actualSocketAdmission() {
     }
     {
         Exchange test;
-        test.socket->localIp = 2;
+        test.socket->localIp = sta;
         test.send(request("/api/v1/profile", 3) + "abc");
         assert(test.manager.server_.statusCode == 200);
     }
     {
         Exchange test;
-        test.manager.server_.setLiveStaIp([] { return 1u; });
+        test.manager.server_.setLiveStaIp([] { return fixtureApIp; });
         test.send(request("/api/v1/profile", 3) + "abc");
         assert(test.count("admission") == 0 && test.count("parse") == 0);
         test.tokenCount(0);

@@ -184,7 +184,8 @@ class WifiMaintenanceWebServer final : public WebServer {
             // pinned framework, so admit only the maintenance AP or current
             // saved-network address before parsing the request.
             const uint32_t liveStaIp = liveStaIp_ ? liveStaIp_() : 0;
-            if (!WifiMaintenanceInterfacePolicy::allows(static_cast<uint32_t>(_currentClient.localIP()),
+            acceptedLocalIp_ = static_cast<uint32_t>(_currentClient.localIP());
+            if (!WifiMaintenanceInterfacePolicy::allows(acceptedLocalIp_,
                                                          maintenanceApIp_, liveStaIp)) {
                 _currentClient.stop();
                 _currentClient = NetworkClient();
@@ -311,7 +312,13 @@ class WifiMaintenanceWebServer final : public WebServer {
         WifiMaintenanceHttpPreflight::BodyInfo bodyInfo;
         const WifiMaintenanceHttpPreflight::Decision decision = WifiMaintenanceHttpPreflight::evaluate(
             headerPeek_.data(), static_cast<size_t>(peeked), maintenanceBootMode_, &bodyInfo);
-        if (decision == WifiMaintenanceHttpPreflight::Decision::AllowBodyParsing) {
+        const bool write = decision == WifiMaintenanceHttpPreflight::Decision::AllowBodyParsing;
+        if ((write || decision == WifiMaintenanceHttpPreflight::Decision::AllowFrameworkParsing) &&
+            !WifiMaintenanceHttpPreflight::allowsRequestHost(headerPeek_.data(), size_t(peeked), write,
+                acceptedLocalIp_, maintenanceApIp_, liveStaIp_ ? liveStaIp_() : 0)) {
+            return WifiMaintenanceHttpPreflight::Decision::RejectForbidden;
+        }
+        if (write) {
             const WifiMaintenanceHttpPreflight::Decision admitted = WifiMaintenanceHttpPreflight::applyWriteAdmission(
                 decision, writeAdmission_ && writeAdmission_());
             if (admitted == WifiMaintenanceHttpPreflight::Decision::AllowBodyParsing) {
@@ -375,6 +382,7 @@ class WifiMaintenanceWebServer final : public WebServer {
     }
 
     bool maintenanceBootMode_ = false;
+    uint32_t acceptedLocalIp_ = 0;
     uint32_t maintenanceApIp_ = 0;
     std::function<uint32_t()> liveStaIp_;
     std::function<bool()> writeAdmission_;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the JBV1 release suite on the installed standard candidate."""
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -16,6 +16,7 @@ from build_context import read_partitions
 from check_release_firmware_version import require_release_firmware_version
 from jbv1_release_status import APP_BUILD, STATUS_CONTEXT, status_description
 from jbv1 import PACKAGE, TIMING_CHECKS
+from jbv1_location import GPS_FIXTURE, jacksonville_location
 from jbv1_profile_options import SELECTABLE_KEYS
 from jbv1_quiet import load_detector_model as load_two_slot_model
 from jbv1_sweep_write_recipe import load_detector_model as load_six_slot_model
@@ -167,7 +168,7 @@ def run(args, *, held_lease=None):
             posted_pending = True
         if held_lease is not None and held_lease.fd is None:
             raise Incomplete("Release bench needs an active DUT lease")
-        with (bench.DutLease() if held_lease is None else nullcontext(held_lease)) as lease:
+        with (bench.DutLease() if held_lease is None else nullcontext(held_lease)) as lease, ExitStack() as session:
             target = find_usb_target(args.port)
             if target is None:
                 raise Incomplete("Selected release DUT is unavailable")
@@ -176,6 +177,12 @@ def run(args, *, held_lease=None):
             require_normal(target, identity)
             verify_flash(*target, package / APP_IMAGE)
             require_normal(target, identity)
+            verify_location = None
+            if not getattr(args, "live_gps", False):
+                verify_location = session.enter_context(jacksonville_location(device))
+                summary["android_location"] = dict(GPS_FIXTURE, source="Android test providers")
+            else:
+                summary["android_location"] = {"source": "live"}
             retry_used = False
             incomplete_cases = []
             for suite, option in cases:
@@ -204,6 +211,8 @@ def run(args, *, held_lease=None):
                     atomic_json(output, summary)
                     then = time.monotonic()
                     code = bench.main([*opts, "--out-dir", str(child)], held_lease=lease)
+                    if verify_location:
+                        verify_location()
                     report = json.loads((child / "result.json").read_text())
                     row = {"suite": suite, "attempt": attempt, "directory": child.name,
                            "profile_option": option if suite == "jbv1-profiles" else None,
@@ -269,6 +278,8 @@ if __name__ == "__main__":
     parser.add_argument("--replay-address", help="known Bluetooth address of the controlled upstream detector")
     parser.add_argument("--android-observer-apk-sha256")
     parser.add_argument("--adb", default="adb")
+    parser.add_argument("--live-gps", action="store_true",
+                        help="use the tablet's own location instead of the stationary Jacksonville I-95 fixture")
     parser.add_argument("--base-url")
     parser.add_argument("--ssid")
     parser.add_argument("--case", dest="cases", action="append",

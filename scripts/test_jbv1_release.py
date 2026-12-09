@@ -52,6 +52,7 @@ class ReleaseTests(unittest.TestCase):
                 stack.enter_context(patch.object(release, "find_usb_target", return_value=UsbTarget("port", "dut")))
                 stack.enter_context(patch.object(release, "require_usb_target"))
                 stack.enter_context(patch.object(release.AndroidDevice, "select"))
+                location = stack.enter_context(patch.object(release, "jacksonville_location"))
                 stack.enter_context(patch.object(release, "check_app"))
                 stack.enter_context(patch.object(release, "require_normal"))
                 flash = stack.enter_context(patch.object(release, "verify_flash", side_effect=[
@@ -59,6 +60,8 @@ class ReleaseTests(unittest.TestCase):
                 suite = stack.enter_context(patch.object(release.bench, "main", side_effect=fake_suite))
                 incomplete = flash_changes or gaps == 2
                 self.assertEqual(release.run(args), 2 if incomplete else 0)
+                location.assert_called_once()
+                self.assertEqual(location.return_value.__enter__.return_value.call_count, suite.call_count)
                 self.assertEqual(suite.call_count, len(selected or list(release.release_cases())) + int(gaps > 0))
                 self.assertEqual(flash.call_count, 2)
                 self.assertEqual([call.args[2] for call in status.call_args_list],

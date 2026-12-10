@@ -211,7 +211,9 @@ def _zero_touch_target_change(error, action, driver, context):
     if not isinstance(error, AndroidControlError) or error.code != "controller_rejected_or_uncertain":
         return False
     receipt = dict(error.control_receipt)
-    expected = {"response_admitted": True, "control_error": "target_changed", "action_attempted": "false",
+    if receipt.get("control_error") not in ("target_changed", "target_not_unique"):
+        return False
+    expected = {"response_admitted": True, "action_attempted": "false",
         "accepted": "unknown", "control_action": "validated_area_double_tap", "input_method": "validated_area_double_tap",
         "control_protocol": "4", "control_version": OBSERVER_VERSION, "action_id": "0",
         "target_role": "noninteractive_area", "context_validated": "false", "context_count": "3", "tap_count_requested": "2",
@@ -419,6 +421,8 @@ class _Navigation(_SharedNavigation):
                     raise Incomplete("Current Sweeps precondition refresh is stale, late or from another Android identity")
                 navigation["refreshed_source_id"] = row["source_id"]
                 self.save()
+                if row["fields"].get("screen") == "current_sweeps":
+                    return row
                 continue
             if not _bounds(action.get("host_bounds_ns")) or action["host_bounds_ns"][1] > deadline_ns:
                 raise Incomplete("Current Sweeps input completed outside the original response deadline")

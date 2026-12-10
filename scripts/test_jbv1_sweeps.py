@@ -556,6 +556,9 @@ class NavigationDevice:
                 'helper':('observer_apk_sha256','a'*64),'nonce':('request','bad')}
             if self.fault in mutations:
                 key,value=mutations[self.fault];receipt[key]=value
+            if self.fault in ('changed_target_count', 'dialog_already_visible'):
+                receipt['control_error'] = 'target_not_unique'
+                self.dialog = self.fault == 'dialog_already_visible'
             if self.fault=='missing':del receipt['tap2_up_attempts']
             if self.fault=='payload':
                 payload['context'][0]['selector']['text']='wrong';receipt['request_target_base64']=base64.b64encode(json.dumps(payload).encode()).decode()
@@ -610,6 +613,17 @@ class SweepNavigationRefreshTests(unittest.TestCase):
                 device.dialog=False
                 nav.show_current(deadline_ns=10_000_000)
             self.assertEqual(device.gestures,1)
+
+    def test_changed_target_count_requires_fresh_ui_before_one_gesture(self):
+        for fault, gestures in (("changed_target_count", 1), ("dialog_already_visible", 0)):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                nav, device, driver, proof = self.setup_navigation(directory, fault)
+                with patch.object(subject.time, "monotonic_ns", lambda: device.now):
+                    row = nav.show_current(deadline_ns=10_000_000)
+                self.assertEqual(row["fields"]["screen"], "current_sweeps")
+                self.assertEqual((device.calls, device.gestures), (1 + gestures, gestures))
+                self.assertTrue(proof["current_sweeps_navigation"]["refresh_used"])
+                self.assertEqual(driver.actions[0]["control_receipt"]["action_attempted"], "false")
 
     def test_unknown_attempted_unadmitted_wrong_context_or_expired_cases_do_not_redispatch(self):
         for fault in ('attempted','unknown','touch','missing','unadmitted','other_error','protocol','helper','nonce',

@@ -25,6 +25,25 @@ def snapshot(raw):
 
 
 class SilentRideTests(unittest.TestCase):
+    def test_fixed_zero_speed_uses_the_actual_stationary_switch(self):
+        token = alerts.FIXED_STATIONARY.set(True)
+        self.addCleanup(alerts.FIXED_STATIONARY.reset, token)
+        for enabled in (True, False):
+            settings = {"switches": {"Mute while stationary": enabled}}
+            self.assertIs(alerts.installed_mute_expected("installed", True, settings), enabled)
+            self.assertFalse(alerts.installed_mute_expected("unmuted", True, settings))
+            self.assertTrue(alerts.installed_mute_expected("installed", False, settings))
+            mute_token = alerts.SILENT_RIDE.set(enabled)
+            try:
+                for index in (1, 3, 5):
+                    expected = alerts.phase_expected(index)
+                    self.assertEqual(expected["stationary_speed"], "0")
+                    self.assertEqual("primary_label" in expected, not enabled)
+            finally:
+                alerts.SILENT_RIDE.reset(mute_token)
+        with self.assertRaises(Incomplete):
+            alerts.installed_mute_expected("installed", True, {"switches": {}})
+
     def test_label_and_frequency_must_share_an_alert_row(self):
         def row(*children):
             return node(children="".join(children), **{"class": "android.widget.TableRow"})

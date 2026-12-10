@@ -22,6 +22,7 @@ from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPOR
                   _selector, _timing_primary_idle, _wait_app, observe_jbv1_primary,
                   read_v1_fields)
 from jbv1_controls import _command_valid, _packet
+from jbv1_location import FIXED_STATIONARY, GPS_FIXTURE
 from jbv1_profiles import load_detector_model
 from jbv1_programming_contract import MUTATIONS, _exact, _native_input, find_user_bytes_baseline
 
@@ -102,10 +103,12 @@ def _read_alert_fields(snapshot):
     elif fields.get("frequency") is not None:
         fields.update(primary_label=fields["frequency"], frequency_kind="numeric_radar")
     fields.update(_timing_primary_idle(snapshot.nodes, fields))
+    if SILENT_RIDE.get() or FIXED_STATIONARY.get():
+        speed = one("tvSpeed")
+        fields["stationary_speed"] = speed.text if speed else None
     if SILENT_RIDE.get():
         from jbv1_silent_ride import muted_rows
-        speed = one("tvSpeed")
-        fields.update(muted_rows(snapshot, k_mhz=ALERT_CASES.get()[1][1]), stationary_speed=speed.text if speed else None)
+        fields.update(muted_rows(snapshot, k_mhz=ALERT_CASES.get()[1][1]))
     fields["clear_semantics"] = CLEAR_SCOPE
     return fields
 
@@ -125,6 +128,8 @@ def phase_expected(index):
     if index not in (1, 3, 5):
         return {**base, "primary_idle_observed":True, "primary_idle_label":"L"}
     band, frequency, _, _, _ = ALERT_CASES.get()[(index-1)//2]
+    if FIXED_STATIONARY.get():
+        base["stationary_speed"] = "0"
     if SILENT_RIDE.get():
         return {**base, "counter": "1", "stationary_speed": "0", "silent_ride_" + band: True}
     return {**base, "has_alert":True, "band":band, "counter":"1",
@@ -465,6 +470,15 @@ def _hold(runner, proof, phase, name, *, witness=None):
     runner.camera.mark("jbv1_alert_"+name,phase_index=phase["phase_index"])
 
 
+def installed_mute_expected(mode, fixed_stationary, settings):
+    if mode != "installed" or not fixed_stationary:
+        return mode == "installed"
+    enabled = settings["switches"].get("Mute while stationary")
+    if type(enabled) is not bool:
+        raise Incomplete("Fixed-location alert test requires the installed Mute while stationary switch")
+    return enabled
+
+
 def run_alert_matrix(runner):
     mode = getattr(runner.args, "jbv1_alert_policy", None)
     token = SILENT_RIDE.set(mode == "installed")
@@ -508,12 +522,16 @@ def _run_alert_matrix(runner, mode):
     if initial.boot_id != info.boot_id or not _disconnected_main(initial):
         raise Incomplete("broader alerts require same-boot disconnected Main")
     if mode:
-        from jbv1_silent_ride import prepare
+        from jbv1_silent_ride import prepare, verify_fixture
         initial = prepare(runner, device, mode)
+        if FIXED_STATIONARY.get():
+            SILENT_RIDE.set(installed_mute_expected(mode, True, verify_fixture(runner.directory, mode)))
     proof = {"schema":1,"identity":_identity(runner.expected),"scope":SCOPE,"clear_semantics":CLEAR_SCOPE,
         "checks":[],"stages":[],"phases":[],"connections":[],"collection_completed":False,"fixture":fixture,
         "app_version":app.version_name,"app_db_metadata_fully_restored":False, "alert_policy":mode,
         "k_frequency_mhz":ALERT_CASES.get()[1][1]}
+    if FIXED_STATIONARY.get():
+        proof["fixed_location"] = dict(GPS_FIXTURE)
     path = directory/PROOF_FILE
     model_owner = Path(runner.directory)/RECOVERY_MARKER
     model_return = {"schema":1,"identity":_identity(runner.expected),"original_model":deepcopy(seed),
@@ -833,18 +851,24 @@ def grade_physical_rows(rows, *, expected=None, clear=False, reference=None, las
 def analyze_alert_matrix(directory, *, frames_factory=None):
     proof = json.loads((Path(directory)/"jbv1"/PROOF_FILE).read_bytes())
     mode = proof.get("alert_policy")
+    settings = None
     if mode:
         from jbv1_silent_ride import verify_fixture
-        verify_fixture(directory, mode)
+        settings = verify_fixture(directory, mode)
+    fixed = "fixed_location" in proof
+    if fixed and proof["fixed_location"] != GPS_FIXTURE:
+        raise Incomplete("Alert capture has an unknown fixed location")
     k_mhz = proof.get("k_frequency_mhz", CASES[1][1])
     allowed = (CASES[1][1], POLICY_CASES[1][1]) if mode else (CASES[1][1],)
     if type(k_mhz) is not int or k_mhz not in allowed:
         raise Incomplete("Recorded K frequency is outside the selected fixture")
-    token = SILENT_RIDE.set(mode == "installed")
+    token = SILENT_RIDE.set(installed_mute_expected(mode, fixed, settings))
+    location_token = FIXED_STATIONARY.set(fixed)
     cases_token = ALERT_CASES.set(POLICY_CASES if k_mhz == POLICY_CASES[1][1] else CASES)
     try:
         return _analyze_alert_matrix(directory, frames_factory=frames_factory)
     finally:
+        FIXED_STATIONARY.reset(location_token)
         ALERT_CASES.reset(cases_token)
         SILENT_RIDE.reset(token)
 

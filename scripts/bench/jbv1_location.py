@@ -1,6 +1,7 @@
 """Stationary Android location for JBV1 qualification, held inside the bench lease."""
 
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import re
 from threading import Event, Thread
 import time
@@ -14,6 +15,7 @@ LONGITUDE = -81.547919
 GPS_FIXTURE = {"road": "I-95 northbound, Jacksonville FL", "latitude": LATITUDE,
                "longitude": LONGITUDE, "posted_limit_mph": 65, "motion": "stationary"}
 PERMISSION = ("com.android.shell", "android:mock_location")
+FIXED_STATIONARY = ContextVar("jbv1_fixed_stationary_location", default=False)
 
 
 def provider_block(dump, name):
@@ -99,6 +101,7 @@ def jacksonville_location(device):
                 time.sleep(.2)
         worker = Thread(target=maintain, name="jbv1-location", daemon=True)
         worker.start()
+        cleanup.callback(FIXED_STATIONARY.reset, FIXED_STATIONARY.set(True))
         def check():
             if errors:
                 raise Incomplete("Android stopped receiving fresh Jacksonville fixes") from errors[0]

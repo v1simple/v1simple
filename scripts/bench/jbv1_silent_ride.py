@@ -215,3 +215,4 @@ def verify_fixture(directory, mode):
         ui = SimpleNamespace(raw_xml=raw.decode(), nodes=parse_ui(raw.decode()), foreground_activity=witness["activity"])
         if read_settings(ui) != saved[phase]:
             raise Incomplete("Recorded Silent Ride switches differ from the raw settings hierarchy")
+    return target

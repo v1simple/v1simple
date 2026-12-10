@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
-from jbv1_location import Incomplete, jacksonville_location
+from jbv1_location import FIXED_STATIONARY, Incomplete, jacksonville_location
 
 
 class LocationFixtureTests(unittest.TestCase):
@@ -46,6 +46,7 @@ class LocationFixtureTests(unittest.TestCase):
         def run():
             with jacksonville_location(device) as check:
                 check()
+                self.assertTrue(FIXED_STATIONARY.get())
                 self.assertEqual(mocked, set(names))
                 self.assertEqual(set(fixes), set(names))
                 if failure == "case":
@@ -56,6 +57,7 @@ class LocationFixtureTests(unittest.TestCase):
         else:
             run()
         self.assertEqual((mocked, fixes, mode), (set(), {}, "deny"))
+        self.assertFalse(FIXED_STATIONARY.get())
 
     def test_fix_and_return(self):
         for failure in (None, "inject", "case"):

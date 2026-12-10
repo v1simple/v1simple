@@ -121,6 +121,12 @@ the byte comparison after the final case. Its private `qualification.json`
 records the source commit, application digest, app version, elapsed time and
 per-case results. Exit code 0 means every required case passed with verified
 restoration. Exit code 1 indicates a behavior failure and 2 an inconclusive run.
+The default location is a stationary point on I-95 in Jacksonville. At that
+point the installed-settings case reads JBV1’s **Mute while stationary**
+switch before presenting an alert. Each X, K, and Laser observation must show
+zero speed and the muted row or priority warning selected by that switch.
+The unmuted case temporarily clears the three band switches and verifies
+their original values after a cold restart.
 The run permits one fresh attempt after verified restoration when a camera
 window has a frame gap or the tablet observed the expected timing sequence
 but lacked a complete post-request sample. Both attempts are retained.

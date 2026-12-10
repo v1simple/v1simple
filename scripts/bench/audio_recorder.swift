@@ -8,7 +8,19 @@ import CoreMedia
 import Darwin
 import Foundation
 
-let outputRate: Int32 = 22_050
+var recorderArguments = Array(CommandLine.arguments.dropFirst())
+let outputRate: Int32
+if recorderArguments.first == "--output-rate" {
+    guard recorderArguments.count >= 2, let rate = Int32(recorderArguments[1]),
+          [22_050, 48_000].contains(rate) else {
+        fputs("audio recorder: expected 22050 or 48000 Hz\n", stderr)
+        exit(2)
+    }
+    outputRate = rate
+    recorderArguments.removeFirst(2)
+} else {
+    outputRate = 22_050
+}
 let hostClock = CMClockGetHostTimeClock()
 
 enum AudioFailure: String, Error {
@@ -586,11 +598,27 @@ func run(_ options: Options) throws -> Int32 {
 
 umask(0o077)
 do {
-    if Array(CommandLine.arguments.dropFirst()) == ["--self-test"] {
+    if recorderArguments == ["--request-permission"] || recorderArguments == ["--check-permission"] {
+        if recorderArguments == ["--request-permission"],
+           AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            let answered = DispatchSemaphore(value: 0)
+            AVCaptureDevice.requestAccess(for: .audio) { _ in answered.signal() }
+            _ = answered.wait(timeout: .now() + 60)
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: print("Microphone access granted"); exit(0)
+        case .notDetermined: print("Microphone access is undecided. The live bench requests permission before recording.")
+        case .denied: print("Enable this terminal in System Settings > Privacy & Security > Microphone.")
+        case .restricted: print("Microphone access is restricted by macOS.")
+        @unknown default: print("Unknown macOS microphone authorization status.")
+        }
+        exit(2)
+    }
+    if recorderArguments == ["--self-test"] {
         try selfTest()
         exit(0)
     }
-    let options = try Options(Array(CommandLine.arguments.dropFirst()))
+    let options = try Options(recorderArguments)
     do { exit(try run(options)) }
     catch {
         let payload: [String: Any] = ["schema_version": 1, "event": "finished", "result": "INCOMPLETE",

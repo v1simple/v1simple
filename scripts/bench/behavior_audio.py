@@ -368,7 +368,7 @@ def silence_observation(samples, positive_controls, *, sample_offset=0):
                 "energy_limit_full_scale_squared_seconds": limit * limit * BURST_WINDOW_SAMPLES / SAMPLE_RATE}}
 
 
-def verify_native_recording(directory, sample_count):
+def verify_native_recording(directory, sample_count, *, sample_rate=SAMPLE_RATE):
     """Cross-check actual PCM length against every timestamped input buffer."""
     directory = Path(directory)
     summary_path, timing_path = directory / "native_summary.json", directory / "audio_timing.ndjson"
@@ -424,9 +424,9 @@ def verify_native_recording(directory, sample_count):
         if (summary["first_host_ns"] != first or summary["last_host_ns"] != last
                 or summary["source_buffers"] != len(rows) or summary["source_format"] != source_format
                 or summary["source_sample_frames"] != sum(row["source_sample_frames"] for row in rows)
-                or abs(source_seconds * SAMPLE_RATE - sample_count) > 1.01
-                or abs(source_seconds - summary["source_duration_s"]) > 1 / SAMPLE_RATE
-                or abs(summary["duration_s"] - sample_count / SAMPLE_RATE) > 1 / SAMPLE_RATE):
+                or abs(source_seconds * sample_rate - sample_count) > 1.01
+                or abs(source_seconds - summary["source_duration_s"]) > 1 / sample_rate
+                or abs(summary["duration_s"] - sample_count / sample_rate) > 1 / sample_rate):
             raise Incomplete("Native audio source timeline and encoded sample counts disagree")
         return {**summary, "origin_min_host_ns": math.floor(min(origins)) - 1,
                 "origin_max_host_ns": math.ceil(max(origins)) + 1}

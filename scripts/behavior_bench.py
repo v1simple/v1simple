@@ -137,30 +137,38 @@ class DutLease(ManagedDutLease):
 
 def qualify_candidate(args, directory: Path) -> dict:
     """Bind the retained CI-qualified product separately from the running host tools."""
-    path = (Path(args.candidate_manifest) if args.candidate_manifest else
-            Path(args.firmware).parent / "identity.json").expanduser().resolve()
-    if args.firmware and Path(args.firmware).expanduser().resolve() != path.parent / "firmware.bin":
-        raise Incomplete("Selected firmware is not the retained candidate manifest application")
-    candidate = json.loads(path.read_text())
-    head = candidate.get("head", "")
-    if (not re.fullmatch(r"[0-9a-f]{40}", head) or not head.startswith(args.git)
-            or candidate.get("ci_result") != "PASS" or candidate.get("ci_exit") != 0
-            or (ROOT / ".artifacts/ci-gate-passed.sha").read_text().strip() != head):
-        raise Incomplete("Candidate must have the matching successful exact-commit CI receipt")
-    files = candidate.get("files", {})
-    if not {"firmware.bin", "firmware.elf"} <= files.keys():
-        raise Incomplete("Candidate receipt lacks the application and ELF")
-    for name, expected in files.items():
-        if (Path(name).name != name or name in (".", "..")
-                or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
-                or hashlib.sha256((path.parent / name).read_bytes()).hexdigest() != expected):
-            raise Incomplete("Candidate artifact identity mismatch")
-    image = candidate.get("image")
-    firmware = (path.parent / "firmware.bin").read_bytes()
-    if (image != files["firmware.elf"] or not image.startswith(args.image)
-            or len(firmware) < 208 or firmware[0] != 0xE9
-            or firmware[176:208].hex() != image):
-        raise Incomplete("Application descriptor, ELF and installed image identity disagree")
+    if getattr(args, "release_package", None):
+        from jbv1_release import read_package
+        package = Path(args.release_package).resolve()
+        candidate = read_package(package)
+        if not candidate["source_sha"].startswith(args.git) or candidate["image"] != args.image:
+            raise Incomplete("Qualified release package differs from the selected DUT identity")
+        path = package / "qualification.json"
+    else:
+        path = (Path(args.candidate_manifest) if args.candidate_manifest else
+                Path(args.firmware).parent / "identity.json").expanduser().resolve()
+        if args.firmware and Path(args.firmware).expanduser().resolve() != path.parent / "firmware.bin":
+            raise Incomplete("Selected firmware is not the retained candidate manifest application")
+        candidate = json.loads(path.read_text())
+        head = candidate.get("head", "")
+        if (not re.fullmatch(r"[0-9a-f]{40}", head) or not head.startswith(args.git)
+                or candidate.get("ci_result") != "PASS" or candidate.get("ci_exit") != 0
+                or (ROOT / ".artifacts/ci-gate-passed.sha").read_text().strip() != head):
+            raise Incomplete("Candidate must have the matching successful exact-commit CI receipt")
+        files = candidate.get("files", {})
+        if not {"firmware.bin", "firmware.elf"} <= files.keys():
+            raise Incomplete("Candidate receipt lacks the application and ELF")
+        for name, expected in files.items():
+            if (Path(name).name != name or name in (".", "..")
+                    or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                    or hashlib.sha256((path.parent / name).read_bytes()).hexdigest() != expected):
+                raise Incomplete("Candidate artifact identity mismatch")
+        image = candidate.get("image")
+        firmware = (path.parent / "firmware.bin").read_bytes()
+        if (image != files["firmware.elf"] or not image.startswith(args.image)
+                or len(firmware) < 208 or firmware[0] != 0xE9
+                or firmware[176:208].hex() != image):
+            raise Incomplete("Application descriptor, ELF and installed image identity disagree")
     host_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     host_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
     # Include lazy imports and the shipping adapters used to form expectations,
@@ -1328,6 +1336,7 @@ def main(argv=None, *, held_lease=None):
     parser.add_argument("--git", default="")
     parser.add_argument("--image", default="")
     parser.add_argument("--firmware", help="retained qualified firmware.bin with sibling identity.json")
+    parser.add_argument("--release-package", type=Path, help="extracted qualified standard release")
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
@@ -1381,13 +1390,15 @@ def main(argv=None, *, held_lease=None):
         parser.error("cycles is a run-only selection")
     if args.analysis_dir and args.command != "analyze":
         parser.error("analysis-dir is an analyze-only destination")
+    if args.release_package and (args.command != "run" or args.candidate_manifest or args.firmware):
+        parser.error("--release-package is a separate run-only candidate selection")
     if args.command == "run" and args.suite in AUDIO_SUITES:
-        if not (args.candidate_manifest or args.firmware):
+        if not (args.release_package or args.candidate_manifest or args.firmware):
             parser.error(args.suite + " requires a retained qualified candidate manifest or firmware")
         if not args.microphone or not args.real_v1_off:
             parser.error(args.suite + " requires a named microphone and real-V1-off fixture attestation")
     if args.command == "run" and args.suite == "warning":
-        if not (args.candidate_manifest or args.firmware) or not args.real_v1_off:
+        if not (args.release_package or args.candidate_manifest or args.firmware) or not args.real_v1_off:
             parser.error("warning requires a retained qualified candidate and real-V1-off attestation")
     if args.command == "run" and args.suite in JBV1_SUITES and not args.android_serial:
         parser.error(args.suite + " requires an explicit --android-serial")
@@ -1483,7 +1494,7 @@ def main(argv=None, *, held_lease=None):
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
-            if args.candidate_manifest or args.firmware:
+            if args.release_package or args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)
             if args.suite in AUDIO_SUITES:
                 from behavior_audio import prepare_microphone_recorder

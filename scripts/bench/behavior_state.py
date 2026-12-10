@@ -257,6 +257,7 @@ class HttpDevice:
                 from usb_profiles import canonical_name
                 if not isinstance(fields, dict) or set(fields) != {"name"} or not canonical_name(fields["name"]):
                     raise ValueError("Profile deletion requires one canonical name")
+            if endpoint in ("/api/v1/profile/delete", "/api/settings/restore"):
                 headers["Content-Type"] = "application/json"
                 body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
             else:

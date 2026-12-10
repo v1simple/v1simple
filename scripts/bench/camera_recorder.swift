@@ -944,6 +944,14 @@ func runWriterSelfTest() -> Never {
     defer { try? FileManager.default.removeItem(at: outputURL) }
 
     do {
+        var attempts = 0
+        let accepted = acceptCameraFrame(frameRate: 60) {
+            attempts += 1
+            return attempts == 2
+        }
+        guard accepted, attempts == 2, !acceptCameraFrame(frameRate: 60, attempt: { false }) else {
+            throw NSError(domain: "v1simple.camera.backpressure.selftest", code: 1)
+        }
         var pixelBuffer: CVPixelBuffer?
         let createStatus = CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -1189,14 +1197,14 @@ enum TimingSidecarError: Error {
 final class TimingSidecar {
     private static let batchRecords = 32
     private static let batchBytes = 64 * 1024
-    private let queuedBatches = DispatchSemaphore(value: 4)
+    private let queuedBatches = DispatchSemaphore(value: 8)
     private let diskQueue = DispatchQueue(label: "v1simple.camera.timing-sidecar")
     private let writeBatch: (Data) throws -> Void
     private let closeFile: () throws -> Void
     private let onWriteFailure: (Error) -> Void
 
     // append and finish share the camera delegate queue. Only diskQueue uses
-    // the file and writeFailure. Four queued batches and one current batch bound memory.
+    // the file and writeFailure. Eight queued batches and one current batch bound memory.
     private var pending = Data()
     private var pendingRecords = 0
     private var writeFailure: Error?
@@ -1320,14 +1328,14 @@ func testTimingSidecar() throws {
     defer { releaseWrite.signal() }
     try sidecar.append(row(0)) { markedReady.signal() }
     try require(enteredWrite.wait(timeout: .now() + 5) == .success, 2)
-    for sequence in 1...70 { try sidecar.append(row(sequence)) }
+    for sequence in 1...224 { try sidecar.append(row(sequence)) }
     sidecar.finish { failure = $0; completed.signal() }
     try require(markedReady.wait(timeout: .now()) == .timedOut, 3)
     try require(completed.wait(timeout: .now()) == .timedOut, 4)
     releaseWrite.signal()
     try require(completed.wait(timeout: .now() + 5) == .success, 5)
     try require(markedReady.wait(timeout: .now()) == .success && stopped && failure == nil, 6)
-    try require(actual == (0...70).reduce(into: Data()) { $0.append(row($1)) }, 7)
+    try require(actual == (0...224).reduce(into: Data()) { $0.append(row($1)) }, 7)
 
     let releaseFull = DispatchSemaphore(value: 0)
     defer { releaseFull.signal() }
@@ -1336,7 +1344,7 @@ func testTimingSidecar() throws {
         releaseFull.signal()
     }, closeFile: {}, onWriteFailure: { _ in })
     do {
-        for sequence in 1...160 { try full.append(row(sequence)) }
+        for sequence in 1...288 { try full.append(row(sequence)) }
         throw NSError(domain: "v1simple.camera.sidecar.selftest", code: 8)
     } catch TimingSidecarError.capacity {}
     releaseFull.signal()
@@ -1361,12 +1369,16 @@ func testTimingSidecar() throws {
     try require(try finish(finalizationFailure) != nil, 12)
 }
 
-// At 200 fps the encoder can briefly stop accepting samples for several
+func preservesConsecutiveFrames(frameRate: Int32) -> Bool {
+    frameRate >= 60
+}
+
+// At high frame rates the encoder can briefly stop accepting samples for several
 // frame periods. Preserve the original buffer and timestamps during a bounded
 // wait. If the encoder stays busy, the normal writer-drop record is emitted.
 func acceptCameraFrame(frameRate: Int32, attempt: () throws -> Bool) rethrows -> Bool {
     if try attempt() { return true }
-    guard frameRate >= 200 else { return false }
+    guard preservesConsecutiveFrames(frameRate: frameRate) else { return false }
     let deadline = DispatchTime.now().uptimeNanoseconds + 80_000_000
     while DispatchTime.now().uptimeNanoseconds < deadline {
         Thread.sleep(forTimeInterval: 0.00025)
@@ -2180,8 +2192,8 @@ guard let format = device.formats.first(where: { candidate in
         && dimensions.height == options.height
         && CMFormatDescriptionGetMediaSubType(description) == options.pixelFormat
         && candidate.videoSupportedFrameRateRanges.contains(where: { range in
-            range.minFrameRate <= Double(options.frameRate)
-                && range.maxFrameRate >= Double(options.frameRate)
+            range.minFrameRate <= Double(options.frameRate) + 0.001
+                && range.maxFrameRate >= Double(options.frameRate) - 0.001
         })
 }) else {
     fputs(
@@ -2210,7 +2222,7 @@ let videoOutput = AVCaptureVideoDataOutput()
 // The high-speed recorder grades consecutive source exposures. Let the
 // provider queue them through brief encoder stalls. didDrop and the sidecar
 // still account for any exposure that the provider cannot deliver.
-videoOutput.alwaysDiscardsLateVideoFrames = options.frameRate < 200
+videoOutput.alwaysDiscardsLateVideoFrames = !preservesConsecutiveFrames(frameRate: options.frameRate)
 videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: options.pixelFormat]
 let recorder = FrameRecorder(width: options.width, height: options.height, frameRate: options.frameRate,
                              rawFrameSnapshots: rawFrameSnapshots)
@@ -2231,7 +2243,13 @@ recorder.setSynchronizationClock(synchronizationClock)
 do {
     try device.lockForConfiguration()
     device.activeFormat = format
-    let frameDuration = CMTime(value: 1, timescale: options.frameRate)
+    // Some cameras advertise nominal 60 fps as 60.00024 fps. Use their
+    // exact boundary duration whenever the requested value rounds to it.
+    let rate = Double(options.frameRate)
+    let ranges = format.videoSupportedFrameRateRanges
+    let frameDuration = ranges.first(where: { abs($0.maxFrameRate - rate) < 0.001 })?.minFrameDuration
+        ?? ranges.first(where: { abs($0.minFrameRate - rate) < 0.001 })?.maxFrameDuration
+        ?? CMTime(value: 1, timescale: options.frameRate)
     device.activeVideoMinFrameDuration = frameDuration
     device.activeVideoMaxFrameDuration = frameDuration
     device.unlockForConfiguration()

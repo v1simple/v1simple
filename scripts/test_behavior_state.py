@@ -424,6 +424,17 @@ class DeviceTests(unittest.TestCase):
                     device.request("/api/v1/profile/delete", fields)
             opened.assert_not_called()
 
+    def test_backup_restore_posts_typed_json(self):
+        device = state.HttpDevice("http://localhost:18765")
+        fields = {"_type": "v1simple_backup", "_version": 20, "obdEnabled": False, "obdSavedAddress": ""}
+        with patch.object(device.opener, "open", return_value=io.BytesIO(b'{"success":true}')) as opened:
+            device.request("/api/settings/restore", fields)
+        request = opened.call_args.args[0]
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(request.get_header("X-v1simple-request"), "maintenance-ui")
+        self.assertEqual(json.loads(request.data), fields)
+
     def test_existing_setting_endpoints_keep_exact_form_encoding(self):
         device = state.HttpDevice("http://localhost:18765")
         for endpoint, fields, expected in (

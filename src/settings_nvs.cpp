@@ -1526,17 +1526,14 @@ bool SettingsManager::clearLastV1AddressFallback(const String& addressFilter) {
         Serial.println("[Settings] WARN: Failed to open degraded V1 address fallback for cleanup");
         return false;
     }
-    const bool present = prefs.isKey(kNvsLastConnectedV1Address);
-    String stored;
+    SettingsNvsReader reader(kSettingsV1RuntimeNamespace);
+    const bool present = reader.good() && reader.isKey(kNvsLastConnectedV1Address);
+    if (!reader.good()) return false;
     bool storedMatches = clearAll;
     if (present && !clearAll) {
-        const size_t storedBytes = prefs.getStringLength(kNvsLastConnectedV1Address);
-        stored = prefs.getString(kNvsLastConnectedV1Address, "");
-        // Preferences also returns its empty default on a read/type error.
-        // An unreadable key cannot establish that another address owns it.
+        const String stored = reader.getString(kNvsLastConnectedV1Address, "", true);
         char storedCanonical[18] = {};
-        if (storedBytes == 0 || stored.length() + 1u != storedBytes ||
-            !canonicalizeV1AddressBytes(stored, storedCanonical)) {
+        if (!reader.good() || !canonicalizeV1AddressBytes(stored, storedCanonical)) {
             prefs.end();
             return false;
         }
@@ -1544,8 +1541,8 @@ bool SettingsManager::clearLastV1AddressFallback(const String& addressFilter) {
     }
     if (present && storedMatches) {
         const bool removed = prefs.remove(kNvsLastConnectedV1Address);
-        const bool absent = !prefs.isKey(kNvsLastConnectedV1Address);
-        if (!removed || !absent) {
+        const bool stillPresent = reader.isKey(kNvsLastConnectedV1Address);
+        if (!removed || !reader.good() || stillPresent) {
             prefs.end();
             Serial.println("[Settings] WARN: Failed to clear degraded V1 address fallback");
             return false;

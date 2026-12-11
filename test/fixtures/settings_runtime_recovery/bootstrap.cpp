@@ -437,6 +437,37 @@ void test_pending_delete_retries_before_fallback_bootstrap_without_resurrection(
     }
 }
 
+void test_forgotten_detector_cannot_return_from_a_transiently_unreadable_fallback() {
+    resetBoot();
+    fs::FS filesystem(g_tempRoot / "delete_fallback_lookup");
+    storage.setFilesystem(&filesystem, false);
+    V1DeviceStore catalog;
+    TEST_ASSERT_TRUE(catalog.begin(&filesystem));
+    const char* forgotten = "AA:BB:CC:DD:EE:FF";
+    const char* retained = "11:22:33:44:55:66";
+    TEST_ASSERT_TRUE(catalog.upsertDevice(forgotten));
+    TEST_ASSERT_TRUE(catalog.upsertDevice(retained));
+    seedRuntimeFallback(forgotten);
+
+    // Preferences probes the stored string to answer isKey. A read error
+    // during delete cannot turn a still-present address into proven absence.
+    mock_preferences::set_scalar_read_fault(kSettingsV1RuntimeNamespace, kNvsLastConnectedV1Address,
+                                           PT_STR, ESP_FAIL, 2);
+    mock_nvs::set_read_result(kSettingsV1RuntimeNamespace, kNvsLastConnectedV1Address, ESP_FAIL,
+                              mock_nvs::ReadStage::StringSize);
+    const auto result = settings.deleteV1DeviceTransactional(forgotten, catalog);
+    mock_preferences::scalarReadFaults().clear();
+    mock_nvs::reset();
+    DriveRuntime reboot;
+    MaintenanceRuntime unused;
+    startBoot(false, reboot, unused);
+    const auto devices = reboot.devices_.listDevices();
+    TEST_ASSERT_EQUAL_UINT(1, devices.size());
+    TEST_ASSERT_EQUAL_STRING(retained, devices[0].address.c_str());
+    TEST_ASSERT_EQUAL_INT(V1DeviceMutationStatus::DurablePending, result.status);
+    TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(kSettingsV1RuntimeNamespace, kNvsLastConnectedV1Address));
+}
+
 void test_pending_delete_unreadable_authority_stays_intact_at_boot() {
     for (bool maintenance : {false, true}) {
         for (bool presenceFault : {false, true}) {
@@ -704,6 +735,7 @@ int main() {
     RUN_TEST(test_existing_catalog_admits_only_new_degraded_fallback);
     RUN_TEST(test_unreadable_catalog_retains_fallback_and_catalog_bytes);
     RUN_TEST(test_pending_delete_retries_before_fallback_bootstrap_without_resurrection);
+    RUN_TEST(test_forgotten_detector_cannot_return_from_a_transiently_unreadable_fallback);
     RUN_TEST(test_pending_delete_unreadable_authority_stays_intact_at_boot);
     RUN_TEST(test_empty_or_unavailable_profile_catalog_preserves_references);
     RUN_TEST(test_unreadable_sd_backup_preserves_settings_and_reference_recovery);

@@ -228,6 +228,17 @@ def read_card_frequency(rgb, slot):
     # Translation and character pitch are camera registration parameters. Fit
     # them from observed glyphs, then decode each position from font geometry.
     bright = np.all(rgb > 110, axis=2)
+    # Every pose below reuses overlapping 24x16 cells. Score all of those
+    # exact cells once, retaining the scalar Dice arithmetic and lexical ties.
+    last_x = round(stop - 1 + 5 * 19.5)
+    cells = np.lib.stride_tricks.sliding_window_view(bright[383:413, start:last_x + 16], (24, 16))
+    characters_by_rank = "9876543210."
+    templates = np.stack([CARD_TEMPLATES[character] for character in characters_by_rank])
+    overlaps = (cells[:, :, None, :, :] & templates[None, None, :, :, :]).sum(axis=(-1, -2))
+    totals = cells.sum(axis=(-1, -2))[:, :, None] + templates.sum(axis=(-1, -2))[None, None, :]
+    scores = 2 * overlaps / (totals + 1e-9)
+    digit_choices = np.argmax(scores[:, :, :10], axis=2)
+    digit_scores = np.take_along_axis(scores, digit_choices[:, :, None], axis=2)[:, :, 0]
     best = (-1., None, 0.)
     for y in range(383, 390):
         for x0 in range(start, stop):
@@ -237,13 +248,14 @@ def read_card_frequency(rgb, slot):
                 characters = []
                 for index in range(6):
                     x = round(x0 + index * pitch)
-                    cell = bright[y:y + 24, x:x + 16]
-                    candidates = "." if index == 2 else "0123456789"
-                    ranked = sorted(((card_match_score(cell, CARD_TEMPLATES[character]), character)
-                                     for character in candidates), reverse=True)
-                    score += ranked[0][0]
-                    smallest = min(smallest, ranked[0][0])
-                    characters.append(ranked[0][1])
+                    if index == 2:
+                        glyph_score, character = float(scores[y - 383, x - start, 10]), "."
+                    else:
+                        glyph_score = float(digit_scores[y - 383, x - start])
+                        character = characters_by_rank[int(digit_choices[y - 383, x - start])]
+                    score += glyph_score
+                    smallest = min(smallest, glyph_score)
+                    characters.append(character)
                 average = score / 6
                 if average > best[0]:
                     best = (average, "".join(characters), smallest)

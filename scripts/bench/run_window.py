@@ -14,6 +14,7 @@ import re
 import signal
 import stat
 import subprocess
+import threading
 import sys
 import time
 import urllib.parse
@@ -631,6 +632,88 @@ def try_join_maintenance_wifi(
         if joined.returncode == 0 and joined_expected_network():
             return True
     return False
+
+
+class MaintenanceAssociation:
+    """One cancellable host-network worker, joined before DUT admission.
+
+    The worker executes networksetup only. HTTP and USB proof remain on the
+    owning hardware thread after close() confirms every command has exited.
+    """
+
+    def __init__(self, *, ssid: str, deadline: float,
+                 monotonic: Callable[[], float] = time.monotonic,
+                 process_factory: Callable[..., Any] = subprocess.Popen):
+        self.ssid = ssid
+        self.deadline = deadline
+        self.monotonic = monotonic
+        self.process_factory = process_factory
+        self._stop = threading.Event()
+        self._thread = None
+        self._error = None
+
+    def limit_deadline(self, deadline: float) -> None:
+        self.deadline = min(self.deadline, deadline)
+
+    def start(self) -> None:
+        if self._thread is not None or self._stop.is_set():
+            raise RuntimeError("maintenance association cannot be started twice")
+        self._thread = threading.Thread(target=self._associate, name="bench-host-association")
+        self._thread.start()
+
+    def _execute(self, command, *, timeout, **_kwargs):
+        if self._stop.is_set() or self.monotonic() >= self.deadline:
+            raise subprocess.SubprocessError("maintenance association stopped")
+        process = self.process_factory(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+        command_deadline = min(self.deadline, self.monotonic() + timeout)
+        try:
+            while not self._stop.is_set():
+                remaining = min(command_deadline, self.deadline) - self.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired("maintenance association command", timeout)
+                try:
+                    stdout, stderr = process.communicate(timeout=min(.05, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                return subprocess.CompletedProcess([], process.returncode, stdout, stderr)
+            raise subprocess.SubprocessError("maintenance association stopped")
+        finally:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    process.communicate(timeout=1)
+            if process.poll() is None:
+                raise RuntimeError("maintenance association command exit is unconfirmed")
+
+    def _associate(self) -> None:
+        try:
+            while not self._stop.is_set() and self.monotonic() < self.deadline:
+                joined = try_join_maintenance_wifi(ssid=self.ssid, run=self._execute,
+                    timeout_s=min(30., self.deadline - self.monotonic()), monotonic=self.monotonic)
+                if joined or self._stop.wait(.25):
+                    return
+        except BaseException as exc:
+            # Command arguments may contain a password. Retain only the type.
+            self._error = type(exc).__name__
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+            if self._thread.is_alive():
+                raise RuntimeError("maintenance association worker did not stop")
+        if self._error is not None:
+            raise RuntimeError("maintenance association worker failed: " + self._error)
 
 
 def parse_auto_push_selection(line: str) -> dict[str, Any] | None:

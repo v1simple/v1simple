@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import wave
@@ -697,6 +698,22 @@ class WriteAndReplayTests(unittest.TestCase):
             microphone.finish.assert_called_once_with(False)
             self.assertIs(runner.replay, replay)  # Caller owns emulator cleanup.
             self.assertEqual(runner.plan["audio"][0]["completed"], False)
+
+    def test_audio_persistence_change_uses_the_evidence_recording_owner(self):
+        case = subject.cases_at_level("audio", 50)[0]
+        audio = {"voiceVolume": 50}
+        configured_audio = {**audio, **subject.audio_patch(case)}
+        slots = {"enabled": False, "activeSlot": 0, "slots": [{"alertPersist": 3}]}
+        configured_slots = {"enabled": False, "activeSlot": 0, "slots": [{"alertPersist": 0}]}
+        http = mock.Mock()
+        http.request.side_effect = [audio, {"success": True}, configured_audio, slots, slots,
+                                    configured_slots, {"success": True}]
+        runner = SimpleNamespace(mode=mock.Mock(), journal=mock.Mock(), http=http,
+                                 set_persistence=mock.Mock())
+        result = subject.configure(runner, case)
+        runner.set_persistence.assert_called_once_with(0, slots, 0)
+        http.persistence.assert_not_called()
+        self.assertEqual(result, {"audio": configured_audio, "slots": configured_slots})
 
     def test_lost_write_response_gets_one_authoritative_read_no_second_write(self):
         http = mock.Mock()

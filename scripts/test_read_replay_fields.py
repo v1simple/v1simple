@@ -19,6 +19,15 @@ from bench.read_replay_fields import CARD_TEMPLATES, read_pixels, secondary_iden
 
 
 class ReadReplayFieldsTest(unittest.TestCase):
+    def test_frequency_template_ties_keep_reverse_lexical_choice_and_input_pixels(self):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[382:413, 482:640] = 240
+        original = image.copy()
+        templates = {character: np.ones((24, 16), dtype=bool) for character in "0123456789."}
+        with mock.patch.dict(reader.CARD_TEMPLATES, templates):
+            self.assertEqual(reader.read_card_frequency(image, 0), (True, "99.999"))
+        np.testing.assert_array_equal(image, original)
+
     @staticmethod
     def radar_frame():
         image = np.zeros((720, 1280, 3), dtype=np.uint8)

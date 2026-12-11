@@ -359,15 +359,35 @@ class HttpDevice:
                 raise Incomplete("Invalid profile readiness schema") from exc
             return value
 
-    def persistence(self, slot: int, expected_before: dict, value: int) -> None:
+    def persistence(self, slot: int, expected_before: dict, value: int, *,
+                    evidence_path: Path | None = None, timeout_s: float = 30) -> None:
+        """Retry only an explicit busy rejection whose complete state is unchanged.
+
+        Lost/ambiguous responses never authorize another POST. All writes,
+        independent readbacks and busy-preservation witnesses are retained.
+        """
         validate_persistence_intent({"slot": slot, "value": value})
         validate_slots(expected_before)
+        if type(timeout_s) not in (int, float) or not 0 < timeout_s <= 60:
+            raise ValueError("Invalid persistence write budget")
+        deadline = time.monotonic() + timeout_s
+        evidence = {"policy": "busy_preserving_retry_v1", "slot": slot, "value": value,
+                    "before": deepcopy(expected_before), "attempts": []}
+
+        def retain():
+            if evidence_path is not None:
+                atomic_json(evidence_path, evidence)
+
+        def remaining():
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise Incomplete("Persistence write/readback budget exhausted")
+            return budget
+
         profile = expected_before["slots"][slot]["profile"]
-        if profile:
-            self.wait_profile_readable(profile)
-        # The profile read may have waited for the deferred SD backup. Compare
-        # all slot fields again after that wait, before the sole POST.
-        current = self.request(ENDPOINTS["slots"])
+        original_profile = self.wait_profile_readable(profile, remaining()) if profile else None
+        evidence["profile_before"] = original_profile
+        current = self.request(ENDPOINTS["slots"], timeout_s=remaining())
         validate_slots(current)
         if current != expected_before:
             raise Incomplete("Slot configuration changed before the requested write")
@@ -375,24 +395,71 @@ class HttpDevice:
         fields = {"slot": slot, "profile": row["profile"], "alertPersist": value}
         if not row["profile"]:
             fields["clearProfile"] = True
-        # At most one write. A lost response is resolved by a separate complete read.
-        error = None
-        try:
-            self.request("/api/autopush/slot", fields)
-        except Exception as exc:
-            error = exc
-        try:
-            actual = self.request(ENDPOINTS["slots"])
-            validate_slots(actual)
-        except Exception as exc:
-            detail = f"; write response: {error}" if error is not None else ""
-            raise Incomplete("Persistence readback unavailable" + detail) from exc
         expected = deepcopy(current)
         expected["slots"][slot]["alertPersist"] = value
-        if actual != expected:
-            if error is not None:
-                raise Incomplete("Persistence write outcome could not be confirmed: " + str(error)) from error
-            raise BehaviorFailure("Saved persistence did not match authoritative readback")
+        for index in range(3):
+            remaining()
+            attempt = {"index": index + 1, "fields": deepcopy(fields),
+                       "started_ns": time.monotonic_ns(), "response": "UNKNOWN"}
+            evidence["attempts"].append(attempt)
+            retain()
+            error = None
+            try:
+                reply = self.request("/api/autopush/slot", fields, timeout_s=remaining())
+                attempt["response"] = {"status": "accepted", "body": reply}
+            except Exception as exc:
+                error = exc
+                attempt["response"] = {"status": "uncertain", "error": str(exc)}
+                if isinstance(exc, DeviceHttpError):
+                    attempt["response"].update(status="busy" if exc.profile_storage_busy else "rejected",
+                                               http_status=exc.status, payload=exc.payload)
+            retain()
+            try:
+                actual = self.request(ENDPOINTS["slots"], timeout_s=remaining())
+                validate_slots(actual)
+            except Exception as exc:
+                detail = f"; write response: {error}" if error is not None else ""
+                raise Incomplete("Persistence readback unavailable" + detail) from exc
+            attempt["readback"] = actual
+            attempt["finished_ns"] = time.monotonic_ns()
+            retain()
+            remaining()
+            busy = isinstance(error, DeviceHttpError) and error.profile_storage_busy
+            if busy:
+                if actual != current:
+                    attempt["preservation"] = "FAIL"
+                    retain()
+                    raise BehaviorFailure("Busy persistence rejection changed slot configuration")
+                if profile:
+                    observed_profile = self.wait_profile_readable(profile, remaining())
+                    attempt["profile_readback"] = observed_profile
+                    if observed_profile != original_profile:
+                        attempt["preservation"] = "FAIL"
+                        retain()
+                        raise BehaviorFailure("Busy persistence rejection changed the assigned profile")
+                attempt["preservation"] = "PASS"
+                retain()
+                if index == 2:
+                    raise Incomplete("Persistence busy refusals preserved state; save recovery remains untested")
+                # Yield only after a proven refusal. Recheck all owned state
+                # after the wait before another mutation is authorized.
+                time.sleep(min(.25, remaining()))
+                current = self.request(ENDPOINTS["slots"], timeout_s=remaining())
+                validate_slots(current)
+                if current != expected_before:
+                    raise Incomplete("Slot configuration changed before the busy retry")
+                if profile and self.wait_profile_readable(profile, remaining()) != original_profile:
+                    raise Incomplete("Assigned profile changed before the busy retry")
+                continue
+            if isinstance(error, DeviceHttpError):
+                raise Incomplete("Persistence request was rejected: " + str(error)) from error
+            if actual != expected:
+                if error is not None:
+                    raise Incomplete("Persistence write outcome could not be confirmed: " + str(error)) from error
+                raise BehaviorFailure("Saved persistence did not match authoritative readback")
+            evidence["result"] = "PASS"
+            retain()
+            return
 
     def preview_start(self) -> tuple[int, int]:
         self.request("/api/display/preview/clear", {})

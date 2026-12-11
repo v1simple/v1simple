@@ -763,8 +763,10 @@ class CaptureTests(unittest.TestCase):
         camera = mock.Mock()
         camera.stop.return_value = {"result": "CAPTURE_FAILED"}
         session = subject.CaptureSession(self.root / "camera", camera_factory=lambda *args: camera,
-            preflight=lambda _: {"result": "INCONCLUSIVE"})
-        with self.assertRaisesRegex(subject.CaptureError, "SCAN"):
+            preflight=lambda _: {"result": "INCONCLUSIVE", "diagnostics": [{
+                "message": "camera capture could not start", "measured": {"errors": ["Swift module conflict"]},
+            }]})
+        with self.assertRaisesRegex(subject.CaptureError, "Swift module conflict"):
             session.start()
         camera.stop.assert_called_once_with(False)
         with self.assertRaisesRegex(subject.CaptureError, "twice"):
@@ -793,6 +795,7 @@ class CaptureTests(unittest.TestCase):
         def stopped():
             events.append("recorder_stopped")
             camera.process = None
+            camera.recorder_returncode = 0
 
         def verify():
             events.append("video_verification")
@@ -889,6 +892,158 @@ class CaptureTests(unittest.TestCase):
             self.frames().decoded_samples(900_000_000, 1_800_000_000)
         with self.assertRaisesRegex(subject.CaptureError, "verified camera timeline"):
             self.frames(decoder_shift=.001).decoded_samples(1_200_000_000, 1_800_000_000)
+
+
+class DeferredCameraTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_release_precedes_file_worker_and_no_worker_calls_camera_controls(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        camera = camera_capture.CameraCapture(self.root / "camera", 1)
+        camera.out_dir.mkdir()
+        camera.process = mock.Mock()
+        events = []
+        lane = threading.get_ident()
+        def stopped():
+            self.assertEqual(threading.get_ident(), lane)
+            camera.recorder_returncode = 0
+            camera.process = None
+            events.append("recorder-closed")
+        def controls():
+            self.assertEqual(threading.get_ident(), lane)
+            events.append("hardware-profile")
+        def verify():
+            self.assertNotEqual(threading.get_ident(), lane)
+            events.append("file-verification")
+            return {"status": "verified"}
+        for name in ("video_path", "frame_timing_path", "video_timing_verification_path", "preflight_path"):
+            getattr(camera, name).write_bytes(b"retained")
+        with mock.patch.object(camera, "_stop_process", side_effect=stopped), \
+                mock.patch.object(camera, "_validate_live_profile", side_effect=controls) as live, \
+                mock.patch.object(camera, "_verify_video_timing", side_effect=verify) as video, \
+                mock.patch.object(camera, "_probe_video", return_value={"duration_seconds": 2., "width": 1280, "height": 720, "average_frame_rate": 200.}), \
+                mock.patch.object(camera, "_validate_recording_profile", return_value={"result": "PASS"}), \
+                mock.patch.object(camera, "_extract_video_still", side_effect=lambda video, path, when: path.write_bytes(b"retained")):
+            camera.release(after_recording=lambda: events.append("device-restored"))
+            self.assertEqual(events, ["recorder-closed", "hardware-profile", "device-restored"])
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                result = pool.submit(camera.finalize, True).result(timeout=3)
+            self.assertEqual(result["result"], "CAPTURED")
+            self.assertEqual(camera.stop(True), result)
+            live.assert_called_once()
+            video.assert_called_once()
+        self.assertEqual(events[-1], "file-verification")
+
+    def test_unconfirmed_process_exit_blocks_deferred_finalization(self):
+        camera = camera_capture.CameraCapture(self.root / "camera", 1)
+        camera.process = mock.Mock()
+        recovered = mock.Mock()
+        with mock.patch.object(camera, "_stop_process"), \
+                mock.patch.object(camera, "_validate_live_profile") as controls:
+            with self.assertRaisesRegex(RuntimeError, "exit is unconfirmed"):
+                camera.release(after_recording=recovered)
+            recovered.assert_called_once()
+            controls.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "positively released"):
+                camera.finalize(True)
+            # Losing the process reference after a failed reap must not let a
+            # second close attempt claim that no camera was ever started.
+            camera.process = None
+            with self.assertRaisesRegex(RuntimeError, "exit is unconfirmed"):
+                camera.release()
+
+    def test_session_releases_before_queued_work_and_missing_media_never_passes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        camera = mock.Mock()
+        started, unblock = threading.Event(), threading.Event()
+        def finalize(completed):
+            started.set()
+            if not unblock.wait(2):
+                raise RuntimeError("fixture was not released")
+            raise RuntimeError("missing original movie")
+        camera.finalize.side_effect = finalize
+        session = subject.CaptureSession(self.root / "session", camera_factory=lambda *args: camera)
+        with self.assertRaisesRegex(subject.CaptureError, "must be released"):
+            session.finalize()
+        session.release(True)
+        camera.release.assert_called_once()
+        self.assertTrue(session._markers.closed)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(session.finalize)
+            self.assertTrue(started.wait(1))
+            self.assertFalse(pending.done())
+            self.assertIsNone(session.result)
+            self.assertFalse((session.out_dir / "behavior_capture_result.json").exists())
+            unblock.set()
+            result = pending.result(timeout=2)
+        self.assertEqual(result["result"], "CAPTURE_FAILED")
+        self.assertEqual(session.finalize(), result)
+        camera.finalize.assert_called_once_with(True)
+        self.assertIn("missing original movie", result["errors"][0])
+
+
+class BatchedDecodeTests(unittest.TestCase):
+    def result(self, *, count=2, metadata=None):
+        if metadata is None:
+            metadata = ("[Parsed_showinfo] config in time_base: 1/30000\n"
+                        "[Parsed_showinfo] n: 0 pts: 30000 pts_time:1 fmt:rgb24 s:1280x720\n"
+                        "[Parsed_showinfo] n: 1 pts: 36000 pts_time:1.2 fmt:rgb24 s:1280x720\n")
+        return mock.Mock(stdout=b"\x01" * (count * 1280 * 720 * 3), stderr=metadata.encode())
+
+    def test_batch_preserves_original_rgb_and_absolute_pts(self):
+        result = self.result()
+        with mock.patch.object(subject.subprocess, "run", return_value=result) as launch:
+            decoded = subject.decode_original_frames(Path("original.mov"), [1., 1.2])
+        self.assertEqual([pts for pts, _ in decoded], [1., 1.2])
+        self.assertTrue(all(rgb.shape == (720, 1280, 3) and (rgb == 1).all() for _, rgb in decoded))
+        command = launch.call_args.args[0]
+        self.assertIn("-copyts", command)
+        self.assertNotIn("-skip_frame", command)
+        self.assertEqual(command[command.index("-frames:v") + 1], "2")
+
+    def test_missing_frames_metadata_wrong_size_or_pts_cannot_pass(self):
+        metadata = self.result().stderr.decode()
+        failures = (
+            self.result(count=1),
+            self.result(metadata=metadata.splitlines()[0] + "\n"),
+            self.result(metadata=metadata.replace("s:1280x720", "s:640x360")),
+            self.result(metadata=metadata.replace("pts: 36000", "pts: 38000")),
+            self.result(metadata=metadata.replace("n: 1", "n: 0")),
+            self.result(metadata=metadata.replace("time_base: 1/30000", "time_base: 1/0")),
+            self.result(metadata=metadata + "config in time_base: 1/60000\n"),
+        )
+        for result in failures:
+            with self.subTest(stderr=result.stderr[:100]), \
+                    mock.patch.object(subject.subprocess, "run", return_value=result), \
+                    self.assertRaises(subject.CaptureError):
+                subject.decode_original_frames(Path("original.mov"), [1., 1.2])
+
+    def test_failed_media_process_cannot_return_observations(self):
+        with mock.patch.object(subject.subprocess, "run", side_effect=subject.subprocess.TimeoutExpired("ffmpeg", 30)), \
+                self.assertRaises(subject.CaptureError):
+            subject.decode_original_frames(Path("original.mov"), [1., 1.2])
+
+    def test_default_reader_batches_but_preserves_source_selection_and_checks(self):
+        frames = subject.RecordedFrames.__new__(subject.RecordedFrames)
+        frames.video = Path("original.mov")
+        frames.host = [1_000_000_000 + index * 5_000_000 for index in range(2001)]
+        frames.pts = [index * .005 for index in range(2001)]
+        frames.decoder = subject.decode_original_frame
+        def decode(video, times):
+            return [(when, "original-rgb") for when in times]
+        with mock.patch.object(subject, "decode_original_frames", side_effect=decode) as batch:
+            samples = frames.decoded_samples(1_000_000_000, 7_400_000_000)
+        self.assertEqual([len(call.args[1]) for call in batch.call_args_list], [16, 16, 1])
+        self.assertEqual(len(samples), 33)
+        self.assertEqual(samples[-1]["host_monotonic_ns"], 7_400_000_000)
+        with mock.patch.object(subject, "decode_original_frames", return_value=[(.001, "unbound-rgb")] * 16), \
+                self.assertRaisesRegex(subject.CaptureError, "verified camera timeline"):
+            frames.decoded_samples(1_000_000_000, 4_000_000_000)
 
 
 class NativePresenceTests(unittest.TestCase):

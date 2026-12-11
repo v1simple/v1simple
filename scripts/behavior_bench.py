@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from bisect import bisect_left, bisect_right
 from contextlib import nullcontext
+from contextvars import copy_context
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -36,7 +37,7 @@ from behavior_state import (BehaviorFailure, DeviceHttpError, HttpDevice, Incomp
                             atomic_json, differences, result_status, semantic_snapshot as semantic_snapshot, verify_identity)
 from behavior_visual import (observe_frame, evaluate_palette, evaluate_clearance,
                              evaluate_card_clearance, evaluate_takeover)
-from run_window import DutLease as ManagedDutLease, try_join_maintenance_wifi
+from run_window import DutLease as ManagedDutLease, try_join_maintenance_wifi, MaintenanceAssociation
 
 SENTINELS = {"red": 0xF800, "green": 0x07E0, "blue": 0x001F,
              "cyan": 0x07FF, "magenta": 0xF81F, "yellow": 0xFFE0}
@@ -50,7 +51,10 @@ AUDIO_SUITES = ("audio", "k-volume", "acceptance")
 JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 MAINTENANCE_JOIN_SECONDS = 120
+MAINTENANCE_FAST_PROBE_SECONDS = .5
 AUDIO_CHECKS = audio_check_names("audio")
+IDLE_CAMERA_RECIPE_SUITES = frozenset(("warning", "jbv1", "jbv1-dut-reset",
+                                      "jbv1-multiple-alerts", "jbv1-dark-display"))
 
 
 def required_checks(suite: str, *, profile_option="laser") -> set[str]:
@@ -241,7 +245,7 @@ class LoggedLink(usb.SerialLink):
         self.log = output.open("xb")
 
     def read(self, count):
-        raw = super().read(count)
+        raw = self.read_available(count) if getattr(self, "responsive_reads", False) else super().read(count)
         if raw:
             self.log.write(json.dumps({"host_monotonic_ns": time.monotonic_ns(),
                                       "bytes_hex": raw.hex()}).encode() + b"\n")
@@ -251,6 +255,224 @@ class LoggedLink(usb.SerialLink):
     def finish(self):
         self.close()
         self.log.close()
+
+
+class IdleCameraAdmission:
+    """An explicit pending registration, without a recorder or optical claims."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.released = False
+
+    def mark(self, *args, **kwargs):
+        raise Incomplete("Camera evidence cannot be marked before idle registration")
+
+    def health_problem(self):
+        raise Incomplete("Camera health cannot be inferred before idle registration")
+
+    def release(self, completed, *, after_recording=None):
+        if completed:
+            raise Incomplete("A completed camera case lacks its idle registration")
+        if not self.released:
+            self.released = True
+            if after_recording is not None:
+                after_recording()
+
+    def finalize(self):
+        if not self.released:
+            raise Incomplete("Pending camera admission has not been closed")
+        return {"result": "INCOMPLETE", "collection_completed": False,
+                "reason": "idle_camera_registration_not_performed"}
+
+    def finish(self, completed, *, after_recording=None):
+        self.release(completed, after_recording=after_recording)
+        return self.finalize()
+
+
+class SharedDutSession:
+    """One leased release group with durable per-child rollback and NORMAL return.
+
+    This Python-only opt-in never weakens stand-alone restoration. A cached
+    baseline is reusable only across an unchanged, independently identified
+    maintenance boot while the same DUT lease remains held.
+    """
+
+    def __init__(self, directory, *, held_lease, serial):
+        self.directory = Path(directory)
+        self.pending_path = self.directory / "session-return.json"
+        self.lease = held_lease
+        self.serial = serial
+        self.original = self.usb_identity = self.expected = None
+        self.cache = None
+        self.pending_child = None
+        self.fault = None
+        self.active = False
+        self.final_status = None
+        self._args = None
+
+    def __enter__(self):
+        if self.lease is None or self.lease.fd is None:
+            raise Incomplete("Shared DUT session requires its live outer lease")
+        private_output(str(self.directory))
+        self.active = True
+        self._save("awaiting_first_child")
+        return self
+
+    def _save(self, stage):
+        atomic_json(self.pending_path, {"schema": 1, "stage": stage,
+            "serial": self.serial, "original": self.original,
+            "usb_identity": self.usb_identity, "expected": self.expected,
+            "pending_child": str(self.pending_child) if self.pending_child else None,
+            "last_child": self.cache.get("directory") if self.cache else None,
+            "fault": self.fault, "final_status": self.final_status,
+            "restoration": "verified" if stage == "returned" else "required"})
+
+    def matches_boundary(self, status, identity):
+        if not self.active or self.fault or self.pending_child is not None or self.lease.fd is None:
+            return False
+        try:
+            expected = {"git": identity.get("git", identity.get("source", "")[:7]),
+                        "image": identity.get("image", identity.get("elf", "")[:9])}
+            verify_identity(status, expected)
+            if (status.get("busy") is not False or type(status.get("boot")) is not int
+                    or not 0 <= status["boot"] <= 0xffffffff
+                    or type(status.get("slot")) is not int or status["slot"] not in range(3)
+                    or type(status.get("persist")) is not int or status["persist"] not in range(6)
+                    or type(status.get("enabled")) is not bool):
+                return False
+            if self.original is None:
+                return status.get("mode") == "normal" and status.get("driveReady") is True
+            return (self.cache is not None and status.get("mode") == "maintenance"
+                    and status.get("boot") == self.cache["status"]["boot"]
+                    and all(status.get(key) == self.cache["status"].get(key)
+                            for key in ("git", "image", "slot", "persist", "enabled")))
+        except (Incomplete, KeyError, TypeError, AttributeError):
+            return False
+
+    def attach(self, runner, current):
+        if not self.matches_boundary(current, runner.expected):
+            raise Incomplete("Shared DUT admission does not match its verified previous boundary")
+        identity = tuple(runner.link.identity or ())
+        if len(identity) != 4 or identity[:2] != ("serial_number", self.serial):
+            raise Incomplete("Shared DUT session selected a different USB board")
+        if self.usb_identity is not None and identity != self.usb_identity:
+            raise Incomplete("Shared DUT USB identity changed between cases")
+        if self.original is None:
+            self.original = deepcopy(current)
+            self.usb_identity = identity
+            self.expected = dict(runner.expected)
+        self._args = runner.args
+        self.pending_child = runner.directory
+        self._save("child_active")
+        runner.plan["shared_session"] = {"receipt": str(self.pending_path),
+            "original_mode": "normal", "admission": "fresh" if self.cache is None else "cached",
+            "initial_status": deepcopy(current),
+            "source_child": self.cache["directory"] if self.cache else None,
+            "source_journal_sha256": self.cache["journal_sha256"] if self.cache else None}
+
+    def baseline(self, runner, maintenance):
+        if self.cache is None:
+            return None
+        if (tuple(runner.link.identity or ()) != self.usb_identity
+                or maintenance != self.cache["status"]
+                or self.pending_child != runner.directory):
+            raise Incomplete("Shared baseline has a different USB identity or maintenance boot")
+        journal_path = Path(self.cache["directory"]) / "recovery.json"
+        if hashlib.sha256(journal_path.read_bytes()).hexdigest() != self.cache["journal_sha256"]:
+            raise Incomplete("Shared baseline source journal changed")
+        # The DUT lease cannot exclude a browser on the maintenance AP.
+        # Reuse the proved durability boundary, never stale mutable contents.
+        snapshot = runner.http.snapshot()
+        raw, profiles = runner.device.backup()
+        drift = differences(semantic_snapshot(self.cache["snapshot"]), semantic_snapshot(snapshot))
+        if drift or raw != self.cache["raw"] or not usb.same_bundle(profiles, self.cache["profiles"]):
+            raise Incomplete("Settings changed between shared DUT cases: " + ", ".join(drift[:12]))
+        documents = runner.full_profiles(snapshot) if self.cache["documents"] is not None else None
+        if documents != self.cache["documents"]:
+            raise Incomplete("Saved profile documents changed between shared DUT cases")
+        result = deepcopy(self.cache)
+        result.update(snapshot=snapshot, raw=raw, profiles=profiles, documents=documents)
+        runner.plan["shared_session"]["fresh_readback_verified"] = True
+        return result
+
+    def wait_ready(self, device, status):
+        """A valid busy state may settle; an unexpected reboot cannot."""
+        deadline = time.monotonic() + getattr(device, "mode_timeout", 45)
+        original = deepcopy(status)
+        while True:
+            verify_identity(status, self.expected)
+            if (type(status.get("boot")) is not int or not 0 <= status["boot"] <= 0xffffffff
+                    or type(status.get("slot")) is not int or status["slot"] not in range(3)
+                    or type(status.get("persist")) is not int or status["persist"] not in range(6)
+                    or type(status.get("enabled")) is not bool):
+                raise Incomplete("Shared return lacks complete runtime identity and configuration")
+            if any(status.get(key) != original.get(key) for key in ("mode", "boot", "slot", "persist", "enabled")):
+                raise Incomplete("Shared return changed its boot or runtime configuration while settling")
+            if (status.get("busy") is False
+                    and (status.get("mode") != "normal" or status.get("driveReady") is True)):
+                return status
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Incomplete("Shared DUT return did not settle within its readiness budget")
+            time.sleep(min(.1, remaining))
+            status = device.status(timeout=min(2, remaining), attempts=1)
+
+    def record_return(self, runner, snapshot, raw, profiles, final, documents):
+        if (self.lease.fd is None or self.pending_child != runner.directory or final.get("mode") != "maintenance"
+                or final.get("busy") is not False or tuple(runner.link.identity or ()) != self.usb_identity):
+            raise Incomplete("Shared DUT return did not preserve its selected maintenance boundary")
+        verify_identity(final, self.expected)
+        self.cache = {"snapshot": deepcopy(snapshot), "raw": bytes(raw),
+            "profiles": deepcopy(profiles), "documents": deepcopy(documents),
+            "status": deepcopy(final), "directory": str(runner.directory),
+            "journal_sha256": hashlib.sha256(runner.journal.path.read_bytes()).hexdigest()}
+        self.pending_child = None
+        self._save("child_restored")
+
+    def fail(self, reason, child=None):
+        self.fault = str(reason)
+        if child is not None:
+            self.pending_child = Path(child)
+        self._save("recovery_required")
+
+    def invalidate(self):
+        self.cache = None
+
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            if self.lease.fd is None:
+                raise Incomplete("Shared DUT return lost its exclusive lease")
+            if self.original is not None:
+                # A separate log keeps the original child evidence immutable.
+                # A failed rollback still gets a best-effort NORMAL return,
+                # with the child recovery folder retained in the pending marker.
+                link = LoggedLink(self._args.port, self.directory / "usb-return.ndjson", self.usb_identity)
+                try:
+                    device = usb.Device(usb.Client(link))
+                    actual = device.status()
+                    if tuple(link.identity or ()) != self.usb_identity:
+                        raise Incomplete("Shared session return selected a different USB board")
+                    verify_identity(actual, self.expected)
+                    final = device.mode("normal", actual)
+                    final = self.wait_ready(device, final)
+                    verify_identity(final, self.expected)
+                    if (final.get("mode") != "normal" or final.get("driveReady") is not True
+                            or final.get("busy") is not False):
+                        raise Incomplete("Shared session did not return V2 to NORMAL")
+                    self.final_status = final
+                finally:
+                    link.finish()
+            if self.pending_child is not None or self.fault:
+                self._save("recovery_required")
+                raise Incomplete(f"Shared DUT cleanup needs inspection: {self.pending_path}")
+            self._save("returned")
+        except BaseException as error:
+            self.fault = str(error)
+            self._save("recovery_required")
+            raise
+        finally:
+            self.active = False
+        return False
 
 
 class Runner:
@@ -263,10 +485,17 @@ class Runner:
             "ssid": args.ssid or saved_connection.get("ssid", DEFAULT_SSID),
         }
         self.http = HttpDevice(self.connection["base_url"])
+        self.http_mutations = []
+        self._last_normal_status = None
+        if getattr(args, "shared_session", None) is not None:
+            self._http_request = self.http.request
+            self.http.request = self.record_http_request
+            atomic_json(self.directory / "http-mutations.json", self.http_mutations)
         self.connection["base_url"] = self.http.base_url
         identity = self.journal.value["usb_identity"] if self.journal else None
         stamp = time.time_ns()
         self.link = LoggedLink(args.port, directory / f"usb-{stamp}.ndjson", identity)
+        self.link.responsive_reads = getattr(args, "shared_session", None) is not None
         self.device = usb.Device(usb.Client(self.link))
         self.expected = (self.journal.value["identity"] if self.journal else
                          {"git": args.git[:7], "image": args.image})
@@ -276,6 +505,7 @@ class Runner:
         self.plan = {"schema": 1, "identity": self.expected, "suite": args.suite,
                      "previews": [], "replays": [], "capture_completed": False,
                      "timing_tolerance_s": args.tolerance,
+                     "persistence_policy": "busy_preserving_retry_v1", "persistence_writes": [],
                      "host_source": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
                                                              text=True).strip()}
         self.plan["host_tool_sha256"] = {
@@ -288,9 +518,26 @@ class Runner:
         self._last_progress = 0.0
         self.check_cancelled = getattr(args, "check_cancelled", None) if args.command == "run" else None
 
+    def record_http_request(self, endpoint, fields=None, **kwargs):
+        if fields is None or endpoint in ("/api/display/preview", "/api/display/preview/clear"):
+            return self._http_request(endpoint, fields, **kwargs)
+        record = {"endpoint": endpoint, "fields": deepcopy(fields), "started_ns": time.monotonic_ns(),
+                  "outcome": "unknown"}
+        self.http_mutations.append(record)
+        atomic_json(self.directory / "http-mutations.json", self.http_mutations)
+        try:
+            response = self._http_request(endpoint, fields, **kwargs)
+            record.update(outcome="responded", response=response)
+            return response
+        finally:
+            record["finished_ns"] = time.monotonic_ns()
+            atomic_json(self.directory / "http-mutations.json", self.http_mutations)
+
     def status(self):
         actual = self.device.status()
         verify_identity(actual, self.expected)
+        if actual["mode"] == "normal":
+            self._last_normal_status = deepcopy(actual)
         return actual
 
     def initial_status(self):
@@ -337,16 +584,28 @@ class Runner:
 
     def mode(self, target: str):
         original = self.status()
+        if (target == "maintenance" and original["mode"] != "maintenance"
+                and getattr(getattr(self, "args", None), "shared_session", None) is not None):
+            return self._maintenance_with_association(original)
         actual = self.device.mode(target, original)
         verify_identity(actual, self.expected)
+        if actual["mode"] == "normal":
+            self._last_normal_status = deepcopy(actual)
         if target == "maintenance":
             # Reassociation after a long normal-mode run can take over a
             # minute. Keep this host-only wait separate from behavior timing.
             deadline = time.monotonic() + MAINTENANCE_JOIN_SECONDS
             last = None
+            first_probe = True
             while time.monotonic() < deadline:
                 try:
-                    self.http.display(timeout_s=deadline-time.monotonic())
+                    budget = deadline - time.monotonic()
+                    # An AP just restarted. Test an already restored route
+                    # quickly before spending the normal HTTP timeout waiting
+                    # on an association that networksetup can initiate now.
+                    probe_budget = min(budget, MAINTENANCE_FAST_PROBE_SECONDS) if first_probe else budget
+                    first_probe = False
+                    self.http.display(timeout_s=probe_budget)
                     if time.monotonic() >= deadline:
                         break
                     self.verify_http_peer(deadline)
@@ -361,19 +620,88 @@ class Runner:
             raise Incomplete(f"Maintenance website could not be reached and verified on the selected USB device: {last}") from last
         return actual
 
+    def _maintenance_with_association(self, original):
+        """Overlap only host association with USB restart and read-only probes."""
+        association = MaintenanceAssociation(ssid=self.connection["ssid"],
+            deadline=time.monotonic() + getattr(self.device, "mode_timeout", 45) + MAINTENANCE_JOIN_SECONDS)
+        try:
+            association.start()
+            actual = self.device.mode("maintenance", original)
+            verify_identity(actual, self.expected)
+            deadline = time.monotonic() + MAINTENANCE_JOIN_SECONDS
+            association.limit_deadline(deadline)
+            last = None
+            while time.monotonic() < deadline:
+                if getattr(self, "check_cancelled", None):
+                    self.check_cancelled()
+                try:
+                    self.http.display(timeout_s=min(MAINTENANCE_FAST_PROBE_SECONDS, deadline - time.monotonic()))
+                except Exception as exc:
+                    last = exc
+                else:
+                    # A failed close is terminal. Never authorize a write or
+                    # another USB transition with a host command still running.
+                    association.close()
+                    association = None
+                    try:
+                        if time.monotonic() >= deadline:
+                            break
+                        self.http.display(timeout_s=deadline - time.monotonic())
+                        if time.monotonic() >= deadline:
+                            break
+                        self.verify_http_peer(deadline)
+                        return actual
+                    except Exception as exc:
+                        last = exc
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if association is None:
+                    association = MaintenanceAssociation(ssid=self.connection["ssid"], deadline=deadline)
+                    association.start()
+                time.sleep(min(.25, remaining))
+            raise Incomplete(f"Maintenance website could not be reached and verified on the selected USB device: {last}") from last
+        finally:
+            if association is not None:
+                association.close()
+
     def pump(self):
         if self.check_cancelled:
             self.check_cancelled()
         self.link.read(4096)
         if self.camera and not self.capture_finished:
-            problem = self.camera.health_problem()
-            if problem:
-                raise Incomplete("Camera capture failed: " + problem)
+            if not isinstance(self.camera, IdleCameraAdmission):
+                problem = self.camera.health_problem()
+                if problem:
+                    raise Incomplete("Camera capture failed: " + problem)
             require_space(self.directory, 1_000_000_000)
         now = time.monotonic()
         if now - self._last_progress >= 20:
-            progress("recording; device operations remain bounded")
+            stage = "preparing idle registration" if isinstance(self.camera, IdleCameraAdmission) else "recording"
+            progress(stage + "; device operations remain bounded")
             self._last_progress = now
+
+    def admit_idle_camera(self, normal):
+        """Register SCAN on the recipe's own normal boot before any replay."""
+        if not isinstance(self.camera, IdleCameraAdmission):
+            return
+        if self.replay is not None or self.capture_finished:
+            raise Incomplete("Idle camera registration must precede controlled replay")
+        actual = self.status()
+        keys = ("git", "image", "boot", "mode", "slot", "persist", "enabled")
+        if (actual.get("mode") != "normal" or actual.get("driveReady") is not True
+                or any(actual.get(key) != normal.get(key) for key in keys)):
+            raise Incomplete("Idle camera registration lacks the recipe's observed NORMAL boot")
+        self.wait(2)
+        started = time.monotonic_ns()
+        self.camera = CaptureSession(self.camera.directory)
+        self.camera.start()
+        after = self.status()
+        if any(after.get(key) != actual.get(key) for key in keys):
+            raise BehaviorFailure("DUT boot or runtime configuration changed during idle camera registration")
+        self.plan["camera_admission"] = {"policy": "on_recipe_normal_boot_v1", "suite": self.args.suite,
+            "normal_status": actual, "started_ns": started, "completed_ns": time.monotonic_ns()}
+        atomic_json(self.directory / "observations.json", self.plan)
 
     def wait(self, seconds: float):
         until = time.monotonic() + seconds
@@ -478,6 +806,14 @@ class Runner:
         self.plan["replays"].append(record)
         atomic_json(self.directory / "observations.json", self.plan)
 
+    def set_persistence(self, slot, before, value):
+        """Retain every write/refusal before another phase changes the device."""
+        path = self.directory / f"persistence-write-{time.time_ns()}.json"
+        self.http.persistence(slot, before, value, evidence_path=path)
+        self.plan["persistence_writes"].append({"path": path.name,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        atomic_json(self.directory / "observations.json", self.plan)
+
     def clearance(self):
         # Conspicuous known optics; the recovery record owns every changed field.
         patch = trial_patch("red", BARS_A)
@@ -490,7 +826,7 @@ class Runner:
             slot = slots["activeSlot"]
             self.journal.validate_persistence_change(slots, slot)
             self.journal.persistence_intent(slot, persist)
-            self.http.persistence(slot, slots, persist)
+            self.set_persistence(slot, slots, persist)
             self.http.request("/api/display/preview/clear", {})
             self.mode("normal")
             self.run_replay(f"persistence-{persist}", "persistence", persist)
@@ -534,12 +870,14 @@ class Runner:
         slot = slots["activeSlot"]
         self.journal.validate_persistence_change(slots, slot)
         self.journal.persistence_intent(slot, 0)
-        self.http.persistence(slot, slots, 0)
+        self.set_persistence(slot, slots, 0)
         configured_slots = self.http.request("/api/autopush/slots")
         self.http.request("/api/display/preview/clear", {})
         before = self.mode("normal")
         if before["persist"] != 0 or before["enabled"] is not False:
             raise Incomplete("Warning fixture requires zero persistence and disabled AutoPush")
+        if getattr(self.args, "shared_session", None) is not None:
+            self.admit_idle_camera(before)
         self.replay = ReplaySession(ROOT / "tools/v1replay/.build/v1replay", self.directory / "warning",
                                     "warning", authored=warning_scenario(), detector_volume=0)
         self.replay.start()
@@ -733,26 +1071,61 @@ class Runner:
                 raise Incomplete("Original display fields could not be restored")
         slots = self.http.request("/api/autopush/slots")
         for slot, value in self.journal.persistence_restore(slots):
-            self.http.persistence(slot, slots, value)
+            self.set_persistence(slot, slots, value)
             slots = self.http.request("/api/autopush/slots")
         self.http.request("/api/display/preview/clear", {})
-        # Durable recovery is observed after a normal boot, not just in RAM.
-        self.mode("normal")
-        self.mode("maintenance")
+        # A completed test boot can itself prove durability only when this
+        # child performed no persistent mutation at all. Every other child
+        # retains the explicit post-restoration normal reboot.
+        shared = getattr(self.args, "shared_session", None)
+        no_writes = not self.http_mutations and not any(self.journal.value.get(key) for key in (
+            "display_intents", "persistence_intents", "audio_intents", "autopush_intents", "profile_intents"))
+        witness = self._last_normal_status
+        baseline_status = self.plan.get("baseline_status", {})
+        reuse_test_boot = (shared is not None and self.args.suite in (
+            "jbv1-programming", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-dark-display")
+            and no_writes and witness is not None and witness.get("driveReady") is True
+            and witness.get("busy") is False and type(witness.get("boot")) is int
+            and witness["boot"] != baseline_status.get("boot"))
+        if not reuse_test_boot:
+            baseline_status = self.status()
+            if shared is not None and baseline_status["mode"] != "maintenance":
+                raise Incomplete("Durable recovery requires its observed maintenance starting state")
+            witness = self.mode("normal")
+            if shared is not None:
+                witness = shared.wait_ready(self.device, witness)
+            self.mode("maintenance")
         after = self.http.snapshot()
         raw, profiles = self.device.backup()
         drift, metadata = self.journal.restoration_differences(after)
         drift.extend(self.journal.usb_differences(raw, profiles))
-        if "profile_documents" in self.journal.value:
-            drift.extend(differences(self.journal.value["profile_documents"], self.full_profiles(after), "profile_documents"))
+        documents = self.full_profiles(after) if "profile_documents" in self.journal.value else None
+        if documents is not None:
+            drift.extend(differences(self.journal.value["profile_documents"], documents, "profile_documents"))
         atomic_json(self.directory / f"restoration-{time.time_ns()}.json", {"snapshot": after, "differences": drift,
                                                                       "runtime_metadata": metadata})
         if drift:
             raise Incomplete("Final configuration differs from the saved baseline: " + ", ".join(drift[:12]))
-        final = self.mode(self.journal.value["identity"]["mode"])
+        final = self.mode("maintenance" if shared is not None else self.journal.value["identity"]["mode"])
         if android_error is not None:
             raise Incomplete("Android restoration could not be verified: " + str(android_error)) from android_error
-        self.journal.save(restoration="verified", stage="restored", final_status=final, runtime_metadata=metadata)
+        if shared is not None:
+            final = shared.wait_ready(self.device, final)
+            durable_return = {
+                "policy": "unchanged_after_test_boot_v1" if reuse_test_boot else "post_restore_reboot_v1",
+                "baseline_maintenance": baseline_status, "normal_observed": witness,
+                "final_status": final,
+                "usb_profiles_sha256": hashlib.sha256(raw).hexdigest(),
+                "http_mutations_sha256": hashlib.sha256((self.directory / "http-mutations.json").read_bytes()).hexdigest(),
+                "persistent_mutations": len(self.http_mutations)}
+            self.journal.save(restoration="verified", stage="restored", final_status=final,
+                              runtime_metadata=metadata, durable_return=deepcopy(durable_return))
+        else:
+            self.journal.save(restoration="verified", stage="restored", final_status=final, runtime_metadata=metadata)
+        if shared is not None:
+            shared.record_return(self, after, raw, profiles, final, documents)
+            self.plan["durable_return"] = durable_return
+            atomic_json(self.directory / "observations.json", self.plan)
         return "verified"
 
     def execute(self):
@@ -773,6 +1146,10 @@ class Runner:
         browser_shutdown_confirmed = True
         initial_status = None
         cleanup_errors = []
+        shared = getattr(self.args, "shared_session", None)
+        deferred = getattr(self.args, "finalizer", None) is not None
+        needs_camera = ((self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES))
+            and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-sweep-writes"))
 
         def cleanup(name, action):
             try:
@@ -809,16 +1186,32 @@ class Runner:
         try:
             current = self.initial_status()
             initial_status = current
+            if shared is not None:
+                shared.attach(self, current)
+                if needs_camera and current["mode"] == "normal":
+                    self.wait(2)
+                    self.camera = CaptureSession(self.directory / "camera")
+                    self.camera.start()
             if self.journal:
                 restoration_attempted = True
                 restoration = self.restore()
                 completed = True
                 self.checks.append({"result": "PASS", "check": "restoration"})
             else:
-                self.mode("maintenance")
-                baseline = self.http.snapshot()
-                raw, profiles = self.device.backup()
-                documents = self.full_profiles(baseline) if self.args.suite in ("profiles", "acceptance") else None
+                maintenance = self.mode("maintenance")
+                self.plan["baseline_status"] = deepcopy(maintenance)
+                cached = shared.baseline(self, maintenance) if shared is not None else None
+                if cached is None:
+                    baseline = self.http.snapshot()
+                    raw, profiles = self.device.backup()
+                    documents = self.full_profiles(baseline) if self.args.suite in ("profiles", "acceptance") else None
+                else:
+                    baseline, raw, profiles = cached["snapshot"], cached["raw"], cached["profiles"]
+                    documents = cached["documents"]
+                    if self.args.suite in ("profiles", "acceptance") and documents is None:
+                        documents = self.full_profiles(baseline)
+                    elif self.args.suite not in ("profiles", "acceptance"):
+                        documents = None
                 if getattr(self.args, "campaign_baseline", None):
                     prior = RecoveryJournal.load(self.args.campaign_baseline)
                     drift, _ = prior.restoration_differences(baseline)
@@ -830,12 +1223,20 @@ class Runner:
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
-                if (self.args.suite in VISUAL_SUITES or self.args.suite in (*AUDIO_SUITES, "warning", *JBV1_SUITES)) and self.args.suite not in ("jbv1-settings", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-sweep-writes"):
-                    self.mode("normal")
-                    self.wait(2)
-                    self.camera = CaptureSession(self.directory / "camera")
-                    self.camera.start()
-                    self.mode("maintenance")
+                if shared is not None:
+                    self.journal.save(shared_session=deepcopy(self.plan["shared_session"]))
+                    # A pre-admission normal boot cannot prove the newly
+                    # captured baseline durable. Only later observations count.
+                    self._last_normal_status = None
+                if needs_camera and self.camera is None:
+                    if shared is not None and self.args.suite in IDLE_CAMERA_RECIPE_SUITES:
+                        self.camera = IdleCameraAdmission(self.directory / "camera")
+                    else:
+                        self.mode("normal")
+                        self.wait(2)
+                        self.camera = CaptureSession(self.directory / "camera")
+                        self.camera.start()
+                        self.mode("maintenance")
                 if self.args.suite not in JBV1_SUITES:
                     self.browser_open()
                 if self.args.suite in ("profiles", "acceptance"):
@@ -891,6 +1292,8 @@ class Runner:
                 if self.args.suite == "jbv1-sweeps":
                     from jbv1_sweeps import run_sweeps
                     self.checks.extend(run_sweeps(self))
+                if isinstance(self.camera, IdleCameraAdmission):
+                    raise Incomplete("Selected camera case did not perform its idle registration before completion")
                 completed = True
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -908,12 +1311,15 @@ class Runner:
                 if len(cleanup_errors) != previous_errors and self.args.suite in ("profiles", *AUDIO_SUITES):
                     browser_shutdown_confirmed = False
             if self.camera:
-                capture = cleanup("camera shutdown", lambda: self.camera.finish(
-                    completed, after_recording=restore_once)) or {}
+                if deferred:
+                    cleanup("camera release", lambda: self.camera.release(completed, after_recording=restore_once))
+                else:
+                    capture = cleanup("camera shutdown", lambda: self.camera.finish(
+                        completed, after_recording=restore_once)) or {}
+                    self.plan["capture_completed"] = capture.get("result") == "CAPTURED" and completed
+                    if capture.get("result") != "CAPTURED":
+                        error = error or "Camera evidence did not finalize successfully"
                 self.capture_finished = True
-                self.plan["capture_completed"] = capture.get("result") == "CAPTURED" and completed
-                if capture.get("result") != "CAPTURED":
-                    error = error or "Camera evidence did not finalize successfully"
                 cleanup("capture record", lambda: atomic_json(self.directory / "observations.json", self.plan))
             # Covers failed admission and a recorder failure before the hook.
             # The callback and fallback share one attempt, never two writes.
@@ -921,6 +1327,26 @@ class Runner:
             cleanup("USB shutdown", self.link.finish)
         if cleanup_errors:
             error = error or "Cleanup could not be fully verified"
+        hardware_safe = restoration == "verified" and not cleanup_errors
+        if shared is not None and not hardware_safe:
+            shared.fail(error or "Child hardware restoration was not verified", self.directory)
+        if (deferred and hardware_safe and completed and error is None
+                and not any(row.get("result") == "FAIL" for row in self.checks)):
+            return self.args.finalizer.submit(copy_context().run, self.finish_files, completed, error, restoration, cleanup_errors, True)
+        return self.finish_files(completed, error, restoration, cleanup_errors, deferred)
+
+    def finish_files(self, completed, error, restoration, cleanup_errors, finalize_camera=False):
+        """Only retained files and analyses are accessed beyond hardware release."""
+        if finalize_camera and self.camera is not None:
+            try:
+                capture = self.camera.finalize()
+                self.plan["capture_completed"] = capture.get("result") == "CAPTURED" and completed
+                if capture.get("result") != "CAPTURED":
+                    error = error or "Camera evidence did not finalize successfully"
+            except Exception as exc:
+                self.plan["capture_completed"] = False
+                error = error or f"Camera file finalization incomplete: {exc}"
+            atomic_json(self.directory / "observations.json", self.plan)
         if completed and self.args.command == "run" and self.plan["capture_completed"]:
             try:
                 if self.args.suite in VISUAL_SUITES:
@@ -1331,7 +1757,7 @@ def restore_campaign(args, directory: Path, runner_factory=Runner) -> dict:
     return result
 
 
-def main(argv=None, *, held_lease=None, check_cancelled=None):
+def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=None, finalizer=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.set_defaults(replay_executable=str(ROOT / "tools/v1replay/.build/v1replay"))
     parser.add_argument("command", choices=("run", "restore", "analyze"))
@@ -1374,6 +1800,13 @@ def main(argv=None, *, held_lease=None, check_cancelled=None):
                         help="predeclared optical observation allowance, not a device latency guarantee")
     args = parser.parse_args(argv)
     args.check_cancelled = check_cancelled
+    if shared_session is not None:
+        if args.command != "run" or args.cycles != 1 or held_lease is not shared_session.lease:
+            parser.error("shared_session requires one run and its existing outer DUT lease")
+    elif finalizer is not None:
+        parser.error("deferred finalization requires an explicit shared DUT session")
+    args.shared_session = shared_session
+    args.finalizer = finalizer
     if args.replay_address and (args.command != "run" or args.suite not in JBV1_SUITES
             or not args.real_v1_off or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", args.replay_address)):
         parser.error("replay-address requires a JBV1 run, --real-v1-off and an uppercase Bluetooth address")
@@ -1513,18 +1946,38 @@ def main(argv=None, *, held_lease=None, check_cancelled=None):
                 prepare_microphone_recorder()
         def stop(_signal, _frame):
             raise KeyboardInterrupt("Interrupted; restoring owned settings")
-        signal.signal(signal.SIGTERM, stop)
-        if held_lease is not None and held_lease.fd is None:
-            raise Incomplete("Release qualification lost its DUT lease")
-        with (nullcontext(held_lease) if held_lease is not None else DutLease()):
-            if args.command == "restore" and (directory / "campaign.json").exists():
-                result = restore_campaign(args, directory)
-            elif args.command == "run" and args.cycles > 1:
-                result = run_cycles(args, directory)
-            else:
-                result = Runner(args, directory).execute()
-        progress(f"{args.command}: {result['result']}; restoration={result['restoration']}; evidence={directory}")
-        return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[result["result"]]
+        previous_sigterm = signal.signal(signal.SIGTERM, stop)
+        try:
+            if held_lease is not None and held_lease.fd is None:
+                raise Incomplete("Release qualification lost its DUT lease")
+            with (nullcontext(held_lease) if held_lease is not None else DutLease()):
+                if args.command == "restore" and (directory / "campaign.json").exists():
+                    result = restore_campaign(args, directory)
+                elif args.command == "run" and args.cycles > 1:
+                    result = run_cycles(args, directory)
+                else:
+                    result = Runner(args, directory).execute()
+        finally:
+            signal.signal(signal.SIGTERM, previous_sigterm)
+        def code_for(report):
+            progress(f"{args.command}: {report['result']}; restoration={report['restoration']}; evidence={directory}")
+            return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
+        from concurrent.futures import Future
+        if isinstance(result, Future):
+            outcome = Future()
+            def publish(future):
+                if future.cancelled():
+                    outcome.cancel()
+                    return
+                if not outcome.set_running_or_notify_cancel():
+                    return
+                try:
+                    outcome.set_result(code_for(future.result()))
+                except BaseException as exc:
+                    outcome.set_exception(exc)
+            result.add_done_callback(publish)
+            return outcome
+        return code_for(result)
 
 
 if __name__ == "__main__":

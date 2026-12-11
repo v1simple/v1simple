@@ -72,7 +72,13 @@ class CaptureSession:
         try:
             self.preflight = self._preflight(self.camera)
             if self.preflight.get("result") != "PASS":
-                raise CaptureError("camera registration/profile did not pass; DUT must show SCAN")
+                diagnostics = self.preflight.get("diagnostics") or []
+                first = diagnostics[0] if diagnostics else {}
+                detail = first.get("message", "camera registration/profile did not pass")
+                errors = (first.get("measured") or {}).get("errors") or []
+                if errors:
+                    detail += f": {errors[0]}"
+                raise CaptureError(detail)
             self.mark("camera_admitted")
             return self.preflight
         except BaseException:
@@ -94,22 +100,56 @@ class CaptureSession:
             return "camera session has finished"
         return self.camera.health_problem() if self._started else "camera session has not started"
 
+    def _publish_result(self, result: dict[str, Any], completed: bool) -> dict[str, Any]:
+        if result.get("result") == "CAPTURED":
+            manifest = build_capture_manifest(camera_dir=self.out_dir,
+                                              camera_result=result, suite="replay")
+            path, _ = publish_capture_manifest(self.out_dir, manifest)
+            result = {**result, "capture_manifest": path.name,
+                      "capture_id": manifest["capture_id"],
+                      "preflight": "camera_preflight.json"}
+        return {**result, "collection_completed": bool(completed)}
+
+    def release(self, completed: bool, *, after_recording: Callable[[], None] | None = None) -> None:
+        """Return hardware synchronously before scheduling file-only finalization."""
+        if self.result is not None:
+            if after_recording:
+                after_recording()
+            return
+        self._released_completed = bool(completed)
+        try:
+            self.camera.release(after_recording=after_recording)
+            self._released = True
+        finally:
+            self._markers.close()
+
+    def finalize(self) -> dict[str, Any]:
+        """Publish complete media evidence after positive synchronous release."""
+        if self.result is not None:
+            return self.result
+        if not getattr(self, "_released", False):
+            raise CaptureError("camera session must be released before offline finalization")
+        try:
+            self.result = self._publish_result(self.camera.finalize(self._released_completed),
+                                               self._released_completed)
+        except Exception as exc:
+            self.result = {"result": "CAPTURE_FAILED", "errors": [str(exc)]}
+        _write_json(self.out_dir / "behavior_capture_result.json", self.result)
+        return self.result
+
     def finish(self, completed: bool, *, after_recording: Callable[[], None] | None = None) -> dict[str, Any]:
         if self.result is not None:
             if after_recording:
                 after_recording()
             return self.result
+        if getattr(self, "_released", False):
+            if after_recording:
+                after_recording()
+            return self.finalize()
         try:
             result = (self.camera.stop(completed, after_recording=after_recording)
                       if after_recording else self.camera.stop(completed))
-            if result.get("result") == "CAPTURED":
-                manifest = build_capture_manifest(camera_dir=self.out_dir,
-                                                  camera_result=result, suite="replay")
-                path, _ = publish_capture_manifest(self.out_dir, manifest)
-                result = {**result, "capture_manifest": path.name,
-                          "capture_id": manifest["capture_id"],
-                          "preflight": "camera_preflight.json"}
-            self.result = {**result, "collection_completed": bool(completed)}
+            self.result = self._publish_result(result, completed)
         except Exception as exc:
             self.result = {"result": "CAPTURE_FAILED", "errors": [str(exc)]}
         finally:
@@ -141,6 +181,69 @@ def decode_original_frame(video: Path, when: float) -> tuple[float, Any]:
     if not math.isfinite(actual) or abs(actual - when) > .020:
         raise CaptureError("decoded camera frame is more than 20 ms from selection")
     return actual, np.frombuffer(result.stdout, dtype=np.uint8).reshape((720, 1280, 3))
+
+
+def decode_original_frames(video: Path, times: list[float]) -> list[tuple[float, Any]]:
+    """Decode a bounded group of sparse samples in one media process.
+
+    Selection uses the same six-decimal input seek as the single-frame reader.
+    Absolute decoded PTS are retained and checked by RecordedFrames against the
+    verified source timeline. This never replaces full-movie verification.
+    """
+    import numpy as np
+
+    if (not times or len(times) > 16 or any(not math.isfinite(t) or t < 0 for t in times)
+            or any(b <= a for a, b in zip(times, times[1:]))):
+        raise ValueError("batched frame times must be increasing, nonnegative and bounded")
+    targets = [float(f"{when:.6f}") for when in times]
+    if any(b <= a for a, b in zip(targets, targets[1:])):
+        raise CaptureError("rounded frame selections are repeated or backwards")
+    # The input seek is rounded to microseconds, while source PTS can be finer.
+    # Admit the same source exposure across that rounding boundary.
+    thresholds = [when - .000001 for when in times]
+    terms = [f"gte(t,{thresholds[0]:.9f})*isnan(prev_selected_t)"]
+    terms.extend(f"gte(t,{when:.9f})*lt(prev_selected_t,{when:.9f})" for when in thresholds[1:])
+    command = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+               "-copyts", "-ss", f"{targets[0]:.6f}",
+               "-t", f"{targets[-1] - targets[0] + .05:.6f}", "-i", str(video),
+               "-vf", "select='" + "+".join(terms) + "',format=rgb24,showinfo",
+               "-frames:v", str(len(times)), "-fps_mode", "passthrough",
+               "-an", "-f", "rawvideo", "-"]
+    try:
+        result = subprocess.run(command, check=True, capture_output=True, timeout=30)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise CaptureError("batched original camera frames could not be decoded") from exc
+    frame_bytes = 1280 * 720 * 3
+    if len(result.stdout) != len(times) * frame_bytes:
+        raise CaptureError("batched decoder did not return every requested original frame")
+    timebase = None
+    decoded = []
+    for line in result.stderr.decode(errors="replace").splitlines():
+        match = re.search(r"config in time_base:\s*(\d+)/(\d+)", line)
+        if match:
+            numerator, denominator = int(match[1]), int(match[2])
+            if numerator <= 0 or denominator <= 0:
+                raise CaptureError("batched decoder time base is invalid")
+            value = Fraction(numerator, denominator)
+            if timebase is not None and timebase != value:
+                raise CaptureError("batched decoder time base changed")
+            timebase = value
+        match = re.search(r"n:\s*(\d+)\s+pts:\s*(-?\d+).*?fmt:(\w+).*?s:(\d+)x(\d+)", line)
+        if not match:
+            continue
+        number, pts, fmt, width, height = match.groups()
+        index = len(decoded)
+        if (timebase is None or int(number) != index or index >= len(times)
+                or fmt != "rgb24" or (int(width), int(height)) != (1280, 720)):
+            raise CaptureError("batched decoder frame identity is invalid")
+        actual = float(int(pts) * timebase)
+        if abs(actual - times[index]) > .020:
+            raise CaptureError("batched decoded frame is more than 20 ms from selection")
+        data = memoryview(result.stdout)[index * frame_bytes:(index + 1) * frame_bytes]
+        decoded.append((actual, np.frombuffer(data, dtype=np.uint8).reshape((720, 1280, 3))))
+    if len(decoded) != len(times):
+        raise CaptureError("batched decoder lacks complete original PTS evidence")
+    return decoded
 
 
 class RecordedFrames:
@@ -177,24 +280,32 @@ class RecordedFrames:
         count = math.ceil((end_ns - start_ns) / step_ns)
         requested = [start_ns + round(index * (end_ns - start_ns) / count)
                      for index in range(count + 1)]
+        indices = [_nearest(self.host, target) for target in requested]
+        if any(abs(self.host[index] - target) > 20_000_000
+               for index, target in zip(indices, requested)):
+            raise CaptureError("camera has a gap at a requested observation")
         samples = []
-        for target in requested:
-            index = _nearest(self.host, target)
-            if abs(self.host[index] - target) > 20_000_000:
-                raise CaptureError("camera has a gap at a requested observation")
-            actual_pts, rgb = self.decoder(self.video, self.pts[index])
-            actual_index = _nearest(self.pts, actual_pts)
-            if abs(actual_pts - self.pts[actual_index]) > .00001:
-                raise CaptureError("decoded frame does not match the verified camera timeline")
-            actual_ns = self.host[actual_index]
-            if abs(actual_ns - target) > 20_000_000:
-                raise CaptureError("decoded frame is more than 20 ms from the requested observation")
-            if samples and actual_ns <= samples[-1]["host_monotonic_ns"]:
-                raise CaptureError("decoder returned a repeated or backwards frame")
-            samples.append({"host_monotonic_ns": actual_ns, "requested_host_monotonic_ns": target,
-                            "video_pts_seconds": self.pts[actual_index], "rgb": rgb})
-            if progress:
-                progress(len(samples), len(requested))
+        for begin in range(0, len(requested), 16):
+            positions = indices[begin:begin + 16]
+            targets = requested[begin:begin + 16]
+            times = [self.pts[index] for index in positions]
+            if self.decoder is decode_original_frame and all(b > a for a, b in zip(times, times[1:])):
+                decoded = decode_original_frames(self.video, times)
+            else:
+                decoded = [self.decoder(self.video, when) for when in times]
+            for target, (actual_pts, rgb) in zip(targets, decoded, strict=True):
+                actual_index = _nearest(self.pts, actual_pts)
+                if abs(actual_pts - self.pts[actual_index]) > .00001:
+                    raise CaptureError("decoded frame does not match the verified camera timeline")
+                actual_ns = self.host[actual_index]
+                if abs(actual_ns - target) > 20_000_000:
+                    raise CaptureError("decoded frame is more than 20 ms from the requested observation")
+                if samples and actual_ns <= samples[-1]["host_monotonic_ns"]:
+                    raise CaptureError("decoder returned a repeated or backwards frame")
+                samples.append({"host_monotonic_ns": actual_ns, "requested_host_monotonic_ns": target,
+                                "video_pts_seconds": self.pts[actual_index], "rgb": rgb})
+                if progress:
+                    progress(len(samples), len(requested))
         return samples
 
     def warning_presence(self, start_ns: int, end_ns: int) -> list[dict[str, Any]]:

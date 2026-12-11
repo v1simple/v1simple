@@ -353,7 +353,7 @@ class DeviceTests(unittest.TestCase):
         current = snapshot()["slots"]
         history = []
 
-        def request(endpoint, fields=None):
+        def request(endpoint, fields=None, *, timeout_s=None):
             history.append((endpoint, deepcopy(fields)))
             if fields is not None:
                 if mode != "ignore":
@@ -382,6 +382,81 @@ class DeviceTests(unittest.TestCase):
             with self.assertRaises(expected):
                 device.persistence(0, snapshot()["slots"], 3)
             self.assertEqual(len([1 for _, fields in history if fields is not None]), 1)
+
+    def test_busy_rejection_retries_only_after_unchanged_readback(self):
+        device, current, history = self.device("normal")
+        request = device.request
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "attempts.json"
+            def busy_once(endpoint, fields=None, **kwargs):
+                if fields is not None and not history:
+                    raise AssertionError("Missing baseline read")
+                if fields is not None and len([h for h in history if h[1] is not None]) == 0:
+                    history.append((endpoint, deepcopy(fields)))
+                    raise state.DeviceHttpError(endpoint, 409, {"error": "Profile storage busy; retry"})
+                return request(endpoint, fields, **kwargs)
+            device.request = busy_once
+            with patch.object(state.time, "sleep"):
+                device.persistence(0, snapshot()["slots"], 3, evidence_path=path)
+            evidence = json.loads(path.read_text())
+            self.assertEqual(evidence["result"], "PASS")
+            self.assertEqual(len(evidence["attempts"]), 2)
+            self.assertEqual(evidence["attempts"][0]["preservation"], "PASS")
+            self.assertEqual(evidence["attempts"][0]["readback"], snapshot()["slots"])
+            self.assertEqual(current["slots"][0]["alertPersist"], 3)
+
+    def test_busy_rejection_that_changes_state_fails_without_retry(self):
+        device, current, history = self.device("normal")
+        request = device.request
+        def corrupt_busy(endpoint, fields=None, **kwargs):
+            if fields is not None:
+                history.append((endpoint, deepcopy(fields)))
+                current["slots"][1]["color"] = 23
+                raise state.DeviceHttpError(endpoint, 409, {"error": "Profile storage busy; retry"})
+            return request(endpoint, fields, **kwargs)
+        device.request = corrupt_busy
+        with self.assertRaisesRegex(state.BehaviorFailure, "Busy persistence rejection changed"):
+            device.persistence(0, snapshot()["slots"], 3)
+        self.assertEqual(len([h for h in history if h[1] is not None]), 1)
+
+    def test_busy_rejection_that_changes_assigned_profile_fails_without_retry(self):
+        device, current, history = self.device("normal")
+        current["slots"][0]["profile"] = "Road"
+        before = deepcopy(current)
+        profile = {"name": "Road", "description": "original"}
+        device.wait_profile_readable = lambda name, timeout: deepcopy(profile)
+        request = device.request
+        def corrupt_busy(endpoint, fields=None, **kwargs):
+            if fields is not None:
+                history.append((endpoint, deepcopy(fields)))
+                profile["description"] = "changed during refusal"
+                raise state.DeviceHttpError(endpoint, 409, {"error": "Profile storage busy; retry"})
+            return request(endpoint, fields, **kwargs)
+        device.request = corrupt_busy
+        with self.assertRaisesRegex(state.BehaviorFailure, "changed the assigned profile"):
+            device.persistence(0, before, 3)
+        self.assertEqual(len([h for h in history if h[1] is not None]), 1)
+
+    def test_other_http_rejection_never_authorizes_retry(self):
+        # A matching readback can also be the setting that existed before a rejected POST.
+        for value in (0, 3):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                device, _, history = self.device("normal")
+                request = device.request
+                def other_rejection(endpoint, fields=None, **kwargs):
+                    if fields is not None:
+                        history.append((endpoint, deepcopy(fields)))
+                        raise state.DeviceHttpError(endpoint, 409, {"error": "Profile is corrupt"})
+                    return request(endpoint, fields, **kwargs)
+                device.request = other_rejection
+                path = Path(tmp) / "write.json"
+                with self.assertRaisesRegex(state.Incomplete, "request was rejected"):
+                    device.persistence(0, snapshot()["slots"], value, evidence_path=path)
+                attempts = json.loads(path.read_text())["attempts"]
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(attempts[0]["response"]["status"], "rejected")
+                self.assertEqual(attempts[0]["readback"], snapshot()["slots"])
+                self.assertEqual(len([h for h in history if h[1] is not None]), 1)
 
     def test_initial_drift_or_bad_argument_never_writes(self):
         device, current, history = self.device("normal")
@@ -684,11 +759,11 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(len(self.posts()), 1)
         self.assertEqual(self.current["slots"][0]["alertPersist"], 3)
 
-    def test_rejected_post_keeps_status_and_body_without_retry(self):
+    def test_busy_post_refusals_are_bounded_and_preserve_state(self):
         self.post_mode = "reject"
-        with self.assertRaisesRegex(state.Incomplete, 'HTTP 409.*Profile storage busy; retry'):
+        with self.assertRaisesRegex(state.Incomplete, 'busy refusals preserved state'):
             self.device.persistence(0, self.expected, 3)
-        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(len(self.posts()), 3)
         self.assertEqual(self.current, self.expected)
 
     def test_only_exact_read_only_profile_query_is_allowed(self):

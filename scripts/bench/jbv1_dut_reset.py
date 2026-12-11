@@ -394,6 +394,8 @@ def _run_reset(runner, original):
         proof["fixture_before"] = {"audio": audio, "display": display, "slots": slots, "screen_timeout_ms": timeout}
         normal = runner.mode("normal")
         proof["normal_before"] = normal
+        if getattr(runner.args, "shared_session", None) is not None:
+            runner.admit_idle_camera(normal)
         runner.replay = ReplaySession(Path(runner.args.replay_executable), directory / "replay", "jbv1",
             authored=jbv1_scenario(live_seconds=600))
         atomic_json(runner.replay.out_dir / "detector-state.json", original)

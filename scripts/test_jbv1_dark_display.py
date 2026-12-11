@@ -1,6 +1,7 @@
 """Portable controls for selected display power and preserving failure paths."""
 import base64
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -54,7 +55,7 @@ def observation(source,when,popup=True):
     return record
 
 
-def main_observation(when=130):
+def main_snapshot(when=130):
     root=ET.fromstring(xml())
     for node in list(root):
         if not node.get('resource-id','').endswith('/ivDisplay'):root.remove(node)
@@ -66,6 +67,11 @@ def main_observation(when=130):
     raw=ET.tostring(root,encoding='unicode')
     snap=android.UiSnapshot(android.parse_ui(raw),raw,when,when+10,1,1.1,j.PACKAGE+'/.V1Screen',
         BINDING['boot_id'],observation_backend='observer',observer_apk_sha256=BINDING['observer_apk_sha256'])
+    return snap
+
+
+def main_observation(when=130):
+    snap=main_snapshot(when)
     return j.observation_record(snap,session_id=BINDING['session_id'],source_id='main',fields=case.read_fields(snap))
 
 
@@ -423,6 +429,54 @@ class RuntimeTests(unittest.TestCase):
                 150,160,1,1.1,j.PACKAGE+'/.V1Screen',BINDING['boot_id'],observer_apk_sha256=BINDING['observer_apk_sha256'])
             owner.device.snapshot=Mock(return_value=attrs)
             with patch.object(case.time,'monotonic_ns',return_value=180),self.assertRaises(Incomplete):owner.icon_click('changed',before,power_intent=intent)
+
+    def test_Main_read_admission_waits_for_context_before_one_native_click(self):
+        for transient_count in (0,1,2,3):
+            with self.subTest(transient_count=transient_count),TemporaryDirectory() as directory:
+                root=Path(directory);before=main_observation();settled=main_snapshot()
+                changed=ET.fromstring(settled.raw_xml)
+                for node in changed:
+                    if node.get('resource-id','').endswith('/tvPriorityFrequency'):node.set('text','')
+                raw=ET.tostring(changed,encoding='unicode')
+                transient=android.UiSnapshot(android.parse_ui(raw),raw,150,160,1,1.1,
+                    j.PACKAGE+'/.V1Screen',BINDING['boot_id'],observer_apk_sha256=BINDING['observer_apk_sha256'])
+                owner=case.Owner.__new__(case.Owner)
+                owner.data=deepcopy(BINDING);owner.save=Mock()
+                original=Mock(side_effect=[transient]*transient_count+[settled])
+                owner.device=SimpleNamespace(snapshot=original)
+                dispatched=[]
+                def click(label,selector,**kwargs):
+                    snapshot=owner.device.snapshot(deadline_ns=kwargs['deadline_ns'])
+                    dispatched.append(snapshot)
+                    return {'snapshot':snapshot}
+                owner.driver=SimpleNamespace(directory=root,boot_id=BINDING['boot_id'],semantic_click=click)
+                with patch.object(case.time,'monotonic_ns',return_value=180):
+                    if transient_count==3:
+                        with self.assertRaises(Incomplete):owner.icon_click('navigate',before,deadline_ns=1000)
+                    else:owner.icon_click('navigate',before,deadline_ns=1000)
+                self.assertEqual(len(dispatched),0 if transient_count==3 else 1)
+                self.assertEqual(original.call_count,min(transient_count+1,3))
+                guard=owner.data['icon_inputs'][0]['popup_guard']
+                self.assertEqual(len(guard['read_attempts']),original.call_count)
+                for attempt in guard['read_attempts']:
+                    path=root/attempt['raw_source']['path']
+                    self.assertEqual(case.sha(path),attempt['raw_source']['sha256'])
+                self.assertIs(owner.device.snapshot,original)
+
+    def test_Main_read_admission_rejects_wrong_identity_without_an_input(self):
+        with TemporaryDirectory() as directory:
+            snap=replace(main_snapshot(),boot_id='other-boot')
+            owner=case.Owner.__new__(case.Owner)
+            owner.data=deepcopy(BINDING);owner.save=Mock()
+            original=Mock(return_value=snap);owner.device=SimpleNamespace(snapshot=original)
+            def click(label,selector,**kwargs):
+                owner.device.snapshot(deadline_ns=kwargs['deadline_ns'])
+                self.fail('input must not be reached')
+            owner.driver=SimpleNamespace(directory=Path(directory),boot_id=BINDING['boot_id'],semantic_click=click)
+            with patch.object(case.time,'monotonic_ns',return_value=180),self.assertRaisesRegex(Incomplete,'identity'):
+                owner.icon_click('navigate',main_observation(),deadline_ns=1000)
+            self.assertEqual(original.call_count,1)
+            self.assertEqual(len(list(Path(directory).glob('*-sdk-read-*.xml'))),1)
 
     def test_source_is_owned_before_start_and_finish_is_independent_of_failed_transient_restore(self):
         for uncertain_finish in (False,True):
@@ -984,14 +1038,14 @@ class TimerAwareOnTests(unittest.TestCase):
                     receipt.update({prefix+k.replace('-','_'):v for k,v in attrs.items()})
                 payload=json.loads(base64.b64decode(receipt['request_target_base64']))
                 payload['path']=[attrs];receipt['request_target_base64']=base64.b64encode(json.dumps(payload).encode()).decode()
-                if node.bounds==(1,1,20,20):
+                if case.read_fields(snapshot).get('screen')=='v1':
                     state['nav']+=1;state['new_popup']=True
                     if change=='uncertain_open':
                         for key in ('accepted','action_attempted'):receipt.pop(key,None)
                         receipt['response_admitted']=False
                         raise android.AndroidControlError('uncertain_dispatch',receipt,host_start_ns=start,host_end_ns=finish,
                             snapshot=snapshot,node=node)
-                elif node.bounds==(10,10,100,100):
+                elif case.read_fields(snapshot).get('screen')=='display_popup':
                     if change in ('zero_refusal','zero_twice','zero_attempted','zero_uncertain') and (not state.get('refusals') or change=='zero_twice'):
                         state['refusals']=state.get('refusals',0)+1
                         receipt,response=native_zero_refusal(receipt)
@@ -1039,6 +1093,43 @@ class TimerAwareOnTests(unittest.TestCase):
                 changed=deepcopy(owner.data);changed['on_popup_navigation'].pop(field)
                 with self.assertRaises((Incomplete,KeyError)):case.grade_control(owner.runner.replay.events,intent,owner.driver.observations,changed,
                     owner.data['original_model'],end_index=len(owner.runner.replay.events),closed_ns=intent['closed_ns'])
+
+    def test_Main_reflow_and_voltage_update_bind_the_native_click_to_the_fresh_icon(self):
+        with TemporaryDirectory() as directory:
+            owner,state,tick=self.setup_route(Path(directory))
+            original=owner.device.snapshot
+            main_states=iter((('', '[9,1074][86,1151]'), ('13.8V', '[9,1045][86,1122]')))
+            def snapshot(**kwargs):
+                ui=original(**kwargs)
+                if case.read_fields(ui).get('screen')!='v1':return ui
+                tree=ET.fromstring(ui.raw_xml)
+                voltage,bounds=next(main_states)
+                icon=next(node for node in tree.iter('node') if node.get('resource-id')==case.ICON.resource_id)
+                icon.set('bounds',bounds)
+                ET.SubElement(tree,'node',{'package':j.PACKAGE,'resource-id':j.PACKAGE+':id/tvBattery',
+                    'text':voltage,'bounds':'[30,30][100,60]','visible-to-user':'true'})
+                raw=ET.tostring(tree,encoding='unicode')
+                return replace(ui,nodes=android.parse_ui(raw),raw_xml=raw)
+            owner.device.snapshot=snapshot
+            with patch.object(case.time,'monotonic_ns',side_effect=tick):intent=owner.control(True)
+            self.assertEqual((state['nav'],state['power']),(1,1))
+            route=owner.data['on_popup_navigation']
+            source=next(row for row in owner.driver.observations if row['source_id']==route['action']['source_id'])
+            self.assertIsNone(route['main']['fields']['v1_voltage'])
+            self.assertEqual(source['fields']['v1_voltage'],'13.8')
+            self.assertEqual(route['main']['fields']['display_icon']['bounds'],[9,1074,86,1151])
+            self.assertEqual(route['action']['target']['bounds'],[9,1045,86,1122])
+            self.assertEqual(intent['main_source'],source)
+            def grade():
+                return case.grade_control(owner.runner.replay.events,intent,owner.driver.observations,owner.data,
+                    owner.data['original_model'],end_index=len(owner.runner.replay.events),closed_ns=intent['closed_ns'])
+            self.assertEqual(grade()['result'],'PASS')
+            target=route['action']['target']
+            target['bounds']=[9,1074,86,1151]
+            with self.assertRaises(Incomplete):grade()
+            target['bounds']=[9,1045,86,1122]
+            source['fields']['frequency']='24.150'
+            with self.assertRaises(Incomplete):grade()
 
     def test_real_driver_retains_zero_refusal_then_one_fresh_ON_action_and_final_source_grade(self):
         with TemporaryDirectory() as directory:

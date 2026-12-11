@@ -22,6 +22,7 @@ import wave
 import numpy as np
 
 from behavior_state import Incomplete, atomic_json
+from swift_recorder import compiler_diagnostic, recorder_command
 
 SAMPLE_RATE = 22050
 NOISE_WARMUP_SAMPLES = SAMPLE_RATE // 2
@@ -42,7 +43,6 @@ QUIET_WINDOW_SAMPLES = 1102
 BURST_WINDOW_SAMPLES = round(.020 * SAMPLE_RATE)
 ASSETS = Path(__file__).resolve().parents[2] / "tools/freq_audio/mulaw"
 RECORDER = Path(__file__).with_name("audio_recorder.swift")
-MODULE_CACHE = Path(__file__).resolve().parents[2] / "tools/v1replay/.build/audio-module-cache"
 CLIPS = {
     "ka": ("band_ka", "tens_34", "digit_7", "tens_00", "dir_ahead"),
     "k": ("band_k", "tens_24", "digit_1", "tens_50", "dir_ahead"),
@@ -59,11 +59,10 @@ def prepare_microphone_recorder():
     executable = shutil.which("swift")
     if not executable or not RECORDER.is_file():
         raise Incomplete("Native microphone recorder is unavailable")
-    MODULE_CACHE.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run([executable, "-module-cache-path", str(MODULE_CACHE), str(RECORDER), "--self-test"],
+    result = subprocess.run(recorder_command(executable, RECORDER, "--self-test"),
                             capture_output=True, text=True, timeout=90)
     if result.returncode:
-        raise Incomplete("Native microphone recorder preflight failed: " + result.stderr[-2000:])
+        raise Incomplete("Native microphone recorder preflight failed: " + compiler_diagnostic(result.stderr))
 
 
 def decode_mulaw(raw):
@@ -493,12 +492,11 @@ class MicrophoneCapture:
     def start(self, pump=lambda: None, *, settled_baseline=False):
         if self.process is not None:
             raise Incomplete("Microphone capture cannot be started twice")
-        MODULE_CACHE.mkdir(parents=True, exist_ok=True)
-        command = [self.executable, "-module-cache-path", str(MODULE_CACHE), str(RECORDER),
+        command = recorder_command(self.executable, RECORDER,
                    "--device-name", self.device, "--output", str(self.directory / "microphone.wav"),
                    "--timing-sidecar", str(self.directory / "audio_timing.ndjson"),
                    "--summary", str(self.directory / "native_summary.json"),
-                   "--owner-pid", str(os.getpid()), "--max-seconds", "240"]
+                   "--owner-pid", str(os.getpid()), "--max-seconds", "240")
         self.started_ns = time.monotonic_ns()
         intent = {"device": self.device, "command": command, "started_host_ns": self.started_ns,
                   "executable_sha256": file_sha(self.executable), "recorder_source_sha256": file_sha(RECORDER),

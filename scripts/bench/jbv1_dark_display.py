@@ -431,6 +431,35 @@ def feedback(events,*,after_ns,before_ns,on):
     return rows
 
 
+def same_main_control(before, current):
+    """Main may reflow between snapshots while its unique ivDisplay control remains eligible."""
+    if before.get('screen') != 'v1' or current.get('screen') != 'v1':
+        return False
+    def control_fields(fields):
+        # Connector voltage updates independently. The native click validates its own current bounds.
+        return {k:v for k,v in fields.items() if k not in ('display_icon','v1_voltage','v1_voltage_text','v1_voltage_visible')}
+    def icon_identity(fields):
+        icon = fields.get('display_icon', {})
+        attributes = icon.get('attributes', {})
+        bounds = icon.get('bounds')
+        if (not isinstance(bounds, list) or len(bounds) != 4 or not all(type(v) is int for v in bounds)
+                or not (0 <= bounds[0] < bounds[2] and 0 <= bounds[1] < bounds[3])
+                or attributes.get('resource-id') != ICON.resource_id or attributes.get('enabled') != 'true'):
+            return None
+        return {k:v for k,v in attributes.items() if k != 'bounds'}
+    fresh = icon_identity(current)
+    return fresh is not None and fresh == icon_identity(before) and j._same(control_fields(before), control_fields(current))
+
+
+def main_input_source(before, action, observations):
+    source = _native_input(before,action,observations,{k:v for k,v in vars(ICON).items() if v is not None})
+    require(source is not None and same_main_control(before['fields'], source['fields'])
+            and action['target']['bounds'] == source['fields']['display_icon']['bounds']
+            and all(source.get(k) == before.get(k) for k in ('session_id','boot_id','observer_apk_sha256','foreground_activity')),
+            'Main navigation does not bind the current semantic display icon and alert to the native click')
+    return source
+
+
 def verify_timer_on_route(events,intent,records,binding,original):
     if intent.get('timer_popup_route') is not True:return
     route=binding.get('on_popup_navigation',{})
@@ -447,12 +476,11 @@ def verify_timer_on_route(events,intent,records,binding,original):
         and all(main.get('fields',{}).get(k)==v for k,v in expected.items())
         and all(r.get(k)==binding[k] for r in (main,popup) for k in ('session_id','boot_id','observer_apk_sha256')),
         'ON timer navigation lacks its sole actual eligible Main and newly captured popup')
-    source=_native_input(main,action,records,{k:v for k,v in vars(ICON).items() if v is not None})
-    require(source is not None and j._same(source['fields'],main['fields'])
-        and action.get('kind')=='display_on_open_display' and j._bounds(action.get('host_bounds_ns'))
+    source=main_input_source(main,action,records)
+    require(action.get('kind')=='display_on_open_display' and j._bounds(action.get('host_bounds_ns'))
         and route['process']['host_end_ns']<=action['host_bounds_ns'][0]<=action['host_bounds_ns'][1]
         <=popup['host_bounds_ns'][0]<=popup['host_bounds_ns'][1]<=route['closed_ns']<=intent['start_ns']
-        and main['fields']['display_icon']['bounds']!=popup['fields']['display_icon']['bounds'],
+        and source['fields']['display_icon']['bounds']!=popup['fields']['display_icon']['bounds'],
         'ON timer route does not bind the one existing Main navigation to a fresh popup before power input')
     entries=[r for r in binding.get('icon_inputs',[]) if r.get('kind')=='display_on_open_display']
     require(len(entries)==1 and j._same(entries[0]['before'],main)
@@ -678,21 +706,46 @@ class Owner:
         record['popup_guard']=guard;self.save()
         original_snapshot=self.device.snapshot
         def guarded_snapshot(*args,**kwargs):
+            sdk_deadline=kwargs.get('deadline_ns')
             if cap is not None:
-                sdk_deadline=kwargs.get('deadline_ns')
                 require(type(sdk_deadline) is int and time.monotonic_ns()<sdk_deadline<=cap,
                         'actual SDK snapshot deadline exceeds the original power input window')
-            snapshot=original_snapshot(*args,**kwargs)
             guard['snapshot_calls']+=1
-            fields=read_fields(snapshot)
-            keys=('screen','display_popup') if popup else ('screen','connected','device_generation','app_info','has_alert','band','frequency','counter')
-            require(guard['snapshot_calls']==1 and snapshot.boot_id==self.driver.boot_id
-                and snapshot.observer_apk_sha256==self.data['observer_apk_sha256']
-                and snapshot.foreground_activity==j.PACKAGE+'/.V1Screen'
-                and all(j._same(fields.get(k),before['fields'].get(k)) for k in keys)
-                and fields.get('display_icon',{}).get('bounds')==before['fields']['display_icon']['bounds'],
-                'actual SDK pre-input snapshot no longer has its exact Main/popup context and icon')
-            raw=snapshot.raw_xml.encode() if isinstance(snapshot.raw_xml,str) else snapshot.raw_xml
+            require(guard['snapshot_calls']==1,'display input requested another SDK preflight')
+            # Main may be observed between UI updates. Reacquire only snapshots,
+            # under the original controller deadline, before dispatching once.
+            # A popup power toggle remains once-only with exact admission.
+            for read_index in range(1 if popup else 3):
+                if read_index:
+                    require(type(sdk_deadline) is int and time.monotonic_ns()<sdk_deadline,
+                            'Main did not settle inside its original input deadline')
+                snapshot=original_snapshot(*args,**kwargs)
+                fields=read_fields(snapshot)
+                raw=snapshot.raw_xml.encode() if isinstance(snapshot.raw_xml,str) else snapshot.raw_xml
+                path=self.driver.directory/(label+f'-sdk-read-{read_index+1:02d}.xml')
+                with path.open('xb') as handle:handle.write(raw)
+                source={'path':path.name,'sha256':sha(path),
+                    'host_bounds_ns':[snapshot.host_start_ns,snapshot.host_end_ns]}
+                if popup:
+                    same_control = (all(j._same(fields.get(k),before['fields'].get(k)) for k in ('screen','display_popup'))
+                        and fields.get('display_icon',{}).get('bounds') == before['fields']['display_icon']['bounds'])
+                else:
+                    same_control = same_main_control(before['fields'], fields)
+                matched=(snapshot.boot_id==self.driver.boot_id
+                    and snapshot.observer_apk_sha256==self.data['observer_apk_sha256']
+                    and snapshot.foreground_activity==j.PACKAGE+'/.V1Screen'
+                    and same_control)
+                guard.setdefault('read_attempts',[]).append({'raw_source':source,'fields':deepcopy(fields),
+                    'matched':matched,'boot_id':snapshot.boot_id,'observer_apk_sha256':snapshot.observer_apk_sha256,
+                    'foreground_activity':snapshot.foreground_activity})
+                self.save()
+                require(snapshot.boot_id==self.driver.boot_id
+                    and snapshot.observer_apk_sha256==self.data['observer_apk_sha256']
+                    and snapshot.foreground_activity==j.PACKAGE+'/.V1Screen',
+                    'actual SDK pre-input snapshot changed Android identity or activity')
+                if matched:break
+                sdk_deadline=kwargs.get('deadline_ns')
+            require(matched,'actual SDK pre-input snapshot no longer has its exact Main/popup context and icon')
             path=self.driver.directory/(label+'-sdk-guard.xml')
             with path.open('xb') as handle:handle.write(raw)
             guard.update(fields=fields,raw_source={'path':path.name,'sha256':sha(path),
@@ -704,8 +757,16 @@ class Owner:
                     'SDK shared deadline expired during durable popup guard; no controller dispatch')
             return snapshot
         self.device.snapshot=guarded_snapshot
-        try:return self.driver.semantic_click(label,ICON)
+        try:
+            parameters={'deadline_ns':cap} if not popup and cap is not None else {}
+            return self.driver.semantic_click(label,ICON,**parameters)
         finally:self.device.snapshot=original_snapshot
+
+    def open_main_popup(self,label,row,deadline_ns):
+        action = self.icon_click(label+'_open_display',row,deadline_ns=deadline_ns)
+        self.data['display_main'] = deepcopy(main_input_source(row,action,self.driver.observations))
+        self.save()
+        return action
 
     def timer_on_popup(self,label,deadline_ns,row):
         require('on_popup_navigation' not in self.data,'ON popup expiry/navigation admission was already consumed')
@@ -734,10 +795,10 @@ class Owner:
             self.data['intents'][0]['feedback'],history,now_ns=time.monotonic_ns())
         route.update(main=deepcopy(row),process=deepcopy(process),before_open_off=evidence_pair(latest),
             source_generation=history['generation'],before_open_continuity=continuity,opening_attempts=1,state='opening_intent')
-        self.data['display_main']=deepcopy(row);self.save()
+        self.save()
         count=len(self.driver.actions)
         try:
-            route['action']=self.icon_click(label+'_open_display',row,deadline_ns=deadline_ns)
+            route['action']=self.open_main_popup(label,row,deadline_ns)
             route['state']='opening_receipt_retained'
         except BaseException as exc:
             if len(self.driver.actions)>count:route['action']=deepcopy(self.driver.actions[count])
@@ -765,8 +826,7 @@ class Owner:
             require(all(row['fields'].get(k)==v for k,v in {'screen':'v1','connected':True,'has_alert':True,
                 'band':'ka','frequency':'34.700','counter':'1'}.items()),'display popup lacks actual eligible Ka Main context')
             self.process(label+'_before_open')
-            self.data['display_main']=deepcopy(row);self.save()
-            self.icon_click(label+'_open_display',row)
+            self.open_main_popup(label,row,deadline_ns)
         while time.monotonic_ns()<deadline_ns:
             row=self.driver.observe(label+'_popup',deadline_ns=deadline_ns)
             if row['fields'].get('screen')=='display_popup':return row
@@ -975,6 +1035,8 @@ def run_dark(runner):
         require(all(proof['fixture_before']['audio'].get(k) is False for k in ('alertVolumeFadeEnabled','speedMuteEnabled','stealthEnabled')),
                 'dark fixture needs existing quiet policies off')
         proof['normal_before']=runner.mode('normal')
+        if getattr(runner.args, 'shared_session', None) is not None:
+            runner.admit_idle_camera(proof['normal_before'])
         replay=ReplaySession(Path(runner.args.replay_executable),directory/'replay','jbv1',authored=jbv1_scenario(live_seconds=600))
         atomic_json(replay.out_dir/'detector-state.json',original);runner.replay=replay
         owner.data['source_started']=True;owner.save();replay.start()
@@ -1197,6 +1259,26 @@ def analyze(directory,*,frames_factory=RecordedFrames):
         guard=entry.get('popup_guard',{}).get('raw_source',{});path=directory/'jbv1/android'/guard.get('path','')
         require(Path(guard.get('path','')).name==guard.get('path') and path.is_file() and not path.is_symlink()
             and sha(path)==guard.get('sha256'),'dark Main navigation SDK preflight guard XML changed')
+        actions=[action for action in proof['android_actions'] if action.get('kind')==entry['kind']]
+        require(len(actions)==1, 'Main navigation lacks its unique native click')
+        source=main_input_source(entry['before'],actions[0],proof['android_observations'])
+        require(source['ui_xml_sha256']==guard.get('sha256'),'Main click used another SDK guard')
+        reads=entry.get('popup_guard',{}).get('read_attempts')
+        if reads is not None:
+            require(1<=len(reads)<=3 and [r.get('matched') for r in reads]==[False]*(len(reads)-1)+[True],
+                'Main navigation read admission is unbounded or has repeated matched input contexts')
+            for read in reads:
+                raw=read.get('raw_source',{});path=directory/'jbv1/android'/raw.get('path','')
+                require(Path(raw.get('path','')).name==raw.get('path') and path.is_file() and not path.is_symlink()
+                    and sha(path)==raw.get('sha256') and all(read.get(k)==owner.get(k) for k in ('boot_id','observer_apk_sha256'))
+                    and read.get('foreground_activity')==j.PACKAGE+'/.V1Screen',
+                    'Main navigation admission snapshot changed or belongs to another identity')
+                require(j._same(read_fields(SimpleNamespace(raw_xml=path.read_bytes(),
+                    foreground_activity=read['foreground_activity'])),read.get('fields')),
+                    'Main navigation admission fields differ from their original XML')
+            require(same_main_control(entry['before']['fields'],reads[-1]['fields'])
+                    and reads[-1]['raw_source']['sha256']==guard['sha256'],
+                    'Main input guard differs from its final admitted read')
     route=owner.get('on_popup_navigation')
     if route is not None:
         require(route.get('owner_pid')==proof['original_process']['pid']

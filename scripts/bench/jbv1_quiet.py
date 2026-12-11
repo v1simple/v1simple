@@ -362,7 +362,7 @@ def run_handoff(runner, original):
         if slots["slots"][slot]["alertPersist"] != 0:
             runner.journal.validate_persistence_change(slots, slot)
             runner.journal.persistence_intent(slot, 0)
-            runner.http.persistence(slot, slots, 0)
+            runner.set_persistence(slot, slots, 0)
         normal = runner.mode("normal")
         if normal["persist"] != 0 or normal["enabled"] is not False:
             raise Incomplete("quiet witness did not enter zero-persistence/AutoPush-off normal boot")

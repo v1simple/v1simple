@@ -102,7 +102,12 @@ def observe_frame(rgb, registration):
     session. It is applied here to every field, including absence and guards.
     This function does not classify an observed frame as a test pass or failure.
     """
-    pixels = registered_pixels(_image(rgb), registration)
+    return observe_registered_frame(registered_pixels(_image(rgb), registration))
+
+
+def observe_registered_frame(pixels):
+    """Read an already normalized frame without repeating its affine transform."""
+    pixels = _image(pixels)
     brightness = pixels.max(axis=2)
     # Agreeing independent thresholds tolerate optical halos without choosing
     # whichever reading matches the stimulus. Any readable conflict rejects

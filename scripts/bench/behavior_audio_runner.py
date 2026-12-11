@@ -136,7 +136,7 @@ def configure(runner, case):
     if slots["slots"][slot]["alertPersist"] != 0:
         runner.journal.validate_persistence_change(slots, slot)
         runner.journal.persistence_intent(slot, 0)
-        runner.http.persistence(slot, slots, 0)
+        runner.set_persistence(slot, slots, 0)
         slots = runner.http.request("/api/autopush/slots")
     if slots["slots"][slot]["alertPersist"] != 0:
         raise Incomplete("Audio phases require zero alert persistence")

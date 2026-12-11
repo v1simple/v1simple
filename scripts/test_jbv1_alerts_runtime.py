@@ -2,7 +2,6 @@
 from copy import deepcopy
 import base64
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -179,16 +178,11 @@ class CollectorFlowTests(unittest.TestCase):
             self.assertEqual(len(combined),len(subject.CHECKS)-1)
             self.assertTrue(all(row["result"]=="PASS" for row in combined))
 
-    def test_exact_prior_reversed_loop_fails_after_one_advance_in_same_full_flow(self):
+    def test_reversing_live_stage_name_and_index_fails_after_one_advance(self):
         with tempfile.TemporaryDirectory() as value:
-            root=Path(value)
-            code=Path(subject.__file__).read_text()
-            self.assertEqual(code.count("for name,index in STAGES[2:]:"),1)
-            old=root/"prior_loop.py"
-            old.write_text(code.replace("for name,index in STAGES[2:]:","for index,name in STAGES[2:]:"))
-            spec=importlib.util.spec_from_file_location("_prior_reversed_loop",old)
-            prior=importlib.util.module_from_spec(spec);spec.loader.exec_module(prior)
-            runner,proof,state,error=self.exercise(root,prior)
+            reversed_live_stages = tuple((index, name) for name, index in subject.STAGES[2:])
+            with subject.recipe_override({"STAGES": subject.STAGES[:2] + reversed_live_stages}):
+                runner,proof,state,error=self.exercise(Path(value))
             self.assertIsInstance(error,ValueError)
             self.assertIn("phase must be 0..6",str(error))
             self.assertEqual([item for item in state["calls"] if isinstance(item,tuple)],[("advance",1)])

@@ -131,19 +131,26 @@ class Fixture:
 
             def start(self):
                 owner.events.append("camera_start")
+                owner.camera_started_status = deepcopy(owner.status_value)
                 if "camera_start" in owner.failures:
                     raise bench.Incomplete("fixture camera unavailable")
 
-            def finish(self, completed, *, after_recording=None):
+            def release(self, completed, *, after_recording=None):
                 owner.events.append("camera_close")
                 if "camera_close" in owner.failures:
                     raise KeyboardInterrupt("fixture camera cleanup interrupt")
                 if after_recording:
                     after_recording()
+
+            def finalize(self):
                 owner.events.append("camera_verify")
                 if "camera_verify" in owner.failures:
                     raise OSError("fixture slow video verification failed")
                 return {"result": "CAPTURED"}
+
+            def finish(self, completed, *, after_recording=None):
+                self.release(completed, after_recording=after_recording)
+                return self.finalize()
 
         class Browser:
             def __init__(self, *args, **kwargs):
@@ -236,10 +243,11 @@ class Fixture:
         if "proven_failure" in self.failures:
             raise bench.BehaviorFailure("fixture proved contradiction")
 
-    def execute(self, *, command="run", analysis=None, audio_analysis=None, base_url="http://localhost:18765", ssid="Fixture"):
+    def execute(self, *, command="run", analysis=None, audio_analysis=None, base_url="http://localhost:18765", ssid="Fixture",
+                shared_session=None, finalizer=None, collector_override=None):
         args = SimpleNamespace(command=command, base_url=base_url, port=None,
                                git=IDENTITY["git"], image=IDENTITY["image"], suite=self.suite,
-                               tolerance=.35, ssid=ssid, headed=False)
+                               tolerance=.35, ssid=ssid, headed=False, shared_session=shared_session, finalizer=finalizer)
         real_atomic = bench.atomic_json
         real_save = bench.RecoveryJournal.save
 
@@ -268,6 +276,12 @@ class Fixture:
         def collect_audio(runner):
             self.events.append("audio_collect")
             runner.save_display({"freq": 0xF800}, "audio_fixture")
+            if self.suite == "warning" and shared_session is not None:
+                normal = runner.mode("normal")
+                runner.admit_idle_camera(normal)
+                owner_normal = deepcopy(normal)
+                runner.plan["fixture_normal_before"] = owner_normal
+                self.events.append("controlled_source_start")
             if "audio_collection" in self.failures:
                 raise bench.Incomplete("fixture microphone unavailable after setup")
             return []
@@ -289,6 +303,11 @@ class Fixture:
             bench.atomic_json(self.directory / "jbv1-android-recovery.json", {"fixture": True})
             if "jbv1_collection" in self.failures:
                 raise bench.Incomplete("fixture app unavailable after setup")
+            if shared_session is not None and self.suite in ("jbv1", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
+                normal = runner.mode("normal")
+                runner.admit_idle_camera(normal)
+                runner.plan["fixture_normal_before"] = deepcopy(normal)
+                self.events.append("controlled_source_start")
             return [{"check": name, "result": "PASS"}
                     for name in sorted(bench.required_checks(self.suite) - {
                         "jbv1_visual", "jbv1_topology", "jbv1_timing_android",
@@ -312,12 +331,16 @@ class Fixture:
                     for name in sorted(bench.required_checks(self.suite) & {
                         "jbv1_visual", "jbv1_topology", "jbv1_timing_android", "jbv1_timing_visual"})]
 
+        if collector_override is not None:
+            collect_jbv1 = collector_override
+
         with ExitStack() as stack:
             for name, value in (("HttpDevice", self.Http), ("LoggedLink", self.Link),
                                 ("CaptureSession", self.Camera), ("BrowserDriver", self.Browser),
                                 ("atomic_json", atomic), ("progress", lambda _: None)):
                 stack.enter_context(patch.object(bench, name, value))
             stack.enter_context(patch.object(bench.usb, "Device", self.Device))
+            stack.enter_context(patch.object(bench, "MaintenanceAssociation"))
             stack.enter_context(patch.object(bench.RecoveryJournal, "save", save))
             stack.enter_context(patch.object(bench.Runner, "wait", lambda *_: None))
             stack.enter_context(patch.object(bench, "analyze", side_effect=analyze))
@@ -487,6 +510,7 @@ class MaintenanceReadinessTests(unittest.TestCase):
                 raise bench.DeviceHttpError(endpoint, 404, {})
             self.assertEqual(endpoint, "/api/display/settings")
             if not state["connected"]:
+                self.assertEqual(timeout_s, bench.MAINTENANCE_FAST_PROBE_SECONDS)
                 clock.sleep(min(8., timeout_s))
                 raise OSError("fixture host is on another network")
             return snapshot()["display"]
@@ -554,15 +578,16 @@ class MaintenanceReadinessTests(unittest.TestCase):
             with self.assertRaisesRegex(bench.Incomplete, "Maintenance website"):
                 runner.mode("maintenance")
         self.assertEqual(clock(), bench.MAINTENANCE_JOIN_SECONDS)
-        self.assertEqual(budgets, [120., 81.75, 43.5, 5.25])
-        self.assertEqual([call.kwargs["timeout_s"] for call in rejoin.call_args_list], [30, 30, 30])
+        self.assertEqual(budgets[0], bench.MAINTENANCE_FAST_PROBE_SECONDS)
+        self.assertTrue(all(b < a for a, b in zip(budgets[1:], budgets[2:])))
+        self.assertTrue(all(0 < call.kwargs["timeout_s"] <= 30 for call in rejoin.call_args_list))
         runner.device.mode.assert_called_once()
 
     def test_late_valid_http_response_cannot_admit_maintenance(self):
         clock, runner = Clock(), self.runner()
         def late(endpoint, *, timeout_s):
-            self.assertEqual(timeout_s, bench.MAINTENANCE_JOIN_SECONDS)
-            clock.sleep(timeout_s + .1)
+            self.assertLessEqual(timeout_s, bench.MAINTENANCE_JOIN_SECONDS)
+            clock.sleep(bench.MAINTENANCE_JOIN_SECONDS + .1)
             return snapshot()["display"]
         with patch.object(bench.time, "monotonic", clock), patch.object(bench.time, "sleep", clock.sleep), \
                 patch.object(runner.http, "request", side_effect=late), \

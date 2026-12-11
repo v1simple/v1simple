@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from contextvars import ContextVar
+from contextlib import contextmanager
+from functools import wraps
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +19,7 @@ from types import SimpleNamespace
 
 from android import AndroidDevice, parse_ui
 from behavior_state import Incomplete, atomic_json
-from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION, _admit, _bounds,
+from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION as SUPPORTED_VERSION, _admit, _bounds,
                   _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
                   _selector, _timing_primary_idle, _wait_app, observe_jbv1_primary,
                   read_v1_fields)
@@ -46,6 +48,34 @@ NON_TARGET_VERSION_DESTINATIONS = {0:"Concealed/Tech Display",1:"Remote Audio",2
     3:"Third-party 1",4:"Third-party 2",5:"Third-party 3",6:"V1connection",7:"Reserved"}
 
 
+RECIPE_OVERRIDE = ContextVar("jbv1_alert_recipe", default=None)
+
+
+def recipe_value(name, default):
+    selected = RECIPE_OVERRIDE.get()
+    return selected.get(name, default) if selected is not None else default
+
+
+@contextmanager
+def recipe_override(values):
+    """Bind one recipe to this operation and its copied execution context."""
+    selected = dict(RECIPE_OVERRIDE.get() or {})
+    selected.update(values)
+    token = RECIPE_OVERRIDE.set(selected)
+    try:
+        yield
+    finally:
+        RECIPE_OVERRIDE.reset(token)
+
+
+def _recipe_hook(function):
+    @wraps(function)
+    def dispatch(*args, **kwargs):
+        return recipe_value(function.__name__, function)(*args, **kwargs)
+    return dispatch
+
+
+@_recipe_hook
 def alert_scenario():
     samples = []
     for phase in range(7):
@@ -63,6 +93,7 @@ def alert_scenario():
     return {"band": "laser", "frequencyMHz": 0, "samples": samples}
 
 
+@_recipe_hook
 def read_alert_fields(snapshot):
     try:
         return _read_alert_fields(snapshot)
@@ -121,6 +152,7 @@ def load_alert_model(value, *, expected_sha256=None):
     return fixture
 
 
+@_recipe_hook
 def phase_expected(index):
     if type(index) is not int or not 0 <= index <= 6:
         raise ValueError("alert phase must be 0..6")
@@ -138,6 +170,7 @@ def phase_expected(index):
             "frequency_kind":"numeric_radar" if frequency else "positive_laser_label"}
 
 
+@_recipe_hook
 def grade_android_phase(records, index, *, start_ns, deadline_ns, observed_until_ns=None):
     expected = phase_expected(index)
     report = {"result":"INCOMPLETE", "phase_index":index, "expected":expected,
@@ -172,6 +205,7 @@ def _frame(pid, payload):
     return raw+bytes((sum(raw)%256,0xAB))
 
 
+@_recipe_hook
 def phase_packets(index, *, muted=False):
     if index in (1,3,5):
         _, frequency, bars, mask, raw_strength = ALERT_CASES.get()[(index-1)//2]
@@ -187,6 +221,7 @@ def phase_packets(index, *, muted=False):
     return (_frame(0x43,table),_frame(0x31,display))
 
 
+@_recipe_hook
 def accepted_alert_phase(events, index, *, stimulus_sequence=None):
     """Join a complete literal table/display bundle to its native source step."""
     expected = phase_expected(index)
@@ -380,6 +415,7 @@ def audit_model(events, seed, anchor_index, *, closed=False, stopped_model_retur
     return result
 
 
+@_recipe_hook
 def _scenario(path, events):
     raw = Path(path).read_bytes()
     if len(raw) > 8_000_000:
@@ -500,7 +536,7 @@ def _run_alert_matrix(runner, mode):
             or baseline["slots"].get("enabled") is not False):
         raise Incomplete("broader alerts require saved proxy enabled, OBD/AutoPush disabled")
     from jbv1_fixture import copy_model
-    fixture = copy_model(runner,FIXTURE_SUITE,loader=load_alert_model)
+    fixture = copy_model(runner,recipe_value("FIXTURE_SUITE", FIXTURE_SUITE),loader=load_alert_model)
     seed = fixture["model"]
     backend,digest = runner.args.android_observation,runner.args.android_observer_apk_sha256
     device = AndroidDevice.select(runner.args.android_serial,adb=runner.args.adb or "adb",
@@ -526,21 +562,21 @@ def _run_alert_matrix(runner, mode):
         initial = prepare(runner, device, mode)
         if FIXED_STATIONARY.get():
             SILENT_RIDE.set(installed_mute_expected(mode, True, verify_fixture(runner.directory, mode)))
-    proof = {"schema":1,"identity":_identity(runner.expected),"scope":SCOPE,"clear_semantics":CLEAR_SCOPE,
+    proof = {"schema":1,"identity":_identity(runner.expected),"scope":recipe_value("SCOPE", SCOPE),"clear_semantics":CLEAR_SCOPE,
         "checks":[],"stages":[],"phases":[],"connections":[],"collection_completed":False,"fixture":fixture,
         "app_version":app.version_name,"app_db_metadata_fully_restored":False, "alert_policy":mode,
         "k_frequency_mhz":ALERT_CASES.get()[1][1]}
     if FIXED_STATIONARY.get():
         proof["fixed_location"] = dict(GPS_FIXTURE)
-    path = directory/PROOF_FILE
-    model_owner = Path(runner.directory)/RECOVERY_MARKER
+    path = directory/recipe_value("PROOF_FILE", PROOF_FILE)
+    model_owner = Path(runner.directory)/recipe_value("RECOVERY_MARKER", RECOVERY_MARKER)
     model_return = {"schema":1,"identity":_identity(runner.expected),"original_model":deepcopy(seed),
         "source_started":False,"restoration":"required"}
     atomic_json(model_owner,model_return)
     driver = Jbv1Driver(device,directory/"android",session_id="alerts-"+str(time.monotonic_ns()),
         package=PACKAGE,read_fields=read_alert_fields)
     driver._record(initial,"original_disconnected_main")
-    runner.plan["jbv1"] = {"proof_file":"jbv1/"+PROOF_FILE,"scope":SCOPE}
+    runner.plan["jbv1"] = {"proof_file":"jbv1/"+recipe_value("PROOF_FILE", PROOF_FILE),"scope":recipe_value("SCOPE", SCOPE)}
     atomic_json(Path(runner.directory)/"observations.json",runner.plan)
     replay,normal,failure = None,None,None
     def save():
@@ -556,11 +592,13 @@ def _run_alert_matrix(runner, mode):
         if slots["slots"][slot]["alertPersist"] != 0:
             runner.journal.validate_persistence_change(slots,slot)
             runner.journal.persistence_intent(slot,0)
-            runner.http.persistence(slot,slots,0)
+            runner.set_persistence(slot,slots,0)
         normal = runner.mode("normal")
         if normal["persist"] != 0 or normal["enabled"] is not False:
             raise Incomplete("broader alerts did not enter normal/zero-persistence/AutoPush-disabled")
         proof["normal_before"] = normal
+        if getattr(runner.args, "shared_session", None) is not None:
+            runner.admit_idle_camera(normal)
         executable = Path(runner.args.replay_executable) if getattr(runner.args,"replay_executable",None) else Path(__import__('behavior_capture').__file__).resolve().parents[2]/"tools/v1replay/.build/v1replay"
         replay = ReplaySession(executable,directory/"replay","jbv1",authored=alert_scenario(),detector_volume=4)
         atomic_json(replay.out_dir/"detector-state.json",seed)
@@ -590,7 +628,7 @@ def _run_alert_matrix(runner, mode):
         original = _wire_baseline(runner,driver,seed,after_index=connect_start,deadline_ns=deadline,label="initial_original_wire")
         proof["original_wire"] = original
         _hold(runner,proof,phase,"connected_clear",witness=original["witness"])
-        for name,index in STAGES[2:]:
+        for name,index in recipe_value("STAGES", STAGES)[2:]:
             pending = time.monotonic_ns()
             deadline = pending+45*NS
             phase = _wait_source(runner,index,deadline_ns=deadline,advance=True)
@@ -652,7 +690,7 @@ def _run_alert_matrix(runner, mode):
                 atomic_json(model_owner,model_return)
                 if hashlib.sha256(Path(fixture["source"]["path"]).read_bytes()).hexdigest() != fixture["source"]["sha256"]:
                     raise Incomplete("caller-supplied independent detector model changed during the run")
-                proof["checks"] = [{"check":CHECKS[4],"result":"PASS",
+                proof["checks"] = [{"check":recipe_value("CHECKS", CHECKS)[4],"result":"PASS",
                     "scope":"original full callback model and final disk; app/DUT return delegated to shared recovery owner",
                     "fresh_postmatrix_wire":proof.get("final_wire"),"source_audit":proof["source_audit"]}]
                 if final.get("lifecycle_completed") is not True:
@@ -671,7 +709,7 @@ def _run_alert_matrix(runner, mode):
                 proof.update(target_admission_error=str(exc),collection_completed=False)
         elif normal is not None:
             proof.update(target_admission_error="source stop is unverified; existing Runner retains the replay owner",collection_completed=False)
-        for check in (CHECKS[4],):
+        for check in (recipe_value("CHECKS", CHECKS)[4],):
             if not any(row.get("check") == check for row in proof["checks"]):
                 proof["checks"].append({"check":check,"result":"INCOMPLETE","reason":str(failure) if failure else "required evidence absent"})
         save()
@@ -823,7 +861,7 @@ def _regrade_native(proof, rows, prefix, phases):
             raise Incomplete("original/final app readback falls outside its unchanged Connect deadline")
     if proof["final_wire"]["query"]["hostMonotonicNs"] <= saved[-1]["closed_ns"]:
         raise Incomplete("final original query did not follow the whole alert matrix")
-    return {"check":CHECKS[1],"result":"PASS","scope":SCOPE,"phases":results,
+    return {"check":recipe_value("CHECKS", CHECKS)[1],"result":"PASS","scope":recipe_value("SCOPE", SCOPE),"phases":results,
             "policy_filtering_qualified":SILENT_RIDE.get(),"clear_semantics":CLEAR_SCOPE}
 
 
@@ -849,7 +887,7 @@ def grade_physical_rows(rows, *, expected=None, clear=False, reference=None, las
 
 
 def analyze_alert_matrix(directory, *, frames_factory=None):
-    proof = json.loads((Path(directory)/"jbv1"/PROOF_FILE).read_bytes())
+    proof = json.loads((Path(directory)/"jbv1"/recipe_value("PROOF_FILE", PROOF_FILE)).read_bytes())
     mode = proof.get("alert_policy")
     settings = None
     if mode:
@@ -878,9 +916,9 @@ def _analyze_alert_matrix(directory, *, frames_factory=None):
     from behavior_visual import _reference
     directory = Path(directory)
     from jbv1_fixture import admit_model_copy
-    fixture_proof=json.loads((directory/"jbv1"/PROOF_FILE).read_bytes())
-    admit_model_copy(directory,FIXTURE_SUITE,fixture_proof["fixture"]["model"],loader=load_alert_model)
-    proof = json.loads((directory/"jbv1"/PROOF_FILE).read_text())
+    fixture_proof=json.loads((directory/"jbv1"/recipe_value("PROOF_FILE", PROOF_FILE)).read_bytes())
+    admit_model_copy(directory,recipe_value("FIXTURE_SUITE", FIXTURE_SUITE),fixture_proof["fixture"]["model"],loader=load_alert_model)
+    proof = json.loads((directory/"jbv1"/recipe_value("PROOF_FILE", PROOF_FILE)).read_text())
     plan = json.loads((directory/"observations.json").read_text())
     if (proof.get("collection_completed") is not True or plan.get("capture_completed") is not True
             or not _exact(proof.get("identity"),plan.get("identity"))):
@@ -889,7 +927,7 @@ def _analyze_alert_matrix(directory, *, frames_factory=None):
     rows = _raw_observations(directory,proof)
     native = _regrade_native(proof,rows,prefix,phases)
     stages = proof.get("stages",[])
-    if [(stage.get("name"),stage.get("phase_index")) for stage in stages] != list(STAGES):
+    if [(stage.get("name"),stage.get("phase_index")) for stage in stages] != list(recipe_value("STAGES", STAGES)):
         raise Incomplete("broader physical evidence lacks its prescribed eight states")
     frames = (frames_factory or RecordedFrames)(directory/"camera")
     physical,topology,reference,previous_end = [],[],None,0
@@ -924,11 +962,11 @@ def _analyze_alert_matrix(directory, *, frames_factory=None):
         topology.append({**rune,"name":stage["name"],"native_frames":len(pixels),"window_ns":bounds,"pixels_path":output.name})
     def aggregate(values):
         return "FAIL" if "FAIL" in values else "PASS" if values and all(value == "PASS" for value in values) else "INCOMPLETE"
-    visual = {"check":CHECKS[2],"result":aggregate([row["result"] for row in physical if row["result"] != "NOT_QUALIFIED"]),
+    visual = {"check":recipe_value("CHECKS", CHECKS)[2],"result":aggregate([row["result"] for row in physical if row["result"] != "NOT_QUALIFIED"]),
               "states":physical,"physical_laser_primary_qualified":False,"short_alert_and_latency_qualified":False}
-    topo = {"check":CHECKS[3],"result":aggregate([row["result"] for row in topology]),"states":topology,
+    topo = {"check":recipe_value("CHECKS", CHECKS)[3],"result":aggregate([row["result"] for row in topology]),"states":topology,
             "scope":"complete physical proxy rune red before phone and green in every connected settled window"}
-    source = {"check":CHECKS[0],"result":"PASS","source_audit":source_audit,
+    source = {"check":recipe_value("CHECKS", CHECKS)[0],"result":"PASS","source_audit":source_audit,
               "scope":"exact accepted X/K/Laser and clear bundles; six controlled transitions; unchanged full fixture",
               "notification_acceptance_is_dut_ack":False}
     result = [source,native,visual,topo]
@@ -937,7 +975,7 @@ def _analyze_alert_matrix(directory, *, frames_factory=None):
 
 
 def assert_restored(runner):
-    marker=Path(runner.directory)/RECOVERY_MARKER
+    marker=Path(runner.directory)/recipe_value("RECOVERY_MARKER", RECOVERY_MARKER)
     if not marker.exists():return "not_needed"
     value=json.loads(marker.read_bytes())
     if value.get("schema")!=1 or value.get("identity")!=_identity(runner.expected):
@@ -946,7 +984,7 @@ def assert_restored(runner):
         from jbv1_fixture import admit_model_copy
         directory = marker.parent
         proof = json.loads((directory/"jbv1/alerts.json").read_bytes())
-        seed = admit_model_copy(directory, FIXTURE_SUITE, value["original_model"], loader=load_alert_model)
+        seed = admit_model_copy(directory, recipe_value("FIXTURE_SUITE", FIXTURE_SUITE), value["original_model"], loader=load_alert_model)
         replay_bytes = (directory/"jbv1/replay/behavior_replay_result.json").read_bytes()
         digest = hashlib.sha256(replay_bytes).hexdigest()
         replay = json.loads(replay_bytes)

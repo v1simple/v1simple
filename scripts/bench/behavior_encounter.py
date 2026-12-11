@@ -10,12 +10,12 @@ import math
 
 if __package__:
     from .behavior_capture import CaptureError
-    from .behavior_visual import _absent, _reference, _visible, observe_frame, observe_warning_frame
+    from .behavior_visual import _absent, _reference, _visible, _image, observe_frame, observe_registered_frame, observe_warning_frame
     from .read_replay_fields import (orange_mask, read_band, read_counter,
                                      read_direction, registered_pixels)
 else:
     from behavior_capture import CaptureError
-    from behavior_visual import _absent, _reference, _visible, observe_frame, observe_warning_frame
+    from behavior_visual import _absent, _reference, _visible, _image, observe_frame, observe_registered_frame, observe_warning_frame
     from read_replay_fields import (orange_mask, read_band, read_counter,
                                     read_direction, registered_pixels)
 
@@ -27,8 +27,12 @@ MAX_NATIVE_GAP_NS = 10_000_000
 
 def observe_primary(rgb, registration):
     """Read primary fields from pixels alone, retaining visibility controls."""
-    observed = observe_frame(rgb, registration)
-    pixels = registered_pixels(rgb, registration)
+    return observe_registered_primary(registered_pixels(_image(rgb), registration))
+
+
+def observe_registered_primary(pixels):
+    """Share the identical normalized pixels across primary-field readers."""
+    observed = observe_registered_frame(pixels)
     orange = orange_mask(pixels)
     return {"frequency": observed["primary_frequency"], "band": read_band(pixels),
             "direction": read_direction(orange), "counter": read_counter(orange),

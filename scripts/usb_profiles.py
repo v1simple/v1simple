@@ -500,6 +500,20 @@ class SerialLink:
     def read(self, count):
         return self.serial.read(count)
 
+    def read_available(self, count):
+        """Keep the first-byte timeout, then drain only already queued bytes.
+
+        The link has one reader. Request/reply framing remains Client's job;
+        a short reply must not wait to fill the caller's whole read buffer.
+        """
+        if count <= 0:
+            return self.serial.read(count)
+        first = self.serial.read(1)
+        if not first or count == 1:
+            return first
+        waiting = min(count - len(first), self.serial.in_waiting)
+        return first + self.serial.read(waiting) if waiting else first
+
 
 class Client:
     def __init__(self, link, timeout=2.0, attempts=3, clock=time.monotonic, sleep=time.sleep):

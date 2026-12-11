@@ -16,6 +16,7 @@ from typing import Any, Callable
 from artifact_privacy import REDACTED_NAME, sanitize_artifact_value
 from camera_contract import EXPECTED_CAMERA_NAME, EXPECTED_CAMERA_PROFILE
 from camera_timing import VIDEO_TIMING_VERIFICATION_SCHEMA, verify_video_file
+from swift_recorder import compiler_diagnostic, recorder_command
 
 
 # The open-aperture AR0234 profile converges to 5 ms in aperture-priority mode.
@@ -115,6 +116,18 @@ def evaluate_camera_profile_frames(preflight: bytes, video: bytes) -> dict[str, 
     }
 
 
+def prepare_camera_recorder() -> None:
+    """Compile and test the native camera recorder without opening a device."""
+    swift = shutil.which("swift")
+    if swift is None:
+        raise RuntimeError("Native camera recorder is unavailable")
+    source = Path(__file__).with_name("camera_recorder.swift")
+    result = subprocess.run(recorder_command(swift, source, "--self-test-timing"),
+                            capture_output=True, text=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError("Native camera recorder preflight failed: " + compiler_diagnostic(result.stderr))
+
+
 class CameraCapture:
     """Own the native recorder process and evidence files for a single suite."""
 
@@ -162,15 +175,6 @@ class CameraCapture:
         self.first_frame_path = self.out_dir / ".camera_first_frame.json"
         self.failure_marker_path = self.out_dir / ".camera_recording_failed.json"
         self.stats_marker_path = self.out_dir / ".camera_recording_stats.json"
-        self.swift_module_cache = (
-            Path(os.environ.get("BENCH_SWIFT_MODULE_CACHE", "")).expanduser().resolve()
-            if os.environ.get("BENCH_SWIFT_MODULE_CACHE", "").strip()
-            else Path(__file__).resolve().parents[2]
-            / "tools"
-            / "v1replay"
-            / ".build"
-            / "camera-module-cache"
-        )
         self.process: subprocess.Popen[bytes] | None = None
         self.recording_started_monotonic: float | None = None
         self.timeline_event = timeline_event
@@ -562,13 +566,10 @@ class CameraCapture:
         try:
             self._require_tools()
             assert self.swift is not None
-            self.swift_module_cache.mkdir(parents=True, exist_ok=True)
             self.log_handle = self.log_path.open("wb")
-            command = [
+            command = recorder_command(
                 self.swift,
-                "-module-cache-path",
-                str(self.swift_module_cache),
-                str(self.native_recorder),
+                self.native_recorder,
                 "--device-name",
                 self.camera_name,
                 "--video-size",
@@ -607,7 +608,7 @@ class CameraCapture:
                 str(CAMERA_RECORDER_FINALIZE_TIMEOUT_S),
                 "--preflight-finalize-timeout-seconds",
                 str(CAMERA_NATIVE_PREFLIGHT_FINALIZE_TIMEOUT_S),
-            ]
+            )
             if self.raw_frame_indices:
                 command.extend([
                     "--raw-frame-output-dir", str(self.raw_frame_dir),
@@ -655,6 +656,11 @@ class CameraCapture:
         except Exception as exc:  # noqa: BLE001 - retain evidence and keep the capture run going
             self.errors.append(str(exc))
             self._stop_process()
+            if not self.recorder_session and self.process is not None and self.process.returncode:
+                with self.log_path.open("rb") as log:
+                    diagnostic = log.read(4096).decode(errors="replace").strip()
+                if diagnostic:
+                    self.errors.insert(0, compiler_diagnostic(diagnostic))
             self._write_result("CAPTURE_FAILED")
             return False
 
@@ -839,16 +845,45 @@ class CameraCapture:
                 f"({result['average_frame_rate']:.3f} < {self.framerate - 1.0:.1f})"
             )
 
-    def stop(self, collection_completed: bool, *,
-             after_recording: Callable[[], None] | None = None) -> dict[str, Any]:
-        """Stop acquisition, release the caller's device, then verify media.
-
-        The optional callback runs after the bounded recorder shutdown and
-        before full-movie inspection, which can take much longer than recovery.
-        """
-        if self.process is None:
+    def release(self, *, after_recording: Callable[[], None] | None = None) -> None:
+        """Close and reap the recorder and inspect controls on the hardware lane."""
+        if getattr(self, "_release_complete", False):
             if after_recording:
                 after_recording()
+            return
+        if getattr(self, "_release_error", None):
+            if after_recording:
+                after_recording()
+            raise RuntimeError(self._release_error)
+        self._recording_was_running = self.process is not None
+        try:
+            if self._recording_was_running:
+                self._stop_process()
+                if self.recorder_returncode is None:
+                    self._release_error = "camera recorder exit is unconfirmed; hardware cannot be released"
+                    raise RuntimeError(self._release_error)
+                try:
+                    self._validate_live_profile()
+                except Exception as exc:
+                    self.errors.append(str(exc))
+            self._release_complete = True
+        finally:
+            if after_recording:
+                after_recording()
+
+    def stop(self, collection_completed: bool, *,
+             after_recording: Callable[[], None] | None = None) -> dict[str, Any]:
+        """Synchronous standalone close, recovery and complete media verification."""
+        self.release(after_recording=after_recording)
+        return self.finalize(collection_completed)
+
+    def finalize(self, collection_completed: bool) -> dict[str, Any]:
+        """Verify closed media using only retained files, never camera controls."""
+        if not getattr(self, "_release_complete", False):
+            raise RuntimeError("camera must be positively released before media verification")
+        if getattr(self, "_finalized_result", None) is not None:
+            return self._finalized_result
+        if not self._recording_was_running:
             if self.result_path.is_file():
                 try:
                     existing = json.loads(self.result_path.read_text(encoding="utf-8"))
@@ -861,11 +896,7 @@ class CameraCapture:
                 "reason": "camera admission was not reached",
                 "errors": [],
             }
-
-        was_running = self.process is not None
-        self._stop_process()
-        if after_recording:
-            after_recording()
+        was_running = self._recording_was_running
         timing_verification = self._verify_video_timing()
         if timing_verification.get("status") != "verified":
             mismatch = timing_verification.get("first_mismatch")
@@ -899,7 +930,6 @@ class CameraCapture:
                     self.dim_path,
                     max(0.0, duration - 1.0),
                 )
-                self._validate_live_profile()
                 minimum = max(1.0, float(self.expected_duration_s) - 5.0) if collection_completed else 1.0
                 if duration < minimum:
                     self.errors.append(
@@ -939,4 +969,5 @@ class CameraCapture:
             "dim_still": self.dim_path.name if self.dim_path.is_file() else "",
             "profile_validation": profile_validation,
         }
-        return self._write_result(result, **payload)
+        self._finalized_result = self._write_result(result, **payload)
+        return self._finalized_result

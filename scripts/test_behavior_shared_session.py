@@ -1,0 +1,368 @@
+"""No hardware. Shared admission cannot outrun rollback or publish early PASS."""
+from concurrent.futures import Future
+from contextvars import ContextVar
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+import json
+import hashlib
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import behavior_bench as bench
+from test_behavior_bench import Fixture, IDENTITY
+
+
+class DeferredFiles:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, action, *args):
+        future = Future()
+        self.jobs.append((future, action, args))
+        return future
+
+    def finish(self):
+        for future, action, args in self.jobs:
+            try:
+                future.set_result(action(*args))
+            except BaseException as error:
+                future.set_exception(error)
+
+
+class SharedSessionFixture:
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.lease = SimpleNamespace(fd=12)
+        self.return_status = {**IDENTITY, "driveReady": True}
+        self.return_events = []
+        owner = self
+
+        class ReturnLink:
+            def __init__(self, port, output, identity):
+                self.identity = tuple(identity)
+                output.write_bytes(b"fixture return log")
+
+            def finish(self):
+                owner.return_events.append("usb_closed")
+
+        class ReturnDevice:
+            def __init__(self, client):
+                pass
+
+            def status(self):
+                return deepcopy(owner.return_status)
+
+            def mode(self, target, original):
+                owner.return_events.append(target)
+                if owner.return_status["mode"] != target:
+                    owner.return_status["mode"] = target
+                    owner.return_status["boot"] += 1
+                return deepcopy(owner.return_status)
+
+        self.enterContext(patch.object(bench, "LoggedLink", ReturnLink))
+        self.enterContext(patch.object(bench.usb, "Device", ReturnDevice))
+
+    def session(self):
+        return bench.SharedDutSession(self.root / "session", held_lease=self.lease, serial="fixture")
+
+    def fixture(self, name, *, prior=None, failures=()):
+        directory = self.root / name
+        directory.mkdir()
+        fixture = Fixture(directory, failures=failures)
+        fixture.status_value["driveReady"] = True
+        if prior is not None:
+            fixture.status_value = deepcopy(prior.status_value)
+        return fixture
+
+
+class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
+    def test_contiguous_cases_reuse_verified_same_boot_baseline_and_return_normal(self):
+        with self.session() as session:
+            first = self.fixture("first")
+            result = first.execute(shared_session=session)
+            self.assertEqual(result["result"], "PASS", result)
+            self.assertEqual(first.status_value["mode"], "maintenance")
+            self.assertLess(first.events.index("camera_start"), first.events.index("snapshot"))
+            self.assertEqual(first.events.count("snapshot"), 2)
+            proof = first.runner.plan["durable_return"]
+            self.assertEqual(proof, first.runner.journal.value["durable_return"])
+            self.assertEqual(proof["policy"], "post_restore_reboot_v1")
+            self.assertEqual(proof["baseline_maintenance"]["mode"], "maintenance")
+            self.assertEqual(proof["normal_observed"]["mode"], "normal")
+            self.assertNotEqual(proof["baseline_maintenance"]["boot"], proof["normal_observed"]["boot"])
+            self.assertEqual(proof["final_status"], first.runner.journal.value["final_status"])
+            self.assertEqual(proof["usb_profiles_sha256"], hashlib.sha256(session.cache["raw"]).hexdigest())
+            self.assertTrue(session.matches_boundary(first.status_value, first.runner.expected))
+            second = self.fixture("second", prior=first)
+            result = second.execute(shared_session=session)
+            self.assertEqual(result["result"], "PASS", result)
+            # The second case reuses admission only. Its final durable HTTP
+            # snapshot and USB backup remain independently acquired.
+            self.assertEqual(second.events.count("snapshot"), 2)
+            self.assertEqual(second.events.count("profiles_backup"), 2)
+            self.assertEqual(second.runner.plan["shared_session"]["admission"], "cached")
+            self.assertEqual(second.runner.plan["shared_session"]["source_child"], str(first.directory))
+            self.return_status = deepcopy(second.status_value)
+        receipt = json.loads(session.pending_path.read_text())
+        self.assertEqual(receipt["restoration"], "verified")
+        self.assertEqual(receipt["final_status"]["mode"], "normal")
+        self.assertEqual(self.return_events, ["normal", "usb_closed"])
+
+    def test_wrong_boundary_never_authorizes_cached_admission(self):
+        with self.session() as session:
+            fixture = self.fixture("first")
+            self.assertEqual(fixture.execute(shared_session=session)["result"], "PASS")
+            status = deepcopy(fixture.status_value)
+            for patch_value in ({"boot": status["boot"] + 1}, {"mode": "normal"},
+                                {"busy": True}, {"git": "fffffff"}, {"slot": 2}):
+                with self.subTest(patch_value=patch_value):
+                    self.assertFalse(session.matches_boundary({**status, **patch_value}, fixture.runner.expected))
+            self.lease.fd = None
+            self.assertFalse(session.matches_boundary(status, fixture.runner.expected))
+            self.lease.fd = 12
+            self.return_status = status
+
+    def test_initial_boundary_requires_normal_ready_selected_candidate(self):
+        with self.session() as session:
+            for changed in ({"mode": "maintenance"}, {"driveReady": False}, {"busy": True}, {"image": "fffffffff"}):
+                self.assertFalse(session.matches_boundary({**IDENTITY, **changed}, IDENTITY))
+            self.assertFalse(session.matches_boundary(IDENTITY, IDENTITY))
+            self.assertTrue(session.matches_boundary({**IDENTITY, "driveReady": True}, IDENTITY))
+
+    def test_changed_source_journal_cannot_supply_a_baseline(self):
+        with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):
+            with self.session() as session:
+                first = self.fixture("first")
+                self.assertEqual(first.execute(shared_session=session)["result"], "PASS")
+                first.runner.journal.path.write_text("{}")
+                second = self.fixture("second", prior=first)
+                result = second.execute(shared_session=session)
+                self.assertEqual(result["result"], "INCOMPLETE", result)
+                self.assertIn("source journal changed", result["error"])
+                self.assertEqual(second.events.count("browser_write"), 0)
+                self.return_status = deepcopy(second.status_value)
+        receipt = json.loads(session.pending_path.read_text())
+        self.assertEqual(receipt["pending_child"], str(second.directory))
+        self.assertEqual(receipt["final_status"]["mode"], "normal")
+
+    def test_failed_child_cleanup_is_not_reusable_and_outer_still_returns_normal(self):
+        with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):
+            with self.session() as session:
+                fixture = self.fixture("failed", failures=("restore",))
+                result = fixture.execute(shared_session=session)
+                self.assertEqual(result["restoration"], "unverified")
+                self.assertFalse(session.matches_boundary(fixture.status_value, fixture.runner.expected))
+                self.return_status = deepcopy(fixture.status_value)
+        receipt = json.loads(session.pending_path.read_text())
+        self.assertEqual(receipt["pending_child"], str(fixture.directory))
+        self.assertEqual(receipt["restoration"], "required")
+        self.assertEqual(receipt["final_status"]["mode"], "normal")
+
+    def test_deferred_worker_runs_only_files_after_hardware_restoration(self):
+        queue = DeferredFiles()
+        with self.session() as session:
+            fixture = self.fixture("queued")
+            context = ContextVar("selected_test_context", default="outside")
+            token = context.set("acquisition")
+            pending = fixture.execute(shared_session=session, finalizer=queue)
+            context.reset(token)
+            self.assertIsInstance(pending, Future)
+            self.assertFalse(pending.done())
+            self.assertFalse((fixture.directory / "result.json").exists())
+            self.assertEqual(fixture.runner.journal.value["restoration"], "verified")
+            self.assertEqual(fixture.events[-1], "usb_close")
+            self.assertNotIn("camera_verify", fixture.events)
+            self.return_status = deepcopy(fixture.status_value)
+        def analyze(directory, *, tolerance, checks):
+            self.assertEqual(context.get(), "acquisition")
+            checks.extend({"check": name, "result": "PASS"} for name in bench.required_checks("colors"))
+        with patch.object(fixture.runner, "status", side_effect=AssertionError("worker used USB")), \
+             patch.object(fixture.runner, "restore", side_effect=AssertionError("worker restored hardware")), \
+             patch.object(fixture.runner.http, "request", side_effect=AssertionError("worker used HTTP")), \
+             patch.object(bench, "analyze", side_effect=analyze):
+            queue.finish()
+        self.assertEqual(pending.result()["result"], "PASS")
+        self.assertIn("camera_verify", fixture.events)
+
+    def test_unchanged_programming_reuses_its_observed_test_boot(self):
+        with self.session() as session:
+            fixture = self.fixture("programming")
+            fixture.suite = "jbv1-programming"
+            def collect(runner):
+                runner.mode("normal")
+                runner.mode("maintenance")
+                return [{"check": name, "result": "PASS"} for name in bench.required_checks(fixture.suite)]
+            result = fixture.execute(shared_session=session, collector_override=collect)
+            self.assertEqual(result["result"], "PASS", result)
+            self.assertEqual(fixture.events.count("mode:normal"), 1)
+            self.assertEqual(fixture.events.count("snapshot"), 2)
+            proof = fixture.runner.plan["durable_return"]
+            self.assertNotEqual(proof["normal_observed"]["boot"], proof["baseline_maintenance"]["boot"])
+            self.assertEqual(json.loads((fixture.directory / "http-mutations.json").read_text()), [])
+            self.return_status = deepcopy(fixture.status_value)
+
+    def test_persistent_attempt_or_stale_test_boot_keeps_explicit_durable_reboot(self):
+        for fault in ("persistent_attempt", "stale_boot", "not_ready", "busy"):
+            with self.subTest(fault=fault):
+                # Each scenario has its own session directory and outer proof.
+                session = bench.SharedDutSession(self.root / ("session-" + fault), held_lease=self.lease, serial="fixture")
+                with session:
+                    fixture = self.fixture(fault)
+                    fixture.suite = "jbv1-programming"
+                    def collect(runner):
+                        runner.mode("normal")
+                        runner.mode("maintenance")
+                        if fault == "persistent_attempt":
+                            runner.http.request("/api/display/settings", {"freq": fixture.config["display"]["freq"]})
+                        elif fault == "stale_boot":
+                            runner._last_normal_status["boot"] = runner.plan["baseline_status"]["boot"]
+                        elif fault == "not_ready":
+                            runner._last_normal_status["driveReady"] = False
+                        else:
+                            runner._last_normal_status["busy"] = True
+                        return [{"check": name, "result": "PASS"} for name in bench.required_checks(fixture.suite)]
+                    result = fixture.execute(shared_session=session, collector_override=collect)
+                    self.assertEqual(result["result"], "PASS", result)
+                    self.assertEqual(fixture.events.count("mode:normal"), 2)
+                    self.assertEqual(fixture.runner.plan["durable_return"]["policy"], "post_restore_reboot_v1")
+                    self.assertEqual(fixture.runner.plan["durable_return"], fixture.runner.journal.value["durable_return"])
+                    self.return_status = deepcopy(fixture.status_value)
+
+    def test_external_same_boot_edit_is_detected_before_next_child_mutation(self):
+        with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):
+            with self.session() as session:
+                first = self.fixture("first")
+                self.assertEqual(first.execute(shared_session=session)["result"], "PASS")
+                second = self.fixture("second", prior=first)
+                second.config["display"]["freq"] = 123
+                result = second.execute(shared_session=session)
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertIn("Settings changed between", result["error"])
+                self.assertNotIn("browser_write", second.events)
+                self.return_status = deepcopy(second.status_value)
+
+    def test_snapshot_admission_failure_retains_child_path_and_proves_outer_normal(self):
+        with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):
+            with self.session() as session:
+                fixture = self.fixture("unadmitted", failures=("snapshot",))
+                result = fixture.execute(shared_session=session)
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertFalse((fixture.directory / "recovery.json").exists())
+                self.return_status = deepcopy(fixture.status_value)
+        receipt = json.loads(session.pending_path.read_text())
+        self.assertEqual(receipt["pending_child"], str(fixture.directory))
+        self.assertEqual(receipt["final_status"]["mode"], "normal")
+
+    def test_wrong_usb_serial_cannot_admit_or_mutate_a_child(self):
+        with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):
+            with self.session() as session:
+                fixture = self.fixture("wrong-board")
+                original_link = fixture.Link
+                class WrongLink(original_link):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, **kwargs)
+                        self.identity[1] = "other-board"
+                fixture.Link = WrongLink
+                result = fixture.execute(shared_session=session)
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertIn("different USB board", result["error"])
+                self.assertFalse((fixture.directory / "recovery.json").exists())
+                self.assertNotIn("browser_write", fixture.events)
+
+    def test_busy_return_can_settle_but_a_new_boot_cannot_replace_its_witness(self):
+        from unittest.mock import Mock
+        with self.session() as session:
+            fixture = self.fixture("first")
+            self.assertEqual(fixture.execute(shared_session=session)["result"], "PASS")
+            ready = deepcopy(fixture.status_value)
+            device = SimpleNamespace(mode_timeout=1, status=Mock(return_value=ready))
+            with patch.object(bench.time, "sleep"):
+                self.assertEqual(session.wait_ready(device, {**ready, "busy": True}), ready)
+            device.status.return_value = {**ready, "boot": ready["boot"] + 1}
+            with patch.object(bench.time, "sleep"), self.assertRaisesRegex(bench.Incomplete, "changed its boot"):
+                session.wait_ready(device, {**ready, "busy": True})
+            self.return_status = deepcopy(fixture.status_value)
+
+    def test_native_entrypoint_maps_deferred_report_to_exit_code_and_preserves_errors(self):
+        from unittest.mock import Mock
+        for status, expected in (("PASS", 0), ("FAIL", 1), ("INCOMPLETE", 2), ("error", None)):
+            pending = Future()
+            runner = SimpleNamespace(execute=Mock(return_value=pending))
+            shared = SimpleNamespace(lease=self.lease)
+            argv = ["run", "--out-dir", str(self.root / ("cli-" + status)), "--suite", "colors",
+                    "--git", IDENTITY["git"], "--image", IDENTITY["image"]]
+            with patch.object(bench, "Runner", return_value=runner), patch.object(bench, "require_space"),                  patch.object(bench.signal, "signal"), patch.object(bench, "progress"):
+                outcome = bench.main(argv, held_lease=self.lease, shared_session=shared, finalizer=object())
+                self.assertIsInstance(outcome, Future)
+                self.assertFalse(outcome.done())
+                if expected is None:
+                    pending.set_exception(RuntimeError("file worker failed"))
+                    with self.assertRaisesRegex(RuntimeError, "file worker failed"):
+                        outcome.result()
+                else:
+                    pending.set_result({"result": status, "restoration": "verified"})
+                    self.assertEqual(outcome.result(), expected)
+
+    def test_native_entrypoint_restores_inherited_signal_handler_on_every_exit(self):
+        from unittest.mock import Mock
+        for mode in ("synchronous", "deferred", "exception", "lost_lease"):
+            prior_handler = object()
+            state = {"handler": prior_handler}
+            def signal(_number, handler):
+                previous = state["handler"]
+                state["handler"] = handler
+                return previous
+            pending = Future()
+            result = pending if mode == "deferred" else {"result": "PASS", "restoration": "verified"}
+            runner = SimpleNamespace(execute=Mock(return_value=result))
+            if mode == "exception":
+                runner.execute.side_effect = RuntimeError("fixture hardware admission failed")
+            argv = ["run", "--out-dir", str(self.root / ("signal-" + mode)), "--suite", "colors",
+                    "--git", IDENTITY["git"], "--image", IDENTITY["image"]]
+            lease = SimpleNamespace(fd=None if mode == "lost_lease" else 10)
+            shared = SimpleNamespace(lease=lease) if mode == "deferred" else None
+            with patch.object(bench, "Runner", return_value=runner), patch.object(bench, "require_space"),                  patch.object(bench.signal, "signal", side_effect=signal), patch.object(bench, "progress"):
+                if mode in ("exception", "lost_lease"):
+                    with self.assertRaises((RuntimeError, bench.Incomplete)):
+                        bench.main(argv, held_lease=lease)
+                else:
+                    outcome = bench.main(argv, held_lease=lease, shared_session=shared,
+                                         finalizer=object() if shared else None)
+                    self.assertIs(state["handler"], prior_handler)
+                    if mode == "deferred":
+                        pending.set_result({"result": "PASS", "restoration": "verified"})
+                        self.assertEqual(outcome.result(), 0)
+                self.assertIs(state["handler"], prior_handler)
+
+    def test_known_acquisition_incomplete_and_live_failure_do_not_queue_work(self):
+        for failure, expected in (("browser_uncertain", "INCOMPLETE"), ("proven_failure", "FAIL")):
+            with self.subTest(failure=failure):
+                queue = DeferredFiles()
+                session = bench.SharedDutSession(self.root / ("session-" + failure), held_lease=self.lease, serial="fixture")
+                with session:
+                    fixture = self.fixture(failure, failures=(failure,))
+                    result = fixture.execute(shared_session=session, finalizer=queue)
+                    self.assertIsInstance(result, dict)
+                    self.assertEqual(result["result"], expected, result)
+                    self.assertEqual(queue.jobs, [])
+                    self.assertEqual(result["restoration"], "verified")
+                    self.return_status = deepcopy(fixture.status_value)
+
+    def test_failed_release_does_not_queue_background_work(self):
+        queue = DeferredFiles()
+        with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):
+            with self.session() as session:
+                fixture = self.fixture("failed", failures=("camera_close",))
+                result = fixture.execute(shared_session=session, finalizer=queue)
+                self.assertIsInstance(result, dict)
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertEqual(queue.jobs, [])
+                self.return_status = deepcopy(fixture.status_value)
+
+
+if __name__ == "__main__":
+    unittest.main()

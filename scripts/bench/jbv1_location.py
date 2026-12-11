@@ -16,6 +16,7 @@ GPS_FIXTURE = {"road": "I-95 northbound, Jacksonville FL", "latitude": LATITUDE,
                "longitude": LONGITUDE, "posted_limit_mph": 65, "motion": "stationary"}
 PERMISSION = ("com.android.shell", "android:mock_location")
 FIXED_STATIONARY = ContextVar("jbv1_fixed_stationary_location", default=False)
+_SHARED_LOCATION = ContextVar("jbv1_shared_location", default=None)
 
 
 def provider_block(dump, name):
@@ -34,7 +35,7 @@ def permission_mode(output):
 
 
 @contextmanager
-def jacksonville_location(device):
+def _location_fixture(device):
     def shell(*args):
         return device._text(["shell", *args])
 
@@ -113,3 +114,49 @@ def jacksonville_location(device):
             stopped.set()
             worker.join()
             check()
+
+
+@contextmanager
+def shared_jbv1_location(device):
+    """Own one location fixture across sequential, independently graded recipes.
+
+    Each child still verifies its current device boot and fresh location. This
+    shares fixture setup only. App sessions, source models and observations
+    remain owned by their individual recipes.
+    """
+    if _SHARED_LOCATION.get() is not None:
+        raise Incomplete("Shared Android location already has an owner")
+    identity = (device.serial, device.adb)
+    if not all(isinstance(value, str) and value for value in identity):
+        raise Incomplete("Shared Android location requires an explicit device identity")
+    boot = device._boot_id()
+    with _location_fixture(device) as verify:
+        def check():
+            if device._boot_id() != boot:
+                raise Incomplete("Android reboot retired the shared location fixture")
+            verify()
+
+        token = _SHARED_LOCATION.set((identity, boot, check))
+        try:
+            check()
+            yield check
+        finally:
+            _SHARED_LOCATION.reset(token)
+
+
+@contextmanager
+def jacksonville_location(device):
+    """Use a shared fixture only when an explicit same-device owner is active."""
+    shared = _SHARED_LOCATION.get()
+    if shared is None:
+        with _location_fixture(device) as check:
+            yield check
+        return
+    identity, boot, check = shared
+    if (device.serial, device.adb) != identity or device._boot_id() != boot:
+        raise Incomplete("Shared location child names another Android device or boot")
+    check()
+    try:
+        yield check
+    finally:
+        check()

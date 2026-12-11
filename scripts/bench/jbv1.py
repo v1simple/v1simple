@@ -1494,11 +1494,13 @@ def run_round_trip(runner):
         if slots["slots"][slot]["alertPersist"] != 0:
             runner.journal.validate_persistence_change(slots, slot)
             runner.journal.persistence_intent(slot, 0)
-            runner.http.persistence(slot, slots, 0)
+            runner.set_persistence(slot, slots, 0)
         normal = runner.mode("normal")
         if normal["persist"] != 0 or normal["enabled"] is not False:
             raise Incomplete("JBV1 slice did not enter normal with zero persistence and disabled AutoPush")
         proof["normal_before"] = normal
+        if getattr(runner.args, "shared_session", None) is not None:
+            runner.admit_idle_camera(normal)
         runner.replay = ReplaySession(Path(__file__).resolve().parents[2]/"tools/v1replay/.build/v1replay",
                                       directory/"replay", "jbv1", authored=jbv1_scenario(
                                           live_seconds=600 if getattr(runner.args,"suite","jbv1") in
@@ -1774,7 +1776,7 @@ def run_timing_train(runner):
         if slots["slots"][slot]["alertPersist"] != 0:
             runner.journal.validate_persistence_change(slots,slot)
             runner.journal.persistence_intent(slot,0)
-            runner.http.persistence(slot,slots,0)
+            runner.set_persistence(slot,slots,0)
         normal = runner.mode("normal")
         if normal["persist"] != 0 or normal["enabled"] is not False:
             raise Incomplete("JBV1 timing requires zero persistence and disabled AutoPush")
@@ -2237,11 +2239,15 @@ def observe_ble_badge(rgb, registration):
     Matching the shipping bind-rune geometry rejects an arbitrary colored patch;
     no expected connected/disconnected state enters the reader.
     """
+    from read_replay_fields import registered_pixels
+    return observe_registered_ble_badge(registered_pixels(rgb, registration))
+
+
+def observe_registered_ble_badge(pixels):
+    """Read the same full Bluetooth badge from already registered pixels."""
     import numpy as np
     from behavior_visual import _color
-    from read_replay_fields import registered_pixels
 
-    pixels = registered_pixels(rgb, registration)
     left, top = 260, 407
     region = pixels[top:460, left:315]
     hue = _color(region, minimum_pixels=50)
@@ -2266,11 +2272,17 @@ def observe_ble_badge(rgb, registration):
 
 
 def observe_jbv1_primary(rgb, registration):
-    from behavior_encounter import observe_primary
+    from behavior_visual import _image
     from read_replay_fields import registered_pixels
+    return observe_registered_jbv1_primary(registered_pixels(_image(rgb), registration))
 
-    observed = observe_primary(rgb, registration)
-    muted = observe_muted_primary(registered_pixels(rgb, registration))
+
+def observe_registered_jbv1_primary(pixels):
+    """Read all primary, mute and badge fields from one identical transform."""
+    from behavior_encounter import observe_registered_primary
+
+    observed = observe_registered_primary(pixels)
+    muted = observe_muted_primary(pixels)
     physical_muted = None
     if muted["state"] == "readable":
         observed.update(band=muted["band"], direction=muted["direction"])
@@ -2279,7 +2291,7 @@ def observe_jbv1_primary(rgb, registration):
           and observed["direction"] is not None):
         physical_muted = False
     return {**observed, "physical_muted": physical_muted, "muted_primary": muted,
-            "ble_badge": observe_ble_badge(rgb, registration)}
+            "ble_badge": observe_registered_ble_badge(pixels)}
 
 
 @lru_cache(maxsize=128)

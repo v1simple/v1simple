@@ -160,12 +160,12 @@ class PhysicalTests(unittest.TestCase):
 
     def test_pixel_decoder_receives_only_image_registration(self):
         import numpy as np
-        with (patch.object(subject.collector,"observe_jbv1_primary",return_value={"frequency":"34.700"}) as primary,
+        with (patch.object(subject,"observe_registered_jbv1_primary",return_value={"frequency":"34.700"}) as primary,
              patch("read_replay_fields.registered_pixels",return_value="registered") as registration,
              patch("read_replay_fields.read_pixels",return_value={"cards":[[True,"34.850","REAR"],[False,None,None]],"cardActivityPixels":[900,0]}) as cards):
             rgb=np.zeros((2,2,3),dtype=np.uint8)
             result=subject.observe_multiple(rgb,{"id":"registration"})
-            primary.assert_called_once_with(rgb,{"id":"registration"})
+            primary.assert_called_once_with("registered")
             registration.assert_called_once_with(rgb,{"id":"registration"})
             cards.assert_called_once_with("registered")
             self.assertEqual(result["cards"][0][1],"34.850")
@@ -176,12 +176,74 @@ class ReuseTests(unittest.TestCase):
         original = {name: getattr(subject.collector, name) for name in ("PROOF_FILE", "STAGES", "CHECKS", "FIXTURE_SUITE", "RECOVERY_MARKER")}
         with subject._collector_case():
             for name in original:
-                self.assertIs(getattr(subject.collector,name),getattr(subject,name))
+                self.assertIs(subject.collector.recipe_value(name, getattr(subject.collector, name)), getattr(subject, name))
+                self.assertIs(getattr(subject.collector, name), original[name])
         for name,value in original.items():
             self.assertIs(getattr(subject.collector,name),value)
         self.assertEqual(subject.collector.PROOF_FILE,"alerts.json")
         self.assertEqual([item[1] for item in subject.STAGES],[0,0,1,2,3,4,5,6])
         self.assertEqual(set(subject.alert_scenario()["samples"][720]),{"offsetSeconds","phaseIndex","muteState","alerts"})
+
+    def test_normal_and_multiple_recipes_are_independent_during_concurrent_work(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier = Barrier(2)
+        defaults = {name: getattr(subject.collector, name) for name in (
+            "CHECKS", "PROOF_FILE", "STAGES", "SCOPE", "FIXTURE_SUITE", "RECOVERY_MARKER",
+            "phase_expected", "alert_scenario", "read_alert_fields", "grade_android_phase",
+            "phase_packets", "accepted_alert_phase", "_scenario")}
+        def observe():
+            module = subject.collector
+            expected = module.phase_expected(2)
+            return {"checks": module.recipe_value("CHECKS", module.CHECKS),
+                    "proof": module.recipe_value("PROOF_FILE", module.PROOF_FILE),
+                    "marker": module.recipe_value("RECOVERY_MARKER", module.RECOVERY_MARKER),
+                    "suite": module.recipe_value("FIXTURE_SUITE", module.FIXTURE_SUITE),
+                    "stages": module.recipe_value("STAGES", module.STAGES),
+                    "scenario": module.alert_scenario(), "expected": expected,
+                    "packets": module.phase_packets(2)}
+        normal = observe()
+        with subject._collector_case():
+            multiple = observe()
+        self.assertNotEqual(normal["checks"], multiple["checks"])
+        self.assertNotEqual(normal["packets"], multiple["packets"])
+        self.assertNotEqual(normal["scenario"], multiple["scenario"])
+        def ordinary_worker():
+            barrier.wait(timeout=5)
+            self.assertEqual(observe(), normal)
+            source = subject.collector.accepted_alert_phase(helpers.bundle(2), 2)
+            self.assertIsNotNone(source)
+            barrier.wait(timeout=5)
+            barrier.wait(timeout=5)
+            self.assertEqual(observe(), normal)
+        def multiple_worker():
+            try:
+                with subject._collector_case():
+                    barrier.wait(timeout=5)
+                    self.assertEqual(observe(), multiple)
+                    source = subject.collector.accepted_alert_phase(bundle(2), 2)
+                    self.assertIsNotNone(source)
+                    # A nested projection exception restores this worker's
+                    # outer recipe while the ordinary worker is still active.
+                    def failed_projection(_index):
+                        raise RuntimeError("projection failed")
+                    with self.assertRaisesRegex(RuntimeError, "projection failed"):
+                        with subject.collector.recipe_override({"phase_expected": failed_projection}):
+                            subject.collector.phase_expected(2)
+                    self.assertEqual(observe(), multiple)
+                    barrier.wait(timeout=5)
+                    raise RuntimeError("multiple analysis failed")
+            except RuntimeError as error:
+                self.assertEqual(str(error), "multiple analysis failed")
+            self.assertEqual(observe(), normal)
+            barrier.wait(timeout=5)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            one = pool.submit(ordinary_worker)
+            two = pool.submit(multiple_worker)
+            one.result(timeout=10)
+            two.result(timeout=10)
+        for name, original in defaults.items():
+            self.assertIs(getattr(subject.collector, name), original)
 
     def test_shared_case_hooks_return_after_source_or_analysis_exception(self):
         with patch.object(subject.collector,"run_alert_matrix",side_effect=subject.Incomplete("uncertain source")):
@@ -206,6 +268,97 @@ class ReuseTests(unittest.TestCase):
                     subject.collector._raw_observations(directory,{"android_observations":[changed]})
 
 
+class RecordedAnalysisContextTests(unittest.TestCase):
+    def setUp(self):
+        from android import parse_ui
+        from jbv1 import SELECTED_APP_BUILD
+        from jbv1_location import FIXED_STATIONARY, GPS_FIXTURE
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        (self.directory / "jbv1/android").mkdir(parents=True)
+        captured = helpers.ui(frequency="34.700", band="Ka band", status="2", secondary="L",
+                              extra=helpers.xml_node("tvSpeed", "0"))
+        captured.raw_xml = captured.raw_xml.replace("2026.11.04 711", "2026.11.30 711")
+        captured.nodes = parse_ui(captured.raw_xml)
+        build_token = SELECTED_APP_BUILD.set(("2026.11.30", "2026113000"))
+        location_token = FIXED_STATIONARY.set(True)
+        try:
+            self.row = observation_record(captured, session_id="multiple", source_id="ui-00001",
+                                          fields=subject.read_alert_fields(captured))
+        finally:
+            FIXED_STATIONARY.reset(location_token)
+            SELECTED_APP_BUILD.reset(build_token)
+        self.row["ui_xml_path"] = "ui-00001.xml"
+        (self.directory / "jbv1/android/ui-00001.xml").write_text(captured.raw_xml)
+        identity = {"git": "123abcd", "image": "abcdef123"}
+        self.proof = {"identity": identity, "app_version": "2026.11.30",
+                      "fixed_location": deepcopy(GPS_FIXTURE), "android_observations": [self.row]}
+        self.admission = {"schema": 1, "package": subject.PACKAGE, "identity": identity,
+            "version_name": "2026.11.30", "version_code": "2026113000", "boot_id": "boot",
+            "observation_backend": "observer", "observer_apk_sha256": "a"*64}
+        self.write()
+
+    def write(self):
+        (self.directory / "jbv1/multiple-alerts.json").write_text(json.dumps(self.proof))
+        (self.directory / "jbv1-android-recovery.json").write_text(json.dumps(self.admission))
+
+    def test_passive_analysis_reconstructs_recorded_build_and_location_for_raw_xml(self):
+        from jbv1 import SELECTED_APP_BUILD
+        from jbv1_location import FIXED_STATIONARY
+        original_build, original_fixed = SELECTED_APP_BUILD.get(), FIXED_STATIONARY.get()
+        def analyze(directory, *, frames_factory=None, admitted_proof=None):
+            self.assertEqual(SELECTED_APP_BUILD.get(), ("2026.11.30", "2026113000"))
+            self.assertIs(FIXED_STATIONARY.get(), True)
+            return subject.collector._raw_observations(directory, admitted_proof)
+        with patch.object(subject, "_analyze_multiple_alerts", side_effect=analyze):
+            rows = subject.analyze_multiple_alerts(self.directory)
+        self.assertEqual(rows, [self.row])
+        self.assertEqual(rows[0]["fields"]["stationary_speed"], "0")
+        self.assertEqual(SELECTED_APP_BUILD.get(), original_build)
+        self.assertIs(FIXED_STATIONARY.get(), original_fixed)
+        with patch.object(subject, "_analyze_multiple_alerts", side_effect=RuntimeError("analysis failed")):
+            with self.assertRaisesRegex(RuntimeError, "analysis failed"):
+                subject.analyze_multiple_alerts(self.directory)
+        self.assertEqual(SELECTED_APP_BUILD.get(), original_build)
+        self.assertIs(FIXED_STATIONARY.get(), original_fixed)
+
+    def test_passive_multiple_regrade_does_not_inherit_an_ordinary_alert_policy(self):
+        silent = subject.collector.SILENT_RIDE.set(True)
+        cases = subject.collector.ALERT_CASES.set(subject.collector.POLICY_CASES)
+        try:
+            def analyze(directory, *, frames_factory=None, admitted_proof=None):
+                self.assertIs(subject.collector.SILENT_RIDE.get(), False)
+                self.assertEqual(subject.collector.ALERT_CASES.get(), subject.collector.CASES)
+                return subject.collector._raw_observations(directory, admitted_proof)
+            with patch.object(subject, "_analyze_multiple_alerts", side_effect=analyze):
+                self.assertEqual(subject.analyze_multiple_alerts(self.directory), [self.row])
+            self.assertIs(subject.collector.SILENT_RIDE.get(), True)
+            self.assertEqual(subject.collector.ALERT_CASES.get(), subject.collector.POLICY_CASES)
+        finally:
+            subject.collector.ALERT_CASES.reset(cases)
+            subject.collector.SILENT_RIDE.reset(silent)
+
+    def test_unknown_build_mismatched_admission_or_forged_location_is_rejected(self):
+        for fault in ("unsupported", "version_disagreement", "identity", "row_boot", "row_observer", "location", "policy", "missing"):
+            with self.subTest(fault=fault):
+                original_proof, original_admission = deepcopy(self.proof), deepcopy(self.admission)
+                if fault == "unsupported": self.admission["version_code"] = "unqualified"
+                if fault == "version_disagreement": self.proof["app_version"] = "2026.11.04"
+                if fault == "identity": self.admission["identity"] = {"git": "fffffff", "image": "fffffffff"}
+                if fault == "row_boot": self.proof["android_observations"][0]["boot_id"] = "another-boot"
+                if fault == "row_observer": self.proof["android_observations"][0]["observer_apk_sha256"] = "b"*64
+                if fault == "location": self.proof["fixed_location"]["motion"] = "moving"
+                if fault == "policy": self.proof["alert_policy"] = "installed"
+                self.write()
+                if fault == "missing": (self.directory / "jbv1-android-recovery.json").unlink()
+                with patch.object(subject, "_analyze_multiple_alerts") as analyze, self.assertRaises(subject.Incomplete):
+                    subject.analyze_multiple_alerts(self.directory)
+                analyze.assert_not_called()
+                self.proof, self.admission = original_proof, original_admission
+
+
+
 class AnalyzerTests(unittest.TestCase):
     def exercise(self,directory,*,wrong_secondary=False,missing_stage=False):
         # Existing collector source/raw/connection admission is delegated here;
@@ -220,10 +373,15 @@ class AnalyzerTests(unittest.TestCase):
             if name == "connected_clear":start=23*NS//10
             fields=subject.phase_expected(index)
             if subject.phase_alerts(index):fields.update(frequency="34.700",primary_label="34.700")
-            row={"source_id":f"ui-{number+1:05d}","host_bounds_ns":[start-20,start-10],"fields":fields}
+            row={"source_id":f"ui-{number+1:05d}","host_bounds_ns":[start-20,start-10],"fields":fields,
+                 "boot_id":"boot", "package":subject.PACKAGE, "observer_apk_sha256":"a"*64}
             rows.append(row)
             stages.append({"name":name,"phase_index":index,"window_ns":[start,start+NS],"app_source_id":row["source_id"]})
-        proof={"collection_completed":True,"identity":{"git":"g","image":"i"},"stages":stages[:-1] if missing_stage else stages}
+        proof={"collection_completed":True,"identity":{"git":"g","image":"i"},"stages":stages[:-1] if missing_stage else stages,
+               "app_version":"2026.11.04", "android_observations":rows}
+        (directory/"jbv1-android-recovery.json").write_text(json.dumps({"schema":1,"identity":proof["identity"],
+            "package":subject.PACKAGE,"version_name":"2026.11.04","version_code":"2026110400",
+            "boot_id":"boot","observation_backend":"observer","observer_apk_sha256":"a"*64}))
         from jbv1_fixture import copy_model
         selected=directory/"input-model.json";selected.write_text(json.dumps(helpers.MODEL))
         runner=SimpleNamespace(directory=directory,args=SimpleNamespace(detector_model=str(selected)),

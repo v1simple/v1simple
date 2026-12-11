@@ -11,10 +11,12 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 
 from behavior_state import Incomplete, atomic_json
 from jbv1_programming_contract import _exact
 
+from jbv1 import observe_registered_jbv1_primary
 import jbv1_alerts as collector
 NS = collector.NS
 PACKAGE = collector.PACKAGE
@@ -62,8 +64,8 @@ def phase_expected(index):
             "frequency_kind":"numeric_radar"}
 
 
-_read_base = collector.read_alert_fields
-_grade_base = collector.grade_android_phase
+_read_base = collector.read_alert_fields.__wrapped__
+_grade_base = collector.grade_android_phase.__wrapped__
 
 
 def read_alert_fields(snapshot):
@@ -239,8 +241,9 @@ def _scenario(path, events):
 
 def observe_multiple(rgb, registration):
     from read_replay_fields import read_pixels, registered_pixels
-    primary = collector.observe_jbv1_primary(rgb,registration)
-    secondary = read_pixels(registered_pixels(rgb,registration))
+    pixels = registered_pixels(rgb,registration)
+    primary = observe_registered_jbv1_primary(pixels)
+    secondary = read_pixels(pixels)
     return {**primary,"cards":secondary["cards"],"card_activity_pixels":secondary["cardActivityPixels"]}
 
 
@@ -271,11 +274,11 @@ def grade_cards(rows, index):
             "scope":"independently decoded complete secondary frequency/direction and empty unused slots"}
 
 
-def _analyze_multiple_alerts(directory, *, frames_factory=None):
+def _analyze_multiple_alerts(directory, *, frames_factory=None, admitted_proof=None):
     from behavior_capture import RecordedFrames
     from behavior_visual import _reference
     directory = Path(directory)
-    proof = json.loads((directory/"jbv1"/PROOF_FILE).read_text())
+    proof = admitted_proof if admitted_proof is not None else json.loads((directory/"jbv1"/PROOF_FILE).read_text())
     plan = json.loads((directory/"observations.json").read_text())
     if (proof.get("collection_completed") is not True or plan.get("capture_completed") is not True
             or not _exact(proof.get("identity"),plan.get("identity"))):
@@ -335,18 +338,12 @@ def _analyze_multiple_alerts(directory, *, frames_factory=None):
 
 @contextmanager
 def _collector_case():
-    """Bind this case for one synchronous operation, restoring every shared hook."""
+    """Keep the selected recipe local to this operation's execution context."""
     names = ("CHECKS", "PROOF_FILE", "STAGES", "SCOPE", "FIXTURE_SUITE", "RECOVERY_MARKER",
              "phase_expected", "alert_scenario", "read_alert_fields", "grade_android_phase",
              "phase_packets", "accepted_alert_phase", "_scenario")
-    original = {name: getattr(collector, name) for name in names}
-    try:
-        for name in names:
-            setattr(collector, name, globals()[name])
+    with collector.recipe_override({name: globals()[name] for name in names}):
         yield
-    finally:
-        for name, value in original.items():
-            setattr(collector, name, value)
 
 
 def load_multiple_model(value, *, expected_sha256=None):
@@ -358,9 +355,61 @@ def run_multiple_alerts(runner):
         return collector.run_alert_matrix(runner)
 
 
+@contextmanager
+def _recorded_analysis_context(directory):
+    """Use the retained package admission and validated location for regrade."""
+    from jbv1 import RECOVERY_FILE, SELECTED_APP_BUILD, SUPPORTED_CORE_PACKAGES
+    from jbv1_location import FIXED_STATIONARY, GPS_FIXTURE
+    directory = Path(directory)
+    proof_path = directory / "jbv1" / PROOF_FILE
+    admission_path = directory / RECOVERY_FILE
+    if proof_path.is_symlink() or admission_path.is_symlink():
+        raise Incomplete("Multiple-alert app admission cannot redirect outside its capture")
+    proof = json.loads(proof_path.read_text())
+    if not admission_path.is_file():
+        raise Incomplete("Multiple-alert capture lacks its recorded app admission")
+    admission = json.loads(admission_path.read_text())
+    if not isinstance(proof, dict) or not isinstance(admission, dict):
+        raise Incomplete("Multiple-alert app admission is not a record")
+    build = (admission.get("version_name"), admission.get("version_code"))
+    if (type(admission.get("schema")) is not int or admission["schema"] != 1
+            or admission.get("package") != PACKAGE or not all(isinstance(value, str) for value in build)
+            or build not in SUPPORTED_CORE_PACKAGES
+            or proof.get("app_version") != build[0]
+            or not isinstance(proof.get("identity"), dict)
+            or not all(isinstance(proof["identity"].get(key), str) and proof["identity"][key] for key in ("git", "image"))
+            or not _exact(admission.get("identity"), proof.get("identity"))):
+        raise Incomplete("Multiple-alert package/build differs from its supported recorded admission")
+    observer = admission.get("observer_apk_sha256")
+    observations = proof.get("android_observations")
+    if (admission.get("observation_backend") != "observer"
+            or not isinstance(admission.get("boot_id"), str) or not admission["boot_id"]
+            or not isinstance(observer, str) or re.fullmatch(r"[0-9a-f]{64}", observer) is None
+            or not isinstance(observations, list) or not observations
+            or any(not isinstance(row, dict) or row.get("boot_id") != admission["boot_id"] or row.get("package") != PACKAGE
+                   or row.get("observer_apk_sha256") != observer for row in observations)):
+        raise Incomplete("Multiple-alert raw observations differ from their admitted app/observer boot")
+    fixed = "fixed_location" in proof
+    if fixed and not _exact(proof["fixed_location"], GPS_FIXTURE):
+        raise Incomplete("Multiple-alert capture has an unknown fixed location")
+    if proof.get("alert_policy") is not None:
+        raise Incomplete("Multiple-alert capture declares an unqualified installed-app policy")
+    build_token = SELECTED_APP_BUILD.set(build)
+    location_token = FIXED_STATIONARY.set(fixed)
+    silence_token = collector.SILENT_RIDE.set(False)
+    cases_token = collector.ALERT_CASES.set(collector.CASES)
+    try:
+        yield proof
+    finally:
+        collector.ALERT_CASES.reset(cases_token)
+        collector.SILENT_RIDE.reset(silence_token)
+        FIXED_STATIONARY.reset(location_token)
+        SELECTED_APP_BUILD.reset(build_token)
+
+
 def analyze_multiple_alerts(directory, *, frames_factory=None):
-    with _collector_case():
-        return _analyze_multiple_alerts(directory, frames_factory=frames_factory)
+    with _recorded_analysis_context(directory) as proof, _collector_case():
+        return _analyze_multiple_alerts(directory, frames_factory=frames_factory, admitted_proof=proof)
 
 
 def assert_restored(runner):

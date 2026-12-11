@@ -1831,6 +1831,34 @@ class MutedPixelTests(unittest.TestCase):
         self.assertIs(muted["physical_muted"], True)
 
 
+    def test_primary_observer_uses_one_identical_registration_without_mutating_pixels(self):
+        import numpy as np
+        import read_replay_fields as fields
+        from behavior_encounter import observe_primary
+        registration = BluetoothGlyphTests().registration()
+        for rgb in (self.image(), self.image(badge=False, color=(240,100,10))):
+            original = rgb.copy()
+            pixels = fields.registered_pixels(rgb, registration)
+            registered_original = pixels.copy()
+            primary = observe_primary(rgb, registration)
+            muted = subject.observe_muted_primary(pixels)
+            physical = None
+            if muted["state"] == "readable":
+                primary.update(band=muted["band"], direction=muted["direction"])
+                physical = True
+            elif muted["badge"]["state"] == "absent" and primary["band"] is not None and primary["direction"] is not None:
+                physical = False
+            expected = {**primary, "physical_muted": physical, "muted_primary": muted,
+                        "ble_badge": subject.observe_ble_badge(rgb, registration)}
+            with patch.object(fields, "registered_pixels", wraps=fields.registered_pixels) as normalize:
+                observed = subject.observe_jbv1_primary(rgb, registration)
+            normalize.assert_called_once()
+            self.assertEqual(observed, expected)
+            self.assertEqual(subject.observe_registered_jbv1_primary(pixels), expected)
+            np.testing.assert_array_equal(rgb, original)
+            np.testing.assert_array_equal(pixels, registered_original)
+
+
 class TransactionObservationTests(unittest.TestCase):
     def run_case(self, kind, *, muted=True, fresh=True, cleanup=False):
         from android import AndroidObservationDeadline

@@ -414,7 +414,7 @@
             <div class="card-body">
                 <CardSectionHead
                     title="Speed-Aware Muting"
-                    subtitle="Suppress voice alerts below a speed threshold (requires OBD speed source)."
+                    subtitle="Use OBD speed or a good GPS fix to set V1 volume below the threshold and optionally mute voice alerts."
                 />
 
                 <div class="space-y-4">

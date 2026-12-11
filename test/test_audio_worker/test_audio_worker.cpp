@@ -1,4 +1,6 @@
 #include "../support/audio_worker_harness.h"
+#include "../../src/modules/display/render_frame_composer.cpp"
+#include "../../src/modules/voice/runtime_voice_observation.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -1572,7 +1574,7 @@ void test_dense_counts_keep_mode_direction_photo_and_disabled_contracts() {
     }
 }
 
-void test_direction_count_domain_and_laser_exception() {
+void test_direction_count_domain() {
     for (uint8_t count : {11, 15, 16}) {
         TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted,
                           try_play_direction_only(AlertDirection::AHEAD, count));
@@ -1585,13 +1587,51 @@ void test_direction_count_domain_and_laser_exception() {
             TEST_ASSERT_EQUAL_STRING("/audio/bogeys.mul", g_sdAudioTaskParams.filePaths[2]);
         }
     }
-    TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted,
-                      try_play_frequency_voice(AlertBand::LASER, 0, AlertDirection::AHEAD,
-                                               VOICE_MODE_BAND_FREQ, true, 15));
+}
+
+static void checkLaserPriorityPhrase(uint8_t radarCount, bool direction, bool announceCount,
+                                     std::initializer_list<const char*> expectedClips) {
+    AudioRuntime runtime;
+    runtime.settings.settings.voiceAlertMode = VOICE_MODE_FREQ_ONLY;
+    runtime.settings.settings.voiceDirectionEnabled = direction;
+    runtime.settings.settings.announceBogeyCount = announceCount;
+    runtime.settings.settings.announceSecondaryAlerts = false;
+    for (uint8_t index = 1; index <= radarCount; ++index) {
+        const uint16_t frequency = 33700 + index * 10;
+        runtime.packet(PACKET_ID_ALERT_DATA,
+                       {static_cast<uint8_t>((index << 4) | radarCount), static_cast<uint8_t>(frequency >> 8),
+                        static_cast<uint8_t>(frequency), 0xAC, 0, 0x22, static_cast<uint8_t>(index == 1 ? 0x80 : 0)});
+    }
+    // The front laser indication comes from the display packet, outside the radar table.
+    runtime.packet(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x0F, 0x21, 0x21, 0x04, 0, 0x50});
+    V1Snapshot snapshot;
+    snapshot.state = runtime.parser.getDisplayState();
+    snapshot.hasRenderablePriority = runtime.parser.getRenderablePriorityAlert(snapshot.priority);
+    snapshot.alerts = runtime.parser.getAllAlerts().data();
+    snapshot.alertCount = static_cast<int>(runtime.parser.getAlertCount());
+    TEST_ASSERT_TRUE(runtime.parser.canPresentRadarTable());
+    const RenderFrame frame = RenderFrameComposer{}.compose(snapshot, {});
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
+    TEST_ASSERT_EQUAL(BAND_LASER, frame.v1Priority.band);
+    TEST_ASSERT_EQUAL_INT(radarCount, frame.cardCount);
+    const auto observation = makeV1VoiceObservation(frame, runtime.parser.alertLifetime(), false);
+    const unsigned jobsBefore = g_mock_task_notify_state.giveCalls;
+    g_mock_i2s_state.capturePcm = true;
+    g_mock_i2s_state.pcmWrites.clear();
+    runtime.coordinator.onParsedPresentation(observation, fixtureVoiceSettings(runtime.settings.get()), mockMillis);
+    TEST_ASSERT_EQUAL_UINT(jobsBefore + 1, g_mock_task_notify_state.giveCalls);
     runAcceptedJob();
-    TEST_ASSERT_EQUAL_INT(2, g_sdAudioTaskParams.numClips);
-    TEST_ASSERT_EQUAL_STRING("/audio/band_laser.mul", g_sdAudioTaskParams.filePaths[0]);
-    TEST_ASSERT_EQUAL_STRING("/audio/dir_ahead.mul", g_sdAudioTaskParams.filePaths[1]);
+    assertPhrase(referencePhrase(expectedClips));
+}
+
+void test_laser_priority_plays_count_for_laser_and_radar_rows() {
+    checkLaserPriorityPhrase(1, true, true, {"band_laser.mul", "dir_ahead.mul", "digit_2.mul", "bogeys.mul"});
+    checkLaserPriorityPhrase(15, false, true, {"band_laser.mul", "tens_16.mul", "bogeys.mul"});
+}
+
+void test_laser_priority_omits_count_when_alone_or_disabled() {
+    checkLaserPriorityPhrase(0, true, true, {"band_laser.mul", "dir_ahead.mul"});
+    checkLaserPriorityPhrase(1, true, false, {"band_laser.mul", "dir_ahead.mul"});
 }
 
 static void acceptCancellableBandJob(AudioPlaybackReceipt& receipt) {
@@ -1859,7 +1899,9 @@ int main() {
     RUN_TEST(test_each_alert_entrypoint_cancels_and_can_accept_a_fresh_job);
     RUN_TEST(test_primary_bogey_count_covers_complete_protocol_domain);
     RUN_TEST(test_dense_counts_keep_mode_direction_photo_and_disabled_contracts);
-    RUN_TEST(test_direction_count_domain_and_laser_exception);
+    RUN_TEST(test_direction_count_domain);
+    RUN_TEST(test_laser_priority_plays_count_for_laser_and_radar_rows);
+    RUN_TEST(test_laser_priority_omits_count_when_alone_or_disabled);
     RUN_TEST(test_directory_discovery_failure_recovers_current_episode_without_duplicate_voice);
     RUN_TEST(test_discovery_recovery_does_not_announce_an_ended_or_replaced_episode);
     RUN_TEST(test_all_voice_entry_points_recover_asset_discovery_without_boot_reinitialization);

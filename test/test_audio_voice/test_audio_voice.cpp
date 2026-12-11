@@ -229,6 +229,20 @@ void test_unknown_laser_direction_keeps_band_announcement() {
     expectClips({"band_laser.mul"});
 }
 
+void test_laser_priority_queues_bogey_count_after_enabled_direction_in_each_voice_mode() {
+    for (VoiceAlertMode mode : {VOICE_MODE_BAND_ONLY, VOICE_MODE_FREQ_ONLY, VOICE_MODE_BAND_FREQ}) {
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted,
+            try_play_frequency_voice(AlertBand::LASER, 0, AlertDirection::AHEAD, mode, true, 2));
+        expectClips({"band_laser.mul", "dir_ahead.mul", "digit_2.mul", "bogeys.mul"});
+
+        setUp();
+        TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted,
+            try_play_frequency_voice(AlertBand::LASER, 0, AlertDirection::AHEAD, mode, false, 2));
+        expectClips({"band_laser.mul", "digit_2.mul", "bogeys.mul"});
+    }
+}
+
 void test_unknown_simple_direction_keeps_band_announcement() {
     play_alert_voice(AlertBand::KA, AlertDirection::UNKNOWN);
     expectClips({"band_ka.mul"});
@@ -474,6 +488,7 @@ int main() {
     RUN_TEST(test_existing_band_frequency_mappings_are_unchanged);
     RUN_TEST(test_parsed_unknown_direction_preserves_alert_without_side_clip);
     RUN_TEST(test_unknown_laser_direction_keeps_band_announcement);
+    RUN_TEST(test_laser_priority_queues_bogey_count_after_enabled_direction_in_each_voice_mode);
     RUN_TEST(test_unknown_simple_direction_keeps_band_announcement);
     RUN_TEST(test_unknown_escalation_direction_preserves_count_and_known_breakdown);
     const int result = UNITY_END();

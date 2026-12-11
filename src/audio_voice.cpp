@@ -502,10 +502,13 @@ static bool appendAudioClip(SDAudioTaskParams& params, const char* clipFile) {
     return true;
 }
 
-// Alert-table counts occupy four bits. Keep each number/noun pair atomic so
-// capacity limits never leave a spoken count without its meaning.
-static void appendCountPhrase(SDAudioTaskParams& params, uint8_t count, const char* suffix) {
-    if (count == 0 || count > 15 || params.numClips > MAX_AUDIO_CLIPS - 2) {
+// Radar table counts occupy four bits. A separate laser can accompany a full table.
+static constexpr uint8_t MAX_RADAR_COUNT = 15;
+
+// Keep each number/noun pair atomic when space in the clip queue runs short.
+static void appendCountPhrase(SDAudioTaskParams& params, uint8_t count, const char* suffix,
+                              uint8_t maxCount = MAX_RADAR_COUNT) {
+    if (count == 0 || count > maxCount || params.numClips > MAX_AUDIO_CLIPS - 2) {
         return;
     }
     if (count >= 10) {
@@ -585,25 +588,19 @@ static AudioPlaybackResult play_frequency_voice_impl(AlertBand band, uint16_t fr
         return AudioPlaybackResult::Unavailable;
     }
 
-    // Laser has no frequency; pair its band clip with direction when enabled.
-    if (band == AlertBand::LASER) {
-        SDAudioTaskParams laserParams;
-        laserParams.numClips = 0;
-        appendAudioClip(laserParams, getBandClipFile(band));
-        if (includeDirection) {
-            appendAudioClip(laserParams, getDirectionClipFile(direction));
-        }
-        return laserParams.numClips > 0 ? start_sd_audio_task(laserParams, receipt) : AudioPlaybackResult::Unavailable;
-    }
-
     SDAudioTaskParams params;
     params.numClips = 0;
 
-    appendRadarIdentification(params, band, freqMHz, mode);
+    if (band == AlertBand::LASER) {
+        appendAudioClip(params, getBandClipFile(band));
+    } else {
+        appendRadarIdentification(params, band, freqMHz, mode);
+    }
     if (includeDirection) appendAudioClip(params, getDirectionClipFile(direction));
 
     if (bogeyCount > 1) {
-        appendCountPhrase(params, bogeyCount, "bogeys.mul");
+        const uint8_t maxCount = band == AlertBand::LASER ? MAX_RADAR_COUNT + 1 : MAX_RADAR_COUNT;
+        appendCountPhrase(params, bogeyCount, "bogeys.mul", maxCount);
     }
 
     return params.numClips > 0 ? start_sd_audio_task(params, receipt) : AudioPlaybackResult::Unavailable;

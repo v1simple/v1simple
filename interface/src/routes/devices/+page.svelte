@@ -1,4 +1,5 @@
 <script>
+    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { onMount } from 'svelte';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import PageHeader from '#lib/components/PageHeader.svelte';
@@ -132,7 +133,11 @@
         return 'failed';
     }
 
-    async function saveName(address) {
+    function saveName(address) {
+        return trackDeviceSettingsSave(renameDevice(address));
+    }
+
+    async function renameDevice(address) {
         if (!beginDeviceOperation(address)) return;
         const submittedDraft = editName;
         const submittedName = submittedDraft.trim();
@@ -165,6 +170,7 @@
                 editName === submittedDraft) {
                 cancelRename();
             }
+            return result === 'complete';
         } catch (e) {
             message = { type: 'error', text: 'Failed to save device name.' };
         } finally {
@@ -200,6 +206,7 @@
                       text: 'Default profile saved on primary storage; mirror sync is pending.'
                   }
                 : { type: 'success', text: 'Default profile updated.' };
+            return result === 'complete';
         } catch (e) {
             message = { type: 'error', text: 'Failed to save default profile.' };
             await fetchDevices();
@@ -239,6 +246,7 @@
             if (editingAddress === address) {
                 cancelRename();
             }
+            return result === 'complete';
         } catch (e) {
             message = { type: 'error', text: 'Failed to remove device.' };
         } finally {
@@ -339,7 +347,7 @@
                                     </button>
                                     <button
                                         class="btn btn-outline btn-error btn-sm"
-                                        onclick={() => deleteDevice(device.address)}
+                                        onclick={() => trackDeviceSettingsSave(deleteDevice(device.address))}
                                         disabled={busyAddresses.includes(device.address)}
                                     >
                                         Delete
@@ -362,7 +370,7 @@
                                     const profile = Number(e.currentTarget.value);
                                     // Keep the selection on the confirmed value until the save completes.
                                     e.currentTarget.value = String(device.defaultProfile || 0);
-                                    void setDefaultProfile(device.address, profile);
+                                    void trackDeviceSettingsSave(setDefaultProfile(device.address, profile));
                                 }}
                                 disabled={busyAddresses.includes(device.address)}
                             >

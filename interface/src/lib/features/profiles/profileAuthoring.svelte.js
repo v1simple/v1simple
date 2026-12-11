@@ -115,17 +115,11 @@ async function postProfileSave(name, prepared, { createOnly, editRevision, exact
         body: JSON.stringify(payload)
     }, undefined, async (response) => {
         if (response.ok) {
-            let editRevision = null;
-            try {
-                const body = await response.json();
-                if (body?.success === true && validEditRevision(body.editRevision)) {
-                    editRevision = body.editRevision;
-                }
-            } catch {
-                // A create-only result cannot authorize an overwrite without a revision.
-            }
-            if (!createOnly && !editRevision) throw new Error('Invalid profile save acknowledgement');
-            return { ok: true, editRevision };
+            const body = await response.json().catch(() => null);
+            const editRevision = validEditRevision(body?.editRevision) ? body.editRevision : null;
+            if (body?.success === true && (createOnly || editRevision)) return { ok: true, editRevision };
+            if (createOnly) return { ok: false, unconfirmed: true };
+            throw new Error('Invalid profile save acknowledgement');
         }
         const body = await response.text();
         if (createOnly || response.status === 409) {
@@ -294,7 +288,9 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             });
             if (disposed) return;
             if (!response.ok) {
-                if (response.changed) {
+                if (response.unconfirmed) {
+                    publish({ type: 'warning', text: 'Could not confirm the new profile. Check Saved Profiles before retrying.' });
+                } else if (response.changed) {
                     retireEditRevision(source, 'The saved profile changed. Reopen it to review the current settings.');
                 } else {
                     publish({ type: 'error', text: `Failed to save: ${response.error}` });
@@ -364,6 +360,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             publish(verificationWarning
                 ? { type: 'warning', text: verificationWarning }
                 : { type: 'success', text: `Profile "${name}" ${exactCapture ? 'saved and verified' : 'saved'}` });
+            return !verificationWarning;
         } catch {
             if (!disposed && !creating) {
                 retireEditRevision(source, 'The save result is unknown. Reopen the saved profile to review the current settings.');

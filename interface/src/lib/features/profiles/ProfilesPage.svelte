@@ -1,4 +1,5 @@
 <script>
+    import { holdMaintenanceExit, trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { onMount, tick } from 'svelte';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import PageHeader from '#lib/components/PageHeader.svelte';
@@ -120,7 +121,11 @@
         };
     });
 
-    async function startDetectorOperation(path, body, label, kind) {
+    function startDetectorOperation(path, body, label, kind) {
+        return holdMaintenanceExit(queueDetectorOperation(path, body, label, kind));
+    }
+
+    async function queueDetectorOperation(path, body, label, kind) {
         if (operationBusy || (operationStatus && !operationStatus.terminal)) return;
         operationBusy = true;
         message = { type: 'info', text: `${label} is being queued...` };
@@ -311,7 +316,7 @@
 
     function saveEditedProfile() {
         profileLoadGeneration += 1;
-        return authoring.saveEdit(mutationBusy);
+        return trackDeviceSettingsSave(authoring.saveEdit(mutationBusy));
     }
 
     async function openSavedProfile(name, action) {
@@ -379,10 +384,10 @@
                     body: JSON.stringify({ name })
                 },
                 undefined,
-                async (response) => ({
-                    ok: response.ok,
-                    errorData: response.ok ? null : await response.json().catch(() => ({}))
-                })
+                async (response) => {
+                    const data = await response.json().catch(() => null);
+                    return { ok: response.ok && data?.success === true, errorData: data };
+                }
             );
             if (disposed) return;
             if (res.ok) {
@@ -390,7 +395,7 @@
                 profiles = profiles.filter((profile) => profile.name !== name);
                 authoring.detachDeletedProfile(name);
                 message = { type: 'success', text: 'Profile deleted' };
-                return;
+                return true;
             }
             const error = res.errorData?.error || res.errorData?.message;
             if (error) failure = `Failed to delete: ${error}`;
@@ -480,7 +485,7 @@
         savingProfile={authoring.savingProfile}
         {mutationBusy}
         oncancel={authoring.closeNamingDialog}
-        onsave={() => authoring.saveNewName(profiles, mutationBusy)}
+        onsave={() => trackDeviceSettingsSave(authoring.saveNewName(profiles, mutationBusy))}
     />
 
     <ProfileSavedListCard
@@ -493,7 +498,7 @@
         compact={!!authoring.acceptedProfile?.settings}
         oneditProfile={(name) => openSavedProfile(name, 'edit')}
         oncopyProfile={(name) => openSavedProfile(name, 'copy')}
-        ondeleteProfile={deleteProfile}
+        ondeleteProfile={(name) => trackDeviceSettingsSave(deleteProfile(name))}
     />
 
     {#if profileSchemaReady && authoring.draft?.kind !== 'fresh-capture'}

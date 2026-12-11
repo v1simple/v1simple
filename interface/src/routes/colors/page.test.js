@@ -411,10 +411,15 @@ describe('colors route page', () => {
 
     it.each([false, true])('serializes quiet saves and rolls back to the last accepted value (first accepted=%s)', async (firstAccepted) => {
         const pending = [];
-        const fetchMock = installDefaultFetch([{
-            method: 'POST', match: QUIET_SETTINGS_ENDPOINT,
-            respond: () => new Promise((resolve) => pending.push(resolve))
-        }]);
+        let stored = false;
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: QUIET_SETTINGS_ENDPOINT, respond: () => jsonResponse({ stealthEnabled: stored }) },
+            { method: 'POST', match: QUIET_SETTINGS_ENDPOINT, respond: async ({ init }) => {
+                const response = await new Promise((resolve) => pending.push(resolve));
+                if (response.ok) stored = init.body.get('stealthEnabled') === 'true';
+                return response;
+            } }
+        ]);
         const { unmount } = render(Page);
         try {
             const toggle = await screen.findByRole('checkbox', { name: /quiet screen between alerts/i });

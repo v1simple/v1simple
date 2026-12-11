@@ -19,6 +19,20 @@ function postCalls(fetchMock) {
 }
 
 describe('quiet screen readback and uncertainty', () => {
+    it('shows the device value when an acknowledged toggle reads back unchanged', async () => {
+        const fetchMock = quietFixture([
+            { method: 'GET', match: '/api/quiet/settings', respond: jsonResponse({ stealthEnabled: false }) },
+            { method: 'POST', match: '/api/quiet/settings', respond: jsonResponse({ success: true }) }
+        ]);
+        render(Page);
+        const toggle = await screen.findByRole('checkbox', { name: quietToggleName });
+        await fireEvent.click(toggle);
+        await waitFor(() => expect(toggle).toBeEnabled());
+        expect(toggle).not.toBeChecked();
+        expect(screen.getByText(/device reports quiet screen is off/i)).toBeInTheDocument();
+        expect(postCalls(fetchMock)).toHaveLength(1);
+    });
+
     it.each([false, true])('reloads the committed setting after a lost POST response (initial=%s)', async (initial) => {
         let saved = initial;
         const fetchMock = quietFixture([

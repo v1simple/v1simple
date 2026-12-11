@@ -1,5 +1,6 @@
 <script>
     import { onMount } from 'svelte';
+    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
@@ -232,14 +233,15 @@
                 return;
             }
             const readback = await fetchColors();
-            if (readback && !disposed && message === null) {
-                // Later draft edits are separate from what the device saved.
-                const matched = Object.entries(readback).every(([key, value]) => submitted[key] === value);
+            if (!readback || disposed) return false;
+            // Later draft edits are separate from what the device saved.
+            const matched = Object.entries(readback).every(([key, value]) => submitted[key] === value);
+            if (message === null) {
                 message = matched
                     ? { type: 'success', text: 'Colors saved! Previewing on display...' }
                     : { type: 'warning', text: 'The device reports different display settings. Review the values before saving again.' };
             }
-            // Firmware owns the save preview's 5.5s hold and expiration.
+            return matched;
         } catch (_) {
             if (await fetchColors() && message === null) {
                 message = { type: 'warning', text: 'Save response was lost. Current display settings reloaded.' };
@@ -275,9 +277,12 @@
                 message = { type: 'error', text: 'Failed to reset' };
                 return;
             }
-            if (await fetchColors() && message === null) {
+            const readback = await fetchColors();
+            if (!readback || disposed) return false;
+            if (message === null) {
                 message = { type: 'success', text: 'Colors reset to defaults!' };
             }
+            return true;
         } catch (_) {
             if (await fetchColors() && message === null) {
                 message = { type: 'warning', text: 'Reset response was lost. Current display settings reloaded.' };
@@ -341,7 +346,13 @@
                 message = { type: 'error', text: 'Failed to save stealth setting' };
                 return;
             }
+            if (!await fetchStealthEnabled()) return false;
+            if (stealthEnabled !== checked) {
+                message = { type: 'warning', text: `The device reports quiet screen is ${stealthEnabled ? 'on' : 'off'}.` };
+                return false;
+            }
             message = { type: 'success', text: 'Stealth setting saved' };
+            return true;
         } catch (_) {
             // The device may have committed before the response was lost.
             // Only fresh readback can resolve this state; never repeat the write.
@@ -416,7 +427,7 @@
         </div>
 
         <div class="grid grid-cols-2 gap-3 sm:flex">
-            <button class="btn col-span-2 sm:flex-1 btn-primary" onclick={saveColors} disabled={saving || stealthSaving || !!pendingReadback}>
+            <button class="btn col-span-2 sm:flex-1 btn-primary" onclick={() => trackDeviceSettingsSave(saveColors())} disabled={saving || stealthSaving || !!pendingReadback}>
                 {#if saving}
                     <span class="loading loading-sm loading-spinner"></span>
                 {:else}
@@ -425,7 +436,7 @@
             </button>
             <button class="btn btn-secondary" onclick={testColors} disabled={saving || !!pendingReadback}>Preview</button
             >
-            <button class="btn btn-outline" onclick={resetDefaults} disabled={saving || stealthSaving || !!pendingReadback}
+            <button class="btn btn-outline" onclick={() => trackDeviceSettingsSave(resetDefaults())} disabled={saving || stealthSaving || !!pendingReadback}
                 >Reset Defaults</button
             >
         </div>
@@ -465,7 +476,7 @@
                             description="Stealth mode shows only OBD speed between alerts (-- when unavailable). Alerts display normally."
                             checked={stealthEnabled}
                             disabled={saving || stealthSaving || !stealthLoaded}
-                            onChange={saveStealthEnabled}
+                            onChange={(checked) => trackDeviceSettingsSave(saveStealthEnabled(checked))}
                         />
                         {#if !stealthLoaded}
                             <button class="btn btn-outline btn-sm" disabled={saving || stealthSaving}

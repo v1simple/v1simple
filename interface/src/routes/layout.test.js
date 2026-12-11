@@ -17,6 +17,7 @@ import { page } from '$app/state';
 import Layout from './+layout.svelte';
 import Dashboard from './+page.svelte';
 import AudioPage from './audio/+page.svelte';
+import DisplayPage from './colors/+page.svelte';
 import fixtures from '../test/fixtures/wifi-api.json';
 
 function setPath(path) {
@@ -481,6 +482,61 @@ describe('root layout', () => {
         } finally {
             acknowledgement.resolve(jsonResponse({ success: true }));
             readback.resolve(jsonResponse(baseline));
+        }
+    });
+
+    it.each([
+        ['brightness', true], ['brightness', false],
+        ['quiet screen', true], ['quiet screen', false],
+        ['reset', true], ['reset', false]
+    ])('waits for %s before Exit (confirmed: %s)', async (action, confirmed) => {
+        const display = fixtures.scenarios.display_colors_success['GET /api/display/settings'][0].body;
+        const quiet = action === 'quiet screen';
+        const endpoint = quiet ? '/api/quiet/settings' : '/api/display/settings';
+        const acknowledgement = Promise.withResolvers();
+        const readback = Promise.withResolvers();
+        const write = vi.fn(() => acknowledgement.promise);
+        const readSaved = vi.fn(() => readback.promise);
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        vi.stubGlobal('confirm', () => true);
+        installFixtureFetchMock(['frontend_core_routes', 'display_colors_success', 'quiet_settings_success'], [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/device/settings', respond: jsonResponse({}) },
+            { method: 'GET', match: endpoint, respond: () => write.mock.calls.length
+                ? readSaved() : jsonResponse(quiet ? { stealthEnabled: false } : display) },
+            { method: 'POST', match: action === 'reset' ? endpoint + '/reset' : endpoint, respond: write },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(DisplayPage);
+        try {
+            if (quiet) {
+                await fireEvent.click(await screen.findByRole('checkbox', { name: /quiet screen between alerts/i }));
+            } else if (action === 'brightness') {
+                await fireEvent.input(await screen.findByRole('slider', { name: 'Screen brightness' }), { target: { value: '40' } });
+                await fireEvent.click(screen.getByRole('button', { name: 'Save display settings' }));
+                expect(write.mock.calls[0][0].init.body.get('brightness')).toBe('40');
+            } else {
+                await fireEvent.click(await screen.findByRole('button', { name: 'Reset Defaults' }));
+            }
+            expect(write).toHaveBeenCalledOnce();
+            await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+            expect(reboot).not.toHaveBeenCalled();
+            acknowledgement.resolve(jsonResponse({ success: true }));
+            await waitFor(() => expect(readSaved).toHaveBeenCalledOnce());
+            expect(reboot).not.toHaveBeenCalled();
+            if (quiet) readback.resolve(jsonResponse({ stealthEnabled: confirmed }));
+            else if (action === 'brightness') readback.resolve(jsonResponse({ ...display, brightness: confirmed ? 40 : 75 }));
+            else readback.resolve(confirmed ? jsonResponse(display) : jsonResponse({}, 503));
+            if (confirmed) {
+                await waitFor(() => expect(reboot).toHaveBeenCalledOnce());
+            } else {
+                await screen.findByText(/Save could not be confirmed/);
+                expect(reboot).not.toHaveBeenCalled();
+            }
+        } finally {
+            acknowledgement.resolve(jsonResponse({ success: true }));
+            readback.resolve(jsonResponse({}));
         }
     });
 

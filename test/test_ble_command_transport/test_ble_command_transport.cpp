@@ -1783,6 +1783,41 @@ void test_manual_obd_waits_for_an_already_matched_v1_target() {
     vSemaphoreDelete(client.bleMutex_);
 }
 
+void test_automatic_proxy_name_follows_the_next_detector_before_advertising() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    SettingsManager settings;
+    client.proxyServerInitialized_ = client.initProxyServer("V1-Proxy");
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "V1-Proxy"));
+    client.proxyAdvertisingAllowed_ = true;
+
+    // The scanner defers each selected detector's real advertisement name to
+    // the main loop. Exercise both selections in one running firmware instance.
+    client.deferLastV1Address("00:11:22:33:44:55", "V1G2-A");
+    client.applyDeferredRuntimeEvents(settings);
+    client.arbitrateProxyRuntime(1);
+    client.arbitrateProxyRuntime(1 + client.PROXY_STABILIZE_MS);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    TEST_ASSERT_EQUAL_STRING("V1G2-A", g_mock_nimble_state.scanResponseName.c_str());
+
+    fixture.link.setConnected(false);
+    client.arbitrateProxyRuntime(2 + client.PROXY_STABILIZE_MS);
+    drainProxyHost();
+    TEST_ASSERT_FALSE(client.isProxyAdvertising());
+
+    client.deferLastV1Address("00:11:22:33:44:66", "V1G2-B");
+    client.applyDeferredRuntimeEvents(settings);
+    fixture.link.setConnected(true);
+    client.arbitrateProxyRuntime(3 + client.PROXY_STABILIZE_MS);
+    client.arbitrateProxyRuntime(3 + 2 * client.PROXY_STABILIZE_MS);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    TEST_ASSERT_EQUAL_STRING("V1G2-B", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_EQUAL_STRING("V1G2-B", g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_EQUAL_STRING("V1G2-B", g_mock_nimble_state.deviceName.c_str());
+}
+
 void test_proxy_rename_retries_both_packets_before_advertising_again() {
     CommandFixture fixture;
     auto& client = fixture.client;
@@ -1992,6 +2027,7 @@ int main() {
     RUN_TEST(test_v1_reclaims_scanner_after_obd_on_timed_retry);
     RUN_TEST(test_v1_reclaims_scanner_after_obd_on_explicit_restart);
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
+    RUN_TEST(test_automatic_proxy_name_follows_the_next_detector_before_advertising);
     RUN_TEST(test_proxy_rename_retries_both_packets_before_advertising_again);
     RUN_TEST(test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers);
     RUN_TEST(test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising);

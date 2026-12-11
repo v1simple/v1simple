@@ -879,8 +879,12 @@ void test_default_settings_sync_preserves_the_adopted_detector_name() {
 
     // Explicitly saving the same text takes ownership of the name.
     TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "Detector"));
+    client.adoptV1AdvertisedNameForProxy("Next detector");
+    TEST_ASSERT_EQUAL_STRING("Detector", g_mock_nimble_state.scanResponseName.c_str());
     TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "V1-Proxy"));
     TEST_ASSERT_EQUAL_STRING("V1-Proxy", g_mock_nimble_state.scanResponseName.c_str());
+    client.adoptV1AdvertisedNameForProxy("Next detector");
+    TEST_ASSERT_EQUAL_STRING("Next detector", g_mock_nimble_state.scanResponseName.c_str());
 }
 
 void test_proxy_default_name_adopts_v1_advertised_name() {

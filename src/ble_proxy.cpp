@@ -377,9 +377,8 @@ void V1BLEClient::adoptV1AdvertisedNameForProxy(const char* advertisedName) {
         return;
     }
 
-    // Treat the shipped default as "auto"; any custom UI-configured proxy name
-    // remains authoritative.
-    if (proxyName_ != "V1-Proxy") {
+    // An automatic name follows the selected detector until the user saves a custom name.
+    if (!proxyNameFromDetector_ && proxyName_ != "V1-Proxy") {
         return;
     }
 

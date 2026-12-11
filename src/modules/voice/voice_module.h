@@ -90,7 +90,7 @@ class VoiceModule {
     VoiceAction prepareAction(const VoiceContext& ctx);
     // The playback owner observes every frame, including those while a clip
     // or retry is pending. Selection may run later on the same frame.
-    void observeSecondaryStrength(const VoiceContext& ctx);
+    void observeAlerts(const VoiceContext& ctx);
     VoiceAction selectObservedAction(const VoiceContext& ctx);
     void commitAction(const VoiceAction& action, unsigned long acceptedAtMs);
 

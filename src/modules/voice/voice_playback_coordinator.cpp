@@ -152,7 +152,7 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     voiceCtx.isSuppressed = false;
     voiceCtx.now = nowMs;
 
-    voice_->observeSecondaryStrength(voiceCtx);
+    voice_->observeAlerts(voiceCtx);
     if (!settleVoicePlayback(nowMs)) return;
 
     if (quiet_) {

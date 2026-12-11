@@ -1274,6 +1274,66 @@ void test_unheard_direction_retries_without_repeating_full_priority() {
     TEST_ASSERT_EQUAL_UINT(3, g_mock_task_notify_state.giveCalls);
 }
 
+static void checkSecondaryAfterDetectorMute(bool priorityChangesWhileMuted) {
+    AudioRuntime runtime;
+    runtime.settings.settings.muteVoiceIfVolZero = true;
+    runtime.settings.settings.voiceDirectionEnabled = false;
+    runtime.settings.settings.announceSecondaryAlerts = true;
+    runtime.settings.settings.secondaryK = true;
+    runtime.settings.settings.announceBogeyCount = false;
+    g_mock_i2s_state.capturePcm = true;
+    const auto start = mockMillis;
+
+    // Two simultaneous radar rows. A complete table identifies its priority,
+    // and the following display packet carries the detector's volume.
+    auto present = [&](unsigned elapsed, bool kaPriority, uint8_t volume) {
+        mockMillis = start + elapsed;
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x12, 0x87, 0x8c, 0xac, 0, 0x22,
+                                              static_cast<uint8_t>(kaPriority ? 0x80 : 0)});
+        runtime.packet(PACKET_ID_ALERT_DATA, {0x22, 0x5e, 0x56, 0x90, 0, 0x24,
+                                              static_cast<uint8_t>(kaPriority ? 0 : 0x80)});
+        const uint8_t lamps = kaPriority ? 0x22 : 0x24;
+        runtime.packet(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x0f, lamps, lamps, 0x0c, 0x04,
+                                                static_cast<uint8_t>(volume << 4)});
+        const RenderFrame frame = parsedV1Frame(runtime.parser);
+        const auto observation = makeV1VoiceObservation(frame, runtime.parser.alertLifetime(), false);
+        TEST_ASSERT_EQUAL_UINT8(2, observation.count);
+        TEST_ASSERT_EQUAL(kaPriority ? BAND_KA : BAND_K, observation.priority.band);
+        TEST_ASSERT_EQUAL_UINT8(volume, observation.mainVolume);
+        runtime.coordinator.onParsedPresentation(observation, fixtureVoiceSettings(runtime.settings.get()), mockMillis);
+    };
+
+    present(0, true, 4);
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"band_ka.mul"}));
+    g_mock_i2s_state.pcmWrites.clear();
+    present(100, true, 4);
+    present(800, !priorityChangesWhileMuted, 0);
+    present(1950, true, 0);
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+    present(2000, true, 4); // Last priority speech was 2 s ago. Ka just regained priority or stayed stable.
+    if (priorityChangesWhileMuted) {
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(1, g_mock_task_notify_state.giveCalls,
+                                       "A secondary must wait for the returning primary to stabilize");
+        present(2949, true, 4);
+        TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+        present(2950, true, 4);
+    }
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"band_k.mul"}));
+    present(5000, true, 4);
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+}
+
+void test_secondary_waits_for_priority_that_changed_during_detector_mute() {
+    checkSecondaryAfterDetectorMute(true);
+}
+
+void test_secondary_remains_eligible_when_priority_stays_stable_during_detector_mute() {
+    checkSecondaryAfterDetectorMute(false);
+}
+
 static void twoAlerts(AudioRuntime& runtime, uint8_t secondaryStrength) {
     runtime.packet(PACKET_ID_ALERT_DATA, {0x12, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80});
     runtime.packet(PACKET_ID_ALERT_DATA, {0x22, 0x8A, 0xAC, secondaryStrength, 0, 0x22, 0});
@@ -1931,6 +1991,8 @@ int main() {
                           audioRoot / "audio", std::filesystem::copy_options::recursive);
     UNITY_BEGIN();
     RUN_TEST(test_parsed_full_phrase_emits_exact_stereo_pcm_once);
+    RUN_TEST(test_secondary_waits_for_priority_that_changed_during_detector_mute);
+    RUN_TEST(test_secondary_remains_eligible_when_priority_stays_stable_during_detector_mute);
     RUN_TEST(test_phrase_buffer_fallbacks_preserve_exact_pcm);
     RUN_TEST(test_detector_zero_then_live_and_new_episode_preserve_exact_pcm);
     RUN_TEST(test_three_fresh_k_encounters_follow_detector_volume_on_one_session);

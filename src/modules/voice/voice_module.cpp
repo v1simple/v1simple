@@ -129,7 +129,7 @@ bool VoiceModule::canAnnounceContext(const VoiceContext& ctx) const {
 }
 
 VoiceAction VoiceModule::prepareAction(const VoiceContext& ctx) {
-    observeSecondaryStrength(ctx);
+    observeAlerts(ctx);
     return selectObservedAction(ctx);
 }
 
@@ -161,10 +161,6 @@ VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
         lastCountStableSinceMs_ = ctx.now;
     }
     bool countStable = (ctx.now - lastCountStableSinceMs_) >= STABLE_COUNT_MS;
-
-    // Track priority stability for secondary alerts
-    uint32_t currentAlertId = makeAlertId(priority.band, currentFreq, priorityIsPhoto);
-    updatePriorityStability(currentAlertId, ctx.now);
 
     // Convert direction for audio
     AlertDirection audioDir = toAudioDirection(priority.direction);
@@ -464,7 +460,16 @@ void VoiceModule::updateAlertHistory(uint32_t alertId, uint8_t bars, unsigned lo
     h->lastUpdateMs = now;
 }
 
-void VoiceModule::observeSecondaryStrength(const VoiceContext& ctx) {
+void VoiceModule::observeAlerts(const VoiceContext& ctx) {
+    // A mute or occupied worker may defer speech while the primary changes.
+    // The secondary's stability window belongs to the observed primary.
+    if (ctx.priority && ctx.priority->band != BAND_NONE) {
+        const AlertData& primary = *ctx.priority;
+        updatePriorityStability(makeAlertId(primary.band, static_cast<uint16_t>(primary.frequency),
+                                            isPhotoPresentation(primary)), ctx.now);
+    } else {
+        resetPriorityStability();
+    }
     if (!settings_ || !settings_->get().announceSecondaryAlerts || !ctx.priority ||
         !ctx.alerts || ctx.alertCount < 2) {
         alertHistoryCount_ = 0;

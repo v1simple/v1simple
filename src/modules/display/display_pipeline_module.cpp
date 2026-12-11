@@ -206,7 +206,7 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
         v1.state = parser_->getDisplayState();
         radarDetailPaused_ = shouldPauseRadarDetail(nowMs);
         const bool showTable = parser_->canPresentRadarTable();
-        const bool hasAlerts = (showTable && parser_->hasAlerts()) || (v1.state.activeBands & BAND_LASER);
+        const bool hasAlerts = parser_->hasCurrentAlertDetails();
         const bool displayRadar = parser_->hasDisplayRadar();
         const bool hasRenderablePriority = hasAlerts && parser_->getRenderablePriorityAlert(v1.priority);
 

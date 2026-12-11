@@ -87,7 +87,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
             // enters low speed. Retire stale fade authority before handing a
             // restore pair to speed; otherwise speed would revive it later.
             VolumeFadeContext ownership;
-            ownership.hasAlert = parser_->hasAlerts();
+            ownership.hasAlert = parser_->hasCurrentAlertDetails();
             ownership.sessionGeneration = ble_->sessionGeneration();
             ownership.hasVolumeObservation = parser_->copyLatestCanonicalCurrentVolume(
                 ownership.currentVolume, ownership.currentMuteVolume, &ownership.volumeObservationIngress);
@@ -125,7 +125,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // the speed override, and discard any unsent fade from the old episode.
     if (volumeFade && parser_ && (speedVolActive_ || pendingSpeedVolRestoreVol_ != 0xFF)) {
         const bool alertEnded = consumeFadeAlertEnd();
-        if (!parser_->hasAlerts() || alertEnded) {
+        if (!parser_->hasCurrentAlertDetails() || alertEnded) {
             const VolumeFadeAction cleared = volumeFade->releaseClearedAlert();
             if (ble_->commandInFlight(V1CommandOwner::VolumeFade)) ble_->cancelCommand(V1CommandOwner::VolumeFade);
             pendingFadeAction_ = false;
@@ -203,7 +203,7 @@ bool QuietCoordinatorModule::executeVolumeFade(const uint32_t nowMs, VolumeFadeL
         return false;
     }
 
-    const bool hasAlerts = parser_->hasAlerts();
+    const bool hasAlerts = parser_->hasCurrentAlertDetails();
     AlertData priority;
     const bool hasRenderablePriority = hasAlerts && parser_->getRenderablePriorityAlert(priority);
 

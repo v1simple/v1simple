@@ -84,6 +84,9 @@ class PacketParser {
     // Lamps are presentation evidence. Frequency-based audio policy requires a fresh table.
     bool hasDisplayRadar() const { return displayRadarActive_; }
     bool canPresentRadarTable() const { return !radarTableContradicted_; }
+    // A conflicting band lamp can disprove the retained radar detail before
+    // the next complete table arrives. Laser comes directly from the display.
+    bool hasCurrentAlertDetails() const { return (canPresentRadarTable() && alertCount_ > 0) || hasDisplayLaserAlert(); }
     // A user's tap can target a lamp-only V1 encounter. Ignore rows the V1 display
     // already contradicted, even if the last complete table is still retained.
     bool hasManualMuteTarget() const {

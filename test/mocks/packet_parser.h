@@ -154,6 +154,7 @@ public:
                (state.activeBands & (BAND_K | BAND_KA | BAND_X));
     }
     bool canPresentRadarTable() const { return true; }
+    bool hasCurrentAlertDetails() const { return hasAlerts(); }
     bool hasManualMuteTarget() const { return hasDisplayRadar() || hasAlerts(); }
     bool hasLiveAlertPresentation() const {
         AlertData priority;

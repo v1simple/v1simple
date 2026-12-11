@@ -194,6 +194,41 @@ void test_volume_before_first_alert_preserves_existing_fade_and_restore() {
     expectFadeAndRestore();
 }
 
+void test_new_lamp_band_releases_fade_before_its_radar_table_arrives() {
+    volume(6, 2, 9900);
+    alert(10000); // Ka ahead.
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(10000, &fade));
+    alert(12000);
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(12000, &fade));
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+
+    // The detector reports our reduction and still shows Ka.
+    feed(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x0f, 0x22, 0x22, 0x0c, 0x04, 0x12}, 12100);
+    TEST_ASSERT_TRUE(parser.canPresentRadarTable());
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(12100, &fade));
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+
+    // A K-only display disproves the retained Ka row even if the next
+    // detailed table is delayed. The newly displayed band gets full volume.
+    feed(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x0f, 0x24, 0x24, 0x0c, 0x04, 0x12}, 12200);
+    TEST_ASSERT_TRUE(parser.hasDisplayRadar());
+    TEST_ASSERT_FALSE(parser.canPresentRadarTable());
+    TEST_ASSERT_TRUE_MESSAGE(quiet.executeVolumeFade(12200, &fade), "Restore on the new detector band");
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    volume(6, 2, 12300);
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(12300, &fade));
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(15300, &fade));
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+
+    feed(PACKET_ID_ALERT_DATA, {0x11, 0x5e, 0x56, 0xac, 0x00, 0x24, 0x80}, 15400);
+    TEST_ASSERT_TRUE(parser.canPresentRadarTable());
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(15400, &fade));
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(17399, &fade));
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(17400, &fade));
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+}
+
 void test_known_zero_volume_is_preserved() {
     volume(0, 2, 9900);
     alert(10000);
@@ -524,6 +559,20 @@ void test_speed_owned_clear_rearms_same_frequency_and_restores_baseline_pair() {
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
     TEST_ASSERT_EQUAL_INT(0, ble.setMuteCalls);
+}
+
+void test_new_lamp_band_under_speed_mute_restores_driver_volume_when_speed_rises() {
+    SpeedFadeRuntime runtime;
+    runtime.dropDuringFade(); // Original 6/2, then fade 1/2, then low speed 0/2.
+    const int before = ble.setVolumeCalls;
+    feed(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x0f, 0x24, 0x24, 0x0c, 0x04, 0x02}, 16000);
+    TEST_ASSERT_FALSE(parser.canPresentRadarTable());
+    TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({16000, true, false}));
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    runtime.speed.update(50, true, 18000);
+    TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({18000, true, false}));
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(6, ble.lastVolume, "Speed release must use the driver's original pair");
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
 }
 
 void test_speed_release_keeps_fade_for_the_same_uninterrupted_alert() {
@@ -1853,6 +1902,7 @@ int main() {
     RUN_TEST(test_coalesced_speed_clear_preserves_new_autopush_zero_baseline);
     RUN_TEST(test_alert_before_first_volume_preserves_real_baseline_pair);
     RUN_TEST(test_volume_before_first_alert_preserves_existing_fade_and_restore);
+    RUN_TEST(test_new_lamp_band_releases_fade_before_its_radar_table_arrives);
     RUN_TEST(test_known_zero_volume_is_preserved);
     RUN_TEST(test_alert_without_volume_data_never_requests_a_volume_change);
     RUN_TEST(test_reconnect_alert_before_volume_uses_new_session_baseline);
@@ -1863,6 +1913,7 @@ int main() {
     RUN_TEST(test_generation_watchdog_invalidates_volume_before_new_alert);
     RUN_TEST(test_session_open_invalidates_volume_without_close_callback);
     RUN_TEST(test_speed_owned_clear_rearms_same_frequency_and_restores_baseline_pair);
+    RUN_TEST(test_new_lamp_band_under_speed_mute_restores_driver_volume_when_speed_rises);
     RUN_TEST(test_speed_release_keeps_fade_for_the_same_uninterrupted_alert);
     RUN_TEST(test_clear_on_speed_drop_frame_is_not_lost);
     RUN_TEST(test_clear_during_delayed_speed_restore_replaces_the_old_faded_target);

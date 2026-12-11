@@ -52,7 +52,7 @@ void PacketParser::resetAlertState() {
 
 void PacketParser::retainAlertPresentation(uint32_t nowMs) {
     AlertData priority;
-    const bool hasDetails = (canPresentRadarTable() && alertCount_) || hasDisplayLaserAlert();
+    const bool hasDetails = hasCurrentAlertDetails();
     if (hasDetails && getRenderablePriorityAlert(priority)) {
         lastRenderableAlert_ = priority;
     } else if (displayRadarActive_) {

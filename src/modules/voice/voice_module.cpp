@@ -151,16 +151,7 @@ VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
     bool directionKnown = (priority.direction != DIR_NONE);
     bool cooldownPassed = hasCooldownPassed(ctx.now);
 
-    // Direction announcements wait for a stable count/priority.
-    if (!countStableTracked_) {
-        prevAlertCount_ = (uint8_t)ctx.alertCount;
-        lastCountStableSinceMs_ = ctx.now;
-        countStableTracked_ = true;
-    } else if ((uint8_t)ctx.alertCount != prevAlertCount_) {
-        prevAlertCount_ = (uint8_t)ctx.alertCount;
-        lastCountStableSinceMs_ = ctx.now;
-    }
-    bool countStable = (ctx.now - lastCountStableSinceMs_) >= STABLE_COUNT_MS;
+    const bool countStable = (ctx.now - lastCountStableSinceMs_) >= STABLE_COUNT_MS;
 
     // Convert direction for audio
     AlertDirection audioDir = toAudioDirection(priority.direction);
@@ -461,6 +452,14 @@ void VoiceModule::updateAlertHistory(uint32_t alertId, uint8_t bars, unsigned lo
 }
 
 void VoiceModule::observeAlerts(const VoiceContext& ctx) {
+    // A direction-only cue waits for a stable count, including count changes
+    // observed while the detector is muted or the audio worker is occupied.
+    const auto count = static_cast<uint8_t>(ctx.alertCount);
+    if (!countStableTracked_ || count != prevAlertCount_) {
+        prevAlertCount_ = count;
+        lastCountStableSinceMs_ = ctx.now;
+        countStableTracked_ = true;
+    }
     // A mute or occupied worker may defer speech while the primary changes.
     // The secondary's stability window belongs to the observed primary.
     if (ctx.priority && ctx.priority->band != BAND_NONE) {

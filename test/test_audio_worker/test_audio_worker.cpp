@@ -1274,6 +1274,58 @@ void test_unheard_direction_retries_without_repeating_full_priority() {
     TEST_ASSERT_EQUAL_UINT(3, g_mock_task_notify_state.giveCalls);
 }
 
+static void checkDirectionAfterMutedCountChange(bool countChanges) {
+    AudioRuntime runtime;
+    runtime.settings.settings.muteVoiceIfVolZero = true;
+    runtime.settings.settings.voiceDirectionEnabled = true;
+    runtime.settings.settings.announceSecondaryAlerts = false;
+    g_mock_i2s_state.capturePcm = true;
+    const auto start = mockMillis;
+
+    auto present = [&](uint32_t elapsed, bool hasSecondary, uint8_t volume, uint8_t direction) {
+        mockMillis = start + elapsed;
+        const uint8_t lamps = direction | 0x02;
+        runtime.packet(PACKET_ID_ALERT_DATA, {static_cast<uint8_t>(hasSecondary ? 0x12 : 0x11),
+                                              0x87, 0x8c, 0xac, 0, lamps, 0x80});
+        if (hasSecondary) runtime.packet(PACKET_ID_ALERT_DATA, {0x22, 0x5e, 0x56, 0x90, 0, 0x24, 0});
+        runtime.packet(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x0f, lamps, lamps, 0x0c, 0x04,
+                                                static_cast<uint8_t>(volume << 4)});
+        const auto frame = parsedV1Frame(runtime.parser);
+        const auto observation = makeV1VoiceObservation(frame, runtime.parser.alertLifetime(), false);
+        TEST_ASSERT_EQUAL_UINT8(hasSecondary ? 2 : 1, observation.count);
+        TEST_ASSERT_EQUAL_UINT8(volume, observation.mainVolume);
+        runtime.coordinator.onParsedPresentation(observation, fixtureVoiceSettings(runtime.settings.get()), mockMillis);
+    };
+
+    present(0, false, 4, 0x20);
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"band_ka.mul", "dir_ahead.mul"}));
+    g_mock_i2s_state.pcmWrites.clear();
+    present(100, false, 4, 0x20);
+    present(1000, countChanges, 0, 0x20);
+    present(2950, false, 0, 0x80);
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+    present(3000, false, 4, 0x80);
+    if (countChanges) {
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(1, g_mock_task_notify_state.giveCalls,
+                                       "The detector count restabilized only 50 ms before unmute");
+        present(4449, false, 4, 0x80);
+        TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+        present(4450, false, 4, 0x80);
+    }
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+    runAcceptedJob();
+    assertPhrase(referencePhrase({"dir_behind.mul"}));
+}
+
+void test_direction_waits_for_count_that_changed_while_muted() {
+    checkDirectionAfterMutedCountChange(true);
+}
+
+void test_direction_is_ready_when_count_stays_stable_through_mute() {
+    checkDirectionAfterMutedCountChange(false);
+}
+
 static void checkSecondaryAfterDetectorMute(bool priorityChangesWhileMuted) {
     AudioRuntime runtime;
     runtime.settings.settings.muteVoiceIfVolZero = true;
@@ -1991,6 +2043,8 @@ int main() {
                           audioRoot / "audio", std::filesystem::copy_options::recursive);
     UNITY_BEGIN();
     RUN_TEST(test_parsed_full_phrase_emits_exact_stereo_pcm_once);
+    RUN_TEST(test_direction_waits_for_count_that_changed_while_muted);
+    RUN_TEST(test_direction_is_ready_when_count_stays_stable_through_mute);
     RUN_TEST(test_secondary_waits_for_priority_that_changed_during_detector_mute);
     RUN_TEST(test_secondary_remains_eligible_when_priority_stays_stable_during_detector_mute);
     RUN_TEST(test_phrase_buffer_fallbacks_preserve_exact_pcm);

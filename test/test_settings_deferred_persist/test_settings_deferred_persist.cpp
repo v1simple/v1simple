@@ -871,10 +871,7 @@ void seedSavedApCredentials(SettingsManager& manager) {
     assertSavedApCredentials(reloaded.get());
 }
 
-void assertAudioSavePreservesCredentials(bool failCopy, bool failPersist) {
-    SettingsManager manager(storage, profiles);
-    seedSavedApCredentials(manager);
-    const uint8_t originalVolume = manager.get().voiceVolume;
+WifiAudioApiService::Runtime audioSettingsRuntime(SettingsManager& manager) {
     WifiAudioApiService::Runtime runtime;
     runtime.ctx = &manager;
     runtime.getSettings = [](void* ctx) -> const V1Settings& {
@@ -884,6 +881,14 @@ void assertAudioSavePreservesCredentials(bool failCopy, bool failPersist) {
         return static_cast<SettingsManager*>(ctx)->applyAudioSettingsUpdate(
             update, SettingsPersistMode::ImmediateNvsDeferredBackup);
     };
+    return runtime;
+}
+
+void assertAudioSavePreservesCredentials(bool failCopy, bool failPersist) {
+    SettingsManager manager(storage, profiles);
+    seedSavedApCredentials(manager);
+    const uint8_t originalVolume = manager.get().voiceVolume;
+    auto runtime = audioSettingsRuntime(manager);
     WebServer server;
     server.setArg("voiceVolume", "43");
     if (failCopy) mockStringCopyConstructorFailureSource = &manager.get().apSSID;
@@ -1072,6 +1077,48 @@ void test_string_constructor_fault_is_targeted_once_and_propagates_invalid_state
     mockStringCopyConstructorFailureSource = nullptr;
 }
 
+void test_malformed_audio_mode_preserves_saved_voice_and_volume_after_reload() {
+    SettingsManager manager(storage, profiles);
+    auto runtime = audioSettingsRuntime(manager);
+
+    WebServer setup;
+    setup.setArg("voiceAlertMode", "2");
+    setup.setArg("voiceVolume", "46");
+    WifiAudioApiService::handleApiSave(setup, runtime);
+    TEST_ASSERT_EQUAL_INT(200, setup.lastStatusCode);
+
+    for (const char* invalid : {"", "off", "1oops"}) {
+        WebServer edit;
+        edit.setArg("voiceAlertMode", invalid);
+        edit.setArg("voiceVolume", "30");
+        WifiAudioApiService::handleApiSave(edit, runtime);
+
+        SettingsManager reloaded(storage, profiles);
+        reloaded.load();
+        TEST_ASSERT_EQUAL_INT(VOICE_MODE_FREQ_ONLY, reloaded.get().voiceAlertMode);
+        TEST_ASSERT_EQUAL_UINT8(46, reloaded.get().voiceVolume);
+        TEST_ASSERT_EQUAL_INT(VOICE_MODE_FREQ_ONLY, manager.get().voiceAlertMode);
+        TEST_ASSERT_EQUAL_UINT8(46, manager.get().voiceVolume);
+        TEST_ASSERT_EQUAL_INT(400, edit.lastStatusCode);
+    }
+}
+
+void test_explicit_audio_mode_zero_still_disables_voice_after_reload() {
+    SettingsManager manager(storage, profiles);
+    TEST_ASSERT_NOT_EQUAL(VOICE_MODE_DISABLED, manager.get().voiceAlertMode);
+    auto runtime = audioSettingsRuntime(manager);
+    WebServer edit;
+    edit.setArg("voiceAlertMode", "0");
+    edit.setArg("voiceVolume", "30");
+    WifiAudioApiService::handleApiSave(edit, runtime);
+    TEST_ASSERT_EQUAL_INT(200, edit.lastStatusCode);
+
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    TEST_ASSERT_EQUAL_INT(VOICE_MODE_DISABLED, reloaded.get().voiceAlertMode);
+    TEST_ASSERT_EQUAL_UINT8(30, reloaded.get().voiceVolume);
+}
+
 void test_audio_http_healthy_save_preserves_credentials() { assertAudioSavePreservesCredentials(false, false); }
 void test_audio_http_nvs_failure_preserves_credentials() { assertAudioSavePreservesCredentials(false, true); }
 void test_audio_http_snapshot_failure_preserves_credentials() { assertAudioSavePreservesCredentials(true, false); }
@@ -1208,6 +1255,8 @@ void test_wifi_priority_validation_rolls_back_without_string_copy_assignment() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_string_constructor_fault_is_targeted_once_and_propagates_invalid_state);
+    RUN_TEST(test_malformed_audio_mode_preserves_saved_voice_and_volume_after_reload);
+    RUN_TEST(test_explicit_audio_mode_zero_still_disables_voice_after_reload);
     RUN_TEST(test_audio_http_healthy_save_preserves_credentials);
     RUN_TEST(test_audio_http_nvs_failure_preserves_credentials);
     RUN_TEST(test_audio_http_snapshot_failure_preserves_credentials);

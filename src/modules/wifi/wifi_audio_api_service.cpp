@@ -69,7 +69,11 @@ void handleApiSave(WebServer& server, const Runtime& runtime) {
     uint8_t nextVoiceVolume = settings.voiceVolume;
 
     if (server.hasArg("voiceAlertMode")) {
-        int mode = server.arg("voiceAlertMode").toInt();
+        int mode = 0;
+        if (!parseIntStrict(server.arg("voiceAlertMode"), mode)) {
+            server.send(400, "application/json", "{\"success\":false,\"error\":\"invalid_voice_alert_mode\"}");
+            return;
+        }
         mode = std::max(0, std::min(mode, 3));
         update.hasVoiceAlertMode = true;
         update.voiceAlertMode = static_cast<VoiceAlertMode>(mode);

@@ -54,7 +54,7 @@ struct RecoveryAlp {
   }
 };
 
-struct RecoveryDisplay {
+struct RecoveryDisplay : V1Display {
   uint8_t brightness = 0;
   unsigned themes = 0, redraws = 0;
   void updateColorTheme(const DisplayStyleView&) { ++themes; }

@@ -22,6 +22,7 @@ void DriveRuntime::syncRecoveredSettings() {
     const bool applyBrightness = !power_.ownsDisplayPresentation();
     const bool slidersActive = touchUi_.syncRecoveredSliderSettings(applyBrightness);
     if (!slidersActive) audio_set_volume(recovered.voiceVolume);
+    display_.setProfileIndicatorSlot(recovered.activeSlot, static_cast<uint32_t>(millis()));
     display_.updateColorTheme(makeDisplayStyleView(settings_));
     display_.forceNextRedraw();
     if (applyBrightness && !slidersActive) display_.setBrightness(recovered.brightness);

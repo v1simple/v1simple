@@ -26,6 +26,7 @@ struct RecoverySync { void begin(RecoverySettings*, ObdRuntimeModule*) {} };
 struct RecoverySpeed { void syncEnabledInputs(bool, bool) {} };
 struct RecoveryAlp { void begin(bool) {} };
 struct RecoveryDisplay {
+    void setProfileIndicatorSlot(int, uint32_t) {}
     void updateColorTheme(const DisplayStyleView&) {}
     void forceNextRedraw() {}
     void setBrightness(uint8_t) {}

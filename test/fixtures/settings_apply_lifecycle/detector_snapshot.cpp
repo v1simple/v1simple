@@ -36,6 +36,7 @@ class DriveRuntime {
     void processStableDetector(bool requireLiveAddress);
     void serviceDeferredConnectionAutoPush();
     uint32_t pendingConnectionAutoPushSession_ = 0;
+    uint32_t observedSettingsRecoveryRevision_ = 0;
     uint32_t bootId_ = 17;
     struct AdmissionProbe {
         bool ownsConnection = false;
@@ -120,6 +121,8 @@ class DriveRuntime {
         AutoPushSlot slot;
         String lastAddress;
         int requestedSlot = -1;
+        uint32_t revision = 0;
+        uint32_t recoveryRevision() const { return revision; }
         bool pendingRecovery = false;
         bool recoveryPending() const { return pendingRecovery; }
         const V1Settings& get() const { return value; }
@@ -454,6 +457,23 @@ static void test_fallback_and_absent_identity_paths() {
     eventsAre({"quiet", "operation-admission", "capture", "preapply", "slot"});
 }
 
+static void test_device_override_after_setter_recovery_remains_the_displayed_slot() {
+    auto r = ready();
+    r.settings_.value.activeSlot = 2;
+    r.devices_.lookup = {V1DeviceDefaultProfileStatus::Found, 2}; // Highway, index 1.
+    // A local settings edit recovered NVS before the stable-connection callback.
+    r.settings_.revision = 1;
+    connectionSnapshot(r);
+
+    // Drive applies the recovered global slot before servicing deferred Auto-Push.
+    r.display_.setProfileIndicatorSlot(r.settings_.value.activeSlot, mockMillis);
+    r.observedSettingsRecoveryRevision_ = r.settings_.revision;
+    r.serviceDeferredConnectionAutoPush();
+    TEST_ASSERT_EQUAL_INT(1, r.display_.selected);
+    TEST_ASSERT_EQUAL_INT(1, r.autoPush_.queuedSlot);
+    TEST_ASSERT_EQUAL_UINT32(0, r.pendingConnectionAutoPushSession_);
+}
+
 static void test_deferred_autopush_uses_recovered_slot_only_for_the_live_session() {
     for (int condition = 0; condition < 5; ++condition) {
         events.clear();
@@ -501,6 +521,7 @@ int main() {
     RUN_TEST(test_connection_store_failure_stops_after_preapply_handoff);
     RUN_TEST(test_connection_slot_selection_and_disabled_autopush);
     RUN_TEST(test_fallback_and_absent_identity_paths);
+    RUN_TEST(test_device_override_after_setter_recovery_remains_the_displayed_slot);
     RUN_TEST(test_deferred_autopush_uses_recovered_slot_only_for_the_live_session);
     return UNITY_END();
 }

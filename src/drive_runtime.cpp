@@ -1078,7 +1078,10 @@ void DriveRuntime::serviceDeferredConnectionAutoPush() {
 }
 
 void DriveRuntime::processStableDetector(bool requireLiveAddress) {
-    const bool settingsReady = !settings_.recoveryPending();
+    // A setter can recover storage before this callback. Apply the global
+    // display settings first so they cannot overwrite a later per-device slot.
+    const bool settingsReady = !settings_.recoveryPending() &&
+                               settings_.recoveryRevision() == observedSettingsRecoveryRevision_;
     uint8_t defaultProfile = 0;
     String linkAddress;
     NimBLEAddress connected = ble_.getConnectedAddress();

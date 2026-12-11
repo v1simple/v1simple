@@ -22,6 +22,7 @@ class DriveRuntime {
     void processStableDetector(bool requireLiveAddress);
     void serviceDeferredConnectionAutoPush();
     uint32_t pendingConnectionAutoPushSession_ = 0;
+    uint32_t observedSettingsRecoveryRevision_ = 0;
     bool connectedV1Address(String& address) {
         address = "AA:BB:CC:DD:EE:FF";
         return true;
@@ -103,6 +104,7 @@ void test_unreadable_settings_cannot_admit_detector_display_write() {
     mock_preferences::set_fail_begin_for_namespace(nullptr);
     boot.serviceDeferredPersist(3300);
     TEST_ASSERT_FALSE(boot.recoveryPending());
+    runtime.observedSettingsRecoveryRevision_ = boot.recoveryRevision();
     runtime.serviceDeferredConnectionAutoPush();
     TEST_ASSERT_EQUAL_UINT32(0, runtime.pendingConnectionAutoPushSession_);
     for (mockMillis = 3300; mockMillis < 3500; mockMillis += 10) {

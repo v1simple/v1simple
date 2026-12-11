@@ -85,6 +85,34 @@ void exercise_runtime_recovery(bool setterFirst) {
                            reboot.get().obdSavedAddress.c_str());
 }
 
+void test_late_settings_recovery_selects_the_saved_display_profile() {
+    fs::FS filesystem(g_tempRoot);
+    storage.setFilesystem(&filesystem, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager source(storage, profiles);
+    makeCurrentV21Source(source.mutableSettings());
+    source.mutableSettings().activeSlot = 2;
+    TEST_ASSERT_TRUE(source.save());
+
+    const String newest = activeNamespaceOrEmpty();
+    mock_preferences::set_fail_begin_for_namespace(newest.c_str());
+    SettingsManager boot(storage, profiles);
+    boot.begin();
+    DriveRuntime runtime(boot);
+    TEST_ASSERT_TRUE(boot.recoveryPending());
+    // The initial SCAN screen selects the provisional slot before storage recovers.
+    runtime.display_.setProfileIndicatorSlot(boot.get().activeSlot, mockMillis);
+    TEST_ASSERT_EQUAL_INT(0, runtime.display_.lastProfileIndicatorSlotValue);
+
+    mock_preferences::set_fail_begin_for_namespace(nullptr);
+    runtime.processPeriodicMaintenance(10000, false, false, false, false);
+    TEST_ASSERT_FALSE(boot.recoveryPending());
+    TEST_ASSERT_EQUAL_INT(2, boot.get().activeSlot);
+    TEST_ASSERT_EQUAL_INT(2, runtime.display_.lastProfileIndicatorSlotValue);
+    runtime.processPeriodicMaintenance(20000, false, false, false, false);
+    TEST_ASSERT_EQUAL_INT(2, runtime.display_.setProfileIndicatorSlotCalls);
+}
+
 void test_service_recovery_restores_runtime_before_obd_sync() {
   exercise_runtime_recovery(false);
 }
@@ -313,6 +341,7 @@ int main() {
     RUN_TEST(test_local_brightness_adjustment_waits_for_unavailable_settings);
     RUN_TEST(test_local_brightness_preemption_defers_recovery_and_persistence);
     RUN_TEST(test_recovery_updates_untouched_sliders_and_preserves_an_open_preview);
+  RUN_TEST(test_late_settings_recovery_selects_the_saved_display_profile);
   RUN_TEST(test_recovered_auto_off_starts_full_interval_without_new_detector_edge);
   RUN_TEST(test_service_recovery_restores_runtime_before_obd_sync);
   RUN_TEST(test_setter_recovery_restores_runtime_during_persistence_pressure);

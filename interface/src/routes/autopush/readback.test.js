@@ -2,28 +2,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
-import fixtures from '../../test/fixtures/wifi-api.json';
+import { baseline, saveToDevice } from './slotTestDevice.js';
 import Page from './+page.svelte';
 
 const slotsUrl = '/api/autopush/slots';
 const saveUrl = '/api/autopush/slot';
-
-function baseline() {
-    const slots = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
-    slots.schemaVersion = 4;
-    slots.slots[0].color = 0x400a;
-    return slots;
-}
-
-function saveToDevice(stored, fields) {
-    Object.assign(stored.slots[Number(fields.slot)], {
-        name: fields.name, color: Number(fields.color), profile: fields.profile,
-        alertPersist: Number(fields.alertPersist), priorityArrowOnly: fields.priorityArrowOnly === 'true',
-        volumeConfigured: fields.volumeConfigured === 'true',
-        volume: Number(fields.volume ?? 5), muteVolume: Number(fields.muteVol ?? 0),
-        darkModeConfigured: fields.darkModeConfigured === 'true', darkMode: fields.darkMode === 'true'
-    });
-}
 
 function installDevice(routes) {
     return installFixtureFetchMock(['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'], routes);

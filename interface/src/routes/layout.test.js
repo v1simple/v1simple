@@ -19,6 +19,7 @@ import Dashboard from './+page.svelte';
 import AudioPage from './audio/+page.svelte';
 import DisplayPage from './colors/+page.svelte';
 import ObdPage from './obd/+page.svelte';
+import AutoPush from './autopush/+page.svelte';
 import fixtures from '../test/fixtures/wifi-api.json';
 
 function setPath(path) {
@@ -577,6 +578,69 @@ describe('root layout', () => {
             acknowledgement.resolve(jsonResponse({ success: true }));
             readback.resolve(jsonResponse({}));
         }
+    });
+
+    describe.each(['save slot', 'set as default'])('Auto-Push %s followed by Exit', (action) => {
+        it.each(['confirmed', 'old value', 'rejected', 'lost reply', 'unreadable'])('%s', async (outcome) => {
+            const slots = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
+            slots.schemaVersion = 4;
+            Object.assign(slots.slots[0], {
+                name: 'DEFAULT', color: 0x400a, volumeConfigured: false, darkModeConfigured: false
+            });
+            const acknowledgement = Promise.withResolvers();
+            const readback = Promise.withResolvers();
+            const post = vi.fn(() => acknowledgement.promise);
+            const reload = vi.fn(() => readback.promise);
+            const reboot = vi.fn(() => jsonResponse({ success: true }));
+            const apply = vi.fn();
+            installFixtureFetchMock(['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'], [
+                { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+                { method: 'GET', match: '/api/device/settings', respond: jsonResponse({}) },
+                { method: 'GET', match: '/api/autopush/slots', respond: () =>
+                    post.mock.calls.length ? reload() : jsonResponse(slots) },
+                { method: 'POST', match: action === 'save slot' ? '/api/autopush/slot' : '/api/autopush/activate', respond: post },
+                { method: 'POST', match: '/api/autopush/push', respond: apply },
+                { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+            ]);
+            renderLayout();
+            render(AutoPush);
+            try {
+                await screen.findByText('Highway');
+                if (action === 'save slot') {
+                    await fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+                    await fireEvent.input(screen.getByLabelText('Alert persistence value (seconds)'), { target: { value: '5' } });
+                    await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
+                    expect(post.mock.calls[0][0].init.body.get('alertPersist')).toBe('5');
+                } else {
+                    await fireEvent.click(screen.getAllByRole('button', { name: 'Set as default' })[0]);
+                    expect(post.mock.calls[0][0].init.body.get('slot')).toBe('0');
+                }
+                await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+                expect(reboot).not.toHaveBeenCalled();
+                if (outcome === 'lost reply') acknowledgement.reject(new Error('POST reply lost after commit'));
+                else acknowledgement.resolve(outcome === 'rejected' ? jsonResponse({}, 409) : jsonResponse({ success: true }));
+                if (outcome !== 'rejected') {
+                    await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+                    expect(reboot).not.toHaveBeenCalled();
+                    if (outcome !== 'old value') {
+                        slots.slots[0].alertPersist = 5;
+                        slots.activeSlot = 0;
+                    }
+                    readback.resolve(outcome === 'unreadable' ? jsonResponse({}, 503) : jsonResponse(slots));
+                }
+                if (outcome === 'confirmed') {
+                    await waitFor(() => expect(reboot).toHaveBeenCalledOnce());
+                } else {
+                    await screen.findByText(/Save could not be confirmed/);
+                    expect(reboot).not.toHaveBeenCalled();
+                }
+                expect(post).toHaveBeenCalledOnce();
+                expect(apply).not.toHaveBeenCalled();
+            } finally {
+                acknowledgement.resolve(jsonResponse({ success: true }));
+                readback.resolve(jsonResponse(slots));
+            }
+        });
     });
 
     it('shows the maintenance deadline and can request a normal reboot', async () => {

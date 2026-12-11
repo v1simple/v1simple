@@ -1,5 +1,6 @@
 <script>
     import { onMount } from 'svelte';
+    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
     import PageHeader from '#lib/components/PageHeader.svelte';
@@ -103,6 +104,11 @@
                 return false;
             }
             const loaded = res.data;
+            if (pendingSlotSave) {
+                const saved = loaded.slots?.[pendingSlotSave.slot];
+                pendingSlotSave.matches = loaded.schemaVersion === 4 && !!saved &&
+                    Object.entries(pendingSlotSave.expected).every(([field, value]) => saved[field] === value);
+            }
             loaded.slots = (loaded.slots || []).map((s) => {
                 return {
                     ...s,
@@ -118,7 +124,7 @@
             if (editingDraft && loaded.slots[editingSlot]) {
                 const sameSubmission = pendingSlotSave?.slot === editingSlot &&
                     pendingSlotSave.generation === editGeneration;
-                const closeSubmitted = sameSubmission && pendingSlotSave.accepted &&
+                const closeSubmitted = sameSubmission && pendingSlotSave.accepted && pendingSlotSave.matches &&
                     JSON.stringify(editingDraft) === JSON.stringify(pendingSlotSave.draft) && !pickerOpen;
                 const canonical = slotDraft(loaded.slots[editingSlot], editingSlot);
                 // A reopened editor inherits the old saved baseline, not the
@@ -179,9 +185,12 @@
             });
 
             if (res.ok) {
-                data.activeSlot = slot;
-                data.enabled = true;
-                message = { type: 'success', text: `Slot ${slot + 1} set as default` };
+                if (!await fetchSlots()) return false;
+                if (data.schemaVersion === 4 && data.enabled === true && data.activeSlot === slot) {
+                    message = { type: 'success', text: `Slot ${slot + 1} set as default` };
+                    return true;
+                }
+                message = { type: 'warning', text: 'The device reports a different default slot. Review the saved slots.' };
             } else {
                 message = { type: 'error', text: 'Failed to set default slot' };
             }
@@ -277,30 +286,34 @@
         message = { type: 'info', text: 'Saving slot...' };
         const persist = Math.max(0, Math.min(5, Number(s.alertPersist ?? 0)));
         s.alertPersist = persist;
-        pendingSlotSave = { slot, generation: submittedEditGeneration, draft: { ...s }, accepted: false };
+        // Compare the exact fields sent to the firmware. Inherited volume and dark
+        // values are omitted because their stored values do not control this slot.
+        const expected = {
+            name: s.name.replace(/[a-z]/g, (letter) => letter.toUpperCase()),
+            color: s.color,
+            profile: s.profile,
+            volumeConfigured: s.volumeConfigured,
+            darkModeConfigured: s.darkModeConfigured,
+            alertPersist: persist,
+            priorityArrowOnly: s.priorityArrowOnly
+        };
+        if (s.volumeConfigured) {
+            expected.volume = Number(s.volume);
+            expected.muteVolume = Number(s.muteVolume);
+        }
+        if (s.darkModeConfigured) expected.darkMode = s.darkMode;
+        const submission = { slot, generation: submittedEditGeneration, draft: { ...s }, expected, accepted: false, matches: false };
+        pendingSlotSave = submission;
 
         try {
-            const formData = new FormData();
-            formData.append('slot', slot);
-            // Match firmware's ASCII-only uppercase display-name representation.
-            formData.append('name', s.name.replace(/[a-z]/g, (letter) => letter.toUpperCase()));
-            formData.append('color', String(s.color));
-            formData.append('volumeConfigured', s.volumeConfigured ? 'true' : 'false');
-            if (s.volumeConfigured) {
-                formData.append('volume', String(s.volume));
-                formData.append('muteVol', String(s.muteVolume));
+            const body = new URLSearchParams({ slot: String(slot), clearProfile: String(!s.profile) });
+            for (const [field, value] of Object.entries(expected)) {
+                body.set(field === 'muteVolume' ? 'muteVol' : field, String(value));
             }
-            formData.append('darkModeConfigured', s.darkModeConfigured ? 'true' : 'false');
-            if (s.darkModeConfigured) formData.append('darkMode', s.darkMode ? 'true' : 'false');
-            formData.append('profile', s.profile);
-            formData.append('clearProfile', s.profile ? 'false' : 'true');
-            formData.append('alertPersist', persist);
-            formData.append('priorityArrowOnly', s.priorityArrowOnly ? 'true' : 'false');
-
             const res = await fetchWithTimeout('/api/autopush/slot', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                body: new URLSearchParams(formData)
+                body
             }, undefined, async (response) => ({
                 ok: response.ok,
                 status: response.status,
@@ -309,9 +322,12 @@
             if (disposed) return;
 
             if (res.ok) {
-                pendingSlotSave.accepted = true;
-                message = { type: 'success', text: 'Slot saved!' };
-                await fetchSlots();
+                submission.accepted = true;
+                if (!await fetchSlots()) return false;
+                message = submission.matches
+                    ? { type: 'success', text: 'Slot saved!' }
+                    : { type: 'warning', text: 'The device reports different slot settings. Review the saved values.' };
+                return submission.matches;
             } else {
                 pendingSlotSave = null;
                 message = { type: 'error', text: res.status === 409 && res.error?.error ? res.error.error : 'Failed to save' };
@@ -641,7 +657,7 @@
                                     <button class="btn btn-ghost btn-sm" onclick={cancelEdit}>Cancel</button>
                                     <button
                                         class="btn btn-sm btn-success"
-                                        onclick={() => saveSlot(i)}
+                                        onclick={() => trackDeviceSettingsSave(saveSlot(i))}
                                         disabled={busy || !slotsLoaded ||
                                             (editingDraft.profile &&
                                                 !hasProfileOption(editingDraft.profile))}
@@ -683,7 +699,7 @@
                                 {#if data.activeSlot !== i}
                                     <button
                                         class="btn btn-outline btn-sm"
-                                        onclick={() => activateSlot(i)}
+                                        onclick={() => trackDeviceSettingsSave(activateSlot(i))}
                                         disabled={busy || !slotsLoaded || !profileSchemaReady}
                                     >
                                         Set as default

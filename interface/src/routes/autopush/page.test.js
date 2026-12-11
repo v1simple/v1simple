@@ -3,17 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
+import { baseline, saveToDevice } from './slotTestDevice.js';
 import wifiApiFixtures from '../../test/fixtures/wifi-api.json';
 
-function installDefaultFetch(overrides = []) {
+function installDefaultFetch(overrides = [], stored = baseline()) {
     return installFixtureFetchMock(
         ['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'],
         [
             ...overrides,
-            { method: 'GET', match: '/api/autopush/slots', respond: jsonResponse({
-                ...wifiApiFixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body,
-                schemaVersion: 4
-            }) }
+            { method: 'GET', match: '/api/autopush/slots', respond: () => jsonResponse(stored) },
+            { method: 'POST', match: '/api/autopush/slot', respond: ({ init }) => {
+                saveToDevice(stored, Object.fromEntries(init.body));
+                return jsonResponse({ success: true });
+            } },
+            { method: 'POST', match: '/api/autopush/activate', respond: ({ init }) => {
+                stored.activeSlot = Number(init.body.get('slot'));
+                stored.enabled = init.body.get('enable') === 'true';
+                return jsonResponse({ success: true });
+            } }
         ]
     );
 }
@@ -171,7 +178,7 @@ describe('autopush route page', () => {
             } },
             { method: 'POST', match: '/api/autopush/slot', respond: ({ init }) => {
                 saves += 1;
-                slots.slots[Number(init.body.get('slot'))].name = init.body.get('name');
+                saveToDevice(slots, Object.fromEntries(init.body));
                 return saves === 1 ? pendingSave : jsonResponse({ success: true });
             } }
         ]);
@@ -197,9 +204,10 @@ describe('autopush route page', () => {
         expect(screen.getByRole('button', { name: /^save slot$/i })).toBeDisabled();
 
         finishSave(jsonResponse({ success: true }));
-        await screen.findByText('Slot saved!');
         await waitFor(() => expect(loads).toBe(2));
+        expect(screen.queryByText('Slot saved!')).not.toBeInTheDocument();
         finishReload(jsonResponse(slots));
+        await screen.findByText('Slot saved!');
         await screen.findByRole('heading', { name: 'SUBMITTED' });
         expect(screen.queryByLabelText('Slot name')).toHaveValue('New draft');
         expect(screen.getByLabelText('Alert persistence value (seconds)')).toHaveValue(3);
@@ -244,6 +252,7 @@ describe('autopush route page', () => {
     it.each([409, 500])('times out a stalled %i slot error body and keeps the draft available for retry', async (status) => {
         let attempts = 0;
         let saveSignal;
+        const stored = baseline();
         installDefaultFetch([{
             method: 'POST', match: '/api/autopush/slot',
             respond: ({ init }) => {
@@ -252,9 +261,10 @@ describe('autopush route page', () => {
                     saveSignal = init.signal;
                     return pendingJson(init.signal, status);
                 }
+                saveToDevice(stored, Object.fromEntries(init.body));
                 return jsonResponse({ success: true });
             }
-        }]);
+        }], stored);
         const { unmount } = render(Page);
         await screen.findByText('Highway');
         await fireEvent.click(screen.getAllByRole('button', { name: /^edit$/i })[0]);
@@ -282,15 +292,19 @@ describe('autopush route page', () => {
 
     it('accepts a successful slot save without waiting for its response body', async () => {
         let stream;
+        const stored = baseline();
         installDefaultFetch([{
             method: 'POST', match: '/api/autopush/slot',
-            respond: () => new Response(new ReadableStream({
-                start(controller) {
-                    stream = controller;
-                    controller.enqueue(new TextEncoder().encode('{'));
-                }
-            }))
-        }]);
+            respond: ({ init }) => {
+                saveToDevice(stored, Object.fromEntries(init.body));
+                return new Response(new ReadableStream({
+                    start(controller) {
+                        stream = controller;
+                        controller.enqueue(new TextEncoder().encode('{'));
+                    }
+                }));
+            }
+        }], stored);
         const { unmount } = render(Page);
         await screen.findByText('Highway');
         await fireEvent.click(screen.getAllByRole('button', { name: /^edit$/i })[0]);
@@ -417,18 +431,15 @@ describe('autopush route page', () => {
     });
 
     it('shows saved overrides immediately and can return volume to the profile', async () => {
-        const fetchMock = installDefaultFetch([{
-            method: 'GET', match: '/api/autopush/slots',
-            respond: jsonResponse({
-                schemaVersion: 4, enabled: true, activeSlot: 0,
-                slots: [{
-                    name: 'Default', profile: 'Road Trip', color: 31,
-                    volumeConfigured: true, volume: 6, muteVolume: 2,
-                    darkModeConfigured: true, darkMode: false,
-                    alertPersist: 5, priorityArrowOnly: true
-                }]
-            })
-        }]);
+        const fetchMock = installDefaultFetch([], {
+            schemaVersion: 4, enabled: true, activeSlot: 0,
+            slots: [{
+                name: 'Default', profile: 'Road Trip', color: 31,
+                volumeConfigured: true, volume: 6, muteVolume: 2,
+                darkModeConfigured: true, darkMode: false,
+                alertPersist: 5, priorityArrowOnly: true
+            }]
+        });
         const { unmount } = render(Page);
         await screen.findByText('Road Trip');
         await fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
@@ -528,13 +539,7 @@ describe('autopush route page', () => {
     });
 
     it('sets the default with the 1-based slot number without applying the slot', async () => {
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'POST',
-                match: '/api/autopush/activate',
-                respond: jsonResponse({ success: true })
-            }
-        ]);
+        const fetchMock = installDefaultFetch();
         const { unmount } = render(Page);
 
         await screen.findByText('Highway');

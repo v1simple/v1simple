@@ -728,6 +728,7 @@ func runRawFrameSelfTest() -> Never {
 func runTimingSelfTest() -> Never {
     do {
         try testTimingSidecar()
+        try FrameRecorder.testFirstFramePublication()
     } catch {
         let nsError = error as NSError
         fputs("camera recorder sidecar self-test: FAIL \(nsError.domain) \(nsError.code)\n", stderr)
@@ -1198,7 +1199,7 @@ final class TimingSidecar {
     private static let batchRecords = 32
     private static let batchBytes = 64 * 1024
     private let queuedBatches = DispatchSemaphore(value: 8)
-    private let diskQueue = DispatchQueue(label: "v1simple.camera.timing-sidecar")
+    private let diskQueue: DispatchQueue
     private let writeBatch: (Data) throws -> Void
     private let closeFile: () throws -> Void
     private let onWriteFailure: (Error) -> Void
@@ -1209,8 +1210,10 @@ final class TimingSidecar {
     private var pendingRecords = 0
     private var writeFailure: Error?
 
-    init(writeBatch: @escaping (Data) throws -> Void, closeFile: @escaping () throws -> Void,
+    init(diskQueue: DispatchQueue = DispatchQueue(label: "v1simple.camera.timing-sidecar"),
+         writeBatch: @escaping (Data) throws -> Void, closeFile: @escaping () throws -> Void,
          onWriteFailure: @escaping (Error) -> Void) {
+        self.diskQueue = diskQueue
         self.writeBatch = writeBatch
         self.closeFile = closeFile
         self.onWriteFailure = onWriteFailure
@@ -1410,6 +1413,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var outputURL: URL?
     private var readyMarker: URL?
     private var firstFrameMarker: URL?
+    private var firstFramePublication: DispatchWorkItem?
     private var failureMarker: URL?
     private var statsMarker: URL?
     private var timingSidecar: TimingSidecar?
@@ -1453,6 +1457,8 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         phase: String
     ) {
         queue.sync {
+            firstFramePublication?.cancel()
+            firstFramePublication = nil
             try? FileManager.default.removeItem(at: failureMarker)
             try? FileManager.default.removeItem(at: statsMarker)
             self.outputURL = outputURL
@@ -1678,7 +1684,6 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             appendTimingRecord(prepared.record)
             return
         }
-        let firstFrameMarker = self.firstFrameMarker
         let firstFrame: [String: Any] = [
             "schema_version": 2,
             "event": "first_frame",
@@ -1695,8 +1700,15 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             "video_pts_timescale": prepared.timing.presentationTime.timescale,
             "pts_zero_seconds": CMTimeGetSeconds(prepared.timing.presentationTime),
         ]
-        appendTimingRecord(prepared.record) {
-            guard self.healthProblem() == nil else { return }
+        appendFirstFrameTiming(prepared.record, firstFrame: firstFrame, readyMarker: readyMarker)
+    }
+
+    private func appendFirstFrameTiming(_ record: [String: Any], firstFrame: [String: Any], readyMarker: URL) {
+        let firstFrameMarker = self.firstFrameMarker
+        // The sidecar writes the first row before publishing readiness. It must
+        // be able to drain even when the capture delegate is processing a burst.
+        let publish = DispatchWorkItem { [weak self] in
+            guard let self else { return }
             if let firstFrameMarker, !self.publishReadyMarker(
                 firstFrameMarker, firstFrame, code: "first_frame_marker_failed",
                 message: "first appended frame timing marker could not be written"
@@ -1708,6 +1720,8 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 message: "recording-ready marker could not be written"
             )
         }
+        firstFramePublication = publish
+        appendTimingRecord(record, afterWrite: publish.perform)
     }
 
     private func publishReadyMarker(
@@ -1943,6 +1957,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func recordFailure(code: String, message: String, error: Error? = nil) {
         guard errorMessage == nil else { return }
+        firstFramePublication?.cancel()
         var rendered = "\(code): \(message)"
         if let error {
             let nsError = error as NSError
@@ -2130,6 +2145,93 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 nonWrittenSampleCount(sourceSamples: phaseSampleCount, writtenFrames: frameCount),
                 errorMessage
             )
+        }
+    }
+}
+
+extension FrameRecorder {
+    static func testFirstFramePublication() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        enum Outcome: CaseIterable { case healthy, failed, superseded }
+        for outcome in Outcome.allCases {
+            let recorder = FrameRecorder(width: 1280, height: 720, frameRate: 200)
+            let first = folder.appendingPathComponent("first-\(outcome).json")
+            let ready = folder.appendingPathComponent("ready-\(outcome).json")
+            let disk = DispatchQueue(label: "v1simple.camera.first-frame-test")
+            let flushed = DispatchSemaphore(value: 0)
+            var written = Data()
+            let sidecar = TimingSidecar(
+                diskQueue: disk, writeBatch: { written.append($0) },
+                closeFile: {}, onWriteFailure: { _ in }
+            )
+            disk.suspend()
+            recorder.queue.sync {
+                recorder.timingSidecar = sidecar
+                recorder.firstFrameMarker = first
+                recorder.appendFirstFrameTiming(["frame_seq": 0], firstFrame: ["frame_seq": 0], readyMarker: ready)
+                if outcome == .failed {
+                    recorder.recordFailure(code: "injected", message: "failed before first row flush")
+                }
+            }
+            let nextReady = folder.appendingPathComponent("next-ready.json")
+            let nextFirst = folder.appendingPathComponent("next-first.json")
+            if outcome == .superseded {
+                recorder.startRecording(
+                    to: folder.appendingPathComponent("next.mov"),
+                    timingSidecar: folder.appendingPathComponent("next.ndjson"), readyMarker: nextReady,
+                    firstFrameMarker: nextFirst, failureMarker: folder.appendingPathComponent("failure.json"),
+                    statsMarker: folder.appendingPathComponent("stats.json"), phase: "recording"
+                )
+            }
+            try recorder.queue.sync {
+                let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+                let premature = exists(first) || exists(ready)
+                disk.async { flushed.signal() }
+                disk.resume()
+                // Hold the delegate across the first disk write and eight 32-row batches.
+                // A disk worker synchronously joining this delegate exhausts its slots on row 257.
+                let firstDrained = flushed.wait(timeout: .now() + 2) == .success
+                if outcome == .healthy {
+                    for sequence in 1...256 { recorder.appendTimingRecord(["frame_seq": sequence]) }
+                    if recorder.errorMessage != nil {
+                        throw NSError(domain: "v1simple.camera.first-frame-257", code: 1)
+                    }
+                }
+                guard !premature, firstDrained, exists(first) == (outcome == .healthy),
+                      exists(ready) == (outcome == .healthy), !exists(nextFirst), !exists(nextReady) else {
+                    throw NSError(domain: "v1simple.camera.first-frame-publication", code: 2)
+                }
+            }
+            func drain(_ sidecar: TimingSidecar) throws {
+                let finished = DispatchSemaphore(value: 0)
+                var failure: Error?
+                sidecar.finish { failure = $0; finished.signal() }
+                guard finished.wait(timeout: .now() + 5) == .success, failure == nil else {
+                    throw NSError(domain: "v1simple.camera.first-frame-publication", code: 3)
+                }
+            }
+            try drain(sidecar)
+            let rows = try written.split(separator: 0x0A).map { row in
+                (try JSONSerialization.jsonObject(with: Data(row)) as? [String: Int])?["frame_seq"]
+            }
+            guard rows == (0...(outcome == .healthy ? 256 : 0)).map(Optional.some) else {
+                throw NSError(domain: "v1simple.camera.first-frame-publication", code: 4)
+            }
+            if outcome == .superseded {
+                let next = recorder.queue.sync {
+                    recorder.appendFirstFrameTiming(["frame_seq": 1], firstFrame: ["frame_seq": 1], readyMarker: nextReady)
+                    return recorder.timingSidecar
+                }
+                guard let next else { throw NSError(domain: "v1simple.camera.next-phase", code: 1) }
+                try drain(next)
+                let frame = try JSONSerialization.jsonObject(with: Data(contentsOf: nextFirst)) as? [String: Int]
+                let marker = try JSONSerialization.jsonObject(with: Data(contentsOf: nextReady)) as? [String: String]
+                guard frame?["frame_seq"] == 1, marker?["result"] == "READY" else {
+                    throw NSError(domain: "v1simple.camera.next-phase", code: 2)
+                }
+            }
         }
     }
 }

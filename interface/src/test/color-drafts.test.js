@@ -6,7 +6,6 @@ import AutoPush from '../routes/autopush/+page.svelte';
 import ColorControl from '../lib/components/ColorControl.svelte';
 import { cloneDefaultColors } from '../lib/utils/colors.js';
 import { installFixtureFetchMock, jsonResponse } from './fetch-mock.js';
-import fixtures from './fixtures/wifi-api.json';
 
 function deferred() {
     let resolve;

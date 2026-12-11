@@ -710,7 +710,8 @@ def evaluate_warning(samples, idle_reference, *, onset_s, tolerance_s=.35,
         warning = row.get("warning", {})
         no_alert = all(row["activity"][field] <= reference["activity"][field] + REGION_ALLOWANCE[field]
                        for field in ("main_bars", "card0", "card1", "arrows"))
-        if not _visible(row):
+        visible = _visible(row)
+        if not visible:
             incomplete[names[0]].append("counter/status visibility guard missing")
         # Keep the complete transition timeline, while allowing the panel the
         # same declared latency used by the onset check to clear the live alert.
@@ -719,17 +720,22 @@ def evaluate_warning(samples, idle_reference, *, onset_s, tolerance_s=.35,
             if (guard.shape != guard_reference.shape or guard.size != 356
                     or np.abs(guard - guard_reference).sum() / max(float(guard_reference.sum()), 1.) > .25):
                 incomplete[names[0]].append("counter/status masks differ from the original idle controls")
-            if row.get("primary_frequency") is not None or not no_alert:
+                visible = False
+            if visible and (row.get("primary_frequency") is not None or not no_alert):
                 failures[names[0]].append("an alert field remained during connected silence")
-        state = ("on" if warning.get("text") == "VOL 0" else "off" if warning.get("blank") is True
+        state = ("unreadable" if not visible else
+                 "on" if warning.get("text") == "VOL 0" else "off" if warning.get("blank") is True
                  else "idle" if _absent(row, reference)[0] == "absent" else "unreadable")
         row["warning_state"] = state
-    changed = [row for row in selected if row["warning_state"] in ("on", "off")]
-    if not changed:
-        (incomplete if any(row["warning_state"] == "unreadable" for row in selected) else failures)[names[1]].append(
-            "warning never visibly replaced the idle placeholder")
-    elif not onset_s - tolerance_s <= changed[0]["time_s"] <= onset_s + tolerance_s + .14:
-        failures[names[1]].append("warning onset is outside the declared observation allowance")
+    first_warning = next((row["time_s"] for row in selected if row["warning_state"] in ("on", "off")), None)
+    latest_onset = onset_s + tolerance_s
+    # A late first sighting can follow a camera gap. The original placeholder
+    # must still be visible during the expected warning to establish lateness.
+    if any(row["warning_state"] == "idle" and latest_onset < row["time_s"] <= onset_s + 10. - tolerance_s
+           and (first_warning is None or row["time_s"] < first_warning) for row in selected):
+        failures[names[1]].append("idle placeholder remained past the warning onset allowance")
+    elif first_warning is None or first_warning > latest_onset + .14:
+        incomplete[names[1]].append("warning onset was not observed within the declared allowance")
     before = [row for row in selected if row["time_s"] < onset_s - tolerance_s]
     if any(row["warning_state"] in ("on", "off") for row in before):
         failures[names[1]].append("idle placeholder changed before the warning deadline")

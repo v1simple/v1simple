@@ -418,6 +418,44 @@ class WarningVisualTests(unittest.TestCase):
         checks = self.evaluate(rows, reference)
         self.assertEqual([row["result"] for row in checks], ["PASS"] * 4, checks)
 
+    def test_unreadable_onset_cannot_establish_a_late_warning(self):
+        obscured = warning_fixture()
+        obscured[:, :660] = 0
+        view = visual.observe_warning_frame(obscured, IDENTITY)
+        rows, reference = self.series()
+        for row in rows:
+            if 14.7 <= row["time_s"] <= 15.6:
+                row.update(view)
+        checks = self.evaluate(rows, reference)
+        self.assertEqual([row["result"] for row in checks],
+                         ["INCOMPLETE", "INCOMPLETE", "INCOMPLETE", "PASS"])
+
+        # A readable idle placeholder after the deadline establishes lateness
+        # even when other frames around onset are lost.
+        next(row for row in rows if row["time_s"] == 15.5).update(self.idle)
+        self.assertEqual(self.evaluate(rows, reference)[1]["result"], "FAIL")
+
+    def test_late_and_missing_warning_fail_on_readable_idle(self):
+        for end in (15.7, 25.):
+            rows, reference = self.series()
+            for row in rows:
+                if 15. <= row["time_s"] < end:
+                    row.update(self.idle)
+            onset = self.evaluate(rows, reference)[1]
+            self.assertEqual(onset["result"], "FAIL", onset)
+        rows, reference = self.series(early=True)
+        self.assertEqual(self.evaluate(rows, reference, clear=13)[1]["result"], "FAIL")
+
+    def test_camera_blackout_at_expiry_cannot_establish_a_stuck_warning(self):
+        view = visual.observe_warning_frame(np.zeros_like(warning_fixture()), IDENTITY)
+        rows, reference = self.series()
+        for row in rows:
+            if 25.6 <= row["time_s"] <= 26.5:
+                row.update(view)
+        checks = self.evaluate(rows, reference)
+        self.assertEqual([row["result"] for row in checks],
+                         ["INCOMPLETE", "PASS", "PASS", "INCOMPLETE"])
+
     def test_live_to_warning_transition_uses_the_existing_optical_allowance(self):
         for delay in (.25, .45):
             with self.subTest(delay=delay):

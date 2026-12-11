@@ -1567,7 +1567,7 @@ def _warning_native_frames(frames: RecordedFrames, target_ns: int) -> list[dict]
     return result
 
 
-def analyze_warning(directory: Path, *, tolerance: float = .35) -> list[dict]:
+def analyze_warning(directory: Path, *, tolerance: float = .35, output_directory: Path | None = None) -> list[dict]:
     from behavior_visual import observe_warning_frame, evaluate_warning, evaluate_warning_transition
     plan = json.loads((directory / "observations.json").read_text())
     if tolerance != plan.get("timing_tolerance_s"):
@@ -1610,10 +1610,11 @@ def analyze_warning(directory: Path, *, tolerance: float = .35) -> list[dict]:
     checks = evaluate_warning(samples, reference, onset_s=onset / 1e9, tolerance_s=tolerance,
                               clear_idle_s=clear / 1e9, live_control=live, transitions=transitions,
                               native_presence=presence)
-    atomic_json(directory / "warning-pixels.json", {"reference": reference, "live": live, "samples": samples})
-    atomic_json(directory / "warning-presence.json", {"frames": presence, "error": presence_error})
-    atomic_json(directory / "warning-transitions.json", {"transitions": list(transitions.values())})
-    atomic_json(directory / "warning-result.json", {"checks": checks, "analysis_completed": True})
+    output = output_directory if output_directory is not None else directory
+    atomic_json(output / "warning-pixels.json", {"reference": reference, "live": live, "samples": samples})
+    atomic_json(output / "warning-presence.json", {"frames": presence, "error": presence_error})
+    atomic_json(output / "warning-transitions.json", {"transitions": list(transitions.values())})
+    atomic_json(output / "warning-result.json", {"checks": checks, "analysis_completed": True})
     return checks
 
 

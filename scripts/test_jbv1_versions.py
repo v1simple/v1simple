@@ -43,6 +43,34 @@ class CoreVersionTests(unittest.TestCase):
             self.assertEqual(subject._visible_table_frequencies(nodes, "2026.11.30"), expected)
             self.assertIn("AIR123", subject._visible_table_frequencies(nodes, "2026.11.04"))
 
+    def test_police_road_report_is_versioned_and_scoped_to_its_own_table_row(self):
+        def node(resource, text="", *, visible=True, children="", kind="android.widget.TextView"):
+            return (f'<node package="{subject.PACKAGE}" resource-id="{subject.PACKAGE}:id/{resource}" '
+                    f'class="{kind}" text="{text}" visible-to-user="{str(visible).lower()}" '
+                    f'bounds="[0,0][40,40]">{children}</node>')
+
+        def row(children):
+            return node("", children=children, kind="android.widget.TableRow")
+
+        def read(rows, version="2026.11.30"):
+            nodes = parse_ui("<hierarchy>" + node("alertTable", children=rows) + "</hierarchy>")
+            return subject._visible_table_frequencies(nodes, version)
+
+        markers = ("ivThumbsUp", "tvThumbsUp", "tvDist", "tvDescriptionRight")
+        report_controls = "".join(node(name) for name in markers)
+        label = node("tvFreq", "POLICE")
+        report = row(label + report_controls)
+        self.assertEqual(read(report), [])
+        self.assertEqual(read(report, "2026.11.04"), ["POLICE"])
+        for value in ("34.700", "LASER", "Unknown"):
+            with self.subTest(value=value):
+                self.assertEqual(read(report + row(node("tvFreq", value))), [value])
+                self.assertEqual(read(row(node("tvFreq", value) + report_controls)), [value])
+        self.assertEqual(read(row(label) + row(report_controls)), ["POLICE"])
+        for missing in markers:
+            controls = "".join(node(name, visible=name != missing) for name in markers)
+            self.assertEqual(read(row(label + controls)), ["POLICE"])
+
     def test_both_explicit_versions_read_the_same_actual_selected_core_fields(self):
         for version, _ in CORE_PACKAGES:
             with self.subTest(version=version):

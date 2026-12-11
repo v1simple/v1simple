@@ -81,8 +81,8 @@ def _visible_table_frequencies(nodes, app_version):
     entries = {index: node.text for index, node in enumerate(nodes) if _selector("tvFreq").matches(node) and node.text}
     if app_version != "2026.11.30" or all(re.fullmatch(r"\d+\.\d+", value) for value in entries.values()):
         return list(entries.values())
-    # PAWS aircraft use the same text ID as detector frequencies. Identify
-    # their range, group and heading controls inside the same alertTable row.
+    # Aircraft and crowd reports share tvFreq with detector returns. Only
+    # recognize their own controls within a single installed-build table row.
     rows, resources = {}, {}
     for index, node in enumerate(nodes):
         parent = node.parent_index
@@ -96,8 +96,15 @@ def _visible_table_frequencies(nodes, app_version):
             if node.visible and node.package == PACKAGE:
                 resources.setdefault(row, set()).add(node.resource_id)
     aircraft = {PACKAGE + ":id/" + name for name in ("pbRange", "ivHeading", "tvGroupSize")}
-    return [value for index, value in entries.items()
-            if re.fullmatch(r"\d+\.\d+", value) or not aircraft <= resources.get(rows.get(index), set())]
+    road_report = {PACKAGE + ":id/" + name for name in ("ivThumbsUp", "tvThumbsUp", "tvDist", "tvDescriptionRight")}
+    frequencies = []
+    for index, value in entries.items():
+        controls = resources.get(rows.get(index), set())
+        if value == "POLICE" and road_report <= controls:
+            continue
+        if re.fullmatch(r"\d+\.\d+", value) or not aircraft <= controls:
+            frequencies.append(value)
+    return frequencies
 
 
 def _read_v1_nodes(nodes, *, app_version=None):

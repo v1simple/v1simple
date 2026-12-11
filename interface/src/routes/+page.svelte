@@ -14,7 +14,8 @@
     import {
         invalidateDeviceSettings,
         refreshDeviceSettings,
-        retainDeviceSettings
+        retainDeviceSettings,
+        trackDeviceSettingsSave
     } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
 
@@ -176,6 +177,7 @@
                     type: 'success',
                     text: `${modeLabel(selectedMode)} mode saved. Reboot normally to apply.`
                 };
+                return true;
             }
         } catch (error) {
             console.error('Failed to save operating mode', error);
@@ -215,6 +217,7 @@
             modeMessage = savedProxyName === name
                 ? { type: 'success', text: 'Proxy name saved.' }
                 : { type: 'warning', text: 'The device reports a different proxy name.' };
+            return savedProxyName === name;
         } catch (error) {
             console.error('Failed to save proxy name', error);
             replaceableNameDraft = null;
@@ -461,7 +464,7 @@
                 <button
                     type="button"
                     class="btn btn-primary"
-                    onclick={saveOperatingMode}
+                    onclick={() => trackDeviceSettingsSave(saveOperatingMode())}
                     disabled={!modeLoaded || modeLoading || modeSaving || proxyNameSaving || !modeIsDirty()}
                 >
                     {#if modeSaving}
@@ -500,7 +503,7 @@
                     <button
                         type="button"
                         class="btn btn-outline"
-                        onclick={saveProxyName}
+                        onclick={() => trackDeviceSettingsSave(saveProxyName())}
                         disabled={!modeLoaded || modeLoading || modeSaving || proxyNameSaving || !proxyName.trim()}
                     >
                         {#if proxyNameSaving}

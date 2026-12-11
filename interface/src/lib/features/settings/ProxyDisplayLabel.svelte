@@ -5,7 +5,8 @@
     import {
         invalidateDeviceSettings,
         refreshDeviceSettings,
-        retainDeviceSettings
+        retainDeviceSettings,
+        trackDeviceSettingsSave
     } from '#lib/stores/deviceSettings.svelte.js';
 
     const DEFAULT_LABEL = 'PROXY';
@@ -94,10 +95,11 @@
         unverifiedWrite = write;
         await loadLabel(true);
         saving = false;
+        return write.acknowledged && !readFailed && savedLabel === write.label;
     }
 </script>
 
-<form class="surface-panel space-y-3" onsubmit={saveLabel}>
+<form class="surface-panel space-y-3" onsubmit={(event) => trackDeviceSettingsSave(saveLabel(event))}>
     <div>
         <label for="proxy-display-label" class="font-semibold">Proxy display label</label>
         <p class="copy-caption" id="proxy-display-label-context">

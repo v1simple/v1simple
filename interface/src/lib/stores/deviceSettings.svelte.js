@@ -4,6 +4,22 @@ let settingsFetchPromise = null;
 let settingsInvalidatedDuringFetch = false;
 let settingsConsumerCount = 0;
 let stateVersion = 0;
+const pendingSaves = new Set();
+
+// A Dashboard save resolves true after the device reads back the requested value.
+export async function trackDeviceSettingsSave(operation) {
+    pendingSaves.add(operation);
+    try {
+        return await operation;
+    } finally {
+        pendingSaves.delete(operation);
+    }
+}
+
+export async function confirmPendingDeviceSettingsSaves() {
+    const results = await Promise.allSettled([...pendingSaves]);
+    return results.every((result) => result.status === 'fulfilled' && result.value === true);
+}
 
 function resetDeviceSettingsState() {
     stateVersion += 1;

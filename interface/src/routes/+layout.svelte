@@ -5,7 +5,11 @@
     import Sidebar from '#lib/components/Sidebar.svelte';
     import ThemeControls from '#lib/components/ThemeControls.svelte';
     import { createPoll, fetchWithTimeout } from '#lib/utils/poll.js';
-    import { refreshDeviceSettings, retainDeviceSettings } from '#lib/stores/deviceSettings.svelte.js';
+    import {
+        confirmPendingDeviceSettingsSaves,
+        refreshDeviceSettings,
+        retainDeviceSettings
+    } from '#lib/stores/deviceSettings.svelte.js';
     import {
         isMaintenance,
         retainRuntimeStatus,
@@ -19,7 +23,7 @@
     let warningDismissed = $state(false);
     let drawerOpen = $state(false);
     let menuTrigger = $state(null);
-    let maintenanceExitPending = $state(false);
+    let exitProgress = $state('');
     let maintenanceExitMessage = $state('');
     const DEFAULT_PASSWORD_CACHE_KEY = 'v1simple:isDefaultPassword';
     const DEFAULT_PASSWORD_DISMISSED_KEY = 'passwordWarningDismissed';
@@ -151,10 +155,16 @@
     }
 
     async function exitMaintenance() {
-        if (!$isMaintenance || maintenanceExitPending || $runtimeStatusLoading) return;
-        maintenanceExitPending = true;
+        if (!$isMaintenance || exitProgress || $runtimeStatusLoading) return;
+        exitProgress = 'Exiting…';
         maintenanceExitMessage = '';
         try {
+            if (!await confirmPendingDeviceSettingsSaves()) {
+                exitProgress = '';
+                maintenanceExitMessage = 'Save could not be confirmed. Review the save result before exiting.';
+                return;
+            }
+            exitProgress = 'Rebooting…';
             const response = await fetchWithTimeout(
                 '/api/system/reboot-normal',
                 { method: 'POST' },
@@ -177,7 +187,7 @@
             }
             maintenanceExitMessage = 'Reboot requested. Reconnect after normal startup.';
         } catch (error) {
-            maintenanceExitPending = false;
+            exitProgress = '';
             maintenanceExitMessage = `Could not exit maintenance: ${error.message}`;
         }
     }
@@ -234,15 +244,15 @@
             <button
                 type="button"
                 class="btn btn-primary btn-sm shell-exit-button"
-                aria-label={maintenanceExitPending ? 'Rebooting…' : 'Exit maintenance'}
-                disabled={!$isMaintenance || $runtimeStatusLoading || maintenanceExitPending}
+                aria-label={exitProgress || 'Exit maintenance'}
+                disabled={!$isMaintenance || $runtimeStatusLoading || !!exitProgress}
                 onclick={exitMaintenance}
             >
-                {maintenanceExitPending ? 'Rebooting…' : 'Exit'}
+                {exitProgress || 'Exit'}
             </button>
         </header>
 
-        <div class="shell-below-topbar">
+        <div class="shell-below-topbar" inert={!!exitProgress}>
             {#if showPasswordWarning && !warningDismissed}
                 <div class="surface-alert banner alert-warning password-warning" role="alert">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v2m0 4h.01M5.1 19h13.8a2 2 0 0 0 1.73-3L13.73 4a2 2 0 0 0-3.46 0L3.37 16a2 2 0 0 0 1.73 3z"></path></svg>

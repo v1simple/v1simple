@@ -15,6 +15,7 @@ vi.mock('$app/state', async () => {
 
 import { page } from '$app/state';
 import Layout from './+layout.svelte';
+import Dashboard from './+page.svelte';
 
 function setPath(path) {
     page.url.href = new URL(path, 'http://localhost').href;
@@ -397,6 +398,48 @@ describe('root layout', () => {
         expect(sessionStorage.getItem('passwordWarningDismissed')).toBe('true');
 
         unmount();
+    });
+
+    it.each([true, false])('waits for a verified proxy rename before Exit (readback matches: %s)', async (matches) => {
+        let stored = 'V1-Proxy';
+        let finishWrite;
+        const writeReleased = new Promise((resolve) => { finishWrite = resolve; });
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        const settings = { proxy_ble: true, proxy_display_label: 'PROXY' };
+        installFixtureFetchMock('frontend_core_routes', [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/obd/config', respond: jsonResponse({ enabled: false }) },
+            { method: 'GET', match: '/api/device/settings', respond: () => jsonResponse({ ...settings, proxy_name: stored }) },
+            { method: 'POST', match: '/api/device/settings', respond: async ({ init }) => {
+                const name = init.body.get('proxy_name');
+                await writeReleased;
+                if (matches) stored = name;
+                return jsonResponse({ success: true });
+            } },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        const layout = renderLayout();
+        const dashboard = render(Dashboard);
+        try {
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Save proxy name' })).toBeEnabled());
+            await fireEvent.input(screen.getByLabelText('Proxy Name'), { target: { value: 'Car-A' } });
+            await fireEvent.click(screen.getByRole('button', { name: 'Save proxy name' }));
+            await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+            expect(reboot).not.toHaveBeenCalled();
+            finishWrite();
+            if (matches) {
+                await waitFor(() => expect(reboot).toHaveBeenCalledTimes(1));
+                expect(stored).toBe('Car-A');
+            } else {
+                await screen.findByText('The device reports a different proxy name.');
+                await waitFor(() => expect(screen.getByRole('button', { name: 'Exit maintenance' })).toBeEnabled());
+                expect(reboot).not.toHaveBeenCalled();
+            }
+        } finally {
+            finishWrite();
+            dashboard.unmount();
+            layout.unmount();
+        }
     });
 
     it('shows the maintenance deadline and can request a normal reboot', async () => {

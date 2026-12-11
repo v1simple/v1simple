@@ -1,6 +1,6 @@
 <script>
     import { onMount } from 'svelte';
-    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
+    import { holdMaintenanceExit, trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
     import PageHeader from '#lib/components/PageHeader.svelte';
@@ -707,7 +707,7 @@
                                 {/if}
                                 <button
                                     class="btn btn-primary btn-sm"
-                                    onclick={() => pushNow(i)}
+                                    onclick={() => holdMaintenanceExit(pushNow(i))}
                                     disabled={!slot.profile ||
                                         busy ||
                                         !slotsLoaded ||

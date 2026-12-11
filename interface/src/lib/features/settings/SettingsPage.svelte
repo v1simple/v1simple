@@ -3,6 +3,8 @@
     import { nativeDialog } from '#lib/utils/nativeDialog.js';
     import { createPoll, fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
     import {
+        holdMaintenanceExit,
+        trackDeviceSettingsSave,
         invalidateDeviceSettings,
         refreshDeviceSettings,
         retainDeviceSettings
@@ -218,7 +220,7 @@
         };
         clearMessageText(SETTINGS_LOAD_ERROR_TEXT);
         clearMessageText(SETTINGS_READBACK_ERROR_TEXT);
-        if (!save) return;
+        if (!save) return true;
 
         const passwordNote = save.outcome === 'unknown' && save.passwordChanged
             ? ' Re-enter the password to replace it again.'
@@ -246,7 +248,9 @@
                     ? 'Settings saved! New AP credentials apply the next time the AP starts.'
                     : 'Settings saved!'
             };
+            return true;
         }
+        return false;
     }
 
     async function fetchSettings({ force = false } = {}) {
@@ -272,9 +276,9 @@
             };
             return false;
         }
-        publishSettings(data);
+        const confirmed = publishSettings(data);
         settingsPhase = 'ready';
-        return true;
+        return confirmed;
     }
 
     async function fetchWifiStatus({
@@ -741,7 +745,7 @@
     function handleWifiToggleChange(event) {
         const requestedEnabled = event.currentTarget.checked;
         event.currentTarget.checked = wifiStatus.enabled;
-        void toggleWifiClient(requestedEnabled);
+        void holdMaintenanceExit(toggleWifiClient(requestedEnabled));
     }
 
     async function toggleWifiClient(enabled) {
@@ -1096,9 +1100,8 @@
             }
         } catch {
             // The device may have committed the write before its reply was lost.
-        } finally {
-            await fetchSettings({ force: true });
         }
+        return fetchSettings({ force: true });
     }
 
     async function downloadBackup() {
@@ -1367,7 +1370,7 @@
                             message={{ type: 'success', text: wifiConnectedStatusText() }}
                         />
                         <div class="flex gap-2">
-                            <button class="btn btn-outline btn-sm" onclick={disconnectWifi}>
+                            <button class="btn btn-outline btn-sm" onclick={() => holdMaintenanceExit(disconnectWifi())}>
                                 Disconnect
                             </button>
                         </div>
@@ -1465,7 +1468,7 @@
                                                 </button>
                                                 <button
                                                     class="btn btn-outline btn-xs"
-                                                    onclick={() => testWifiSlot(slot)}
+                                                    onclick={() => holdMaintenanceExit(testWifiSlot(slot))}
                                                     disabled={wifiTestingIndex !== null || wifiSlotChangePending(slot.index)}
                                                 >
                                                     {#if wifiTestingIndex === slot.index}
@@ -1478,7 +1481,7 @@
                                                 <button
                                                     class="btn btn-ghost btn-xs"
                                                     aria-label={`Move ${slot.ssid} up`}
-                                                    onclick={() => moveWifiSlot(slot, -1)}
+                                                    onclick={() => holdMaintenanceExit(moveWifiSlot(slot, -1))}
                                                     disabled={wifiOrdering ||
                                                         wifiPriorityUpdates(slot, -1).length === 0}
                                                 >
@@ -1487,14 +1490,14 @@
                                                 <button
                                                     class="btn btn-ghost btn-xs"
                                                     aria-label={`Move ${slot.ssid} down`}
-                                                    onclick={() => moveWifiSlot(slot, 1)}
+                                                    onclick={() => holdMaintenanceExit(moveWifiSlot(slot, 1))}
                                                     disabled={wifiOrdering || wifiPriorityUpdates(slot, 1).length === 0}
                                                 >
                                                     ↓
                                                 </button>
                                                 <button
                                                     class="btn btn-outline btn-error btn-xs"
-                                                    onclick={() => deleteWifiSlot(slot)}
+                                                    onclick={() => holdMaintenanceExit(deleteWifiSlot(slot))}
                                                     disabled={wifiSlotChangePending(slot.index)}
                                                 >
                                                     Delete
@@ -1564,7 +1567,7 @@
                     recovery={wifiReadbackNotice}
                     onstartWifiScan={startWifiScan}
                     onselectNetwork={selectNetwork}
-                    onconnectToNetwork={saveSelectedScanNetwork}
+                    onconnectToNetwork={() => holdMaintenanceExit(saveSelectedScanNetwork())}
                     oncloseWifiModal={closeWifiModal}
                 />
             {:else if wifiModalLoading}
@@ -1703,7 +1706,7 @@
                         </button>
                         <button
                             class="btn btn-primary"
-                            onclick={saveWifiEditor}
+                            onclick={() => holdMaintenanceExit(saveWifiEditor())}
                             disabled={wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorExistingSlot || wifiEditorAppendUnavailable ||
                                 saveNeedsReview(wifiEditor.saveReview) || Boolean(wifiEditorLabelError) ||
                                 wifiSlotChangePending(wifiEditor.index) ||
@@ -1732,7 +1735,7 @@
 
         <button
             class="btn btn-block btn-primary"
-            onclick={saveSettings}
+            onclick={() => trackDeviceSettingsSave(saveSettings())}
             disabled={!settingsEditable}
         >
             {#if saving}
@@ -1745,13 +1748,13 @@
             {backingUpNow}
             mutationBusy={saving || restoring || backingUpNow || wifiToggleInFlight ||
                 wifiNetworkActionInFlight || wifiOrdering || wifiScan.saving}
-            onbackupNowToSd={backupNowToSd}
+            onbackupNowToSd={() => holdMaintenanceExit(backupNowToSd())}
             ondownloadBackup={downloadBackup}
             {restoreFile}
             {restoring}
             restoreDisabled={saving || wifiSavedMutationBusy}
             onfileSelect={handleFileSelect}
-            onrestoreBackup={restoreBackup}
+            onrestoreBackup={() => holdMaintenanceExit(restoreBackup())}
         />
     {/if}
 </div>

@@ -19,6 +19,7 @@ import Dashboard from './+page.svelte';
 import AudioPage from './audio/+page.svelte';
 import DisplayPage from './colors/+page.svelte';
 import ObdPage from './obd/+page.svelte';
+import SettingsPage from './settings/+page.svelte';
 import AutoPush from './autopush/+page.svelte';
 import fixtures from '../test/fixtures/wifi-api.json';
 
@@ -641,6 +642,104 @@ describe('root layout', () => {
                 readback.resolve(jsonResponse(slots));
             }
         });
+    });
+
+    it('leaves the intentional detector reboot to Apply to V1 when Exit is also tapped', async () => {
+        const slots = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
+        slots.schemaVersion = 4;
+        const reply = Promise.withResolvers();
+        const apply = vi.fn(() => reply.promise);
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        installFixtureFetchMock(['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'], [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/device/settings', respond: jsonResponse({}) },
+            { method: 'GET', match: '/api/autopush/slots', respond: jsonResponse(slots) },
+            { method: 'POST', match: '/api/autopush/push', respond: apply },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(AutoPush);
+        try {
+            const button = (await screen.findAllByRole('button', { name: 'Apply to V1' }))[0];
+            await waitFor(() => expect(button).toBeEnabled());
+            await fireEvent.click(button);
+            expect(apply.mock.calls[0][0].init.body.get('slot')).toBe('0');
+            await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+            expect(reboot).not.toHaveBeenCalled();
+            reply.resolve(jsonResponse({ success: true, queued: true, operationId: 42,
+                state: 'pending_normal_boot', rebooting: true, target: 'normal' }, 202));
+            await screen.findByText(/Slot 1 queued as operation 42/);
+            expect(apply).toHaveBeenCalledOnce();
+            expect(reboot).not.toHaveBeenCalled();
+        } finally { reply.resolve(jsonResponse({}, 409)); }
+    });
+
+    it.each([true, false])('waits for the saved auto-shutdown time before Exit (confirmed: %s)', async (confirmed) => {
+        const before = { ap_ssid: 'V1-Simple', ap_password: '', autoPowerOffMinutes: 10, apTimeoutMinutes: 0 };
+        const acknowledgement = Promise.withResolvers();
+        const readback = Promise.withResolvers();
+        const post = vi.fn(() => acknowledgement.promise);
+        const reload = vi.fn(() => readback.promise);
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        installFixtureFetchMock('frontend_core_routes', [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/device/settings', respond: () =>
+                post.mock.calls.length ? reload() : jsonResponse(before) },
+            { method: 'POST', match: '/api/device/settings', respond: post },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(SettingsPage);
+        try {
+            const save = await screen.findByRole('button', { name: 'Save Settings' });
+            await waitFor(() => expect(save).toBeEnabled());
+            await fireEvent.input(screen.getByLabelText(/Minutes after disconnect/), { target: { value: '15' } });
+            await fireEvent.click(save);
+            expect(post.mock.calls[0][0].init.body.get('autoPowerOffMinutes')).toBe('15');
+            await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+            expect(reboot).not.toHaveBeenCalled();
+            acknowledgement.resolve(jsonResponse({ success: true }));
+            await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+            expect(reboot).not.toHaveBeenCalled();
+            readback.resolve(jsonResponse({ ...before, autoPowerOffMinutes: confirmed ? 15 : 10 }));
+            if (confirmed) await waitFor(() => expect(reboot).toHaveBeenCalledOnce());
+            else {
+                await screen.findByText(/Save could not be confirmed/);
+                expect(reboot).not.toHaveBeenCalled();
+            }
+        } finally {
+            acknowledgement.resolve(jsonResponse({ success: true }));
+            readback.resolve(jsonResponse(before));
+        }
+    });
+
+    it('lets a backup finish before the driver requests normal reboot', async () => {
+        const reply = Promise.withResolvers();
+        const backup = vi.fn(() => reply.promise);
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        installFixtureFetchMock('frontend_core_routes', [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/device/settings', respond: jsonResponse({
+                ap_ssid: 'V1-Simple', ap_password: '', autoPowerOffMinutes: 0, apTimeoutMinutes: 0
+            }) },
+            { method: 'POST', match: '/api/settings/backup-now', respond: backup },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(SettingsPage);
+        try {
+            await fireEvent.click(await screen.findByRole('button', { name: 'Backup to SD Now' }));
+            expect(backup).toHaveBeenCalledOnce();
+            const exit = screen.getByRole('button', { name: 'Exit maintenance' });
+            await fireEvent.click(exit);
+            expect(reboot).not.toHaveBeenCalled();
+            await screen.findByText(/device operation is in progress/i);
+            reply.resolve(jsonResponse({ success: true, message: 'Backup saved to SD card.' }));
+            await screen.findByText('Backup saved to SD card.');
+            expect(reboot).not.toHaveBeenCalled();
+            await fireEvent.click(exit);
+            await waitFor(() => expect(reboot).toHaveBeenCalledOnce());
+        } finally { reply.resolve(jsonResponse({ success: true })); }
     });
 
     it('shows the maintenance deadline and can request a normal reboot', async () => {

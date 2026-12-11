@@ -6,7 +6,7 @@
     import ThemeControls from '#lib/components/ThemeControls.svelte';
     import { createPoll, fetchWithTimeout } from '#lib/utils/poll.js';
     import {
-        confirmPendingDeviceSettingsSaves,
+        maintenanceExitBlockReason,
         refreshDeviceSettings,
         retainDeviceSettings
     } from '#lib/stores/deviceSettings.svelte.js';
@@ -159,9 +159,9 @@
         exitProgress = 'Exiting…';
         maintenanceExitMessage = '';
         try {
-            if (!await confirmPendingDeviceSettingsSaves()) {
+            maintenanceExitMessage = await maintenanceExitBlockReason();
+            if (maintenanceExitMessage) {
                 exitProgress = '';
-                maintenanceExitMessage = 'Save could not be confirmed. Review the save result before exiting.';
                 return;
             }
             exitProgress = 'Rebooting…';

@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     invalidateDeviceSettings,
+    holdMaintenanceExit,
+    maintenanceExitBlockReason,
+    trackDeviceSettingsSave,
     refreshDeviceSettings,
     retainDeviceSettings
 } from './deviceSettings.svelte.js';
@@ -36,6 +39,18 @@ describe('device settings store', () => {
         vi.useRealTimers();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+    });
+
+    it('keeps maintenance open when a second operation overlaps a pending Exit', async () => {
+        const first = Promise.withResolvers();
+        const saving = trackDeviceSettingsSave(first.promise);
+        const exit = maintenanceExitBlockReason();
+        // Even a fast second operation may have changed what the driver must review.
+        await holdMaintenanceExit(Promise.resolve());
+        first.resolve(true);
+        await saving;
+        expect(await exit).toMatch(/Another device update started/);
+        expect(await maintenanceExitBlockReason()).toBe('');
     });
 
     it('stays idle after loading until settings are explicitly refreshed or invalidated', async () => {

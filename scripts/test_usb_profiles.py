@@ -910,6 +910,40 @@ class USBProfilesTests(unittest.TestCase):
         self.assertEqual(self.peer.current["slots"][1]["alertPersist"], 3)
         self.assertEqual(self.peer.mode, "normal")
 
+    def assert_final_drive_observation_rejected(self, changed):
+        dispatch = self.peer.dispatch
+        normal_reads = 0
+
+        def status_after_return(verb, args):
+            nonlocal normal_reads
+            result = dispatch(verb, args)
+            if verb == "status" and self.peer.mode == "normal" and self.peer.commits:
+                normal_reads += 1
+                result["driveReady"] = True
+                if normal_reads == 1:
+                    # Return to Drive is real, but this observation does not confirm
+                    # the requested persistence. The next read has matching values.
+                    result["persist"] = (result["persist"] + 1) % 6
+                else:
+                    result.update(changed)
+            return result
+
+        args = self.args("set-slot", slot=1, persistence=3)
+        args.backup_before = self.directory / "before.json"
+        with patch.object(self.peer, "dispatch", side_effect=status_after_return):
+            with self.assertRaisesRegex(usb.ProfileError, "Normal firmware"):
+                usb.perform(args, self.device, announce=lambda _: None)
+        self.assertEqual((self.peer.commits, self.peer.mode, normal_reads), (1, "normal", 2))
+
+    def test_parked_normal_runtime_cannot_confirm_profile_consumption(self):
+        self.assert_final_drive_observation_rejected({"driveReady": False})
+
+    def test_pre_edit_boot_status_cannot_confirm_post_reboot_consumption(self):
+        self.assert_final_drive_observation_rejected({"boot": self.peer.boot})
+
+    def test_replacement_firmware_cannot_confirm_original_normal_consumer(self):
+        self.assert_final_drive_observation_rejected({"image": "abcdef456"})
+
     def test_stay_maintenance_and_original_maintenance_do_not_claim_normal_consumption(self):
         for start, stay in (("normal", True), ("maintenance", False)):
             self.peer.mode = start

@@ -772,7 +772,10 @@ def perform(args, device, announce=print):
         if original["mode"] == "normal" and not args.stay_maintenance:
             status = device.status()
             active = requested["activeSlot"]
-            require(status["mode"] == "normal" and status["slot"] == active
+            require(status["mode"] == "normal" and status.get("driveReady", True)
+                    and status["boot"] != original["boot"]
+                    and all(status[key] == original[key] for key in ("git", "image"))
+                    and status["slot"] == active
                     and status["persist"] == requested["slots"][active]["alertPersist"]
                     and status["enabled"] == requested["autoPushEnabled"],
                     "Normal firmware did not report the requested active slot settings after reboot")

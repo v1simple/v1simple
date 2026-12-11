@@ -1783,6 +1783,40 @@ void test_manual_obd_waits_for_an_already_matched_v1_target() {
     vSemaphoreDelete(client.bleMutex_);
 }
 
+void test_proxy_rename_retries_both_packets_before_advertising_again() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    client.proxyServerInitialized_ = client.initProxyServer("V1-Proxy");
+    TEST_ASSERT_TRUE(client.proxyServerInitialized_);
+    client.proxyAdvertisingAllowed_ = true;
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "V1-Proxy"));
+    client.hostAdvertising_.allow(true);
+    client.startProxyAdvertising();
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "Car-A"));
+    client.arbitrateProxyRuntime(1);
+    client.arbitrateProxyRuntime(2); // The queued stop must survive another main-loop tick.
+    drainProxyHost();
+    TEST_ASSERT_FALSE(client.isProxyAdvertising());
+
+    g_mock_nimble_state.refuseScanResponseData = true;
+    client.arbitrateProxyRuntime(3);
+    client.arbitrateProxyRuntime(3 + client.PROXY_STABILIZE_MS);
+    drainProxyHost();
+    TEST_ASSERT_FALSE(client.isProxyAdvertising());
+    TEST_ASSERT_EQUAL_STRING("V1-Proxy", g_mock_nimble_state.scanResponseName.c_str());
+    g_mock_nimble_state.refuseScanResponseData = false;
+    client.arbitrateProxyRuntime(4 + client.PROXY_STABILIZE_MS);
+    client.arbitrateProxyRuntime(4 + 2 * client.PROXY_STABILIZE_MS);
+    drainProxyHost();
+    TEST_ASSERT_TRUE(client.isProxyAdvertising());
+    TEST_ASSERT_EQUAL_STRING("Car-A", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_EQUAL_STRING("Car-A", g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_TRUE(client.isConnected());
+}
+
 void test_proxy_disconnect_retries_only_rejected_current_peers() {
     CommandFixture fixture;
     auto& client = fixture.client;
@@ -1958,6 +1992,7 @@ int main() {
     RUN_TEST(test_v1_reclaims_scanner_after_obd_on_timed_retry);
     RUN_TEST(test_v1_reclaims_scanner_after_obd_on_explicit_restart);
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
+    RUN_TEST(test_proxy_rename_retries_both_packets_before_advertising_again);
     RUN_TEST(test_proxy_disable_tracks_real_advertising_until_a_refused_stop_recovers);
     RUN_TEST(test_withdrawn_obd_hold_does_not_stop_reauthorized_advertising);
     RUN_TEST(test_proxy_cadence_does_not_publish_new_intervals_until_radio_stop_succeeds);

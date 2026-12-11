@@ -845,6 +845,44 @@ void test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
 }
 
+void test_recovered_proxy_name_replaces_the_provisional_radio_name() {
+    V1BLEClient client;
+    client.proxyServerInitialized_ = client.initProxyServer("V1-Proxy");
+    TEST_ASSERT_TRUE(client.proxyServerInitialized_);
+    NimBLEDevice::setDeviceName("V1-Proxy");
+    TEST_ASSERT_EQUAL_STRING("V1-Proxy", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "Car-A"));
+    TEST_ASSERT_EQUAL_STRING("Car-A", g_mock_nimble_state.advertisementName.c_str());
+    TEST_ASSERT_EQUAL_STRING("Car-A", g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_EQUAL_STRING("Car-A", g_mock_nimble_state.deviceName.c_str());
+
+    // The full name only fits in the scan response. Drop the old short name.
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "WeekendCar01"));
+    TEST_ASSERT_TRUE(g_mock_nimble_state.advertisementName.empty());
+    TEST_ASSERT_EQUAL_STRING("WeekendCar01", g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_EQUAL_STRING("WeekendCar01", g_mock_nimble_state.deviceName.c_str());
+
+    const std::string longest(32, 'a');
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, longest.c_str()));
+    TEST_ASSERT_EQUAL_STRING(longest.c_str(), g_mock_nimble_state.deviceName.c_str());
+    TEST_ASSERT_EQUAL_STRING(longest.substr(0, 29).c_str(), g_mock_nimble_state.scanResponseName.c_str());
+}
+
+void test_default_settings_sync_preserves_the_adopted_detector_name() {
+    V1BLEClient client;
+    client.proxyServerInitialized_ = client.initProxyServer("V1-Proxy");
+    TEST_ASSERT_TRUE(client.proxyServerInitialized_);
+    client.adoptV1AdvertisedNameForProxy("Detector");
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "V1-Proxy"));
+    TEST_ASSERT_EQUAL_STRING("Detector", client.proxyName_.c_str());
+    TEST_ASSERT_EQUAL_STRING("Detector", g_mock_nimble_state.scanResponseName.c_str());
+
+    // Explicitly saving the same text takes ownership of the name.
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "Detector"));
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, "V1-Proxy"));
+    TEST_ASSERT_EQUAL_STRING("V1-Proxy", g_mock_nimble_state.scanResponseName.c_str());
+}
+
 void test_proxy_default_name_adopts_v1_advertised_name() {
     V1BLEClient client;
     client.proxyName_ = "V1-Proxy";
@@ -1933,6 +1971,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_app_disconnect_only_clears_state_when_drained);
     RUN_TEST(test_proxy_advertising_downshifts_from_fast_to_slow_cadence);
     RUN_TEST(test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed);
+    RUN_TEST(test_recovered_proxy_name_replaces_the_provisional_radio_name);
+    RUN_TEST(test_default_settings_sync_preserves_the_adopted_detector_name);
     RUN_TEST(test_proxy_default_name_adopts_v1_advertised_name);
     RUN_TEST(test_proxy_custom_name_does_not_adopt_v1_advertised_name);
     RUN_TEST(test_proxy_keeps_appearance_in_the_scan_response);

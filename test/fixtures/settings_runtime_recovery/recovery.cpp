@@ -32,7 +32,10 @@ void exercise_runtime_recovery(bool setterFirst) {
   saved.alpEnabled = true;
   saved.voiceVolume = 55;
   saved.brightness = 87;
-  TEST_ASSERT_TRUE(source.save());
+  DeviceSettingsUpdate nameEdit;
+  nameEdit.hasProxyName = true;
+  nameEdit.proxyName = "WeekendCar01";
+  TEST_ASSERT_TRUE(source.applyDeviceSettingsUpdate(nameEdit, SettingsPersistMode::Immediate).success);
   const String newest = activeNamespaceOrEmpty();
   mock_preferences::set_fail_begin_for_namespace(newest.c_str());
   SettingsManager boot(storage, profiles);
@@ -61,8 +64,7 @@ void exercise_runtime_recovery(bool setterFirst) {
   TEST_ASSERT_EQUAL_UINT8(55, appliedVoiceVolume);
   TEST_ASSERT_EQUAL_UINT8(87, runtime.display_.brightness);
   TEST_ASSERT_EQUAL(boot.get().proxyBLE, runtime.ble_.proxyEnabled);
-  TEST_ASSERT_EQUAL_STRING(boot.get().proxyName.c_str(),
-                           runtime.ble_.proxyName.c_str());
+  TEST_ASSERT_EQUAL_STRING("WeekendCar01", runtime.ble_.proxyName.c_str());
   TEST_ASSERT_FALSE(runtime.obdSettingsSync_.hasPendingSnapshotForTest());
 
   // Beyond the real synchronizer's five-second window, the provisional
@@ -78,6 +80,7 @@ void exercise_runtime_recovery(bool setterFirst) {
   TEST_ASSERT_EQUAL_UINT(1, runtime.display_.redraws);
   SettingsManager reboot(storage, profiles);
   reboot.load();
+  TEST_ASSERT_EQUAL_STRING("WeekendCar01", reboot.get().proxyName.c_str());
   TEST_ASSERT_EQUAL_STRING("A4:C1:38:00:33:44",
                            reboot.get().obdSavedAddress.c_str());
 }

@@ -4,6 +4,8 @@
 #include <esp_heap_caps.h>
 #ifndef UNIT_TEST
 #include <esp_timer.h>
+#include "settings_sanitize.h"
+static_assert(MYNEWT_VAL(BLE_SVC_GAP_DEVICE_NAME_MAX_LENGTH) >= MAX_PROXY_NAME_LEN);
 #endif
 #include <algorithm>
 #include <cctype>
@@ -250,8 +252,11 @@ void V1BLEClient::stopProxyAdvertising() {
 }
 
 bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
-    if (proxyName && proxyName[0] != '\0') {
-        proxyName_ = proxyName;
+    // Reapplying the default (automatic) setting keeps the name learned from V1.
+    if (proxyName && proxyName[0] != '\0' &&
+        !(proxyNameFromDetector_ && strcmp(proxyName, "V1-Proxy") == 0)) {
+        proxyNameFromDetector_ = false;
+        stageProxyName(proxyName);
     }
 
     if (enabled) {
@@ -268,6 +273,7 @@ bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
             return false;
         }
         proxyEnabled_ = true;
+        applyPendingProxyName();
         return true;
     }
 
@@ -323,32 +329,47 @@ bool V1BLEClient::isProxyFullyStopped() const {
     return isProxyRadioQuiet() && !proxyRadioOccupied() && proxyAdvertisingStartMs_ == 0;
 }
 
-void V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
+void V1BLEClient::stageProxyName(const char* name) {
+    if (proxyName_ == name) return;
+    proxyName_ = name;
+    proxyNameUpdatePending_ = true;
+    // Invalidate a start queued with the previous identity.
+    hostAdvertising_.allow(false);
+}
+
+bool V1BLEClient::applyPendingProxyName() {
+    if (!proxyNameUpdatePending_) return true;
+    if (!proxyServerInitialized_ || !isProxyRadioQuiet()) return false;
+    if (!NimBLEDevice::setDeviceName(proxyName_.c_str()) ||
+        !configureProxyAdvertisingPayload(proxyName_.c_str())) return false;
+    proxyNameUpdatePending_ = false;
+    return true;
+}
+
+bool V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
     if (!deviceName || deviceName[0] == '\0' || !pProxyService_) {
-        return;
+        return false;
     }
 
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
     if (!pAdvertising) {
-        return;
+        return false;
     }
 
     NimBLEAdvertisementData advData;
     NimBLEAdvertisementData scanRespData;
 
     // Advertise as BLE-only to avoid Android attempting BR/EDR pairing.
-    advData.setFlags(0x06);
-    advData.setCompleteServices(pProxyService_->getUUID());
+    if (!advData.setFlags(0x06) || !advData.setCompleteServices(pProxyService_->getUUID())) return false;
     // Keep short names in the primary packet so scanners can identify the proxy.
     advData.setName(deviceName);
-    scanRespData.setName(deviceName);
+    if (!scanRespData.setName(deviceName)) return false;
     if (!scanRespData.setAppearance(0x0C80)) {
         // A long name can fill the scan response and only fits there.
-        advData.setAppearance(0x0C80);
+        if (!advData.setAppearance(0x0C80)) return false;
     }
 
-    pAdvertising->setAdvertisementData(advData);
-    pAdvertising->setScanResponseData(scanRespData);
+    return pAdvertising->setAdvertisementData(advData) && pAdvertising->setScanResponseData(scanRespData);
 }
 
 void V1BLEClient::adoptV1AdvertisedNameForProxy(const char* advertisedName) {
@@ -383,11 +404,9 @@ void V1BLEClient::adoptV1AdvertisedNameForProxy(const char* advertisedName) {
         return;
     }
 
-    proxyName_ = safeName;
-    NimBLEDevice::setDeviceName(proxyName_.c_str());
-    if (proxyServerInitialized_) {
-        configureProxyAdvertisingPayload(proxyName_.c_str());
-    }
+    proxyNameFromDetector_ = true;
+    stageProxyName(safeName);
+    applyPendingProxyName();
     Serial.println("[BLE] Proxy advertising name auto-set from V1");
 }
 
@@ -660,7 +679,7 @@ bool V1BLEClient::initProxyServer(const char* deviceName) {
         releaseProxyQueues();
         return false;
     }
-    configureProxyAdvertisingPayload(deviceName);
+    proxyNameUpdatePending_ = !configureProxyAdvertisingPayload(deviceName);
     applyProxyAdvertisingCadence(true);
     return true;
 }
@@ -674,6 +693,7 @@ void V1BLEClient::startProxyAdvertising() {
         Serial.println("Cannot start advertising - proxy server not initialized");
         return;
     }
+    if (!applyPendingProxyName()) return;
 
     const uint64_t nowMs = proxyUptimeMs();
     if (!proxyFastStartWindowArmed_) {

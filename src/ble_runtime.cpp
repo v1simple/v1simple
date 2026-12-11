@@ -207,8 +207,9 @@ void V1BLEClient::arbitrateProxyRuntime(uint64_t now) {
     const bool suppressPassiveProxy = holdProxyForAutoObd || preemptProxyForManualScan;
     const bool proxyConnected = proxyRadioOccupied();
     const bool proxyAdvertisingActive = isProxyAdvertising();
+    const bool drainOldName = proxyNameUpdatePending_ && (proxyAdvertisingActive || hostAdvertising_.pending());
     const bool proxyAdvertisingAllowed = proxyAdvertisingAllowed_ && isConnected() && proxyEnabled_ &&
-                                         proxyServerInitialized_ && !suppressPassiveProxy;
+                                         proxyServerInitialized_ && !suppressPassiveProxy && !drainOldName;
     hostAdvertising_.allow(proxyAdvertisingAllowed && !proxyConnected);
     const bool proxyKeepConnectionAllowed = proxyKeepConnectionAllowed_ && !preemptProxyForManualScan;
 

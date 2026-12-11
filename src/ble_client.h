@@ -636,6 +636,8 @@ class V1BLEClient {
     bool proxyServerInitAttempted_;
     std::atomic<bool> proxyClientConnected_{false}; // Atomic for thread safety (set from BLE callbacks)
     String proxyName_;
+    bool proxyNameFromDetector_ = false;
+    bool proxyNameUpdatePending_ = false;
 
     SemaphoreHandle_t bleMutex_ = nullptr;
     // Main-loop transport/release ownership only; proxy callbacks never
@@ -1006,7 +1008,9 @@ class V1BLEClient {
     bool bootReadyFlag_ = false;
 
     bool initProxyServer(const char* deviceName);
-    void configureProxyAdvertisingPayload(const char* deviceName);
+    bool configureProxyAdvertisingPayload(const char* deviceName);
+    void stageProxyName(const char* name);
+    bool applyPendingProxyName();
     void adoptV1AdvertisedNameForProxy(const char* advertisedName);
     bool allocateProxyQueues();
     void releaseProxyQueues();

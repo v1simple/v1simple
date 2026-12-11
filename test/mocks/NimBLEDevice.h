@@ -99,6 +99,7 @@ struct MockNimBLEState {
     uint16_t scanResponseAppearance = 0;
     bool advertising = false;
     bool refuseAdvertisingStop = false;
+    bool refuseScanResponseData = false;
     uint8_t bondCount = 0;
     bool bonded = false;
     uint32_t deleteBondCalls = 0;
@@ -635,13 +636,16 @@ private:
 
 class NimBLEAdvertising {
 public:
-    void setAdvertisementData(const NimBLEAdvertisementData& data) {
+    bool setAdvertisementData(const NimBLEAdvertisementData& data) {
         g_mock_nimble_state.advertisementName = data.name();
         g_mock_nimble_state.advertisementAppearance = data.appearance();
+        return true;
     }
-    void setScanResponseData(const NimBLEAdvertisementData& data) {
+    bool setScanResponseData(const NimBLEAdvertisementData& data) {
+        if (g_mock_nimble_state.refuseScanResponseData) return false;
         g_mock_nimble_state.scanResponseName = data.name();
         g_mock_nimble_state.scanResponseAppearance = data.appearance();
+        return true;
     }
     void setMinInterval(uint16_t interval) {
         g_mock_nimble_state.minInterval = interval;
@@ -687,8 +691,9 @@ class NimBLEDevice {
 public:
     static void init(const char*) {}
     static void deinit(bool = false) {}
-    static void setDeviceName(const char* name) {
+    static bool setDeviceName(const char* name) {
         g_mock_nimble_state.deviceName = name ? name : "";
+        return true;
     }
     static void setPower(int) {}
     static bool setDefaultPhy(uint8_t, uint8_t) { return true; }

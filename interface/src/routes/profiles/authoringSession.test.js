@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from './+page.svelte';
 import AutoPush from '../autopush/+page.svelte';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
-import fixtures from '../../test/fixtures/wifi-api.json';
+import { baseline as slotCatalog } from '../autopush/slotTestDevice.js';
 
 const EDIT_REVISION = savedProfileBody().editRevision;
 const NEXT_REVISION = '0123456789abcde0';
@@ -18,9 +18,7 @@ function install(overrides = []) {
         { method: 'GET', match: '/api/v1/profile?', respond: jsonResponse(savedProfileBody({
             schemaVersion: 4, name: 'Daily', description: 'Original', settings: { bytes: [255,255,255,255,255,255], xBand: true }
         })) },
-        { method: 'GET', match: '/api/autopush/slots', respond: jsonResponse({
-            ...fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body, schemaVersion: 4
-        }) }
+        { method: 'GET', match: '/api/autopush/slots', respond: jsonResponse(slotCatalog()) }
     ]);
 }
 function pending() {

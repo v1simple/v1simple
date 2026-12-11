@@ -845,6 +845,25 @@ void test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
 }
 
+void test_shortened_proxy_name_preserves_complete_utf8_characters() {
+    V1BLEClient client;
+    client.proxyServerInitialized_ = client.initProxyServer("V1-Proxy");
+    // The last code point of the saved name straddles the 29-byte scan field.
+    const std::string car = "\xF0\x9F\x9A\x97";
+    const std::string prefix(27, 'a');
+    const auto fullName = prefix + car;
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, fullName.c_str()));
+    TEST_ASSERT_EQUAL_STRING(fullName.c_str(), g_mock_nimble_state.deviceName.c_str());
+    TEST_ASSERT_EQUAL_STRING(prefix.c_str(), g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_FALSE(g_mock_nimble_state.scanResponseNameComplete);
+
+    // A whole character ending exactly at 29 bytes fits as a complete name.
+    const auto exactFit = std::string(25, 'a') + car;
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true, exactFit.c_str()));
+    TEST_ASSERT_EQUAL_STRING(exactFit.c_str(), g_mock_nimble_state.scanResponseName.c_str());
+    TEST_ASSERT_TRUE(g_mock_nimble_state.scanResponseNameComplete);
+}
+
 void test_recovered_proxy_name_replaces_the_provisional_radio_name() {
     V1BLEClient client;
     client.proxyServerInitialized_ = client.initProxyServer("V1-Proxy");
@@ -1975,6 +1994,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_proxy_app_disconnect_only_clears_state_when_drained);
     RUN_TEST(test_proxy_advertising_downshifts_from_fast_to_slow_cadence);
     RUN_TEST(test_proxy_advertising_window_stays_expired_while_advertising_is_suppressed);
+    RUN_TEST(test_shortened_proxy_name_preserves_complete_utf8_characters);
     RUN_TEST(test_recovered_proxy_name_replaces_the_provisional_radio_name);
     RUN_TEST(test_default_settings_sync_preserves_the_adopted_detector_name);
     RUN_TEST(test_proxy_default_name_adopts_v1_advertised_name);

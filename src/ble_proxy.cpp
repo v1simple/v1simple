@@ -1,6 +1,7 @@
 #include "ble_client.h"
 #include "ble_internals.h"
 #include "config.h"
+#include "utf8_prefix.h"
 #include <esp_heap_caps.h>
 #ifndef UNIT_TEST
 #include <esp_timer.h>
@@ -363,7 +364,10 @@ bool V1BLEClient::configureProxyAdvertisingPayload(const char* deviceName) {
     if (!advData.setFlags(0x06) || !advData.setCompleteServices(pProxyService_->getUUID())) return false;
     // Keep short names in the primary packet so scanners can identify the proxy.
     advData.setName(deviceName);
-    if (!scanRespData.setName(deviceName)) return false;
+    // NimBLE's byte-wise truncation can split a code point in a saved phone-visible name.
+    const size_t nameBytes = strlen(deviceName);
+    const size_t scanNameBytes = utf8PrefixLength(deviceName, nameBytes, BLE_HS_ADV_MAX_FIELD_SZ);
+    if (!scanRespData.setName(std::string(deviceName, scanNameBytes), scanNameBytes == nameBytes)) return false;
     if (!scanRespData.setAppearance(0x0C80)) {
         // A long name can fill the scan response and only fits there.
         if (!advData.setAppearance(0x0C80)) return false;

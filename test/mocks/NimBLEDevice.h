@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 
 // BLE security / pairing constants
+static constexpr size_t BLE_HS_ADV_MAX_FIELD_SZ = 29;
 static constexpr int BLE_HS_ETIMEOUT            = 13;
 static constexpr int BLE_ERR_AUTH_FAIL          = 0x05;
 static constexpr int BLE_ERR_PINKEY_MISSING     = 0x06;
@@ -95,6 +96,7 @@ struct MockNimBLEState {
     std::string deviceName;
     std::string advertisementName;
     std::string scanResponseName;
+    bool scanResponseNameComplete = false;
     uint16_t advertisementAppearance = 0;
     uint16_t scanResponseAppearance = 0;
     bool advertising = false;
@@ -610,13 +612,15 @@ public:
         appearance_ = appearance;
         return true;
     }
-    bool setName(const char* name) {
-        const size_t length = std::min(name ? std::strlen(name) : size_t{0}, payloadLimit - 2);
+    bool setName(const std::string& name, bool complete = true) {
+        const size_t length = std::min(name.size(), payloadLimit - 2);
         if (!appendField(length)) return false;
-        name_.assign(name ? name : "", length);
+        name_.assign(name, 0, length);
+        complete_ = complete && length == name.size();
         return true;
     }
     const std::string& name() const { return name_; }
+    bool nameComplete() const { return complete_; }
     uint16_t appearance() const { return appearance_; }
 
 private:
@@ -631,6 +635,7 @@ private:
     }
 
     std::string name_;
+    bool complete_ = false;
     uint16_t appearance_ = 0;
 };
 
@@ -644,6 +649,7 @@ public:
     bool setScanResponseData(const NimBLEAdvertisementData& data) {
         if (g_mock_nimble_state.refuseScanResponseData) return false;
         g_mock_nimble_state.scanResponseName = data.name();
+        g_mock_nimble_state.scanResponseNameComplete = data.nameComplete();
         g_mock_nimble_state.scanResponseAppearance = data.appearance();
         return true;
     }

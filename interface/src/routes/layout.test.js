@@ -18,6 +18,7 @@ import Layout from './+layout.svelte';
 import Dashboard from './+page.svelte';
 import AudioPage from './audio/+page.svelte';
 import DisplayPage from './colors/+page.svelte';
+import ObdPage from './obd/+page.svelte';
 import fixtures from '../test/fixtures/wifi-api.json';
 
 function setPath(path) {
@@ -442,6 +443,44 @@ describe('root layout', () => {
             finishWrite();
             dashboard.unmount();
             layout.unmount();
+        }
+    });
+
+    it.each([true, false])('finishes the OBD toggle before Exit (confirmed: %s)', async (confirmed) => {
+        const endpoint = '/api/obd/config';
+        const initial = fixtures.scenarios.obd_config_invalid_value['GET /api/obd/config'][0].body;
+        const receipt = Promise.withResolvers();
+        const readback = Promise.withResolvers();
+        const write = vi.fn(() => receipt.promise);
+        const readSaved = vi.fn(() => readback.promise);
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        installFixtureFetchMock('frontend_core_routes', [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/obd/devices', respond: jsonResponse({ devices: [] }) },
+            { method: 'GET', match: endpoint, respond: () => write.mock.calls.length ? readSaved() : jsonResponse(initial) },
+            { method: 'POST', match: endpoint, respond: write },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(ObdPage);
+        try {
+            await fireEvent.click(await screen.findByRole('checkbox', { name: /enable obd/i }));
+            expect(JSON.parse(write.mock.calls[0][0].init.body)).toEqual({ enabled: false });
+            await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+            expect(reboot).not.toHaveBeenCalled();
+            receipt.resolve(jsonResponse({ success: true }));
+            await waitFor(() => expect(readSaved).toHaveBeenCalledOnce());
+            expect(reboot).not.toHaveBeenCalled();
+            readback.resolve(jsonResponse({ ...initial, enabled: !confirmed }));
+            if (confirmed) {
+                await waitFor(() => expect(reboot).toHaveBeenCalledOnce());
+            } else {
+                await screen.findByText(/Save could not be confirmed/);
+                expect(reboot).not.toHaveBeenCalled();
+            }
+        } finally {
+            receipt.resolve(jsonResponse({ success: true }));
+            readback.resolve(jsonResponse(initial));
         }
     });
 

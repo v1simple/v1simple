@@ -1,3 +1,5 @@
+import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
+
 // Each page owns its values and validation. Each instance owns one immediate
 // write followed by authoritative readback, including ambiguous write results.
 export function createImmediateConfig({ read, write, validateAndApply, name }) {
@@ -30,7 +32,7 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
         return loaded;
     }
 
-    async function save(fields, successText) {
+    async function saveAndReadBack(fields, successText) {
         if (phase !== 'ready') return false;
         const submitted = { ...fields };
         const epoch = publicationEpoch;
@@ -72,7 +74,7 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
         get canEdit() { return phase === 'ready'; },
         get message() { return message; },
         load,
-        save,
+        save: (fields, successText) => trackDeviceSettingsSave(saveAndReadBack(fields, successText)),
         dispose
     };
 }

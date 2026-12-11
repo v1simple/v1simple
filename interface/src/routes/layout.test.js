@@ -16,6 +16,8 @@ vi.mock('$app/state', async () => {
 import { page } from '$app/state';
 import Layout from './+layout.svelte';
 import Dashboard from './+page.svelte';
+import AudioPage from './audio/+page.svelte';
+import fixtures from '../test/fixtures/wifi-api.json';
 
 function setPath(path) {
     page.url.href = new URL(path, 'http://localhost').href;
@@ -439,6 +441,46 @@ describe('root layout', () => {
             finishWrite();
             dashboard.unmount();
             layout.unmount();
+        }
+    });
+
+    it.each([0, 72])('waits for the saved speaker volume before Exit (device reads back %i)', async (volume) => {
+        const baseline = fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body;
+        const acknowledgement = Promise.withResolvers();
+        const readback = Promise.withResolvers();
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        const write = vi.fn(() => acknowledgement.promise);
+        const readSavedVolume = vi.fn(() => readback.promise);
+        installFixtureFetchMock('frontend_core_routes', [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/audio/settings', respond: () =>
+                write.mock.calls.length ? readSavedVolume() : jsonResponse(baseline) },
+            { method: 'POST', match: '/api/audio/settings', respond: write },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(AudioPage);
+        try {
+            const slider = await screen.findByRole('slider', { name: /^volume level/i });
+            await fireEvent.input(slider, { target: { value: '0' } });
+            await fireEvent.click(screen.getByRole('button', { name: 'Save Audio Settings' }));
+            expect(write.mock.calls[0][0].init.body.get('voiceVolume')).toBe('0');
+            await fireEvent.click(screen.getByRole('button', { name: 'Exit maintenance' }));
+            expect(reboot).not.toHaveBeenCalled();
+            acknowledgement.resolve(jsonResponse({ success: true }));
+            await waitFor(() => expect(readSavedVolume).toHaveBeenCalledOnce());
+            expect(reboot).not.toHaveBeenCalled();
+            readback.resolve(jsonResponse({ ...baseline, voiceVolume: volume }));
+            if (volume === 0) {
+                await waitFor(() => expect(reboot).toHaveBeenCalledTimes(1));
+            } else {
+                await screen.findByText(/Save could not be confirmed/);
+                expect(screen.getByRole('button', { name: 'Exit maintenance' })).toBeEnabled();
+                expect(reboot).not.toHaveBeenCalled();
+            }
+        } finally {
+            acknowledgement.resolve(jsonResponse({ success: true }));
+            readback.resolve(jsonResponse(baseline));
         }
     });
 

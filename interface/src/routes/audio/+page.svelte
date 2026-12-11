@@ -1,5 +1,6 @@
 <script>
     import { onMount } from 'svelte';
+    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
@@ -59,8 +60,10 @@
             pendingReadback = null;
             if (submitted?.changes.some(([key, value]) => canonical[key] !== value)) {
                 message = { type: 'warning', text: 'The device reports different audio settings. Review the reloaded values.' };
+                return false;
             } else if (submitted && !submitted.acknowledged) {
                 message = { type: 'warning', text: 'Save reply was lost or unreadable. Current audio settings reloaded.' };
+                return false;
             } else {
                 message = submitted ? { type: 'success', text: 'Audio settings saved!' } : null;
             }
@@ -98,7 +101,7 @@
             }
             submitted.acknowledged = response?.data?.success === true;
             pendingReadback = submitted;
-            await fetchSettings();
+            return await fetchSettings();
         } finally {
             saving = false;
         }
@@ -584,7 +587,7 @@
         {/if}
         <button
             class="btn btn-block btn-primary"
-            onclick={saveSettings}
+            onclick={() => trackDeviceSettingsSave(saveSettings())}
             disabled={saving || !changes.length}
         >
             {#if saving}

@@ -285,6 +285,129 @@ class AudioOracleTests(unittest.TestCase):
                 audio.read_recording(path)
 
 
+class LaserCountOracleTests(unittest.TestCase):
+    short = ("band_laser", "dir_ahead")
+    full = (*short, "digit_2", "bogeys")
+    radar = ("band_k", "dir_ahead", "digit_2", "bogeys")
+
+    @staticmethod
+    def capture(words, **options):
+        clips = [audio.decode_mulaw((audio.ASSETS / (name + ".mul")).read_bytes()) for name in words]
+        samples = recording(clips, **options)
+        return samples, (round(2.6 * audio.SAMPLE_RATE), len(samples))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.controls = []
+        for gain, echo in ((.25, False), (.30, True)):
+            samples, observation = cls.capture(cls.radar, gain=gain, echo=echo)
+            cls.controls.append(audio.count_reference_observation(samples, observation=observation,
+                                                                   clip_names=cls.radar))
+
+    def grade(self, samples, interval, count=True):
+        return audio.laser_count_observation(samples, observation=interval, expected_count=count,
+                                            count_reference=self.controls)
+
+    def test_release_and_fixed_hypotheses_grade_the_same_audio_oppositely(self):
+        for control in self.controls:
+            self.assertEqual(control["result"], "PASS", control)
+            self.assertGreater(control["signal_rms"], control["baseline_rms"])
+        for echo in (False, True):
+            for has_count, words in ((False, self.short), (True, self.full)):
+                data, interval = self.capture(words, echo=echo)
+                for expected in (False, True):
+                    with self.subTest(echo=echo, words=words, expected=expected):
+                        result = self.grade(data, interval, count=expected)
+                        self.assertEqual(result["result"], "PASS" if has_count == expected else "FAIL", result)
+                        self.assertEqual(result["observed_words"], list(words))
+                        self.assertEqual(result["observed_count"], 2 if has_count else 0)
+                        if has_count:
+                            noun = result["two_bogeys"]["clip_identity"][-1]
+                            self.assertNotEqual(noun["competitor"], "bogeys")
+                            self.assertTrue((audio.ASSETS / (noun["competitor"] + ".mul")).is_file())
+                            self.assertGreaterEqual(noun["margin"], audio.MIN_IDENTITY_MARGIN)
+                        else:
+                            self.assertEqual(result["suffix_quiet"]["significant_sound_events"], [])
+
+    def test_other_numbers_must_form_their_own_complete_phrases(self):
+        for value in range(17):
+            if value == 2:
+                continue
+            number = f"digit_{value}" if value < 10 else f"tens_{value}"
+            words = (*self.short, number, "bogeys")
+            samples, interval = self.capture(words, echo=True)
+            with self.subTest(count=value):
+                result = self.grade(samples, interval)
+                self.assertEqual(result["result"], "FAIL", result)
+                self.assertEqual(result["observed_words"], list(words))
+                self.assertEqual(result["observed_count"], value)
+                self.assertEqual(self.grade(samples, interval, count=False)["result"], "FAIL")
+
+    def test_partial_reordered_duplicate_or_wrong_direction_is_inconclusive(self):
+        for words in ((*self.short, "digit_2"), (*self.short, "bogeys"), (*self.short, "bogeys", "digit_2"),
+                      ("band_laser", "dir_side", "digit_2", "bogeys"), (*self.full, *self.full)):
+            samples, interval = self.capture(words)
+            with self.subTest(words=words):
+                result = self.grade(samples, interval, count=False)
+                self.assertEqual(result["result"], "INCOMPLETE", result)
+                self.assertIsNone(result["observed_count"])
+
+    def test_only_the_admitted_cue_can_supply_a_target_or_count(self):
+        samples, _ = self.capture(self.full)
+        # Only the first asset starts in this cue. Its suffix is outside.
+        first = round(2.6 * audio.SAMPLE_RATE)
+        for end in (3.0, 3.8, 4.2):
+            result = self.grade(samples, (first, round(end * audio.SAMPLE_RATE)))
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertIsNone(result["observed_count"])
+        # Long enough for a whole phrase. Put the real phrase immediately
+        # beyond the right boundary, then immediately before the left one.
+        quiet = np.random.default_rng(71).normal(0, .00005, 3 * audio.SAMPLE_RATE)
+        late = np.r_[samples[:3*audio.SAMPLE_RATE], quiet, samples[3*audio.SAMPLE_RATE:]]
+        early_end = 3 * audio.SAMPLE_RATE + sum((audio.ASSETS / (n + ".mul")).stat().st_size for n in self.full)
+        for data, interval in ((late, (first, 6 * audio.SAMPLE_RATE)), (samples, (early_end, len(samples)))):
+            result = self.grade(data, interval)
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertIsNone(result["observed_count"])
+
+    def test_weak_capture_partial_dropout_and_noisy_tail_cannot_prove_an_omission(self):
+        clean, interval = self.capture(self.short)
+        rate = audio.SAMPLE_RATE
+        rng = np.random.default_rng(52)
+        bad_tail = clean.copy()
+        bad_tail[5*rate:5*rate + rate//3] = rng.normal(0, .015, rate//3)
+        dropout = clean.copy()
+        dropout[5*rate:5*rate + rate//3] = 2 / 32768
+        weak, weak_interval = self.capture(self.full, gain=.004, noise=.002)
+        for samples, window in ((np.zeros_like(clean), interval), (rng.normal(0, .001, len(clean)), interval),
+                                (bad_tail, interval), (dropout, interval), (weak, weak_interval)):
+            result = self.grade(samples, window, count=False)
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertIsNone(result["observed_count"])
+
+    def test_missing_or_failed_positive_controls_leave_both_hypotheses_open(self):
+        samples, interval = self.capture(self.short)
+        wrong, other_interval = self.capture(self.radar[:-1])
+        failed = audio.count_reference_observation(wrong, observation=other_interval, clip_names=self.radar)
+        self.assertEqual(failed["result"], "INCOMPLETE", failed)
+        for controls in ([], self.controls[:1], [self.controls[0], failed]):
+            result = audio.laser_count_observation(samples, observation=interval, expected_count=True,
+                                                  count_reference=controls)
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertIsNone(result["observed_count"])
+
+    def test_faint_count_words_below_quiet_limit_cannot_fill_a_short_control(self):
+        clips = [audio.decode_mulaw((audio.ASSETS / (name + ".mul")).read_bytes()) for name in self.full]
+        faint = [clip.astype(float) * .01 for clip in clips[2:]]
+        pause = np.zeros(audio.SAMPLE_RATE)
+        for tail in (faint, [pause, *faint], [pause, faint[-1]]):
+            samples = recording([*clips[:2], *tail])
+            result = self.grade(samples, (round(2.6 * audio.SAMPLE_RATE), len(samples)), count=False)
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertIsNone(result["observed_count"])
+            self.assertGreaterEqual(result["possible_suffix_word"]["score"], audio.MIN_CLIP_SCORE)
+
+
 class MicrophoneLifecycleTests(unittest.TestCase):
     def recorder(self, directory):
         with patch.object(audio.shutil, "which", return_value="/bin/echo"):

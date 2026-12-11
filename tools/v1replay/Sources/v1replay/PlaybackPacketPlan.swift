@@ -33,16 +33,17 @@ extension V1 {
              includeAlertTable: Bool = true) {
             let includeModeBits = !header.usesFixtureCompatibility
             let rows: [(Kind, [UInt8])]
-            if sample.alerts.isEmpty {
+            let table = sample.alertTableRows
+            if table.isEmpty {
                 rows = [(
                     .alertRow(index: 0, count: 0),
                     AlertRow.empty().packet(header: header, checksum: checksum)
                 )]
             } else {
-                rows = sample.alerts.enumerated().map { index, alert in
+                rows = table.enumerated().map { index, alert in
                     let row = AlertRow.row(
                         index: index + 1,
-                        count: sample.alerts.count,
+                        count: table.count,
                         bars: alert.strength,
                         band: alert.band,
                         direction: alert.direction,
@@ -52,7 +53,7 @@ extension V1 {
                         photoType: alert.photoType
                     )
                     return (
-                        .alertRow(index: index + 1, count: sample.alerts.count),
+                        .alertRow(index: index + 1, count: table.count),
                         row.packet(header: header, checksum: checksum)
                     )
                 }

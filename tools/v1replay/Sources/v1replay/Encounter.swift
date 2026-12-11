@@ -11,6 +11,7 @@ import Foundation
 private struct EncounterFile: Decodable {
     let band: String
     let frequencyMHz: Int
+    let laserDisplayOnly: Bool?
     let samples: [Sample]
 
     struct Sample: Decodable {
@@ -276,6 +277,7 @@ struct TimedSample {
     let phase: String
     let muted: Bool
     let alerts: [ReplayAlert]
+    let laserDisplayOnly: Bool
     let detectorVolume: DetectorVolume?
     let detectorMode: V1.ModeGlyph?
     let scenarioArrowBlink: Bool
@@ -286,6 +288,7 @@ struct TimedSample {
          phase: String,
          muted: Bool,
          alerts: [ReplayAlert],
+         laserDisplayOnly: Bool = false,
          detectorVolume: DetectorVolume? = nil,
          detectorMode: V1.ModeGlyph? = nil,
          scenarioArrowBlink: Bool = false,
@@ -302,6 +305,7 @@ struct TimedSample {
         self.phase = phase
         self.muted = muted
         self.alerts = alerts
+        self.laserDisplayOnly = laserDisplayOnly
         self.detectorVolume = detectorVolume
         self.detectorMode = detectorMode
         self.scenarioArrowBlink = scenarioArrowBlink
@@ -317,12 +321,22 @@ struct TimedSample {
         return alerts.filter { !$0.isPriority }
     }
 
+    // Gen2 reports laser on the display independently of its radar table.
+    // A previously active radar row keeps its wire priority when laser appears.
+    var alertTableRows: [ReplayAlert] {
+        guard laserDisplayOnly, priorityAlert?.band.mask == V1.Band.laser.mask else { return alerts }
+        return alerts.filter { $0.band.mask != V1.Band.laser.mask }.enumerated().map {
+            $0.element.withPriority($0.offset == 0)
+        }
+    }
+
     func replacingAlerts(_ replacement: [ReplayAlert]) -> TimedSample {
         return TimedSample(
             offset: offset,
             phase: phase,
             muted: muted,
             alerts: replacement,
+            laserDisplayOnly: laserDisplayOnly,
             detectorVolume: detectorVolume,
             detectorMode: detectorMode,
             scenarioArrowBlink: replacement.isEmpty ? false : scenarioArrowBlink,
@@ -334,6 +348,7 @@ struct TimedSample {
     fileprivate func hasSameState(as other: TimedSample) -> Bool {
         guard phase == other.phase,
               muted == other.muted,
+              laserDisplayOnly == other.laserDisplayOnly,
               detectorVolume == other.detectorVolume,
               detectorMode == other.detectorMode,
               scenarioArrowBlink == other.scenarioArrowBlink,
@@ -456,10 +471,17 @@ struct Encounter {
                     return ReplayAlert(band: rowBand, frequencyMHz: UInt16(row.frequencyMHz),
                         strength: row.strength, direction: rowDirection, isPriority: row.priority)
                 }
+                if file.laserDisplayOnly == true && alerts.contains(where: { $0.band.mask == V1.Band.laser.mask && !$0.isPriority }) {
+                    throw ReplayError.message("a display-only laser must be the display priority")
+                }
                 timed.append(TimedSample(offset: offsets[index],
                     phase: sample.phaseIndex.map { "external_\($0)" } ?? "external",
-                    muted: (sample.muteState ?? "") == mutedWhen, alerts: alerts, sourceIndex: index))
+                    muted: (sample.muteState ?? "") == mutedWhen, alerts: alerts,
+                    laserDisplayOnly: file.laserDisplayOnly == true, sourceIndex: index))
                 continue
+            }
+            if file.laserDisplayOnly == true {
+                throw ReplayError.message("display-only laser input requires structured alert rows")
             }
             guard (0...8).contains(sample.strength) else {
                 throw ReplayError.message("external replay input contains an invalid strength")
@@ -606,6 +628,7 @@ struct Encounter {
                         phase: sample.phase,
                         muted: sample.muted,
                         alerts: sample.alerts,
+                        laserDisplayOnly: sample.laserDisplayOnly,
                         detectorVolume: sample.detectorVolume,
                         detectorMode: sample.detectorMode,
                         scenarioArrowBlink: sample.scenarioArrowBlink,

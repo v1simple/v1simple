@@ -18,6 +18,7 @@ from behavior_audio import (NOISE_BASELINE_POLICY, NOISE_BASELINE_SAMPLES, NOISE
                             read_recording, reference_clips, silence_limits, silence_observation, verify_native_recording)
 from behavior_capture import (CaptureError, RecordedFrames, ReplaySession, accepted_capture_replies, is_idle_notification,
                               terminal_clear_bundle, verified_replay_delivery)
+from laser_count_recipe import laser_cases
 from behavior_mute import CRITERION as DETECTOR_MUTE_CRITERION, grade_post_phrase_speech, grade_suppressed_voice
 from behavior_state import Incomplete, atomic_json
 from behavior_visual import evaluate_clearance, observe_frame, observe_warning_frame
@@ -91,13 +92,16 @@ ARTIFACTS = ("replay/audio-input.json", "replay/replay_scenario.json", "replay/b
 
 
 def audio_patch(case):
-    return {"voiceAlertMode": 3, "voiceVolume": case["speaker"], "voiceDirectionEnabled": True,
-            "announceBogeyCount": False, "announceSecondaryAlerts": False,
+    return {"voiceAlertMode": case.get("voice_mode", 3), "voiceVolume": case["speaker"], "voiceDirectionEnabled": True,
+            "announceBogeyCount": case.get("announce_count", False), "announceSecondaryAlerts": False,
             "muteVoiceIfVolZero": True, "alertVolumeFadeEnabled": False,
             "speedMuteEnabled": False, "speedMuteVoice": False, "stealthEnabled": False}
 
 
 def authored_input(case):
+    if "announce_count" in case:
+        from laser_count_recipe import laser_input
+        return laser_input(case)
     # Twenty-eight repeated live tables span nine seconds. The owned paused
     # session supplies the preceding three-second connected-idle control.
     return {"band": case["band"], "frequencyMHz": case["frequency"], "samples": [
@@ -121,6 +125,9 @@ def configure(runner, case):
     runner.mode("maintenance")
     audio = runner.http.request("/api/audio/settings")
     patch = audio_patch(case)
+    if "announce_count" in case:
+        require(type(audio.get("voiceVolume")) is int and 0 < case["speaker"] <= min(50, audio["voiceVolume"]),
+                "Laser-count acquisition cannot increase the current DUT voice level")
     runner.journal.audio_intent(audio, patch)
     actual = one_write_readback(runner.http, "/api/audio/settings", patch, {**audio, **patch})
     slots = runner.http.request("/api/autopush/slots")
@@ -149,18 +156,21 @@ def run_audio_cases(runner):
     device = getattr(runner.args, "microphone", None)
     if not device or getattr(runner.args, "real_v1_off", False) is not True:
         raise Incomplete("Audio acceptance requires an explicit microphone and real-V1-off admission")
-    if runner.camera is None or runner.capture_finished:
+    if runner.args.suite != "laser-count" and (runner.camera is None or runner.capture_finished):
         raise Incomplete("Audio acceptance requires the admitted continuous camera")
     runner.plan["noise_baseline_policy"] = NOISE_BASELINE_POLICY
     runner.plan["audio"] = []
     recipe = "k-volume" if runner.args.suite == "k-volume" else "audio"
+    if runner.args.suite == "laser-count":
+        recipe = "laser-count"
     runner.plan["audio_case_set"] = recipe
     level = listening_level(runner.journal.value["baseline"]["backup"]["voiceVolume"])
     runner.plan["audio_level_policy"] = "saved_capped_at_50"
     runner.plan["detector_mute_criterion"] = DETECTOR_MUTE_CRITERION
     runner.plan["post_phrase_policy"] = POST_PHRASE_POLICY
     previous_boot = None
-    for case in cases_at_level(recipe, level):
+    cases = cases_at_level(recipe, level) if recipe != "laser-count" else laser_cases(level)
+    for case in cases:
         previous_boot = collect_audio_phase(runner, case, device, previous_boot)
     return []
 
@@ -235,7 +245,7 @@ def collect_audio_phase(runner, case, device, previous_boot):
     atomic_json(directory / "phase.json", proof)
     item.update(completed=True, bundle_sha256=file_sha(directory / "phase.json"))
     atomic_json(runner.directory / "observations.json", runner.plan)
-    if case["speaker"] and case["detector"]:
+    if case["speaker"] and case["detector"] and runner.args.suite != "laser-count":
         # Give the operator a measured answer as soon as this real encounter
         # finishes. Final grading still reopens the original sound and video.
         observed, samples, clips, delivery = validate_phase(
@@ -355,15 +365,20 @@ def validate_phase(directory, item, case, identity):
             "Audio cue is not bound to the freshly captured replay session")
     replay = load_json(base / "replay/behavior_replay_result.json")
     delivery = verified_replay_delivery(replay, base / "replay/replay_scenario.json")
-    require(delivery["completed_runs"] == 1 and delivery["requested_stimuli"] == 28,
+    authored = authored_input(case)
+    require(delivery["completed_runs"] == 1 and delivery["requested_stimuli"] == len(authored["samples"]),
             "Audio phase must contain exactly one complete authored encounter")
     resolved = load_json(base / "replay/replay_scenario.json")
-    for index, sample in enumerate(resolved["samples"]):
-        alerts = sample.get("alerts", [])
-        require(sample.get("offsetSeconds") == index / 3 and sample.get("muted") is False and len(alerts) == 1
-                and alerts[0].get("frequencyMHz") == case["frequency"] and alerts[0].get("strength") == 6
-                and alerts[0].get("direction") == "FRONT" and alerts[0].get("priority") is True
-                and alerts[0].get("junk") is False, "Resolved audio stimulus differs from its authored control")
+    if "announce_count" in case:
+        from laser_count_recipe import verify_laser_delivery
+        verify_laser_delivery(authored, resolved, replay["events"])
+    else:
+        for index, sample in enumerate(resolved["samples"]):
+            alerts = sample.get("alerts", [])
+            require(sample.get("offsetSeconds") == index / 3 and sample.get("muted") is False and len(alerts) == 1
+                    and alerts[0].get("frequencyMHz") == case["frequency"] and alerts[0].get("strength") == 6
+                    and alerts[0].get("direction") == "FRONT" and alerts[0].get("priority") is True
+                    and alerts[0].get("junk") is False, "Resolved audio stimulus differs from its authored control")
     events = replay["events"]
     accepted_display_volume(events, case["detector"])
     requests = [row for row in events if row.get("state") == "stimulus_requested"]
@@ -476,9 +491,11 @@ def validate_phase(directory, item, case, identity):
     return proof, samples, clips, delivery
 
 
-def acoustic_observation(proof, samples, delivery):
-    start = delivery["phase_intervals"][0]["start_ns"]
-    end = proof["tail"]["observed_until_ns"]
+def acoustic_observation(proof, samples, delivery, *, start=None, end=None):
+    if start is None:
+        start = delivery["phase_intervals"][0]["start_ns"]
+    if end is None:
+        end = proof["tail"]["observed_until_ns"]
     earliest, latest = proof["audio_origin_bounds_ns"]
     # Both endpoints must be inside the verified host interval for every
     # possible native-clock origin. Keep the pre-replay PCM for noise calibration.

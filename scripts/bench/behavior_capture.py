@@ -662,7 +662,10 @@ def verified_replay_delivery(result: dict[str, Any], scenario_path: Path) -> dic
                 and [{key: row.get(key) for key in (*fields, "bars")} for row in actual_alerts] == authored,
                 "requested alert table was filtered or changed from the authored scenario")
         notifications = request.get("notifications")
-        table_rows = max(1, len(authored))
+        # A V1 display laser is independent of the radar-only 0x43 table.
+        table = ([row for row in authored if row["band"] != "laser"]
+                 if sample.get("laserDisplayOnly") is True else authored)
+        table_rows = max(1, len(table))
         require(isinstance(notifications, list) and len(notifications) == table_rows + 1,
                 "complete alert table and display packet were not requested")
         table_ns = None
@@ -683,8 +686,8 @@ def verified_replay_delivery(result: dict[str, Any], scenario_path: Path) -> dic
                     and payload == received_payload and event.get("payloadSha256") == hashlib.sha256(payload).hexdigest()
                     and event["hostMonotonicNs"] >= when, "accepted bytes/channel/time differ from request")
             if ordinal < table_rows:
-                require(notification.get("kind") == "alert_row" and notification.get("alertRowCount") == len(authored)
-                        and notification.get("alertRowIndex") == (ordinal + 1 if authored else 0)
+                require(notification.get("kind") == "alert_row" and notification.get("alertRowCount") == len(table)
+                        and notification.get("alertRowIndex") == (ordinal + 1 if table else 0)
                         and payload[3] == 0x43, "accepted table row identity is incomplete")
                 table_ns = event["hostMonotonicNs"]
             else:

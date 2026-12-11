@@ -68,6 +68,9 @@ def required_checks(suite: str, *, profile_option="laser") -> set[str]:
         checks.update(f"clearance-{persist}_primary_{index}" for persist in (0, 3) for index in (0, 1))
     if suite in ("profiles", "acceptance"):
         checks.update("profiles_" + action for action in ("create", "edit", "collision", "retention", "delete"))
+    if suite == "laser-count":
+        from laser_count_recipe import LABELS
+        checks.update(LABELS)
     if suite in AUDIO_SUITES:
         checks.update(audio_check_names("k-volume" if suite == "k-volume" else "audio"))
     if suite == "warning":
@@ -1237,7 +1240,7 @@ class Runner:
                         self.camera = CaptureSession(self.directory / "camera")
                         self.camera.start()
                         self.mode("maintenance")
-                if self.args.suite not in JBV1_SUITES:
+                if self.args.suite not in (*JBV1_SUITES, "laser-count"):
                     self.browser_open()
                 if self.args.suite in ("profiles", "acceptance"):
                     self.profiles()
@@ -1245,7 +1248,10 @@ class Runner:
                     self.colors()
                 if self.args.suite in ("all", "clearance", "acceptance"):
                     self.clearance()
-                if self.args.suite in AUDIO_SUITES:
+                if self.args.suite == "laser-count":
+                    self.plan.update(laser_count_firmware=self.args.laser_count_identity, microphone=self.args.microphone)
+                    atomic_json(self.directory / "observations.json", self.plan)
+                if self.args.suite in (*AUDIO_SUITES, "laser-count"):
                     from behavior_audio_runner import run_audio_cases
                     self.checks.extend(run_audio_cases(self))
                 if self.args.suite == "warning":
@@ -1385,6 +1391,13 @@ class Runner:
                     self.checks.extend(analyze_timing_train(self.directory))
             except Exception as exc:
                 error = error or f"Visual analysis incomplete: {exc}"
+        if self.args.command == "run" and self.args.suite == "laser-count":
+            from laser_count_recipe import analyze_laser_count
+            self.checks.extend(analyze_laser_count(self.directory))
+            if restoration != "verified" or cleanup_errors:
+                for row in self.checks:
+                    row["result"] = "INCOMPLETE"
+                    row.setdefault("incomplete", []).append("DUT return was not verified")
         if self.args.command == "run":
             expected = selected_required_checks(self.args)
             names = [row.get("check") for row in self.checks if row.get("check") in expected]
@@ -1765,12 +1778,13 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     parser.add_argument("--port")
     parser.add_argument("--git", default="")
     parser.add_argument("--image", default="")
+    parser.add_argument("--laser-count-firmware", type=Path, help="application binary for the focused laser-count run")
     parser.add_argument("--firmware", help="retained qualified firmware.bin with sibling identity.json")
     parser.add_argument("--release-package", type=Path, help="extracted qualified standard release")
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
-    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "acceptance", "warning", *JBV1_SUITES), default="all")
+    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "laser-count", "acceptance", "warning", *JBV1_SUITES), default="all")
     from jbv1_profile_options import SELECTABLE_KEYS
     parser.add_argument("--jbv1-profile-option", choices=SELECTABLE_KEYS, action="append",
                         help="selected generated-profile checkbox for jbv1-profiles run (default: laser)")
@@ -1834,6 +1848,13 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         parser.error("analysis-dir is an analyze-only destination")
     if args.release_package and (args.command != "run" or args.candidate_manifest or args.firmware):
         parser.error("--release-package is a separate run-only candidate selection")
+    if args.laser_count_firmware and (args.command != "run" or args.suite != "laser-count"):
+        parser.error("--laser-count-firmware requires a laser-count run")
+    if args.command == "run" and args.suite == "laser-count":
+        if not args.laser_count_firmware or not args.microphone or not args.real_v1_off:
+            parser.error("laser-count requires --laser-count-firmware, --microphone and --real-v1-off")
+        from laser_count_recipe import image_identity
+        args.laser_count_identity = image_identity(args.laser_count_firmware, args.git, args.image)
     if args.command == "run" and args.suite in AUDIO_SUITES:
         if not (args.release_package or args.candidate_manifest or args.firmware):
             parser.error(args.suite + " requires a retained qualified candidate manifest or firmware")
@@ -1894,6 +1915,17 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
             plan = json.loads((directory / "observations.json").read_text())
             if not isinstance(plan, dict):
                 raise Incomplete("Recorded observations must contain a JSON object")
+            if plan.get("suite") == "laser-count":
+                if not args.analysis_dir:
+                    raise Incomplete("Laser-count reanalysis needs a separate new --analysis-dir")
+                target = Path(args.analysis_dir).expanduser().absolute()
+                if target == directory or directory in target.parents:
+                    raise Incomplete("Laser-count analysis destination must be outside the original capture")
+                from laser_count_recipe import analyze_laser_count
+                output = private_output(args.analysis_dir)
+                analyze_laser_count(directory, output)
+                result = json.loads((output / "laser-count-result.json").read_text())["result"]
+                return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[result]
             if plan.get("suite") in ("audio", "k-volume"):
                 from behavior_audio_runner import analyze_audio_cases
                 if not args.analysis_dir:
@@ -1935,13 +1967,13 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "laser-count": 1, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
-            if args.suite in ("all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
+            if args.suite in ("all", "clearance", "warning", "laser-count", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not (ROOT / "tools/v1replay/.build/v1replay").is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.release_package or args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)
-            if args.suite in AUDIO_SUITES:
+            if args.suite in (*AUDIO_SUITES, "laser-count"):
                 from behavior_audio import prepare_microphone_recorder
                 prepare_microphone_recorder()
         def stop(_signal, _frame):

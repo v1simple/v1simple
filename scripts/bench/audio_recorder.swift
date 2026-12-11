@@ -307,6 +307,7 @@ final class StopControl: @unchecked Sendable {
 final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     let queue = DispatchQueue(label: "v1simple.audio.capture", qos: .userInitiated)
     private let options: Options
+    private let deviceUID: String
     private let writer: AudioWriter
     private let sidecar: FileHandle
     private let stop: StopControl
@@ -322,7 +323,8 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
     private var lastHost: Int64?
     private var readyHost: Int64?
 
-    init(options: Options, stop: StopControl) throws {
+    init(options: Options, deviceUID: String, stop: StopControl) throws {
+        self.deviceUID = deviceUID
         self.options = options
         self.stop = stop
         let fd = open(options.timing.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
@@ -376,7 +378,7 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
             stop.observed(callback)
             if buffers == 1 {
                 readyHost = nowNS()
-                try emit(["schema_version": 1, "event": "ready", "device": options.device,
+                try emit(["schema_version": 1, "event": "ready", "device": options.device, "device_uid": deviceUID,
                     "source_clock": "avcapture_session_synchronization_clock",
                     "first_host_ns": begin, "ready_host_ns": readyHost!, "source_format": observed.json,
                     "source_duration_s": Double(timeline.frames) / Double(observed.rate),
@@ -410,7 +412,7 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
                 if writer.writer.status == .writing || writer.writer.status == .unknown { writer.writer.cancelWriting() }
                 try? sidecar.close()
             }
-            return ["schema_version": 1, "event": "finished", "device": options.device,
+            return ["schema_version": 1, "event": "finished", "device": options.device, "device_uid": deviceUID,
                 "result": failure == nil ? "CAPTURED" : "INCOMPLETE", "reason": failure ?? "none",
                 "shutdown_reason": shutdown, "source_clock": "avcapture_session_synchronization_clock",
                 "first_host_ns": firstHost as Any? ?? NSNull(), "last_host_ns": lastHost as Any? ?? NSNull(),
@@ -550,7 +552,7 @@ func run(_ options: Options) throws -> Int32 {
     guard session.canAddOutput(output) else { throw AudioFailure.output }
     session.addOutput(output)
     let stop = StopControl()
-    let recorder = try AudioRecorder(options: options, stop: stop)
+    let recorder = try AudioRecorder(options: options, deviceUID: device.uniqueID, stop: stop)
     output.setSampleBufferDelegate(recorder, queue: recorder.queue)
     let runtime = NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { _ in
         stop.request("capture_session_runtime_error")

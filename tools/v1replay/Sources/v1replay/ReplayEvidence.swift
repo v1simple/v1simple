@@ -296,6 +296,7 @@ private struct ResolvedScenarioDocument: Encodable {
         let detectorMode: String?
         let scenarioArrowBlink: Bool
         let bogeyCounterOverride: String?
+        let laserDisplayOnly: Bool?
     }
 
     let schemaVersion = 2
@@ -328,7 +329,8 @@ private struct ResolvedScenarioDocument: Encodable {
                 },
                 detectorMode: sample.detectorMode?.displayCharacter,
                 scenarioArrowBlink: sample.scenarioArrowBlink,
-                bogeyCounterOverride: sample.bogeyCounterOverride?.evidenceName
+                bogeyCounterOverride: sample.bogeyCounterOverride?.evidenceName,
+                laserDisplayOnly: sample.laserDisplayOnly ? true : nil
             )
         }
     }

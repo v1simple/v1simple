@@ -10,11 +10,12 @@ final class V1ExternalMultipleAlertTests: XCTestCase {
          "direction": direction, "priority": priority]
     }
 
-    private func load(_ samples: [[String: Any]]) throws -> Encounter {
+    private func load(_ samples: [[String: Any]], laserDisplayOnly: Bool? = nil) throws -> Encounter {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
         defer { try? FileManager.default.removeItem(at: path) }
-        let input: [String: Any] = ["band": "Ka", "frequencyMHz": 34_700, "samples": samples]
+        var input: [String: Any] = ["band": "Ka", "frequencyMHz": 34_700, "samples": samples]
+        if let laserDisplayOnly { input["laserDisplayOnly"] = laserDisplayOnly }
         try JSONSerialization.data(withJSONObject: input).write(to: path)
         return try Encounter.loadExternal(path: path.path, mutedWhen: "on")
     }
@@ -130,5 +131,36 @@ final class V1ExternalMultipleAlertTests: XCTestCase {
         XCTAssertEqual(projected.alerts.count, 1)
         XCTAssertEqual(projected.priorityAlert?.frequencyMHz, 24_125)
         XCTAssertEqual(projected.priorityAlert?.direction, .rear)
+    }
+
+    func testDisplayOnlyLaserLeavesPriorRadarRowByteForByteIntact() throws {
+        let radar = row(24_150, band: "K", direction: "REAR")
+        let secondary = row(24_150, band: "K", direction: "REAR", priority: false)
+        let laser = row(0, band: "Laser", bars: 8)
+        let samples = [sample([radar]), sample([laser, secondary], offset: 1),
+                       sample([laser], offset: 2)]
+        let encounter = try load(samples, laserDisplayOnly: true).retimed(toHz: 3)
+        let session = V1.Session(config: V1.Session.Config())
+        let plans = encounter.samples.map {
+            V1.PlaybackPacketPlan(sample: session.projectedSample($0), controlState: session.controlState,
+                                  displayOn: true, muted: false, blinkBogey: false, blinkArrow: false)
+        }
+        XCTAssertEqual(plans[1].emissions.map { $0.bytes[3] }, [0x43, 0x31])
+        XCTAssertEqual(plans[0].alertTablePackets, plans[1].alertTablePackets)
+        XCTAssertEqual(payload(plans[1].alertTablePackets[0]).first, 0x11)
+        XCTAssertEqual(payload(plans[1].alertTablePackets[0]).last, 0x80)
+        XCTAssertEqual(payload(plans[2].alertTablePackets[0]).first, 0)
+        for (index, count) in [(1, 2), (2, 1)] {
+            let frame = payload(plans[index].displayPacket)
+            XCTAssertEqual(frame[0], V1.bogeyGlyph(forCount: count))
+            XCTAssertEqual(frame[3], 0x21)
+        }
+        let evidence = try XCTUnwrap(JSONSerialization.jsonObject(with: encounter.resolvedScenarioEvidenceData()) as? [String: Any])
+        let events = try XCTUnwrap(evidence["samples"] as? [[String: Any]])
+        XCTAssertTrue(events.allSatisfy { $0["laserDisplayOnly"] as? Bool == true })
+        let legacy = try load(samples)
+        XCTAssertEqual(legacy.samples[1].alertTableRows.count, 2)
+        XCTAssertThrowsError(try load([sample([radar, row(0, band: "Laser", priority: false)])],
+                                      laserDisplayOnly: true))
     }
 }

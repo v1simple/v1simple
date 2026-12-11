@@ -48,6 +48,13 @@ CLIPS = {
     "k": ("band_k", "tens_24", "digit_1", "tens_50", "dir_ahead"),
     "x": ("band_x", "tens_10", "digit_5", "tens_25", "dir_ahead"),
 }
+# CLIPS describes radar frequency phrases used by the mute classifier.
+LASER_COUNT_CLIPS = {
+    "k_count": ("band_k", "dir_ahead", "digit_2", "bogeys"),
+    "k_behind": ("band_k", "dir_behind"),
+    "laser_count": ("band_laser", "dir_ahead", "digit_2", "bogeys"),
+    "laser_short": ("band_laser", "dir_ahead"),
+}
 
 
 def file_sha(path):
@@ -74,9 +81,10 @@ def decode_mulaw(raw):
 
 
 def reference_clips(root, phrase):
-    if phrase not in CLIPS:
+    words = CLIPS.get(phrase) or LASER_COUNT_CLIPS.get(phrase)
+    if words is None:
         raise ValueError("Unknown authored audio phrase")
-    paths = [Path(root) / (name + ".mul") for name in CLIPS[phrase]]
+    paths = [Path(root) / (name + ".mul") for name in words]
     clips = [decode_mulaw(path.read_bytes()) for path in paths]
     if any(not len(clip) for clip in clips):
         raise Incomplete("Empty reference audio asset")
@@ -203,7 +211,7 @@ def reference_features(raw):
     return clip, features(clip.astype(np.float64) / 32768.0)
 
 
-def clip_identity(recorded, clips, start):
+def clip_identity(recorded, clips, start, *, count_words=False):
     """Require each word to beat its alternatives, including similar K/Ka clips."""
     catalog = {path.stem: reference_features(path.read_bytes()) for path in sorted(ASSETS.glob("*.mul"))}
     identities, offset = [], 0.
@@ -214,9 +222,14 @@ def clip_identity(recorded, clips, start):
         name = names[0]
         scores, positions = {}, {}
         low = max(0, round((start + offset - WORD_ALIGNMENT_S) * ANALYSIS_RATE / HOP))
-        for candidate, (_, expected) in catalog.items():
-            if candidate.split("_", 1)[0] != name.split("_", 1)[0]:
-                continue
+        family = name.split("_", 1)[0]
+        candidates = [word for word in catalog if word.split("_", 1)[0] == family]
+        # "bogeys" has no sibling. Counts can use either numeric family.
+        # Both must beat genuine alternatives from the shipped vocabulary.
+        if len(candidates) == 1 or (count_words and family in ("digit", "tens")):
+            candidates = catalog
+        for candidate in candidates:
+            _, expected = catalog[candidate]
             high = min(len(recorded), round((start + offset + WORD_ALIGNMENT_S) * ANALYSIS_RATE / HOP) + len(expected))
             matches = correlation(recorded[low:high], expected)
             best = int(matches.argmax()) if len(matches) else 0
@@ -274,7 +287,7 @@ def fixed_noise_calibration(samples):
             "graded_samples": [NOISE_WARMUP_SAMPLES, end], "graded_rms": rms(settled)}
 
 
-def phrase_observation(samples, clips, *, observation=None, settled_baseline=False):
+def phrase_observation(samples, clips, *, observation=None, settled_baseline=False, count_words=False):
     first, last = observation if observation is not None else (0, len(samples))
     if not 0 <= first < last <= len(samples):
         raise Incomplete("Acoustic observation window is outside the native recording")
@@ -293,7 +306,7 @@ def phrase_observation(samples, clips, *, observation=None, settled_baseline=Fal
     relative_start = at * HOP / ANALYSIS_RATE
     start = first / SAMPLE_RATE + relative_start
     duration = len(reference) / SAMPLE_RATE
-    identities = clip_identity(recorded, clips, relative_start)
+    identities = clip_identity(recorded, clips, relative_start, count_words=count_words)
     clip_scores = [row["score"] for row in identities]
     # Two seconds were acquired before the emulator starts. A missing/dead mic
     # cannot validate either silence or a positive phrase.
@@ -371,6 +384,129 @@ def phrase_observation(samples, clips, *, observation=None, settled_baseline=Fal
 def silence_limits(noise, signal):
     """Required quiet threshold and the largest one that still discriminates mute."""
     return max(4 * noise, signal * .04, 2 / 32768), signal * .16
+
+
+def _count_phrase(samples, observation, names):
+    clips = [reference_features((ASSETS / (name + ".mul")).read_bytes())[0] for name in names]
+    try:
+        phrase = phrase_observation(samples, clips, observation=observation, settled_baseline=True, count_words=True)
+    except Incomplete as error:
+        return {"result": "INCOMPLETE", "incomplete": [str(error)]}
+    for word, clip in zip(phrase["clip_identity"], clips, strict=True):
+        start = observation[0] + 2 * HOP * word["feature_start"]
+        end = start + len(clip)
+        word["recording_sample_range"] = [start, end]
+        word["recorded_rms"] = rms(samples[start:end])
+    return phrase
+
+
+def _identified_count_phrase(phrase):
+    score = phrase.get("aligned_phrase_score")
+    if phrase.get("result") != "PASS" or score is None or score < MIN_PHRASE_SCORE:
+        return False
+    threshold = max(.001, phrase["baseline_rms"] * 10 ** (MIN_SIGNAL_NOISE_DB / 20))
+    return all(word["recorded_rms"] >= threshold for word in phrase["clip_identity"])
+
+
+def count_reference_observation(samples, *, observation, clip_names):
+    """Measure the independent, audible K-priority two-radar control on this image."""
+    if tuple(clip_names) != LASER_COUNT_CLIPS["k_count"]:
+        raise ValueError("Count sensitivity requires the authored K ahead two bogeys control")
+    phrase = _count_phrase(samples, observation, clip_names)
+    report = {"result": "INCOMPLETE", "phrase": phrase, "observed_sample_range": list(observation)}
+    if not _identified_count_phrase(phrase):
+        return {**report, "incomplete": ["the positive radar count phrase was not verified"]}
+    direction, digit, noun = phrase["clip_identity"][-3:]
+    signal = min(digit["recorded_rms"], noun["recorded_rms"])
+    noise = phrase["baseline_rms"]
+    return {**report, "result": "PASS", "baseline_rms": noise, "signal_rms": signal,
+            "direction_rms": direction["recorded_rms"], "incomplete": [],
+            "start_s": phrase["start_s"], "duration_s": phrase["duration_s"]}
+
+
+def laser_count_observation(samples, *, observation, expected_count, count_reference=None):
+    """Identify the emitted words before comparing them with the product expectation."""
+    report = {"result": "INCOMPLETE", "observed_count": None, "expected_count": expected_count,
+              "observed_sample_range": list(observation), "incomplete": [], "failures": []}
+
+    def incomplete(reason):
+        return {**report, "incomplete": [reason]}
+
+    controls = count_reference or ()
+    if len(controls) != 2 or any(row.get("result") != "PASS" for row in controls):
+        return incomplete("two bracketing, identified radar count controls are required")
+    if not np.isfinite(samples).all():
+        return incomplete("microphone samples are nonfinite")
+    short = LASER_COUNT_CLIPS["laser_short"]
+    full = report["two_bogeys"] = _count_phrase(samples, observation, LASER_COUNT_CLIPS["laser_count"])
+    match, actual = full, 2
+    if not _identified_count_phrase(full):
+        # A winning alternative is a candidate only. Require its own ordered
+        # laser/direction/digit/noun match before reporting another count.
+        words = full.get("clip_identity", [])
+        alternate = words[2]["competitor"] if words and words[2]["competitor_score"] >= MIN_CLIP_SCORE else None
+        if alternate and alternate.startswith(("digit_", "tens_")):
+            match = report["alternate_count"] = _count_phrase(samples, observation, (*short, alternate, "bogeys"))
+            actual = int(alternate.split("_")[1])
+        if not _identified_count_phrase(match):
+            match = report["prefix"] = _count_phrase(samples, observation, short)
+            if not _identified_count_phrase(match):
+                return incomplete("the recording did not establish a single complete laser phrase")
+            actual = None
+    direction = match["clip_identity"][1]
+    tail_start = direction["recording_sample_range"][1]
+    last = observation[1]
+    suffix_length = sum((ASSETS / (name + ".mul")).stat().st_size for name in ("digit_2", "bogeys"))
+    # Observe both suffix words, their possible inter-word gaps, and the
+    # alignment uncertainty at the end of the independently matched prefix.
+    required = suffix_length + math.ceil(2 * WORD_ALIGNMENT_S * SAMPLE_RATE) + 2 * HOP
+    report["tail_sample_range"] = [tail_start, last]
+    report["required_tail_samples"] = required
+    if last - tail_start < required:
+        return incomplete("the cue ends before a complete count suffix could be measured")
+    tail = samples[tail_start:last]
+    # A dropped input can coexist with a valid WAV and audible controls.
+    # Check for frozen native PCM anywhere that a count word could have been.
+    transitions = np.flatnonzero(np.diff(np.rint(tail * 32768))) + 1
+    if np.diff(np.r_[0, transitions, len(tail)]).max() >= BURST_WINDOW_SAMPLES:
+        return incomplete("the microphone signal freezes after the laser prefix")
+
+    if actual is None:
+        # A faint word can match its spectrum below the admitted quiet energy.
+        # Search the entire suffix interval so a delayed or isolated word also
+        # prevents an absence verdict. A lone correlation is inconclusive.
+        first = max(observation[0], tail_start - 2 * HOP)
+        spectrum = features(samples[first:last])
+        for path in sorted(ASSETS.glob("*.mul")):
+            clip, template = reference_features(path.read_bytes())
+            scores = correlation(spectrum, template)
+            if len(scores) and scores.max() >= MIN_CLIP_SCORE:
+                at = first + 2 * HOP * int(scores.argmax())
+                report["possible_suffix_word"] = {"word": path.stem, "score": float(scores.max()),
+                                                  "recording_sample_range": [at, min(last, at + len(clip))]}
+                return incomplete("possible count speech follows the laser prefix")
+        # The short phrase needs affirmative evidence of a live, quiet suffix
+        # interval. Use the weaker physical count word, adjusting down if the
+        # shared direction word was quieter in this capture than in a control.
+        signal = min(row["signal_rms"] * min(1., direction["recorded_rms"] / row["direction_rms"])
+                     for row in controls)
+        noise = max(match["baseline_rms"], *(row["baseline_rms"] for row in controls))
+        limit, ceiling = silence_limits(noise, signal)
+        # Only one hop is uncertain at the matched end. Every shipped count
+        # word spans many hops, including the shortest digit.
+        first = tail_start + 2 * HOP
+        events, maximum = significant_sound_events(samples[first:last], limit, sample_offset=first)
+        report["suffix_quiet"] = {"recording_sample_range": [first, last], "quiet_rms_limit": limit,
+                                  "maximum_discriminating_rms": ceiling, "positive_count_rms": signal,
+                                  "maximum_burst_window_rms": maximum, "significant_sound_events": events}
+        if limit > ceiling or events:
+            return incomplete("the suffix interval contains sound or lacks sensitivity to the positive count")
+    observed_words = [word["expected"] for word in match["clip_identity"]]
+    agrees = tuple(observed_words) == (LASER_COUNT_CLIPS["laser_count"] if expected_count else short)
+    return {**report, "result": "PASS" if agrees else "FAIL", "observed_count": actual or 0,
+            "observed_words": observed_words,
+            "start_s": match["start_s"], "duration_s": match["duration_s"],
+            "failures": [] if agrees else ["the recorded laser phrase contradicts the expected count"]}
 
 
 def silence_observation(samples, positive_controls, *, sample_offset=0):

@@ -213,6 +213,86 @@ static void drainPhoneCommands(PhoneFixture& f) {
     }
 }
 
+// Feed complete ESP frames through the production phone callback, queues and
+// command sender. Observe both mock GATT endpoints, including the phone handle.
+struct ProxyExchange : PhoneFixture {
+    NimBLECharacteristic notify{V1_DISPLAY_DATA_UUID};
+
+    ProxyExchange() {
+        client.proxyEnabled_ = true;
+        client.pProxyNotifyChar_ = &notify;
+        client.bleNotifyMutex_ = xSemaphoreCreateMutex();
+    }
+
+    static std::vector<uint8_t> frame(bool reply, uint8_t id, const std::vector<uint8_t>& payload) {
+        std::vector<uint8_t> bytes{0xAA, static_cast<uint8_t>(reply ? 0xD6 : 0xDA),
+                                  static_cast<uint8_t>(reply ? 0xEA : 0xE6), id,
+                                  static_cast<uint8_t>(payload.size() + 1)};
+        bytes.insert(bytes.end(), payload.begin(), payload.end());
+        uint8_t sum = 0;
+        for (uint8_t byte : bytes) sum += byte;
+        bytes.push_back(sum);
+        bytes.push_back(0xAB);
+        return bytes;
+    }
+
+    void command(uint8_t id, const std::vector<uint8_t>& payload = {}) {
+        const auto bytes = frame(false, id, payload);
+        const auto initial = remote.writeValueCalls();
+        input.setValue(bytes.data(), bytes.size());
+        writer.onWrite(&input, phone);
+        drainPhoneCommands(*this);
+        TEST_ASSERT_EQUAL_UINT32(initial + 1, remote.writeValueCalls());
+        TEST_ASSERT_EQUAL_UINT32(bytes.size(), remote.lastWriteValue().size());
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(bytes.data(), remote.lastWriteValue().data(), bytes.size());
+    }
+
+    void reply(uint8_t id, const std::vector<uint8_t>& payload) {
+        const auto bytes = frame(true, id, payload);
+        client.forwardToProxy(bytes.data(), bytes.size(), 0xB2CE);
+        TEST_ASSERT_EQUAL_INT(1, client.processProxyQueue());
+        TEST_ASSERT_EQUAL_UINT16(phone.getConnHandle(), g_mock_nimble_state.lastNotifyConnHandle);
+        TEST_ASSERT_EQUAL_STRING(V1_DISPLAY_DATA_UUID, g_mock_nimble_state.lastNotifyUuid.c_str());
+        TEST_ASSERT_EQUAL_UINT32(bytes.size(), g_mock_nimble_state.lastNotifyData.size());
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(bytes.data(), g_mock_nimble_state.lastNotifyData.data(), bytes.size());
+        TEST_ASSERT_EQUAL_INT(0, client.processProxyQueue());
+    }
+};
+
+void test_proxy_forwards_programming_bits_and_fresh_six_byte_replies() {
+    ProxyExchange proxy;
+    const std::vector<uint8_t> original{0x7F, 0xFF, 0xC3, 0x55, 0xAA, 0xF0};
+    for (uint8_t mask : {0x01, 0x02, 0x08}) { // X, K, front laser
+        for (bool change : {true, false}) {
+            auto value = original;
+            if (change) value.front() ^= mask;
+            proxy.command(PACKET_ID_WRITE_USER_BYTES, value);
+            proxy.command(PACKET_ID_REQ_USER_BYTES);
+            proxy.reply(PACKET_ID_RESP_USER_BYTES, value);
+        }
+    }
+}
+
+void test_proxy_forwards_six_sweep_slots_final_commit_and_fresh_table() {
+    ProxyExchange proxy;
+    for (uint16_t kaUpper : {34300, 34200}) { // edit, then restore
+        std::vector<std::vector<uint8_t>> table;
+        const uint16_t edges[6][2] = {{24050, 24150}, {34100, kaUpper}, {}, {}, {}, {}};
+        for (uint8_t slot = 0; slot < 6; ++slot) {
+            const auto [lower, upper] = edges[slot];
+            std::vector<uint8_t> row{static_cast<uint8_t>(0x80 | slot),
+                                     static_cast<uint8_t>(upper >> 8), static_cast<uint8_t>(upper),
+                                     static_cast<uint8_t>(lower >> 8), static_cast<uint8_t>(lower)};
+            table.push_back(row);
+            if (slot == 5) row[0] |= 0x40;
+            proxy.command(PACKET_ID_WRITE_SWEEP_DEFINITION, row);
+        }
+        proxy.reply(PACKET_ID_RESP_SWEEP_WRITE_RESULT, {0});
+        proxy.command(PACKET_ID_REQ_ALL_SWEEP_DEFINITIONS);
+        for (const auto& row : table) proxy.reply(PACKET_ID_RESP_SWEEP_DEFINITION, row);
+    }
+}
+
 void test_phone_write_before_consumer_preserves_fifo() {
     PhoneFixture f;
     f.write(muteOn);
@@ -527,6 +607,8 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_display_session_requires_connection_in_the_enabled_proxy_lifetime);
     RUN_TEST(test_mutex_mock_distinguishes_resources_and_rejects_owned_mutex);
+    RUN_TEST(test_proxy_forwards_programming_bits_and_fresh_six_byte_replies);
+    RUN_TEST(test_proxy_forwards_six_sweep_slots_final_commit_and_fresh_table);
     RUN_TEST(test_phone_write_before_consumer_preserves_fifo);
     RUN_TEST(test_phone_write_during_consumer_copy_is_not_lost);
     RUN_TEST(test_phone_write_after_consumer_preserves_fifo);

@@ -35,9 +35,14 @@ A Mac runs the bench tools and records video and audio. The OBD setup also uses 
 
 ## Method
 
-1. Verify the target board and installed firmware. Record the starting settings.
-2. Apply a repeatable input. For example, cut detector power while changing the simulated speed, then check whether the V2 display shows the new speed.
-3. Compare the expected response with the camera, microphone or device readback. Mark each check **pass**, **fail** or **incomplete** if evidence is missing. The V1 comparison does not determine the V2 result.
-4. Restore the starting state and keep the original observation alongside any retry.
+Start with one driver-visible expectation and write a regression against the firmware or dashboard on the Mac. Exercise event ordering directly. For a fix, run the same test against the affected source and the candidate. Keep the regression for future builds.
+
+Use the actual unit for the final observation. Identify the board and image, apply the same input, and keep the original recording or independent readback alongside the result. A contradictory observation fails the claim. Missing input or evidence leaves it unmeasured. Restore the unit after the run.
+
+| Behavior | What the Mac proves | What the bench observes |
+| --- | --- | --- |
+| Laser over an active radar alert, count enabled | The voice worker queues the laser phrase and “two bogeys.” | The microphone records the omitted count on the affected build and the spoken count on the fix. |
+| Save a proxy name, then immediately tap Exit | The dashboard waits for a matching settings readback before reboot. Late settings recovery updates the Bluetooth name. | An independent scanner sees the new name in the first and subsequent advertisements after the car unit restarts. |
+| Programming and sweep writes | The proxy forwards the programming bytes, all six sweep slots, commit and readback to the intended endpoints. | The Android compatibility run checks the actual editor when its interaction with the proxy needs verification. |
 
 [Bench setup and test commands](behavior/UNATTENDED_BENCH.md)

@@ -1,3 +1,4 @@
+import { baseline as slotCatalog } from './autopush/slotTestDevice.js';
 import { createRawSnippet, flushSync, tick } from 'svelte';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -583,8 +584,7 @@ describe('root layout', () => {
 
     describe.each(['save slot', 'set as default'])('Auto-Push %s followed by Exit', (action) => {
         it.each(['confirmed', 'old value', 'rejected', 'lost reply', 'unreadable'])('%s', async (outcome) => {
-            const slots = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
-            slots.schemaVersion = 4;
+            const slots = slotCatalog();
             Object.assign(slots.slots[0], {
                 name: 'DEFAULT', color: 0x400a, volumeConfigured: false, darkModeConfigured: false
             });
@@ -645,8 +645,7 @@ describe('root layout', () => {
     });
 
     it('leaves the intentional detector reboot to Apply to V1 when Exit is also tapped', async () => {
-        const slots = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
-        slots.schemaVersion = 4;
+        const slots = slotCatalog();
         const reply = Promise.withResolvers();
         const apply = vi.fn(() => reply.promise);
         const reboot = vi.fn(() => jsonResponse({ success: true }));

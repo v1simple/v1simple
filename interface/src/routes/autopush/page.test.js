@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
 import { baseline, saveToDevice } from './slotTestDevice.js';
-import wifiApiFixtures from '../../test/fixtures/wifi-api.json';
 
 function installDefaultFetch(overrides = [], stored = baseline()) {
     return installFixtureFetchMock(
@@ -161,10 +160,7 @@ describe('autopush route page', () => {
         ['another slot', 1],
         ['the same slot after cancelling and reopening', 0]
     ])('preserves a new editor for %s when an earlier save and reload finish', async (_, nextSlot) => {
-        const slots = structuredClone(
-            wifiApiFixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body
-        );
-        slots.schemaVersion = 4;
+        const slots = baseline();
         let finishSave;
         let finishReload;
         let saves = 0;
@@ -431,18 +427,17 @@ describe('autopush route page', () => {
     });
 
     it('shows saved overrides immediately and can return volume to the profile', async () => {
-        const fetchMock = installDefaultFetch([], {
-            schemaVersion: 4, enabled: true, activeSlot: 0,
-            slots: [{
-                name: 'Default', profile: 'Road Trip', color: 31,
-                volumeConfigured: true, volume: 6, muteVolume: 2,
-                darkModeConfigured: true, darkMode: false,
-                alertPersist: 5, priorityArrowOnly: true
-            }]
+        const slots = baseline();
+        slots.activeSlot = 0;
+        Object.assign(slots.slots[0], {
+            color: 31, volumeConfigured: true, volume: 6, muteVolume: 2,
+            darkModeConfigured: true, darkMode: false, alertPersist: 5, priorityArrowOnly: true
         });
+        const fetchMock = installDefaultFetch([], slots);
         const { unmount } = render(Page);
         await screen.findByText('Road Trip');
-        await fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+        const card = screen.getByRole('heading', { name: 'Default' }).closest('.surface-card');
+        await fireEvent.click(within(card).getByRole('button', { name: /^edit$/i }));
 
         expect(screen.getByText('Override profile settings').closest('details')).toHaveAttribute('open');
         expect(screen.getByLabelText('Main volume (0–9)')).toHaveValue(6);
@@ -761,11 +756,8 @@ describe('autopush route page', () => {
             maintenanceStatus,
             {
                 method: 'GET', match: '/api/autopush/slots', respond: jsonResponse({
-                    ...wifiApiFixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body,
-                    schemaVersion: 4,
-                    activeSlot: 1,
-                    slots: [{ name: 'Renamed since apply', profile: 'New assignment' },
-                        { name: 'Highway', profile: 'Quiet Commute' }]
+                    ...baseline(), slots: baseline().slots.map((slot, index) => index === 0
+                        ? { ...slot, name: 'Renamed since apply', profile: 'New assignment' } : slot)
                 })
             },
             {

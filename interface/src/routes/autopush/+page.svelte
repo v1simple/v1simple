@@ -92,24 +92,41 @@
         }
     }
 
+    function isEditableSlotCatalog(catalog) {
+        const integerInRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+        return catalog.detectorConfigurationOwner === 'profile' && typeof catalog.enabled === 'boolean' &&
+            integerInRange(catalog.activeSlot, 0, 2) && Array.isArray(catalog.slots) && catalog.slots.length === 3 &&
+            catalog.slots.every((slot) => slot && typeof slot.name === 'string' && typeof slot.profile === 'string' &&
+                integerInRange(slot.color, 0, 0xffff) && integerInRange(slot.alertPersist, 0, 5) &&
+                typeof slot.priorityArrowOnly === 'boolean' && typeof slot.volumeConfigured === 'boolean' &&
+                integerInRange(slot.volume, 0, 9) && integerInRange(slot.muteVolume, 0, 9) &&
+                typeof slot.darkModeConfigured === 'boolean' && typeof slot.darkMode === 'boolean');
+    }
+
     async function fetchSlots() {
         if (disposed || slotsReading) return false;
         slotsReading = true;
         slotsLoaded = false;
         try {
-            const res = await fetchJsonWithTimeout('/api/autopush/slots');
+            const res = await fetchJsonWithTimeout('/api/autopush/slots', { cache: 'no-store' });
             if (disposed) return false;
             if (!res.ok) {
                 message = { type: 'error', text: 'Failed to load slots' };
                 return false;
             }
             const loaded = res.data;
+            // A slot save submits the whole row. Filling a missing field with a UI
+            // default could overwrite an unrelated stored setting on the next edit.
+            if (!Array.isArray(loaded?.slots) || (loaded.schemaVersion === 4 && !isEditableSlotCatalog(loaded))) {
+                message = { type: 'error', text: 'The device returned incomplete slot settings.' };
+                return false;
+            }
             if (pendingSlotSave) {
                 const saved = loaded.slots?.[pendingSlotSave.slot];
                 pendingSlotSave.matches = loaded.schemaVersion === 4 && !!saved &&
                     Object.entries(pendingSlotSave.expected).every(([field, value]) => saved[field] === value);
             }
-            loaded.slots = (loaded.slots || []).map((s) => {
+            loaded.slots = loaded.slots.map((s) => {
                 return {
                     ...s,
                     volumeConfigured: s.volumeConfigured ?? false,
@@ -427,7 +444,7 @@
         <ProfileOperationStatus {operationStatus} />
     {/if}
 
-    {#if !loading && !profileSchemaReady}
+    {#if !loading && slotsLoaded && !profileSchemaReady}
         <StatusAlert
             message="The profile settings migration is still pending. Slot editing, default selection, and Apply to V1 are unavailable until migration completes."
             fallbackType="warning"

@@ -1,3 +1,4 @@
+import { baseline as slotCatalog, saveToDevice } from '../routes/autopush/slotTestDevice.js';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Settings from '../lib/features/settings/SettingsPage.svelte';
@@ -172,12 +173,11 @@ describe('same-session editable draft during pending save', () => {
     });
     it.each(['name', 'color picker'])('Auto-Push preserves a later unsent %s draft in the same editor', async (field) => {
         const pending = deferred();
-        const stored = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
-        stored.schemaVersion = 4;
+        const stored = slotCatalog();
         let sent;
         installFixtureFetchMock(['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'], [
             { method: 'GET', match: '/api/autopush/slots', respond: () => jsonResponse(stored) },
-            { method: 'POST', match: '/api/autopush/slot', respond: ({ init }) => { sent = init.body; stored.slots[0].name = sent.get('name'); return pending.promise; } }
+            { method: 'POST', match: '/api/autopush/slot', respond: ({ init }) => { sent = init.body; saveToDevice(stored, Object.fromEntries(sent)); return pending.promise; } }
         ]);
         render(AutoPush);
         await screen.findByText('Highway');

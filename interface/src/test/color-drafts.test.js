@@ -1,3 +1,4 @@
+import { baseline as slotCatalog, saveToDevice } from '../routes/autopush/slotTestDevice.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Colors from '../lib/features/colors/ColorsPage.svelte';
@@ -106,8 +107,7 @@ describe('raw color drafts during canonical readback', () => {
     it.each(['001F', '#00'])('preserves Auto-Push raw draft %s after a slot save and readback', async (rawDraft) => {
         const post = deferred();
         const readback = deferred();
-        const stored = structuredClone(fixtures.scenarios.autopush_routes['GET /api/autopush/slots'][0].body);
-        stored.schemaVersion = 4;
+        const stored = slotCatalog();
         const posts = [];
         let reads = 0;
         installFixtureFetchMock(['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'], [
@@ -120,7 +120,7 @@ describe('raw color drafts during canonical readback', () => {
             {
                 method: 'POST', match: '/api/autopush/slot', respond: ({ init }) => {
                     posts.push(init.body);
-                    stored.slots[0].color = Number(init.body.get('color'));
+                    saveToDevice(stored, Object.fromEntries(init.body));
                     return posts.length === 1 ? post.promise : jsonResponse({ success: true });
                 }
             }

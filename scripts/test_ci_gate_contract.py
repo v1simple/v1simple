@@ -98,6 +98,8 @@ def test_release_publication_is_owned_by_tested_script() -> None:
             and "run-id: ${{ github.event.workflow_run.id }}" in workflow,
             "release must consume the artifact of the exact successful candidate CI run")
     hosted_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    require("--qualification --firmware-gate .artifacts/firmware-gate.json" in hosted_ci,
+            "candidate packaging must include the matching full CI receipt")
     require(hosted_ci.index("Check built pages in Chromium") < hosted_ci.index("--qualification")
             < hosted_ci.index("name: qualified-standard-release"),
             "only the checked build may become the qualified candidate package")

@@ -122,7 +122,8 @@ jobs:
             --firmware .pio/build/waveshare-349/firmware.bin \
             --expected "$CANDIDATE_VERSION" --source "$SOURCE_VERSION"
           python3 scripts/package_release_artifacts.py --env waveshare-349 \
-            --version "$CANDIDATE_TAG" --qualification --release-dir "$RUNNER_TEMP/qualified-release"
+            --version "$CANDIDATE_TAG" --qualification --firmware-gate .artifacts/firmware-gate.json \
+            --release-dir "$RUNNER_TEMP/qualified-release"
 
       - name: Save the qualified release package
         if: steps.candidate.outcome == 'success'

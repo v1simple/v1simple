@@ -13,6 +13,7 @@ import sys
 
 from build_context import FlashPolicy, Partition, read_partitions, resolve
 from check_release_firmware_version import require_release_firmware_version
+from firmware_gate_receipt import validate_receipt
 import stage_release_licenses as licenses
 import stage_release_source as sources
 import write_release_manifests as manifests
@@ -190,6 +191,7 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--github-output", type=Path, help="Emit the validated standard attachment hashes")
     parser.add_argument("--qualification", action="store_true", help="Record the qualified commit and attachment hashes")
+    parser.add_argument("--firmware-gate", type=Path, help="Include matching full CI evidence in the qualified artifact")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--release-dir", type=Path, default=DEFAULT_RELEASE_DIR)
     parser.add_argument("--env", default=os.environ.get("PIO_ENV", "waveshare-349"))
@@ -202,6 +204,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.firmware_gate and not args.qualification:
+            raise ValueError("--firmware-gate requires --qualification")
         if (args.github_output or args.qualification) and (args.env != "waveshare-349" or args.build_dir is not None):
             raise ValueError("public installer requires the standard production build directory")
         explicit = (args.flash_mode, args.flash_freq, args.flash_size)
@@ -220,12 +224,20 @@ def main() -> int:
             flash=flash,
             arduino_source_dir=(args.arduino_source_dir or Path(context.arduino_dir)).resolve(),
         )
-        if args.github_output:
-            write_outputs(args.github_output, {"expected": json.dumps(package_inventory(args.release_dir))})
         if args.qualification:
             receipt = {"source_sha": sources.clean_source_sha(ROOT), "tag": args.version,
                        "assets": package_inventory(args.release_dir)}
+            if args.firmware_gate:
+                raw_gate = args.firmware_gate.read_bytes()
+                app = receipt["assets"][manifests.APP_IMAGE]
+                gate = validate_receipt(json.loads(raw_gate), source_sha=receipt["source_sha"],
+                                        firmware_sha256=app["sha256"], firmware_size=app["size"])
+                if gate["version"] != args.version.removeprefix("v"):
+                    raise ValueError("firmware gate version differs from the qualified package")
+                (args.release_dir / "firmware-gate.json").write_bytes(raw_gate)
             (args.release_dir / "qualification.json").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        if args.github_output:
+            write_outputs(args.github_output, {"expected": json.dumps(package_inventory(args.release_dir))})
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"[release-package] {exc}", file=sys.stderr)
         return 1

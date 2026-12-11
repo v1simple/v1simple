@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -206,6 +207,49 @@ class ReleaseArtifactTests(unittest.TestCase):
                 site, manifests.UPDATE_MANIFEST, require_assets=True, expected_version="v2.0.3"
             )
             self.assertTrue(any("SHA-256 does not match" in error for error in errors))
+
+    def test_qualified_package_binds_ci_receipt_to_packaged_firmware(self) -> None:
+        source_sha = "a" * 40
+        receipt = {
+            "schema": 1, "gate": "scripts/ci-test.sh", "result": "PASS",
+            "completed_utc": "2025-01-01T00:00:00Z", "version": "2.0.3", "source_sha": source_sha,
+            "firmware": {"size": len(FIRMWARE), "sha256": hashlib.sha256(FIRMWARE).hexdigest()},
+        }
+        cases = (
+            ("match", receipt),
+            ("wrong-image", {**receipt, "firmware": {**receipt["firmware"], "sha256": "f" * 64}}),
+            ("wrong-source", {**receipt, "source_sha": "b" * 40}),
+            ("wrong-version", {**receipt, "version": "2.0.2"}),
+            ("missing", None),
+        )
+        for label, gate in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                release = root / "release"
+                release.mkdir()
+                for name in package.RELEASE_ASSETS:
+                    (release / name).write_bytes(FIRMWARE if name == manifests.APP_IMAGE else b"asset")
+                gate_path = root / "ci.json"
+                if gate is not None:
+                    gate_path.write_text(json.dumps(gate))
+                args = ["package_release_artifacts.py", "--qualification", "--firmware-gate", str(gate_path),
+                        "--version", "v2.0.3", "--env", "waveshare-349", "--release-dir", str(release)]
+                context = SimpleNamespace(flash=FlashPolicy("dio", "80m", "16MB"), build_dir=root,
+                                          partitions=manifests.DEFAULT_PARTITIONS, arduino_dir=root)
+                with (mock.patch.object(package.sys, "argv", args), mock.patch.object(package, "resolve", return_value=context),
+                      mock.patch.object(package, "package_release"), mock.patch.object(source, "clean_source_sha", return_value=source_sha)):
+                    result = package.main()
+                qualified = release / "qualification.json"
+                bundled = release / "firmware-gate.json"
+                if label == "match":
+                    self.assertEqual(result, 0)
+                    self.assertEqual(bundled.read_bytes(), gate_path.read_bytes())
+                    self.assertEqual(set(json.loads(qualified.read_text())["assets"]), set(package.RELEASE_ASSETS))
+                    self.assertNotIn(bundled.name, package.RELEASE_ASSETS)
+                else:
+                    self.assertNotEqual(result, 0)
+                    self.assertFalse(bundled.exists())
+                    self.assertFalse(qualified.exists())
 
     def test_standalone_package_cli_needs_no_platformio(self) -> None:
         arguments = ["package_release_artifacts.py", "--version", "v2.0.3", "--build-dir", "/fixture/build",

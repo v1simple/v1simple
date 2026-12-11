@@ -34,6 +34,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+mkdir -p "$ROOT_DIR/.artifacts"
+rm -f "$ROOT_DIR/.artifacts/ci-gate-passed.sha" "$ROOT_DIR/.artifacts/firmware-gate.json"
 START_TIME=$(date +%s)
 QUALIFICATION_SHA=""
 if python3 scripts/check_tracked_source_state.py >/dev/null 2>&1; then
@@ -184,6 +186,7 @@ run_step "Release preparation regression suite" python3 scripts/test_prepare_rel
 run_step "Release publication regression suite" python3 scripts/test_release_publication.py
 run_step "Release delivery regression suite" python3 scripts/test_release_delivery.py
 run_step "Release artifact packaging regression suite" python3 scripts/test_release_artifacts.py
+run_step "Firmware gate receipt regression suite" python3 scripts/test_firmware_gate_receipt.py
 run_step "Preserve installer interaction regression suite" node --test scripts/test_preserve_install.mjs
 run_step "Release license staging regression suite" python3 scripts/test_stage_release_licenses.py
 run_step "Host-tool bootstrap declaration regression suite" python3 scripts/test_host_tools.py
@@ -234,6 +237,9 @@ ELAPSED=$((END_TIME - START_TIME))
 mkdir -p "$ROOT_DIR/.artifacts"
 if [[ -n "$QUALIFICATION_SHA" && "$(git rev-parse HEAD)" == "$QUALIFICATION_SHA" ]]; then
   run_step "Tracked source state" python3 scripts/check_tracked_source_state.py
+  PRODUCTION_BUILD_DIR="$(python3 scripts/build_context.py --pio "$PIO_CMD" --env "${PIO_ENV:-waveshare-349}" --get build_dir)"
+  run_step "Firmware gate receipt" python3 scripts/firmware_gate_receipt.py \
+    --source-sha "$QUALIFICATION_SHA" --firmware "$PRODUCTION_BUILD_DIR/firmware.bin"
   printf '%s\n' "$QUALIFICATION_SHA" > "$ROOT_DIR/.artifacts/ci-gate-passed.sha"
 else
   echo -e "${YELLOW}[info] checks passed without an exact-commit publication marker${NC}"

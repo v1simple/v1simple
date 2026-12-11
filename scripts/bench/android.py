@@ -925,7 +925,8 @@ class AndroidDevice:
         return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=False, area_context=context,
                               snapshot_ready=snapshot_ready, deadline_ns=deadline_ns)
 
-    def validated_area_double_tap(self, selector: Selector, *, context: tuple[Selector, ...]) -> ActionResult:
+    def validated_area_double_tap(self, selector: Selector, *, context: tuple[Selector, ...],
+                                  deadline_ns: int | None = None) -> ActionResult:
         """Natively revalidate a noninteractive area, then attempt one double tap.
 
         This explicit route never falls back to separate shell taps. The native
@@ -933,7 +934,7 @@ class AndroidDevice:
         Acceptance records input injection, not the application's result.
         """
         self._area_arguments(selector, context)
-        return self._semantic_action(selector, "validated_area_double_tap", context=context)
+        return self._semantic_action(selector, "validated_area_double_tap", context=context, deadline_ns=deadline_ns)
 
     @staticmethod
     def _area_arguments(selector: Selector, context: tuple[Selector, ...]) -> None:
@@ -1668,6 +1669,13 @@ class AndroidDevice:
         receipt.update({"anchor_" + key.replace("-", "_"): value
                         for key, value in self._control_description(anchor).items()})
         receipt["target_steps"] = target_steps
+        if action == "validated_area_double_tap":
+            # The existing device-reported double-tap timeout is a conservative
+            # outer envelope for each DOWN/UP pair in this bench gesture.
+            # A slow injection may already have activated another UI control.
+            envelope = int(fields["double_tap_timeout_ms"])
+            if any(event_times[i + 1][2] - event_times[i][2] >= envelope for i in (0, 2)):
+                raise failure("dispatched_double_tap_dwell_exceeded", receipt)
         if row_checked:
             receipt.update(row_scope_validated=True, row_checkable_count=len(row_records), row_cache_clear_count=2, display_id=0)
         for key, item in (("guard_steps", guard_steps), ("expected_checked", expected_checked),

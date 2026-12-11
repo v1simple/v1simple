@@ -985,6 +985,34 @@ class AndroidTests(unittest.TestCase):
         with self.assertRaises(AndroidError):
             device.long_press(target)
 
+    def test_long_second_tap_preserves_every_dispatch_receipt(self):
+        device, target, context = self.area_fixture()
+        self.fake.control_overrides = {"tap2_up_uptime_ms": "20917"}
+        with self.assertRaises(AndroidControlError) as caught:
+            device.validated_area_double_tap(target, context=context)
+        self.assertEqual(caught.exception.code, "dispatched_double_tap_dwell_exceeded")
+        receipt = caught.exception.control_receipt
+        self.assertIs(receipt["action_attempted"], True)
+        self.assertIs(receipt["accepted"], True)
+        self.assertIs(receipt["response_admitted"], True)
+        self.assertEqual([receipt[name + "_attempts"] for name in
+                          ("tap1_down", "tap1_up", "tap2_down", "tap2_up")], ["1"] * 4)
+        self.assertEqual(len(self.control_calls()), 1)
+
+    def test_double_tap_uses_remaining_budget_for_native_control_or_stops_before_dispatch(self):
+        device, target, context = self.area_fixture()
+        deadline = device._clock_ns() + 2_500_000_000
+        result = device.validated_area_double_tap(target, context=context, deadline_ns=deadline)
+        self.assertTrue(result.control_receipt["accepted"])
+        command, = self.control_calls()
+        self.assertLessEqual(int(command[command.index("timeout_ms") + 1]), 1500)
+        self.assertLessEqual(result.host_end_ns, deadline)
+
+        device, target, context = self.area_fixture()
+        with self.assertRaises(AndroidError):
+            device.validated_area_double_tap(target, context=context, deadline_ns=device._clock_ns() + 500_000_000)
+        self.assertEqual(self.control_calls(), [])
+
     def test_native_area_double_tap_refuses_missing_changed_and_interactive_context_before_dispatch(self):
         for mutation in (lambda x:x.replace('text="GN2"','text="GN1"'),
                          lambda x:x.replace('clickable="false"','clickable="true"',1),

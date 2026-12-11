@@ -8,7 +8,7 @@ from behavior_state import Incomplete
 from jbv1 import PACKAGE, _selector, read_v1_fields
 from jbv1_programming_contract import _exact
 from jbv1_sweep_write_contract import _table
-from jbv1_sweeps import read_catalog, read_delete_confirmation, _one
+from jbv1_sweeps import is_push_chooser, read_catalog, read_delete_confirmation, _one
 
 EDITOR_ACTIVITY = PACKAGE + "/.CustomSweepsActivity"
 SAVE_TARGET = {
@@ -131,6 +131,8 @@ def read_current(snapshot):
 
 
 def read_fields(snapshot):
+    if is_push_chooser(snapshot):
+        return {"screen": "sweep_push_chooser"}
     if snapshot.foreground_activity == EDITOR_ACTIVITY:
         body = read_editor(snapshot)
         return {

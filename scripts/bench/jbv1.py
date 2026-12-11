@@ -615,8 +615,11 @@ class Jbv1Driver:
     def validated_window_touch(self, label, selector, *, context, value=None):
         return self._semantic_control(label,selector,value,"validated_window_touch",parameters={"context":context})
 
-    def validated_area_double_tap(self, label, selector, *, context, value=None):
-        return self._semantic_control(label,selector,value,"validated_area_double_tap",parameters={"context":context})
+    def validated_area_double_tap(self, label, selector, *, context, value=None, deadline_ns=None):
+        parameters = {"context": context}
+        if deadline_ns is not None:
+            parameters["deadline_ns"] = deadline_ns
+        return self._semantic_control(label, selector, value, "validated_area_double_tap", parameters=parameters)
 
     def semantic_long_click(self, label, selector, *, value=None, clickable_ancestor=False):
         return self._semantic_control(label, selector, value, "semantic_long_click",

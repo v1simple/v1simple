@@ -19,7 +19,7 @@ from android import AndroidControlError, AndroidDevice, OBSERVER_VERSION, Select
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
 from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SUPPORTED_VERSION,
                   _bounds, _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
-                  _selector, _wait_app, read_v1_fields)
+                  _selector, _wait_app, grade_state, read_v1_fields)
 from jbv1_controls import _command_valid
 from jbv1_programming_contract import _exact as _same, find_user_bytes_baseline
 from jbv1_programming import _Navigation as _SharedNavigation
@@ -159,7 +159,26 @@ def read_delete_confirmation(snapshot):
     return {"name": match[1], "prompt": prompt}
 
 
+def push_chooser_controls():
+    return tuple(_selector(resource, text=text, class_name="android.widget.Button", clickable=True, enabled=enabled)
+                 for resource, text, enabled in (("btCancel", "CANCEL", True), ("btProfiles", "PROFILES", True),
+                                                 ("btSweeps", "SWEEPS", True), ("btOK", "PUSH", False)))
+
+
+def is_push_chooser(snapshot):
+    if snapshot.foreground_activity != PACKAGE + "/.V1Screen":
+        return False
+    nodes = parse_ui(snapshot.raw_xml)
+    for selector in push_chooser_controls():
+        matches = [n for n in nodes if n.package == PACKAGE and n.visible and n.resource_id == selector.resource_id]
+        if len(matches) != 1 or not selector.matches(matches[0]) or (selector.enabled and 16 not in matches[0].action_ids):
+            return False
+    return True
+
+
 def read_fields(snapshot):
+    if is_push_chooser(snapshot):
+        return {"screen": "sweep_push_chooser"}
     for screen, reader, key in (("sweeps_catalog", read_catalog, "catalog"), ("sweeps_editor", read_editor, "sweep_editor"),
                                 ("delete_sweep_confirmation", read_delete_confirmation, "delete_confirmation"),
                                 ("current_sweeps", read_current_sweeps, "current_sweeps")):
@@ -370,6 +389,45 @@ class _Navigation(_SharedNavigation):
         return self.wait({"quick_cf_visible": True}, "cf_quick_change",
                          start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
 
+    def wait_read_dialog(self, *, start_ns, deadline_ns):
+        first = len(self.driver.observations)
+
+        def judge(*, deadline_ns, observed_until_ns=None):
+            rows = self.driver.observations[first:]
+            screen = "current_sweeps"
+            if rows and rows[-1]["fields"].get("screen") == "sweep_push_chooser":
+                screen = "sweep_push_chooser"
+            result = grade_state(rows, {"screen": screen}, session_id=self.driver.session_id,
+                                 boot_id=self.driver.boot_id, package=PACKAGE, start_ns=start_ns,
+                                 deadline_ns=deadline_ns, observed_until_ns=observed_until_ns,
+                                 check="current_sweeps_dialog")
+            if result["result"] == "FAIL":
+                return {**result, "result": "INCOMPLETE", "reason": "JBV1 never opened a supported sweep read dialog"}
+            return result
+
+        report = _wait_app(self.runner, self.driver, None, label="current_sweeps_dialog",
+                           start_ns=start_ns, deadline_ns=deadline_ns, judge=judge)
+        self.save()
+        _require_pass(report)
+        return report["witness"]
+
+    def cancel_read_chooser(self, navigation, action, observed, expected, deadline_ns):
+        baseline = _latest([event for event in self.runner.replay.events
+                            if event.get("hostMonotonicNs", 0) <= action["host_bounds_ns"][0]])
+        if not _same(_latest(self.runner.replay.events), baseline):
+            raise Incomplete("Detector model changed before read-only sweep chooser cancellation")
+        cancel, profiles, sweeps, _ = push_chooser_controls()
+        dismissed = self.driver.semantic_click("cancel_sweep_push_chooser", cancel,
+            context=(profiles, sweeps), snapshot_ready=is_push_chooser, deadline_ns=deadline_ns)
+        navigation["chooser_cancel"] = {"source_id": observed["source_id"],
+                                       "action_index": len(self.driver.actions) - 1}
+        self.save()
+        row = self.wait(expected, "main_after_sweep_chooser_cancel",
+                        start_ns=dismissed["host_bounds_ns"][1], deadline_ns=deadline_ns)
+        if not _same(_latest(self.runner.replay.events), baseline):
+            raise Incomplete("Detector model changed during read-only sweep chooser cancellation")
+        return row
+
     def show_current(self, *, deadline_ns):
         row = self.driver.observe("before_current_sweeps", deadline_ns=deadline_ns)
         if row["fields"].get("screen") == "current_sweeps":
@@ -384,51 +442,65 @@ class _Navigation(_SharedNavigation):
         navigation = {"original_deadline_ns": deadline_ns, "controller_attempts": [], "refresh_used": False}
         self.proof["current_sweeps_navigation"] = navigation
         self.save()
-        for attempt in range(2):
+        # At most one proven zero-touch layout refresh and one alternate-dialog
+        # cancellation. Both retain the original deadline and may only redisplay a read.
+        for attempt in range(3):
             fields = row["fields"]
             if (fields.get("screen") != "v1" or fields.get("connected") is not True or fields.get("device_generation") != "GN2"
                     or any(not isinstance(fields.get(key), str) or not fields[key] for key in MAIN_KEYS[3:])
                     or any(not _same(fields.get(key), expected[key]) for key in MAIN_KEYS)):
                 raise Incomplete("Current Sweeps refresh lacks the same positive Main/version/GN2/profile context")
-            # The SDK owns one timeout for all preflight and control work. Do
-            # not start it if that complete budget cannot fit the original window.
-            if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
-                raise Incomplete("Current Sweeps controller cannot fit the original response deadline")
             context = tuple(_selector(resource, text=text) for resource, text in (
                 ("tvJBV1info", fields["app_info"]), ("tvV1C", "GN2"),
                 ("tvProfileSweeps", fields["programming_profile_label"])))
             count = len(self.driver.actions)
             navigation["controller_attempts"].append({"source_id": row["source_id"], "action_index": count})
             self.save()
-            if time.monotonic_ns() + int(self.device.timeout_s * 1e9) >= deadline_ns:
-                raise Incomplete("Current Sweeps durable intent exhausted the original controller budget")
+            if time.monotonic_ns() >= deadline_ns:
+                raise Incomplete("Current Sweeps original deadline elapsed before read navigation")
             try:
                 action = self.driver.validated_area_double_tap("show_current_sweeps" + ("_rediscovered" if attempt else ""),
-                    _selector("llSettings", class_name="android.widget.LinearLayout"), context=context)
+                    _selector("llSettings", class_name="android.widget.LinearLayout"), context=context, deadline_ns=deadline_ns)
             except AndroidControlError as exc:
                 self.save()
                 actions = self.driver.actions[count:]
-                if attempt or len(actions) != 1 or not _zero_touch_target_change(exc, actions[0], self.driver, context):
+                if len(actions) != 1:
                     raise
-                navigation.update(refresh_used=True, first_error=exc.code, zero_touch_request=exc.control_receipt["request"])
-                self.save()
-                row = self.driver.observe("current_sweeps_precondition_refresh", deadline_ns=deadline_ns)
-                if (not _bounds(row.get("host_bounds_ns")) or row["host_bounds_ns"][0] < actions[0]["host_bounds_ns"][1]
-                        or row["host_bounds_ns"][1] > deadline_ns or row.get("source_id") == actions[0].get("source_id")
-                        or row.get("boot_id") != self.driver.boot_id
-                        or row.get("observer_apk_sha256") != actions[0]["control_receipt"]["observer_apk_sha256"]):
-                    raise Incomplete("Current Sweeps precondition refresh is stale, late or from another Android identity")
-                navigation["refreshed_source_id"] = row["source_id"]
-                self.save()
-                if row["fields"].get("screen") == "current_sweeps":
-                    return row
-                continue
+                if exc.code == "dispatched_double_tap_dwell_exceeded":
+                    receipt = exc.control_receipt
+                    action = actions[0]
+                    if (receipt.get("response_admitted") is not True or receipt.get("action_attempted") is not True
+                            or receipt.get("accepted") is not True or "source_capture_error" in action
+                            or not all(action.get(key) for key in ("source_id", "raw_source", "raw_control_response"))):
+                        raise
+                else:
+                    if navigation["refresh_used"] or not _zero_touch_target_change(exc, actions[0], self.driver, context):
+                        raise
+                    navigation.update(refresh_used=True, first_error=exc.code, zero_touch_request=exc.control_receipt["request"])
+                    self.save()
+                    row = self.driver.observe("current_sweeps_precondition_refresh", deadline_ns=deadline_ns)
+                    if (not _bounds(row.get("host_bounds_ns")) or row["host_bounds_ns"][0] < actions[0]["host_bounds_ns"][1]
+                            or row["host_bounds_ns"][1] > deadline_ns or row.get("source_id") == actions[0].get("source_id")
+                            or row.get("boot_id") != self.driver.boot_id
+                            or row.get("observer_apk_sha256") != actions[0]["control_receipt"]["observer_apk_sha256"]):
+                        raise Incomplete("Current Sweeps precondition refresh is stale, late or from another Android identity")
+                    navigation["refreshed_source_id"] = row["source_id"]
+                    self.save()
+                    if row["fields"].get("screen") == "current_sweeps":
+                        return row
+                    continue
             if not _bounds(action.get("host_bounds_ns")) or action["host_bounds_ns"][1] > deadline_ns:
                 raise Incomplete("Current Sweeps input completed outside the original response deadline")
-            break
-        self.save()
-        return self.wait({"screen": "current_sweeps"}, "current_sweeps_dialog",
-                         start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
+            self.save()
+            dialog = self.wait_read_dialog(start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
+            if dialog["fields"]["screen"] == "current_sweeps":
+                # The product grader independently checks the actual table, wire readback,
+                # identity and provenance. The input's recorded timing cannot prove any of them.
+                return dialog
+            if dialog["fields"]["screen"] != "sweep_push_chooser" or "chooser_cancel" in navigation:
+                raise Incomplete("Current Sweeps read has no remaining supported navigation")
+            row = self.cancel_read_chooser(navigation, action, dialog, expected, deadline_ns)
+        raise Incomplete("Current Sweeps read-only navigation exhausted its attempts")
 
 
 class _Owner:

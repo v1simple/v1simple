@@ -529,7 +529,8 @@ class NavigationDevice:
         return UiSnapshot(parse_ui(raw),raw,start,start+10,1.,1.1,subject.PACKAGE+'/.V1Screen',
             'other' if self.counter==3 and self.fault=='boot' else 'fixture-boot',observation_backend='observer',
             observer_apk_sha256='b'*64,observer_protocol='1',observer_version=subject.OBSERVER_VERSION)
-    def validated_area_double_tap(self, selector, *, context):
+    def validated_area_double_tap(self, selector, *, context, deadline_ns=None):
+        assert deadline_ns == 10_000_000
         self.calls+=1
         source=self.snapshot()
         target=source.select_unique(selector)
@@ -562,7 +563,7 @@ class NavigationDevice:
             if self.fault=='missing':del receipt['tap2_up_attempts']
             if self.fault=='payload':
                 payload['context'][0]['selector']['text']='wrong';receipt['request_target_base64']=base64.b64encode(json.dumps(payload).encode()).decode()
-            if self.fault=='budget_after_error':self.now=9_950_000
+            if self.fault=='budget_after_error':self.now=10_000_001
             raise AndroidControlError('controller_rejected_or_uncertain',receipt,host_start_ns=start,host_end_ns=end,
                 snapshot=source,node=target,raw_control_response='fixture admitted zero-touch response')
         if self.fault=='repeated':
@@ -590,7 +591,7 @@ class SweepNavigationRefreshTests(unittest.TestCase):
             def save():
                 original_save()
                 if len(proof.get('current_sweeps_navigation',{}).get('controller_attempts',[]))==2:
-                    device.now=9_950_000
+                    device.now=10_000_001
             navigation.save=save
         return navigation,device,driver,proof
 
@@ -646,13 +647,182 @@ class SweepNavigationRefreshTests(unittest.TestCase):
                 self.assertLessEqual(device.gestures,1)
                 self.assertEqual(len(driver.actions),2)
 
-    def test_original_budget_must_fit_the_sdk_deadline_before_any_controller_starts(self):
+    def test_expired_original_deadline_prevents_any_controller_start(self):
         with tempfile.TemporaryDirectory() as directory:
             nav,device,driver,proof=self.setup_navigation(directory)
-            device.now=9_950_000
+            device.now=10_000_001
             with patch.object(subject.time,'monotonic_ns',lambda:device.now),self.assertRaises(Incomplete):
                 nav.show_current(deadline_ns=10_000_000)
             self.assertEqual((device.calls,device.gestures),(0,0))
+
+
+class AlternateChooserTests(unittest.TestCase):
+    def chooser(self):
+        def button(resource, text, enabled=True):
+            return node(subject.PACKAGE + ":id/" + resource, text, **{
+                "class": "android.widget.Button", "clickable": "true", "enabled": str(enabled).lower(),
+                "actions": "4,16" if enabled else "4"})
+        return snapshot("<hierarchy>" + "".join((button("btCancel","CANCEL"), button("btOK","PUSH",False),
+                        button("btProfiles","PROFILES"), button("btSweeps","SWEEPS"))) + "</hierarchy>", "V1Screen")
+
+    def test_chooser_requires_all_distinct_controls_on_supported_screen(self):
+        ui = self.chooser()
+        self.assertEqual(subject.read_fields(ui), {"screen":"sweep_push_chooser"})
+        for bad in (ui.raw_xml.replace('text="PUSH"', 'text="OK"'), ui.raw_xml.replace('id/btSweeps','id/other'),
+                    ui.raw_xml.replace("CANCEL", "DELETE"), ui.raw_xml.replace('enabled="false"', 'enabled="true"'),
+                    ui.raw_xml.replace("</hierarchy>", ui.raw_xml.split("<hierarchy>")[1])):
+            self.assertFalse(subject.is_push_chooser(snapshot(bad,"V1Screen")))
+        self.assertFalse(subject.is_push_chooser(snapshot(ui.raw_xml,"MainActivity")))
+
+    def test_read_recovery_uses_remaining_deadline_with_recorded_operation_durations(self):
+        # Anchor time zero at the original slow input return. A read-only semantic
+        # click and app observation model the CANCEL and Main that were never run.
+        anchor = 100_000_000_000
+        deadline = anchor + 19_567_007_333
+        now = anchor
+        read_starts = []
+        actions = []
+        fields = {"screen": "v1", "connected": True, "device_generation": "GN2",
+                  "app_info": "version", "programming_profile_label": "Unknown"}
+        main_row = {"source_id": "main", "fields": fields}
+
+        def read(label, selector, *, context, deadline_ns):
+            nonlocal now
+            self.assertEqual(deadline_ns, deadline)
+            read_starts.append(now)
+            if len(read_starts) == 1:
+                actions.append({"host_bounds_ns": [anchor - 1_621_000_000, anchor],
+                                "source_id": "ui-before", "raw_source": {"path": "source.xml"},
+                                "raw_control_response": {"path": "response.txt"}})
+                raise AndroidControlError("dispatched_double_tap_dwell_exceeded", {
+                    "response_admitted": True, "action_attempted": True, "accepted": True})
+            start = now
+            now += 2_939_989_042
+            action = {"host_bounds_ns": [start, now]}
+            actions.append(action)
+            return action
+
+        def observe_dialog(*, start_ns, deadline_ns):
+            nonlocal now
+            self.assertEqual((start_ns, deadline_ns), (now, deadline))
+            if len(read_starts) == 1:
+                now += 1_950_558_208
+                return {"source_id": "chooser", "fields": {"screen": "sweep_push_chooser"}}
+            now += 1_972_204_042
+            return {"source_id": "table", "fields": {"screen": "current_sweeps"}}
+
+        def cancel(label, selector, *, context, snapshot_ready, deadline_ns):
+            nonlocal now
+            self.assertEqual((selector.text, deadline_ns), ("CANCEL", deadline))
+            start = now
+            now += 2_602_668_833
+            action = {"host_bounds_ns": [start, now]}
+            actions.append(action)
+            return action
+
+        def wait_main(expected, label, *, start_ns, deadline_ns):
+            nonlocal now
+            self.assertEqual((expected, start_ns, deadline_ns), (fields, now, deadline))
+            now += 1_904_794_875
+            return main_row
+
+        nav = object.__new__(subject._Navigation)
+        nav.driver = SimpleNamespace(actions=actions, observe=lambda *args, **kwargs: main_row,
+                                     validated_area_double_tap=read, semantic_click=cancel)
+        nav.runner = SimpleNamespace(replay=SimpleNamespace(events=[
+            {"hostMonotonicNs": 1, "state": "detector_command", "modelState": deepcopy(MODEL)}]))
+        nav.device = SimpleNamespace(timeout_s=15)
+        nav.proof = {}
+        nav.save = lambda: None
+        nav.wait = wait_main
+        nav.wait_read_dialog = observe_dialog
+        with patch.object(subject.time, "monotonic_ns", lambda: now):
+            self.assertEqual(nav.show_current(deadline_ns=deadline)["source_id"], "table")
+        self.assertEqual(len(read_starts), 2)
+        self.assertEqual(deadline - read_starts[-1], 13_108_985_417)
+        self.assertEqual(deadline - now, 8_196_792_333)
+
+    def test_only_cancel_and_one_read_are_possible_and_remain_bound_to_model(self):
+        chooser = self.chooser()
+        scenarios = {
+            "overlong_then_table": ["read", "CANCEL", "read"],
+            "short_then_table": ["read", "CANCEL", "read"],
+            "second_chooser": ["read", "CANCEL", "read"],
+            "other_dialog": ["read"],
+            "overlong_then_immediate_table": ["read"],
+            "unadmitted_input": ["read"],
+            "missing_raw_response": ["read"],
+            "unverified_source": ["read"],
+            "model_changed": ["read", "CANCEL"],
+            "cancel_ambiguous": ["read", "CANCEL"],
+        }
+        for scenario, expected_calls in scenarios.items():
+            with self.subTest(scenario=scenario):
+                calls, actions = [], []
+                fields = {"screen": "v1", "connected": True, "device_generation": "GN2",
+                          "app_info": "version", "programming_profile_label": "Unknown"}
+                baseline = {"source_id": "main", "fields": fields}
+                replay = [{"hostMonotonicNs": 1, "state": "detector_command", "modelState": deepcopy(MODEL)}]
+
+                def read(*args, **kwargs):
+                    calls.append("read")
+                    action = {"host_bounds_ns": [10, 20], "source_id": "ui-before",
+                              "raw_source": {"path": "source.xml"}, "raw_control_response": {"path": "response.txt"}}
+                    if scenario == "missing_raw_response":
+                        del action["raw_control_response"]
+                    if scenario == "unverified_source":
+                        action["source_capture_error"] = "Incomplete"
+                    actions.append(action)
+                    if len(calls) == 1 and scenario != "short_then_table":
+                        raise AndroidControlError("dispatched_double_tap_dwell_exceeded", {
+                            "response_admitted": scenario != "unadmitted_input",
+                            "action_attempted": True, "accepted": True})
+                    return action
+
+                def cancel(label, target, *, context, snapshot_ready, deadline_ns):
+                    self.assertEqual(target.text, "CANCEL")
+                    self.assertEqual([item.text for item in context], ["PROFILES", "SWEEPS"])
+                    self.assertTrue(snapshot_ready(chooser))
+                    calls.append(target.text)
+                    if scenario == "cancel_ambiguous":
+                        raise AndroidControlError("ambiguous_cancel", {"action_attempted": True})
+                    action = {"host_bounds_ns": [25, 30]}
+                    actions.append(action)
+                    return action
+
+                def read_dialog(*, start_ns, deadline_ns):
+                    self.assertEqual(deadline_ns, 1000)
+                    if scenario == "other_dialog":
+                        raise Incomplete("no supported dialog observed")
+                    if scenario == "overlong_then_immediate_table" or (len(calls) > 1 and scenario != "second_chooser"):
+                        return {"fields": {"screen": "current_sweeps"}}
+                    return {"source_id": "chooser", "fields": subject.read_fields(chooser)}
+
+                def wait(expected, label, **kwargs):
+                    self.assertEqual(expected, fields)
+                    self.assertEqual(kwargs["deadline_ns"], 1000)
+                    if scenario == "model_changed":
+                        changed = deepcopy(MODEL)
+                        changed["userBytes"][0] ^= 1
+                        replay.append({"hostMonotonicNs": 29, "state": "detector_command", "modelState": changed})
+                    return baseline
+
+                nav = object.__new__(subject._Navigation)
+                nav.driver = SimpleNamespace(actions=actions, observe=lambda *args, **kwargs: baseline,
+                    validated_area_double_tap=read, semantic_click=cancel)
+                nav.runner = SimpleNamespace(replay=SimpleNamespace(events=replay))
+                nav.device = SimpleNamespace(timeout_s=0)
+                nav.proof = {}
+                nav.save = lambda: None
+                nav.wait = wait
+                nav.wait_read_dialog = read_dialog
+                with patch.object(subject.time, "monotonic_ns", lambda: 1):
+                    if scenario in {"overlong_then_table", "short_then_table", "overlong_then_immediate_table"}:
+                        self.assertEqual(nav.show_current(deadline_ns=1000)["fields"]["screen"], "current_sweeps")
+                    else:
+                        with self.assertRaises((Incomplete, AndroidControlError)):
+                            nav.show_current(deadline_ns=1000)
+                self.assertEqual(calls, expected_calls)
 
 
 class SweepFinalSealTests(unittest.TestCase):

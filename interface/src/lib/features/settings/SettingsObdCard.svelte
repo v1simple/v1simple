@@ -1,6 +1,7 @@
 <script>
     import { onMount } from 'svelte';
     import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
+    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { createImmediateConfig } from './immediateConfig.svelte.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
@@ -67,7 +68,7 @@
 
     async function fetchObdDevices() {
         try {
-            const res = await fetchJsonWithTimeout('/api/obd/devices');
+            const res = await fetchJsonWithTimeout('/api/obd/devices', { cache: 'no-store' });
             if (!res.ok) throw new Error(`OBD devices request failed with status ${res.status}`);
             const data = res.data;
             if (!Array.isArray(data?.devices) || data.devices.some((device) =>
@@ -110,14 +111,18 @@
         await config.save({ [field]: Math.trunc(parsed) });
     }
 
-    async function forgetDevice() {
+    function trackCatalogChange(operation) {
         if (!devicesLoaded || loadingDevices || forgetting || renaming) return;
+        return trackDeviceSettingsSave(operation());
+    }
+
+    async function forgetDevice() {
         forgetting = true;
         devicesMessage = null;
         let saved = false;
         try {
-            const res = await fetchWithTimeout('/api/obd/forget', { method: 'POST' });
-            saved = res.ok;
+            const res = await fetchJsonWithTimeout('/api/obd/forget', { method: 'POST' });
+            saved = res.ok && res.data?.success === true;
             if (!saved) devicesMessage = { type: 'error', text: 'Failed to forget device.' };
         } catch (_) {
             devicesMessage = { type: 'error', text: 'Connection error.' };
@@ -130,6 +135,7 @@
                 : { type: 'error', text: 'The saved device could not be cleared.' };
         }
         forgetting = false;
+        return saved && refreshed && savedDevices.length === 0;
     }
 
     function startRename(device) {
@@ -144,8 +150,6 @@
     }
 
     async function saveDeviceName(address) {
-        if (!devicesLoaded || loadingDevices || forgetting || renaming) return;
-
         const submittedDraft = editName;
         const submittedName = submittedDraft.trim();
         renaming = true;
@@ -155,21 +159,28 @@
             const formData = new FormData();
             formData.append('address', address);
             formData.append('name', submittedName);
-            const res = await fetchWithTimeout('/api/obd/devices/name', {
+            const res = await fetchJsonWithTimeout('/api/obd/devices/name', {
                 method: 'POST',
                 body: formData
             });
-            saved = res.ok;
+            saved = res.ok && res.data?.success === true;
             if (!saved) devicesMessage = { type: 'error', text: 'Failed to save OBD device name.' };
         } catch (_) {
             devicesMessage = { type: 'error', text: 'Failed to save OBD device name.' };
         }
         const refreshed = await fetchObdDevices();
-        if (saved && refreshed) {
+        const device = savedDevices.find((item) => item.address === address);
+        const confirmed = saved && refreshed && device?.name === submittedName;
+        if (confirmed) {
             devicesMessage = { type: 'success', text: 'OBD device name saved.' };
             if (editingAddress === address && editName === submittedDraft) cancelRename();
+        } else if (saved && refreshed) {
+            devicesMessage = { type: 'warning', text: device
+                ? `The device reports the saved name as “${device.name}”.`
+                : 'This adapter is no longer in the saved device list.' };
         }
         renaming = false;
+        return confirmed;
     }
 </script>
 
@@ -356,7 +367,7 @@
             <div class="flex gap-2">
                 <button
                     class="btn btn-outline btn-error btn-sm"
-                    onclick={forgetDevice}
+                    onclick={() => trackCatalogChange(forgetDevice)}
                     disabled={forgetting || renaming || savedDevices.length === 0}
                 >
                     Forget Device
@@ -383,7 +394,7 @@
                                                 maxlength="32"
                                                 onkeydown={(e) => {
                                                     if (e.key === 'Enter')
-                                                        saveDeviceName(device.address);
+                                                        trackCatalogChange(() => saveDeviceName(device.address));
                                                     if (e.key === 'Escape') cancelRename();
                                                 }}
                                             />
@@ -405,7 +416,7 @@
                                         {#if editingAddress === device.address}
                                             <button
                                                 class="btn btn-sm btn-success"
-                                                onclick={() => saveDeviceName(device.address)}
+                                                onclick={() => trackCatalogChange(() => saveDeviceName(device.address))}
                                                 disabled={renaming || forgetting}
                                             >
                                                 Save

@@ -38,7 +38,7 @@ class FirmwareGateReceiptTests(unittest.TestCase):
             {"schema": 2}, {"gate": "partial-tests"}, {"result": "FAIL"},
             {"source_sha": "b" * 40}, {"firmware": {"sha256": "f" * 64, "size": len(self.image)}},
             {"firmware": {"sha256": self.digest, "size": len(self.image) - 1}},
-            {"version": "unknown"}, {"completed_utc": "2026-12-11T00:00:00"},
+            {"version": "unknown"}, {"version": "0.0.0-dev"}, {"completed_utc": "2026-12-11T00:00:00"},
             {"completed_utc": None},
         )
         for fault in faults:
@@ -76,6 +76,33 @@ class FirmwareGateReceiptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "one boot version"):
                     gate.write_receipt(root, firmware, output, self.source)
             self.assertFalse(output.exists())
+
+    def test_untagged_image_skips_only_the_release_receipt(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate, "clean_source_sha", return_value=self.source):
+            root = Path(directory)
+            firmware, output = root / "firmware.bin", root / "gate.json"
+            output.write_text("stale receipt")
+            firmware.write_bytes(b"Firmware: 0.0.0-dev\x00")
+            self.assertIsNone(gate.write_receipt(root, firmware, output, self.source))
+            self.assertFalse(output.exists())
+            for image in (b"missing", firmware.read_bytes() * 2, b"Firmware: unknown\x00"):
+                firmware.write_bytes(image)
+                with self.subTest(image=image), self.assertRaises(ValueError):
+                    gate.write_receipt(root, firmware, output, self.source)
+                self.assertFalse(output.exists())
+
+    def test_selected_release_must_match_single_stable_boot_record(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate, "clean_source_sha", return_value=self.source):
+            root = Path(directory)
+            firmware, output = root / "firmware.bin", root / "gate.json"
+            for boot, expected in (("0.0.0-dev", "2.5.2"), ("0.0.0-dev", "0.0.0-dev"), ("2.5.1", "2.5.2")):
+                firmware.write_bytes(f"Firmware: {boot}\x00".encode("ascii"))
+                with self.subTest(boot=boot, expected=expected), self.assertRaises(ValueError):
+                    gate.write_receipt(root, firmware, output, self.source, expected_version=expected)
+                self.assertFalse(output.exists())
+            firmware.write_bytes(self.image)
+            receipt = gate.write_receipt(root, firmware, output, self.source, expected_version="2.5.2")
+            self.assertEqual(self.validate(receipt), json.loads(output.read_text()))
 
     def test_failed_ci_start_removes_previous_pass_receipts(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -39,20 +39,28 @@ def validate_receipt(receipt: object, *, source_sha: str, firmware_sha256: str, 
     return receipt
 
 
-def write_receipt(repo: Path, firmware: Path, output: Path, source_sha: str) -> dict:
+def write_receipt(repo: Path, firmware: Path, output: Path, source_sha: str, *, expected_version: str = "") -> dict | None:
     if clean_source_sha(repo) != source_sha:
         raise ValueError("source changed during the firmware gate")
     image = firmware.read_bytes()
     versions = BOOT_VERSION_RE.findall(image)
     if len(versions) != 1:
         raise ValueError("firmware must contain one boot version record")
+    version = versions[0].decode("ascii")
+    if expected_version:
+        if not SEMVER_RE.fullmatch(expected_version) or version != expected_version:
+            raise ValueError("firmware boot version differs from the selected stable release version")
+    elif version == "0.0.0-dev":
+        # The build stamps this marker on ordinary untagged firmware.
+        output.unlink(missing_ok=True)
+        return None
     receipt = {
         "schema": SCHEMA,
         "gate": GATE,
         "result": "PASS",
         "source_sha": source_sha,
         "firmware": {"sha256": hashlib.sha256(image).hexdigest(), "size": len(image)},
-        "version": versions[0].decode("ascii"),
+        "version": version,
         "completed_utc": datetime.now(timezone.utc).isoformat(),
     }
     validate_receipt(receipt, source_sha=source_sha,
@@ -69,14 +77,19 @@ def main() -> int:
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--firmware", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--expected-version", default="", help="Stable version selected for a release build")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     try:
-        write_receipt(args.repo, args.firmware, args.out or args.repo / ".artifacts/firmware-gate.json", args.source_sha)
+        receipt = write_receipt(args.repo, args.firmware, args.out or args.repo / ".artifacts/firmware-gate.json",
+                                args.source_sha, expected_version=args.expected_version)
     except (OSError, ValueError, UnicodeError) as exc:
         print(f"[firmware-gate] {exc}", file=sys.stderr)
         return 1
-    print("[firmware-gate] full CI success is bound to the exact source and firmware image")
+    if receipt is None:
+        print("[firmware-gate] development image (0.0.0-dev); release receipt skipped")
+    else:
+        print("[firmware-gate] full CI success is bound to the exact source and firmware image")
     return 0
 
 

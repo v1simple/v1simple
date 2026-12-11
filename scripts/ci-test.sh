@@ -228,7 +228,8 @@ run_step "Car install image header" python3 scripts/check_release_image_info.py 
   --pio "$PIO_CMD" --env esp32-s3-car-install --image "$CAR_BUILD_DIR/firmware.bin"
 
 section "Production Build"
-run_step "Production artifact build" env V1_RELEASE_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}" \
+SELECTED_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}"
+run_step "Production artifact build" env V1_RELEASE_VERSION="$SELECTED_VERSION" \
   ./scripts/build_production_artifacts.sh
 run_step "HTTP transfer lifecycle with pinned transport" python3 scripts/test_http_transfer_lifecycle.py
 
@@ -239,7 +240,8 @@ if [[ -n "$QUALIFICATION_SHA" && "$(git rev-parse HEAD)" == "$QUALIFICATION_SHA"
   run_step "Tracked source state" python3 scripts/check_tracked_source_state.py
   PRODUCTION_BUILD_DIR="$(python3 scripts/build_context.py --pio "$PIO_CMD" --env "${PIO_ENV:-waveshare-349}" --get build_dir)"
   run_step "Firmware gate receipt" python3 scripts/firmware_gate_receipt.py \
-    --source-sha "$QUALIFICATION_SHA" --firmware "$PRODUCTION_BUILD_DIR/firmware.bin"
+    --source-sha "$QUALIFICATION_SHA" --firmware "$PRODUCTION_BUILD_DIR/firmware.bin" \
+    --expected-version "$SELECTED_VERSION"
   printf '%s\n' "$QUALIFICATION_SHA" > "$ROOT_DIR/.artifacts/ci-gate-passed.sha"
 else
   echo -e "${YELLOW}[info] checks passed without an exact-commit publication marker${NC}"

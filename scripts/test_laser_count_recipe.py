@@ -60,6 +60,20 @@ class LaserCountTests(unittest.TestCase):
         self.assertEqual([r["band"] for r in inputs[0]["samples"][0]["alerts"]], ["k", "ka"])
         self.assertEqual(len(inputs[2]["samples"]), 40)
 
+    def test_mixed_release_case_requires_both_controls_and_keeps_the_full_comparison(self):
+        args = SimpleNamespace(suite="laser-count", laser_mixed_only=True)
+        labels = tuple(case["label"] for case in recipe.laser_cases(17, mixed_only=True))
+        self.assertEqual(labels, ("radar_before", "laser_pair_enabled", "radar_after"))
+        self.assertEqual(behavior_bench.selected_required_checks(args), set(labels))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "observations.json").write_text(json.dumps({"laser_mixed_only": True, "audio": []}))
+            rows = recipe.analyze_laser_count(root)
+            self.assertEqual([row["check"] for row in rows], list(labels))
+            self.assertTrue(all(row["result"] == "INCOMPLETE" for row in rows))
+        args.laser_mixed_only = False
+        self.assertEqual(behavior_bench.selected_required_checks(args), set(recipe.LABELS))
+
     def test_full_accepted_pair_tables_and_both_real_display_planes(self):
         authored, resolved, events = pair_capture(recipe.laser_cases(50)[2])
         recipe.verify_laser_delivery(authored, resolved, events)

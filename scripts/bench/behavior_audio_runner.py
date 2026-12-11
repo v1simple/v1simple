@@ -169,7 +169,8 @@ def run_audio_cases(runner):
     runner.plan["detector_mute_criterion"] = DETECTOR_MUTE_CRITERION
     runner.plan["post_phrase_policy"] = POST_PHRASE_POLICY
     previous_boot = None
-    cases = cases_at_level(recipe, level) if recipe != "laser-count" else laser_cases(level)
+    cases = cases_at_level(recipe, level) if recipe != "laser-count" else laser_cases(
+        level, mixed_only=runner.plan.get("laser_mixed_only") is True)
     for case in cases:
         previous_boot = collect_audio_phase(runner, case, device, previous_boot)
     return []

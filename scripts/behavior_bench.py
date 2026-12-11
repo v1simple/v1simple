@@ -128,6 +128,9 @@ def required_checks(suite: str, *, profile_option="laser") -> set[str]:
 
 def selected_required_checks(args) -> set[str]:
     """Keep the default one-argument recipe seam; select extra profile options explicitly."""
+    if args.suite == "laser-count" and getattr(args, "laser_mixed_only", False):
+        from laser_count_recipe import MIXED_LABELS
+        return set(MIXED_LABELS)
     option = getattr(args, "jbv1_profile_option", "laser")
     if args.suite == "jbv1-profiles" and option != "laser":
         return required_checks(args.suite, profile_option=option)
@@ -1250,6 +1253,8 @@ class Runner:
                     self.clearance()
                 if self.args.suite == "laser-count":
                     self.plan.update(laser_count_firmware=self.args.laser_count_identity, microphone=self.args.microphone)
+                    if getattr(self.args, "laser_mixed_only", False):
+                        self.plan["laser_mixed_only"] = True
                     atomic_json(self.directory / "observations.json", self.plan)
                 if self.args.suite in (*AUDIO_SUITES, "laser-count"):
                     from behavior_audio_runner import run_audio_cases
@@ -1778,6 +1783,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     parser.add_argument("--port")
     parser.add_argument("--git", default="")
     parser.add_argument("--image", default="")
+    parser.add_argument("--laser-mixed-only", action="store_true", help="record the mixed alert and its two radar controls")
     parser.add_argument("--laser-count-firmware", type=Path, help="application binary for the focused laser-count run")
     parser.add_argument("--firmware", help="retained qualified firmware.bin with sibling identity.json")
     parser.add_argument("--release-package", type=Path, help="extracted qualified standard release")
@@ -1848,6 +1854,8 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         parser.error("analysis-dir is an analyze-only destination")
     if args.release_package and (args.command != "run" or args.candidate_manifest or args.firmware):
         parser.error("--release-package is a separate run-only candidate selection")
+    if args.laser_mixed_only and (args.command != "run" or args.suite != "laser-count"):
+        parser.error("--laser-mixed-only requires a laser-count run")
     if args.laser_count_firmware and (args.command != "run" or args.suite != "laser-count"):
         parser.error("--laser-count-firmware requires a laser-count run")
     if args.command == "run" and args.suite == "laser-count":

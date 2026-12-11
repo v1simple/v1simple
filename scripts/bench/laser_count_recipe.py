@@ -14,6 +14,9 @@ from behavior_state import Incomplete, RecoveryJournal, atomic_json
 LABELS = ("radar_before", "laser_single", "laser_pair_enabled", "laser_pair_disabled", "radar_after")
 
 
+MIXED_LABELS = ("radar_before", "laser_pair_enabled", "radar_after")
+
+
 def require(condition, reason):
     if not condition:
         raise Incomplete(reason)
@@ -29,12 +32,12 @@ def image_identity(path, git, image):
     return {"git": git, "image": image, "application_sha256": hashlib.sha256(raw).hexdigest(), "elf_sha256": elf}
 
 
-def laser_cases(speaker):
+def laser_cases(speaker, *, mixed_only=False):
     return tuple({"label": name, "speaker": speaker, "detector": 4, "voice_mode": 1,
                   "announce_count": name != "laser_pair_disabled",
                   "phrase": ("k_count" if name.startswith("radar") else
                              "laser_count" if name == "laser_pair_enabled" else "laser_short")}
-                 for name in LABELS)
+                 for name in (MIXED_LABELS if mixed_only else LABELS))
 
 
 def laser_input(case):
@@ -128,12 +131,14 @@ def _analyze(directory, plan, checks):
             "Missing exact application identity")
     journal = RecoveryJournal.load(directory).value
     level = listening_level(journal["baseline"]["backup"]["voiceVolume"])
+    mixed_only = plan.get("laser_mixed_only") is True
+    labels = MIXED_LABELS if mixed_only else LABELS
     items = plan["audio"]
     require(plan["suite"] == plan["audio_case_set"] == "laser-count"
             and plan["audio_level_policy"] == "saved_capped_at_50"
-            and [r["label"] for r in items] == list(LABELS[:len(items)]), "Laser-count encounter order changed")
+            and [r["label"] for r in items] == list(labels[:len(items)]), "Laser-count encounter order changed")
     captures, boots, uids = {}, set(), set()
-    for case, item in zip(laser_cases(level), items):
+    for case, item in zip(laser_cases(level, mixed_only=mixed_only), items):
         name = case["label"]
         row = checks[name]
         base = directory / ("audio-" + name)
@@ -201,12 +206,18 @@ def _analyze(directory, plan, checks):
 def analyze_laser_count(directory, output_directory=None):
     from behavior_audio_runner import load_json
     directory = Path(directory)
+    plan_path = directory / "observations.json"
+    try:
+        plan = load_json(plan_path)
+    except (OSError, ValueError, RuntimeError):
+        plan = {}
+    if not isinstance(plan, dict):
+        plan = {}
+    labels = MIXED_LABELS if plan.get("laser_mixed_only") is True else LABELS
     checks = {name: {"check": name, "result": "INCOMPLETE", "observed_count": None, "observed_words": [],
                      "incomplete": ["No completed acquisition"], "recording": f"audio-{name}/microphone/microphone.wav"}
-              for name in LABELS}
-    plan = {}
+              for name in labels}
     try:
-        plan = load_json(directory / "observations.json")
         _analyze(directory, plan, checks)
     except (OSError, KeyError, ValueError, TypeError, RuntimeError, IndexError) as exc:
         for row in checks.values():

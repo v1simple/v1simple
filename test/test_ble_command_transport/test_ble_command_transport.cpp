@@ -297,6 +297,92 @@ void test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation()
     TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
 }
 
+void test_phone_handoff_prevents_an_unsent_local_volume_fade() {
+    CommandFixture f;
+    TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
+    f.client.proxyEnabled_ = true;
+    V1BLEClient::ProxyServerCallbacks lifecycle(&f.client);
+    NimBLEConnInfo phone;
+    V1BLEClient::CommandScope owner(f.client, V1CommandOwner::VolumeFade);
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.setVolumeResult(1, 0));
+
+    // The phone can attach between main-loop admission and the worker's ATT write.
+    lifecycle.onConnect(nullptr, phone);
+    TEST_ASSERT_TRUE(f.client.hasActiveProxyPhoneSession());
+    f.client.drainProxyCallbackEvents();
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setVolumeResult(2, 0));
+    TEST_ASSERT_TRUE(f.client.isConnected());
+    completePendingTask();
+    f.client.serviceCommandWrite();
+    TEST_ASSERT_EQUAL_UINT32(0, f.command.writeValueCalls());
+    TEST_ASSERT_FALSE(f.client.commandInFlight(V1CommandOwner::VolumeFade));
+    TEST_ASSERT_TRUE(f.client.isConnected());
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setVolumeResult(1, 0));
+
+    lifecycle.onDisconnect(nullptr, phone, 0);
+    f.client.drainProxyCallbackEvents();
+    mockMillis += 10;
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.setVolumeResult(6, 0));
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.client.setVolumeResult(6, 0));
+    TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8(6, f.command.lastWriteValue()[5]);
+}
+
+void test_acknowledged_local_volume_is_harvested_once_after_phone_handoff() {
+    CommandFixture f;
+    TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
+    f.client.proxyEnabled_ = true;
+    V1BLEClient::ProxyServerCallbacks lifecycle(&f.client);
+    NimBLEConnInfo phone;
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.setVolumeResult(1, 0));
+    completePendingTask();
+    TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+
+    lifecycle.onConnect(nullptr, phone);
+    f.client.drainProxyCallbackEvents();
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.client.setVolumeResult(1, 0));
+    TEST_ASSERT_FALSE(f.client.commandInFlight(V1CommandOwner::Legacy));
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setVolumeResult(1, 0));
+    TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+}
+
+void test_unsent_volume_from_before_a_brief_phone_session_cannot_resume_after_disconnect() {
+    CommandFixture f;
+    TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
+    f.client.proxyEnabled_ = true;
+    V1BLEClient::ProxyServerCallbacks lifecycle(&f.client);
+    NimBLEConnInfo phone;
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.setVolumeResult(1, 0));
+    lifecycle.onConnect(nullptr, phone);
+    lifecycle.onDisconnect(nullptr, phone, 0);
+    completePendingTask();
+    f.client.serviceCommandWrite();
+    TEST_ASSERT_EQUAL_UINT32(0, f.command.writeValueCalls());
+    TEST_ASSERT_TRUE(f.client.isConnected());
+}
+
+void test_phone_callback_prevents_immediate_local_display_write_before_loop_drain() {
+    CommandFixture f;
+    TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
+    f.client.proxyEnabled_ = true;
+    f.command.setCanWrite(false);
+    f.command.setCanWriteNoResponse(true);
+    V1BLEClient::ProxyServerCallbacks lifecycle(&f.client);
+    NimBLEConnInfo phone;
+    lifecycle.onConnect(nullptr, phone);
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setDisplayOnResult(false));
+    TEST_ASSERT_EQUAL_UINT32(0, f.command.writeValueCalls());
+
+    // Local reads and the phone's own mutations still traverse the same link.
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.client.requestAllVolumeResult());
+    f.client.drainProxyCallbackEvents();
+    TEST_ASSERT_TRUE(f.client.enqueuePhoneCommand(muteOff, sizeof(muteOff), 0xB6D4));
+    mockMillis += 10;
+    TEST_ASSERT_EQUAL_INT(1, f.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOff, f.command.lastWriteValue().data(), sizeof(muteOff));
+}
+
 void test_immediate_worker_success_still_requires_one_owner_harvest() {
     CommandFixture f;
     TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f));
@@ -2074,6 +2160,10 @@ int main() {
     RUN_TEST(test_box_confirmation_without_overlap);
     RUN_TEST(test_contradicted_box_table_cannot_admit_mute_until_matching_detail);
     RUN_TEST(test_contradicted_box_table_releases_confirmed_owned_mute);
+    RUN_TEST(test_phone_handoff_prevents_an_unsent_local_volume_fade);
+    RUN_TEST(test_acknowledged_local_volume_is_harvested_once_after_phone_handoff);
+    RUN_TEST(test_unsent_volume_from_before_a_brief_phone_session_cannot_resume_after_disconnect);
+    RUN_TEST(test_phone_callback_prevents_immediate_local_display_write_before_loop_drain);
     RUN_TEST(test_immediate_worker_success_still_requires_one_owner_harvest);
     RUN_TEST(test_timeout_pins_attributes_until_worker_exits_and_rejects_late_success);
     RUN_TEST(test_cancel_before_worker_start_prevents_wire_write);

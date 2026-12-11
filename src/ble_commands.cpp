@@ -21,12 +21,13 @@ bool V1BLEClient::sendCommand(const uint8_t* data, size_t length) {
     return sendCommandWithResult(data, length) == SendResult::SENT;
 }
 
-bool V1BLEClient::localV1WriteSuppressedByProxy(const char* operation) const {
-    (void)operation;
-    if (!proxyClientConnected_.load(std::memory_order_relaxed)) {
-        return false;
-    }
-    return true;
+// The companion owns detector controls while attached. Detector reads and
+// the detailed-alert stream keep their own admission rules.
+bool V1BLEClient::localControlLostToPhone(LocalAccess access, uint32_t admittedPhoneEpoch) const {
+    return access == LocalAccess::Exclusive &&
+           (proxyClientConnected_.load(std::memory_order_acquire) ||
+            proxyQueueLifetime_.accepts(proxyPhoneAdmissionEpoch_.load(std::memory_order_acquire)) ||
+            proxyConnectionEpoch() != admittedPhoneEpoch);
 }
 
 void V1BLEClient::commandTaskFunc(void* param) {
@@ -45,7 +46,8 @@ void V1BLEClient::commandTaskFunc(void* param) {
             self->proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0;
         if (companionTookControl ||
             self->isV1RequestHeldOff(context.flowKey.destination, context.flowKey.requestId,
-                                    context.flowKey.hasRequestId)) {
+                                    context.flowKey.hasRequestId) ||
+            self->localControlLostToPhone(context.localAccess, context.admittedPhoneEpoch)) {
             deferred = true;
         } else {
             self->commandWorkerIngress_.store(self->latestV1NotificationIngressSequence(), std::memory_order_relaxed);
@@ -119,7 +121,7 @@ void V1BLEClient::publishCommandSuccess(const uint8_t* data, size_t length, uint
 
 SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* characteristic,
     const uint8_t* data, size_t length, bool response, uint32_t phoneGeneration, uint8_t indexedAlertRequestId,
-    const CommandFlowKey* indexedFlowKey) {
+    const CommandFlowKey* indexedFlowKey, LocalAccess access) {
     if (!data || length == 0 || length > sizeof(commandTaskContext_.data)) return SendResult::FAILED;
     serviceCommandWrite();
     if (!isConnected() || !characteristic || bleState_ == BLEState::QUIESCING) return SendResult::FAILED;
@@ -140,6 +142,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         }
         publishCommandSuccess(data, length, generation, boundary, rejected);
     };
+    const uint32_t admittedPhoneEpoch = proxyConnectionEpoch();
     if (commandActive_) {
         const auto& context = commandTaskContext_;
         if (context.commandOwner != commandOwner_) return SendResult::NOT_YET;
@@ -149,6 +152,9 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
             context.flowKey.hasRequestId != flowKey.hasRequestId ||
             context.flowKey.completesRequest != flowKey.completesRequest ||
             memcmp(context.data, data, length) != 0) {
+            // Reject a competing local change during handoff without tearing down
+            // the link. The original worker can finish or defer its own command.
+            if (localControlLostToPhone(access, admittedPhoneEpoch)) return SendResult::FAILED;
             // A changed intent cannot leave the previous write queued for later.
             cancelCommand(commandOwner_);
             return SendResult::FAILED;
@@ -159,6 +165,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         commandActive_ = false;
         return SendResult::SENT;
     }
+    if (localControlLostToPhone(access, admittedPhoneEpoch)) return SendResult::FAILED;
     if (localDetectorReadOnly_ && commandOwner_ == V1CommandOwner::ConnectedFollowup &&
         proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0) return SendResult::NOT_YET;
     if (discoveryTaskRunning_.load(std::memory_order_acquire))
@@ -203,6 +210,8 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     commandTaskContext_.characteristic = characteristic;
     commandTaskContext_.generation = generation;
     commandTaskContext_.phoneGeneration = phoneGeneration;
+    commandTaskContext_.localAccess = access;
+    commandTaskContext_.admittedPhoneEpoch = admittedPhoneEpoch;
     commandTaskContext_.commandOwner = commandOwner_;
     commandTaskContext_.alertInputRevision = alertInputRevision;
     commandTaskContext_.requiresContinuousAlertInput = requiresContinuousAlertInput;
@@ -228,6 +237,10 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
 }
 
 SendResult V1BLEClient::sendCommandWithResult(const uint8_t* data, size_t length) {
+    return sendLocalCommand(data, length, LocalAccess::Shared);
+}
+
+SendResult V1BLEClient::sendLocalCommand(const uint8_t* data, size_t length, LocalAccess access) {
     // Read-only Drive boots cannot program the detector, including
     // writes from ordinary runtime policies such as speed mute or volume fade.
     // Companion commands retain their existing separate transport entry point.
@@ -250,7 +263,7 @@ SendResult V1BLEClient::sendCommandWithResult(const uint8_t* data, size_t length
     if (!characteristic || (!characteristic->canWrite() && !characteristic->canWriteNoResponse()))
         return SendResult::FAILED;
     if (!commandInFlight(commandOwner_) && isV1WriteHeldOff(data, length)) return SendResult::NOT_YET;
-    return sendCharacteristicCommand(characteristic, data, length, characteristic->canWrite());
+    return sendCharacteristicCommand(characteristic, data, length, characteristic->canWrite(), 0, 0, nullptr, access);
 }
 
 
@@ -315,10 +328,6 @@ bool V1BLEClient::setDisplayOn(bool on, bool keepBluetoothIndicatorOn) {
 }
 
 SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorOn) {
-    if (localV1WriteSuppressedByProxy("display")) {
-        return SendResult::FAILED;
-    }
-
     if (on) {
         uint8_t packet[] = {
             ESP_PACKET_START,                                // [0] 0xAA
@@ -332,7 +341,7 @@ SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorO
 
         packet[5] = calcV1Checksum(packet, 5);
 
-        return sendCommandWithResult(packet, sizeof(packet));
+        return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
     } else if (keepBluetoothIndicatorOn) {
         if (v1FirmwareVersion() < V1FirmwareCompat::kKeepBluetoothLedOnVersion) return SendResult::FAILED;
         uint8_t packet[] = {
@@ -346,7 +355,7 @@ SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorO
             ESP_PACKET_END
         };
         packet[6] = calcV1Checksum(packet, 6);
-        return sendCommandWithResult(packet, sizeof(packet));
+        return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
     } else {
         uint8_t packet[] = {
             ESP_PACKET_START,                                // [0] 0xAA
@@ -360,7 +369,7 @@ SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorO
 
         packet[5] = calcV1Checksum(packet, 5);
 
-        return sendCommandWithResult(packet, sizeof(packet));
+        return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
     }
 }
 
@@ -369,10 +378,6 @@ bool V1BLEClient::setMute(bool muted) {
 }
 
 SendResult V1BLEClient::setMuteResult(bool muted) {
-    if (localV1WriteSuppressedByProxy("mute")) {
-        return SendResult::FAILED;
-    }
-
     uint8_t packetId = muted ? PACKET_ID_MUTE_ON : PACKET_ID_MUTE_OFF;
     // Empty-payload commands encode their length as 1.
     uint8_t packet[] = {
@@ -387,7 +392,7 @@ SendResult V1BLEClient::setMuteResult(bool muted) {
 
     packet[5] = calcV1Checksum(packet, 5);
 
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
 bool V1BLEClient::setMode(uint8_t mode) {
@@ -395,10 +400,6 @@ bool V1BLEClient::setMode(uint8_t mode) {
 }
 
 SendResult V1BLEClient::setModeResult(uint8_t mode) {
-    if (localV1WriteSuppressedByProxy("mode")) {
-        return SendResult::FAILED;
-    }
-
     // Mode: 0x01 = All Bogeys, 0x02 = Logic, 0x03 = Advanced Logic
     uint8_t packet[] = {
         ESP_PACKET_START,                                // [0] 0xAA
@@ -413,7 +414,7 @@ SendResult V1BLEClient::setModeResult(uint8_t mode) {
 
     packet[6] = calcV1Checksum(packet, 6);
 
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
 bool V1BLEClient::setVolume(uint8_t mainVolume, uint8_t mutedVolume) {
@@ -425,10 +426,6 @@ SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume)
 }
 
 SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0) {
-    if (localV1WriteSuppressedByProxy("volume")) {
-        return SendResult::FAILED;
-    }
-
     // V1 REQWRITEVOLUME sets BOTH values. Reject a non-pair rather than
     // reporting a skipped command as successful to an owning state machine.
     if (mainVolume == 0xFF || mutedVolume == 0xFF || mainVolume > 9 || mutedVolume > 9 || (aux0 & 0xF0) != 0) {
@@ -459,7 +456,7 @@ SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume,
 
     packet[8] = calcV1Checksum(packet, 8);
 
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
 namespace {
@@ -501,7 +498,7 @@ SendResult V1BLEClient::requestAllSweepDefinitionsResult() {
 }
 
 SendResult V1BLEClient::writeSweepDefinition(uint8_t index, uint16_t lowerMHz, uint16_t upperMHz, bool commit) {
-    if (localV1WriteSuppressedByProxy("custom-frequencies") || index > 0x3F ||
+    if (index > 0x3F ||
         lowerMHz == 0 || upperMHz == 0 || lowerMHz >= upperMHz ||
         !V1FirmwareCompat::capabilities(v1FirmwareVersion()).customSweeps) return SendResult::FAILED;
     // Both current vendor libraries set bit 7 on writes. Bit 6 is the
@@ -521,12 +518,11 @@ SendResult V1BLEClient::writeSweepDefinition(uint8_t index, uint16_t lowerMHz, u
         ESP_PACKET_END
     };
     packet[10] = calcV1Checksum(packet, 10);
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::factoryResetDetector() {
-    if (localV1WriteSuppressedByProxy("factory-default") ||
-        !V1FirmwareCompat::capabilities(v1FirmwareVersion()).gen2) return SendResult::FAILED;
+    if (!V1FirmwareCompat::capabilities(v1FirmwareVersion()).gen2) return SendResult::FAILED;
     uint8_t packet[] = {ESP_PACKET_START,
                         static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
                         static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
@@ -535,7 +531,7 @@ SendResult V1BLEClient::factoryResetDetector() {
                         0x00,
                         ESP_PACKET_END};
     packet[5] = calcV1Checksum(packet, 5);
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
 
@@ -558,10 +554,6 @@ SendResult V1BLEClient::requestUserBytesResult() {
 }
 
 bool V1BLEClient::writeUserBytes(const uint8_t* bytes) {
-    if (localV1WriteSuppressedByProxy("user-bytes")) {
-        return false;
-    }
-
     if (!bytes) {
         return false;
     }
@@ -581,7 +573,7 @@ bool V1BLEClient::writeUserBytes(const uint8_t* bytes) {
     packet[11] = calcV1Checksum(packet, 11);
     packet[12] = ESP_PACKET_END;
 
-    return sendCommand(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive) == SendResult::SENT;
 }
 
 bool V1BLEClient::writeUserBytesExact(const uint8_t* bytes) {
@@ -589,7 +581,7 @@ bool V1BLEClient::writeUserBytesExact(const uint8_t* bytes) {
 }
 
 SendResult V1BLEClient::writeUserBytesExactResult(const uint8_t* bytes) {
-    if (localV1WriteSuppressedByProxy("user-bytes") || !bytes) return SendResult::FAILED;
+    if (!bytes) return SendResult::FAILED;
 
     uint8_t packet[13];
     packet[0] = ESP_PACKET_START;
@@ -600,7 +592,7 @@ SendResult V1BLEClient::writeUserBytesExactResult(const uint8_t* bytes) {
     memcpy(&packet[5], bytes, 6);
     packet[11] = calcV1Checksum(packet, 11);
     packet[12] = ESP_PACKET_END;
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
 void V1BLEClient::clearVerifiedSettingsApplyEdge() {

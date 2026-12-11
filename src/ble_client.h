@@ -474,11 +474,16 @@ class V1BLEClient {
         bool hasRequestId = false;
         bool completesRequest = true;
     };
+    enum class LocalAccess : uint8_t { Shared, Exclusive };
+    bool localControlLostToPhone(LocalAccess access, uint32_t admittedPhoneEpoch) const;
+    SendResult sendLocalCommand(const uint8_t* data, size_t length, LocalAccess access);
     struct CommandTaskContext {
         V1BLEClient* owner = nullptr;
         NimBLERemoteCharacteristic* characteristic = nullptr;
         uint32_t generation = 0;
         uint32_t phoneGeneration = 0;
+        LocalAccess localAccess = LocalAccess::Shared;
+        uint32_t admittedPhoneEpoch = 0;
         V1CommandOwner commandOwner = V1CommandOwner::Legacy;
         uint32_t alertInputRevision = 0;
         bool requiresContinuousAlertInput = false;
@@ -506,7 +511,8 @@ class V1BLEClient {
     SendResult sendCharacteristicCommand(NimBLERemoteCharacteristic* characteristic, const uint8_t* data,
                                          size_t length, bool response, uint32_t phoneGeneration = 0,
                                          uint8_t indexedAlertRequestId = 0,
-                                         const CommandFlowKey* indexedFlowKey = nullptr);
+                                         const CommandFlowKey* indexedFlowKey = nullptr,
+                                         LocalAccess localAccess = LocalAccess::Shared);
     void publishCommandSuccess(const uint8_t* data, size_t length, uint32_t session, uint32_t ingress,
                                uint32_t rejectedIngress = 0);
     void promoteCommandCaptureBoundary(uint8_t requestId, uint32_t boundary);
@@ -1021,7 +1027,6 @@ class V1BLEClient {
     bool popProxyCallbackEvent(ProxyCallbackEvent& event);
     void drainProxyCallbackEvents();
     void handleProxyCallbackEvent(const ProxyCallbackEvent& event);
-    bool localV1WriteSuppressedByProxy(const char* operation) const;
     bool proxyRadioOccupied() const {
         return proxyClientConnected_.load(std::memory_order_acquire) || (pServer_ && pServer_->getConnectedCount() > 0);
     }

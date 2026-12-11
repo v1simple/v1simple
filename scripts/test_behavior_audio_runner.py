@@ -190,6 +190,77 @@ class PhaseAdmissionTests(unittest.TestCase):
         allowance = subject.math.ceil(1e9 / subject.SAMPLE_RATE) + 1
         self.assertEqual(proof["audio_origin_bounds_ns"], [100_000_000_000-allowance, 100_000_000_000+allowance])
 
+    def make_prospective_phase(self):
+        rate, path = subject.SAMPLE_RATE, self.base / "microphone/microphone.wav"
+        with wave.open(str(path), "wb") as stream:
+            stream.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            remaining = rate * 25 - rate // 2
+            alternating = b"\x01\x00\xff\xff" * ((remaining + 1) // 2)
+            stream.writeframes(b"\x20\x00" * (rate // 2) + alternating[:remaining * 2])
+        self.item["noise_baseline_policy"] = subject.NOISE_BASELINE_POLICY
+        self.proof.update(schema=2, noise_calibration=subject.fixed_noise_calibration(subject.read_recording(path)))
+        intent = json.loads((path.parent / "intent.json").read_bytes())
+        intent["noise_baseline_policy"] = subject.NOISE_BASELINE_POLICY
+        save(path.parent / "intent.json", intent)
+        capture = json.loads((path.parent / "capture.json").read_bytes())
+        capture.update(wav_sha256=subject.file_sha(path),ready_host_ns=self.proof["microphone_ready_ns"]-700_000_000)
+        self.proof["microphone_ready_ns"] = capture["ready_host_ns"]
+        save(path.parent / "capture.json", capture)
+        reseal(self.base, self.proof, self.item)
+
+    def test_prospective_baseline_is_fixed_and_bound_to_raw_receipts(self):
+        self.make_prospective_phase()
+        proof, samples, *_ = self.validate()
+        calibration = proof["noise_calibration"]
+        self.assertEqual(calibration["graded_samples"], [11025,55125])
+        self.assertEqual(calibration["graded_rms"], 1/32768)
+        self.assertGreater(calibration["opening_rms"], calibration["graded_rms"])
+        self.assertEqual(len(samples), 25*subject.SAMPLE_RATE)
+        self.proof["noise_calibration"]["graded_samples"][0] += 10
+        reseal(self.base, self.proof, self.item)
+        with self.assertRaisesRegex(subject.Incomplete, "differs from PCM"):
+            self.validate()
+
+    def test_missing_prerecording_declaration_and_relabelled_legacy_rejected(self):
+        self.item["noise_baseline_policy"] = subject.NOISE_BASELINE_POLICY
+        with self.assertRaises(subject.Incomplete):
+            self.validate()
+        self.make_prospective_phase()
+        path = self.base / "microphone/intent.json"
+        intent = json.loads(path.read_bytes())
+        del intent["noise_baseline_policy"]
+        save(path, intent)
+        reseal(self.base, self.proof, self.item)
+        with self.assertRaisesRegex(subject.Incomplete, "intent"):
+            self.validate()
+
+    def test_active_transport_cannot_precede_owned_replay_launch(self):
+        self.make_prospective_phase()
+        path = self.base / "replay/behavior_replay_result.json"
+        replay = json.loads(path.read_text())
+        transport = next(e for e in replay["events"] if e["state"] == "session_transport" and e["active"])
+        transport["observerHostMonotonicNs"] -= 800_000_000
+        save(path, replay)
+        reseal(self.base, self.proof, self.item)
+        with self.assertRaises(subject.Incomplete):
+            self.validate()
+
+    def test_calibration_must_precede_replay_at_latest_source_origin(self):
+        self.make_prospective_phase()
+        native = subject.verify_native_recording(self.base/"microphone",25*subject.SAMPLE_RATE)
+        native["origin_max_host_ns"] += 700_000_000
+        with mock.patch.object(subject,"verify_native_recording",return_value=native):
+            with self.assertRaisesRegex(subject.Incomplete,"extends past"):
+                self.validate()
+        # This satisfies the legacy two-second wait but not the prospective one.
+        path = self.base/"replay/launch-intent.json"
+        launch = json.loads(path.read_bytes())
+        launch["host_monotonic_ns"] -= 400_000_000
+        save(path, launch)
+        reseal(self.base,self.proof,self.item)
+        with self.assertRaisesRegex(subject.Incomplete, "extends past"):
+            self.validate()
+
     def test_legacy_progress_only_recording_cannot_claim_native_capture(self):
         path = self.base / "microphone/capture.json"
         value = json.loads(path.read_text()); value["recorder_backend"] = "ffmpeg"
@@ -555,11 +626,54 @@ class ChecklistTests(unittest.TestCase):
 
 
 class WriteAndReplayTests(unittest.TestCase):
+    def test_speech_summary_reports_a_pass_that_cannot_support_mute(self):
+        control = {"result": "PASS", "clip_identity": [], "incomplete": [], "failures": [],
+                   "signal_noise_db": 20.0, "baseline_rms": .001, "signal_rms": .01}
+        self.assertIn("PASS", subject.speech_summary("before", 50, control))
+        self.assertIn("8.0 dB short", subject.speech_summary("before", 50, control))
+        control["baseline_rms"] = .0003
+        self.assertNotIn("insufficient separation for mute", subject.speech_summary("before", 50, control))
+
+    def test_new_audio_plan_never_raises_saved_volume_and_legacy_keeps_original_levels(self):
+        for recipe, cases in subject.CASE_SETS.items():
+            plan = {"audio_case_set": recipe, "audio": [{"label": case["label"]} for case in cases]}
+            self.assertEqual(subject.selected_cases(plan)[1], cases)
+            plan["audio_level_policy"] = "saved_capped_at_50"
+            for saved in (9, 50, 97):
+                journal = mock.Mock(value={"baseline": {"backup": {"voiceVolume": saved}}})
+                with mock.patch("behavior_state.RecoveryJournal.load", return_value=journal):
+                    chosen = subject.selected_cases(plan, Path("."))[1]
+                for original, new in zip(cases, chosen, strict=True):
+                    self.assertEqual(new["speaker"], min(saved, 50) if original["speaker"] else 0)
+                    self.assertEqual(new["detector"], original["detector"])
+            for value in (0, -1, 101, True, None):
+                with self.assertRaises(subject.Incomplete):
+                    subject.listening_level(value)
+
+    def test_post_phrase_policy_must_be_enrolled_for_every_phase(self):
+        cases = subject.CASE_SETS["audio"]
+        plan = {"audio_case_set": "audio", "post_phrase_policy": subject.POST_PHRASE_POLICY,
+                "audio": [{"label": case["label"], "post_phrase_policy": subject.POST_PHRASE_POLICY}
+                          for case in cases]}
+        self.assertEqual(subject.selected_cases(plan), ("audio", cases))
+        plan["audio"][0].pop("post_phrase_policy")
+        with self.assertRaisesRegex(subject.Incomplete, "Post-announcement measurement policy"):
+            subject.selected_cases(plan)
+
+    def test_current_policy_rejects_evidence_at_the_legacy_forced_volume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, _, item, identity = fixture(root, subject.CASES[0], 0)
+            quieter_case = subject.cases_at_level("audio", 50)[0]
+            with self.assertRaisesRegex(subject.Incomplete, "expectation"):
+                subject.validate_phase(root, item, quieter_case, identity)
+
     def test_failed_replay_always_finishes_microphone_before_outer_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             runner = mock.Mock()
             runner.directory = Path(directory)
             runner.args.microphone = "test microphone"
+            runner.journal.value = {"baseline": {"backup": {"voiceVolume": 50}}}
             runner.args.real_v1_off = True
             runner.capture_finished = False
             runner.plan = {}
@@ -577,6 +691,9 @@ class WriteAndReplayTests(unittest.TestCase):
                  mock.patch.object(subject.time, "sleep", side_effect=clock.sleep):
                 with self.assertRaisesRegex(subject.Incomplete, "missing START"):
                     subject.run_audio_cases(runner)
+            microphone.start.assert_called_once_with(runner.pump, settled_baseline=True)
+            self.assertEqual(runner.plan["noise_baseline_policy"], subject.NOISE_BASELINE_POLICY)
+            self.assertEqual(runner.plan["audio"][0]["noise_baseline_policy"], subject.NOISE_BASELINE_POLICY)
             microphone.finish.assert_called_once_with(False)
             self.assertIs(runner.replay, replay)  # Caller owns emulator cleanup.
             self.assertEqual(runner.plan["audio"][0]["completed"], False)

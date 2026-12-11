@@ -24,6 +24,9 @@ import numpy as np
 from behavior_state import Incomplete, atomic_json
 
 SAMPLE_RATE = 22050
+NOISE_WARMUP_SAMPLES = SAMPLE_RATE // 2
+NOISE_BASELINE_SAMPLES = 2 * SAMPLE_RATE
+NOISE_BASELINE_POLICY = "fixed_500ms_warmup_then_2s_v1"
 ANALYSIS_RATE = 11025
 HOP = 110
 WINDOW = 512
@@ -259,10 +262,28 @@ def aligned_phrase(recorded, samples, clips, identities):
     return score, starts[0], ends[-1], gaps, pause_rms
 
 
-def phrase_observation(samples, clips, *, observation=None):
+def fixed_noise_calibration(samples):
+    """Report both windows from the same original PCM; their positions are fixed at acquisition."""
+    end = NOISE_WARMUP_SAMPLES + NOISE_BASELINE_SAMPLES
+    if len(samples) < end:
+        raise Incomplete("Microphone recording is too short for the fixed noise calibration")
+    settled = samples[NOISE_WARMUP_SAMPLES:end]
+    if np.max(settled) == np.min(settled):
+        raise Incomplete("Fixed microphone noise calibration is digitally flat")
+    return {"policy": NOISE_BASELINE_POLICY,
+            "opening_samples": [0, NOISE_BASELINE_SAMPLES], "opening_rms": rms(samples[:NOISE_BASELINE_SAMPLES]),
+            "graded_samples": [NOISE_WARMUP_SAMPLES, end], "graded_rms": rms(settled)}
+
+
+def phrase_observation(samples, clips, *, observation=None, settled_baseline=False):
     first, last = observation if observation is not None else (0, len(samples))
     if not 0 <= first < last <= len(samples):
         raise Incomplete("Acoustic observation window is outside the native recording")
+    baseline_end = NOISE_BASELINE_SAMPLES
+    if settled_baseline:
+        baseline_end += NOISE_WARMUP_SAMPLES
+        if observation is None or first < baseline_end:
+            raise Incomplete("Acoustic observation overlaps fixed noise calibration")
     observed = samples[first:last]
     reference = np.concatenate(clips).astype(np.float64) / 32768.0
     recorded = features(observed)
@@ -277,9 +298,10 @@ def phrase_observation(samples, clips, *, observation=None):
     clip_scores = [row["score"] for row in identities]
     # Two seconds were acquired before the emulator starts. A missing/dead mic
     # cannot validate either silence or a positive phrase.
-    baseline = samples[:SAMPLE_RATE * 2]
+    noise = (fixed_noise_calibration(samples)["graded_rms"] if settled_baseline
+             else rms(samples[:NOISE_BASELINE_SAMPLES]))
     phrase = samples[round(start * SAMPLE_RATE):round((start + duration) * SAMPLE_RATE)]
-    signal, noise = rms(phrase), rms(baseline)
+    signal = rms(phrase)
     quiet_limit = max(4 * noise, signal * .04, 2 / 32768)
     aligned = aligned_phrase(recorded, observed, clips, identities)
     aligned_score = None
@@ -313,7 +335,7 @@ def phrase_observation(samples, clips, *, observation=None):
         failures.append("a different spoken word was identified")
     elif any(row["margin"] < MIN_IDENTITY_MARGIN for row in identities):
         incomplete.append("spoken word identity is ambiguous")
-    if start < 2.0 or snr < MIN_SIGNAL_NOISE_DB or signal < .001:
+    if start < baseline_end / SAMPLE_RATE or snr < MIN_SIGNAL_NOISE_DB or signal < .001:
         incomplete.append("positive acoustic control is too weak or overlaps the baseline")
     if np.mean(np.abs(samples) >= .999) > .001:
         incomplete.append("microphone recording is clipped")
@@ -326,15 +348,30 @@ def phrase_observation(samples, clips, *, observation=None):
     outside = np.concatenate((samples[first:before], samples[after:last]))
     over_limit = over_limit_windows(quiet_window_levels(outside), quiet_limit, ((first, before), (after, last)))
     unexpected = len(over_limit)
+    identity_incomplete = list(incomplete)
     if unexpected > 1 and duplicate < MIN_PHRASE_SCORE:
-        incomplete.append("sound outside the expected announcement requires investigation")
-    return {"result": "INCOMPLETE" if incomplete else "FAIL" if failures else "PASS",
+        reason = "sound outside the expected announcement requires investigation"
+        incomplete.append(reason)
+        # Noise after a fully aligned, uniquely identified sequence cannot move
+        # its first word. Earlier or overlapping noise keeps timing uncertain.
+        independently_aligned = identified_words and aligned_score is not None and aligned_score >= MIN_PHRASE_SCORE
+        if not independently_aligned or not all(
+                left >= start + duration for window in over_limit for left, _ in window["recording_intervals_s"]):
+            identity_incomplete.append(reason)
+    identity = {"result": "INCOMPLETE" if identity_incomplete else "FAIL" if failures else "PASS",
+                "failures": list(failures), "incomplete": identity_incomplete}
+    return {"result": "INCOMPLETE" if incomplete else "FAIL" if failures else "PASS", "phrase_identity": identity,
             "failures": failures, "incomplete": incomplete, "phrase_score": float(scores[at]),
             "aligned_phrase_score": aligned_score, "inter_word_gap_s": gaps,
             "clip_scores": clip_scores, "clip_identity": identities, "start_s": start, "duration_s": duration,
             "signal_rms": signal, "baseline_rms": noise, "signal_noise_db": snr,
             "duplicate_score": duplicate, "unexpected_sound_windows": unexpected,
             "outside_quiet_rms_limit": quiet_limit, "unexpected_sound_window_details": over_limit}
+
+
+def silence_limits(noise, signal):
+    """Required quiet threshold and the largest one that still discriminates mute."""
+    return max(4 * noise, signal * .04, 2 / 32768), signal * .16
 
 
 def silence_observation(samples, positive_controls, *, sample_offset=0):
@@ -348,9 +385,11 @@ def silence_observation(samples, positive_controls, *, sample_offset=0):
     signal = min(row["signal_rms"] for row in positive_controls)
     # Refuse a noisy setup instead of increasing the quiet allowance toward the
     # signal level. A mute regression emitting an ordinary announcement fails.
-    limit = max(4 * noise, signal * .04, 2 / 32768)
-    if limit > signal * .16:
-        return {"result": "INCOMPLETE", "failures": [], "incomplete": ["ambient noise prevents a discriminating silence measurement"]}
+    limit, ceiling = silence_limits(noise, signal)
+    if limit > ceiling:
+        return {"result": "INCOMPLETE", "failures": [], "quiet_rms_limit": limit,
+                "maximum_discriminating_rms": ceiling,
+                "incomplete": ["ambient noise prevents a discriminating silence measurement"]}
     levels = quiet_window_levels(samples)
     if not len(levels):
         return {"result": "INCOMPLETE", "failures": [], "incomplete": ["no complete quiet window was recorded"]}
@@ -451,7 +490,7 @@ class MicrophoneCapture:
         self.ready_media_s = None
         self.first_host_ns = None
 
-    def start(self, pump=lambda: None):
+    def start(self, pump=lambda: None, *, settled_baseline=False):
         if self.process is not None:
             raise Incomplete("Microphone capture cannot be started twice")
         MODULE_CACHE.mkdir(parents=True, exist_ok=True)
@@ -461,9 +500,12 @@ class MicrophoneCapture:
                    "--summary", str(self.directory / "native_summary.json"),
                    "--owner-pid", str(os.getpid()), "--max-seconds", "240"]
         self.started_ns = time.monotonic_ns()
-        atomic_json(self.directory / "intent.json", {"device": self.device, "command": command,
-                    "started_host_ns": self.started_ns, "executable_sha256": file_sha(self.executable),
-                    "recorder_source_sha256": file_sha(RECORDER), "recorder_backend": "avfoundation_native"})
+        intent = {"device": self.device, "command": command, "started_host_ns": self.started_ns,
+                  "executable_sha256": file_sha(self.executable), "recorder_source_sha256": file_sha(RECORDER),
+                  "recorder_backend": "avfoundation_native"}
+        if settled_baseline:
+            intent["noise_baseline_policy"] = NOISE_BASELINE_POLICY
+        atomic_json(self.directory / "intent.json", intent)
         self.log = (self.directory / "recorder.log").open("xb")
         try:
             self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

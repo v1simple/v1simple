@@ -83,7 +83,7 @@ class AndroidObservationDeadline(AndroidError):
     """A fresh read could not start within its remaining observation budget."""
 
     def __init__(self, code: str):
-        if code not in {"expired_first_read", "insufficient_observer_budget"}:
+        if code not in {"expired_first_read", "insufficient_observer_budget", "area_did_not_settle_before_hold", "target_did_not_settle_before_click"}:
             raise ValueError("unsupported Android observation deadline code")
         self.code = code
         self.observation_retries: tuple[dict[str, int | str], ...] = ()
@@ -905,7 +905,8 @@ class AndroidDevice:
         return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=clickable_ancestor)
 
     def area_long_press(self, selector: Selector, *, context: tuple[Selector, ...],
-                        duration_ms: int = 900) -> ActionResult:
+                        duration_ms: int = 900, snapshot_ready: Callable[[UiSnapshot], bool] | None = None,
+                        deadline_ns: int | None = None) -> ActionResult:
         """Explicitly hold a positively identified noninteractive view area once.
 
         This is for a known touch-listener area, not an accessibility action or
@@ -921,7 +922,8 @@ class AndroidDevice:
                or not item.resource_id or not isinstance(item.text, str) or not item.text.strip()
                or item.visible is not True for item in context):
             raise ValueError("area hold context requires explicit same-package IDs and positive visible text")
-        return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=False, area_context=context)
+        return self._adb_hold(selector, duration_ms=duration_ms, clickable_ancestor=False, area_context=context,
+                              snapshot_ready=snapshot_ready, deadline_ns=deadline_ns)
 
     def validated_area_double_tap(self, selector: Selector, *, context: tuple[Selector, ...]) -> ActionResult:
         """Natively revalidate a noninteractive area, then attempt one double tap.
@@ -971,11 +973,20 @@ class AndroidDevice:
                       for selected, item in zip(context, context_nodes)]
 
     def _adb_hold(self, selector: Selector, *, duration_ms: int, clickable_ancestor: bool,
-                  area_context: tuple[Selector, ...] | None = None) -> ActionResult:
+                  area_context: tuple[Selector, ...] | None = None,
+                  snapshot_ready: Callable[[UiSnapshot], bool] | None = None,
+                  deadline_ns: int | None = None) -> ActionResult:
         if type(duration_ms) is not int or not 1 <= duration_ms <= 5000:
             raise ValueError("UI long press must last from 1 to 5000 integer milliseconds")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
+        if deadline_ns is not None:
+            deadline = deadline_ns if snapshot_ready is not None else min(deadline, deadline_ns)
         snapshot = self.snapshot(deadline_ns=deadline)
+        while snapshot_ready is not None and not snapshot_ready(snapshot):
+            if self._clock_ns() + duration_ms * 1_000_000 >= deadline:
+                raise AndroidObservationDeadline("area_did_not_settle_before_hold")
+            snapshot = self.snapshot(deadline_ns=deadline)
+        deadline = min(deadline, self._clock_ns() + int(self.timeout_s * 1e9))
         anchor = node = snapshot.select_unique(selector)
         seen = set()
         while clickable_ancestor and not (node.clickable or node.long_clickable) and node.parent_index is not None:
@@ -1043,7 +1054,8 @@ class AndroidDevice:
     def semantic_click(self, selector: Selector, *, clickable_ancestor: bool = False,
                        expected_checked: bool | None = None, checkable_target: bool = False,
                        context: tuple[Selector, ...] = (), checkable_selector: Selector | None = None,
-                       context_mode: str = "positive_context") -> ActionResult:
+                       context_mode: str = "positive_context", snapshot_ready: Callable[[UiSnapshot], bool] | None = None,
+                       deadline_ns: int | None = None) -> ActionResult:
         """Click once, optionally resolving an ancestor and a checked row guard.
 
         A checked guard is the sole checkable node in the nearest ancestor
@@ -1051,7 +1063,8 @@ class AndroidDevice:
         """
         return self._semantic_action(selector, "click", clickable_ancestor=clickable_ancestor,
                                      expected_checked=expected_checked, checkable_target=checkable_target,
-                                     context=context, checkable_selector=checkable_selector, context_mode=context_mode)
+                                     context=context, checkable_selector=checkable_selector, context_mode=context_mode,
+                                     snapshot_ready=snapshot_ready, deadline_ns=deadline_ns)
 
     def validated_touch(self, selector: Selector, *, expected_checked: bool,
                         context: tuple[Selector, ...]) -> ActionResult:
@@ -1153,7 +1166,8 @@ class AndroidDevice:
                          expected_checked: bool | None = None, value: float | None = None,
                          checkable_target: bool = False, context: tuple[Selector, ...] = (),
                          replacement_text: str | None = None, checkable_selector: Selector | None = None,
-                         context_mode: str = "positive_context", show_scroll_ancestor: Selector | None = None) -> ActionResult:
+                         context_mode: str = "positive_context", show_scroll_ancestor: Selector | None = None,
+                         snapshot_ready: Callable[[UiSnapshot], bool] | None = None, deadline_ns: int | None = None) -> ActionResult:
         """One explicit semantic action, with no retries after dispatch."""
         action_id = {"click": 16, "long_click": 32, "set_progress": 16908349, "set_text": 2097152,
                      "scroll_forward": 4096, "scroll_backward": 8192, "show_on_screen": 16908342, "validated_touch": 0,
@@ -1213,6 +1227,8 @@ class AndroidDevice:
         if self.observation_backend != "observer":
             raise AndroidError("semantic control requires the explicit observer backend")
         deadline = self._clock_ns() + int(self.timeout_s * 1e9)
+        if deadline_ns is not None:
+            deadline = min(deadline, deadline_ns) if snapshot_ready is None else deadline_ns
         if action == "set_text" or row_checked or checked_context or show_on_screen:
             try:
                 sdk = int(self._text(["shell", "getprop", "ro.build.version.sdk"], deadline))
@@ -1221,6 +1237,15 @@ class AndroidDevice:
             if sdk < 34:
                 raise AndroidError("semantic freshness requires Android API34 or later")
         snapshot = self.snapshot(deadline_ns=deadline)
+        if snapshot_ready is not None:
+            while not snapshot_ready(snapshot):
+                if self._clock_ns() >= deadline:
+                    raise AndroidObservationDeadline("target_did_not_settle_before_click")
+                snapshot = self.snapshot(deadline_ns=deadline)
+            if self._clock_ns() >= deadline:
+                raise AndroidObservationDeadline("target_did_not_settle_before_click")
+            # Bound the controller exchange independently of the allowed observation window.
+            deadline = min(deadline, self._clock_ns() + int(self.timeout_s * 1e9))
         anchor = snapshot.select_unique(selector, before_control=True)
         path = [anchor]
 

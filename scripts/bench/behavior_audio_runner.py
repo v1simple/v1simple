@@ -10,17 +10,21 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import time
 
-from behavior_audio import (ANALYSIS_RATE, HOP, MicrophoneCapture, SAMPLE_RATE, file_sha, phrase_observation,
-                            read_recording, reference_clips, silence_observation, verify_native_recording)
+from behavior_audio import (NOISE_BASELINE_POLICY, NOISE_BASELINE_SAMPLES, NOISE_WARMUP_SAMPLES, fixed_noise_calibration,
+                            ANALYSIS_RATE, HOP, MIN_IDENTITY_MARGIN, MicrophoneCapture, SAMPLE_RATE, file_sha, phrase_observation,
+                            read_recording, reference_clips, silence_limits, silence_observation, verify_native_recording)
 from behavior_capture import (CaptureError, RecordedFrames, ReplaySession, accepted_capture_replies, is_idle_notification,
                               terminal_clear_bundle, verified_replay_delivery)
+from behavior_mute import CRITERION as DETECTOR_MUTE_CRITERION, grade_post_phrase_speech, grade_suppressed_voice
 from behavior_state import Incomplete, atomic_json
 from behavior_visual import evaluate_clearance, observe_frame, observe_warning_frame
 
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "tools/freq_audio/mulaw"
+POST_PHRASE_POLICY = "voice_only_with_sound_witness_v1"
 CASES = (
     {"label": "ka", "phrase": "ka", "band": "Ka", "frequency": 34700, "speaker": 97, "detector": 4},
     {"label": "detector_zero", "phrase": "k", "band": "K", "frequency": 24150, "speaker": 97, "detector": 0},
@@ -34,7 +38,18 @@ K_VOLUME_CASES = tuple(
 CASE_SETS = {"audio": CASES, "k-volume": K_VOLUME_CASES}
 
 
-def selected_cases(plan):
+def listening_level(saved):
+    # Respect a quieter saved setting and never bring a muted DUT up for a test.
+    require(type(saved) is int and 0 < saved <= 100,
+            "Audio qualification needs a nonzero saved DUT voice volume; no volume was raised")
+    return min(saved, 50)
+
+
+def cases_at_level(recipe, level):
+    return tuple({**case, "speaker": level if case["speaker"] else 0} for case in CASE_SETS[recipe])
+
+
+def selected_cases(plan, directory=None):
     """Admit named recipes and exact legacy inventories, never caller-supplied rules."""
     name = plan.get("audio_case_set")
     require(isinstance(plan.get("audio"), list) and all(isinstance(item, dict) for item in plan["audio"]),
@@ -47,6 +62,22 @@ def selected_cases(plan):
         name = matches[0]
     require(name in CASE_SETS and labels == tuple(case["label"] for case in CASE_SETS[name]),
             "All ordered cases of the recorded audio recipe are required")
+    declared = "noise_baseline_policy" in plan
+    require((not declared or plan["noise_baseline_policy"] == NOISE_BASELINE_POLICY) and all(
+            ("noise_baseline_policy" in item) == declared and
+            (not declared or item["noise_baseline_policy"] == NOISE_BASELINE_POLICY) for item in plan["audio"]),
+            "Microphone noise baseline policy is missing, mixed or unknown")
+    policy = plan.get("post_phrase_policy")
+    require(("post_phrase_policy" not in plan or policy == POST_PHRASE_POLICY)
+            and all(("post_phrase_policy" in item) == ("post_phrase_policy" in plan)
+                    and item.get("post_phrase_policy") == policy for item in plan["audio"]),
+            "Post-announcement measurement policy is missing, mixed or unknown")
+    if "audio_level_policy" in plan:
+        from behavior_state import RecoveryJournal
+        require(plan["audio_level_policy"] == "saved_capped_at_50", "Unknown audio level policy")
+        saved = RecoveryJournal.load(directory).value["baseline"]["backup"]["voiceVolume"]
+        return name, cases_at_level(name, listening_level(saved))
+    # Old recordings were made with the original fixed 97/100 recipe.
     return name, CASE_SETS[name]
 
 
@@ -114,85 +145,128 @@ def configure(runner, case):
 
 
 def run_audio_cases(runner):
-    """Collect the selected recipe; analyze only after capture and recovery."""
+    """Report each audible encounter and retain the originals for final grading."""
     device = getattr(runner.args, "microphone", None)
     if not device or getattr(runner.args, "real_v1_off", False) is not True:
         raise Incomplete("Audio acceptance requires an explicit microphone and real-V1-off admission")
     if runner.camera is None or runner.capture_finished:
         raise Incomplete("Audio acceptance requires the admitted continuous camera")
+    runner.plan["noise_baseline_policy"] = NOISE_BASELINE_POLICY
     runner.plan["audio"] = []
     recipe = "k-volume" if runner.args.suite == "k-volume" else "audio"
     runner.plan["audio_case_set"] = recipe
+    level = listening_level(runner.journal.value["baseline"]["backup"]["voiceVolume"])
+    runner.plan["audio_level_policy"] = "saved_capped_at_50"
+    runner.plan["detector_mute_criterion"] = DETECTOR_MUTE_CRITERION
+    runner.plan["post_phrase_policy"] = POST_PHRASE_POLICY
     previous_boot = None
-    for case in CASE_SETS[recipe]:
-        label = case["label"]
-        directory = runner.directory / ("audio-" + label)
-        directory.mkdir(mode=0o700)
-        item = {"label": label, "bundle_file": f"audio-{label}/phase.json", "completed": False}
-        runner.plan["audio"].append(item)
-        atomic_json(runner.directory / "observations.json", runner.plan)
-        configured = configure(runner, case)
-        maintenance = runner.status()
-        runner.mode("normal")
-        normal = runner.status()
-        if (normal["mode"] != "normal" or normal["boot"] in (maintenance["boot"], previous_boot)
-                or normal["persist"] != 0 or normal["enabled"] is not False):
-            raise Incomplete("Audio phase did not enter a fresh normal boot with admitted settings")
-        previous_boot = normal["boot"]
-        microphone = MicrophoneCapture(directory / "microphone", device)
-        microphone_complete = False
-        try:
-            microphone.start(runner.pump)
-            def pump():
-                runner.pump()
-                problem = microphone.health_problem()
-                if problem:
-                    raise Incomplete(problem)
-            # Recorder admission proves real samples; this additional interval
-            # precedes even the emulator and supplies the acoustic noise control.
-            deadline = time.monotonic() + 2.1
-            while time.monotonic() < deadline:
-                pump()
-                time.sleep(.05)
-            runner.replay = ReplaySession(ROOT / "tools/v1replay/.build/v1replay",
-                directory / "replay", "audio", authored=authored_input(case), detector_volume=case["detector"])
-            runner.replay.start()
-            idle = runner.replay.release_after_idle(3, pump=pump)
-            runner.replay.wait_complete(pump=pump)
-            tail = runner.replay.hold_quiet(8, pump=pump)
-            after = runner.status()
-            if any(after[key] != normal[key] for key in ("git", "image", "boot", "mode", "slot", "persist", "enabled")):
-                raise Incomplete("DUT identity or audio configuration changed during the cue")
-            replay_result = runner.replay.finish(True)
-            if not replay_result["lifecycle_completed"]:
-                raise Incomplete("Audio replay did not stop cleanly")
-            runner.replay = None
-            microphone_complete = True
-        finally:
-            microphone_result = microphone.finish(microphone_complete)
-        if microphone_result["result"] != "CAPTURED":
-            raise Incomplete("Audio microphone recording did not finalize")
-        # This captures the actual detector session from the preceding normal
-        # boot and admits its last-connected address to restoration accounting.
-        runner.observe_replay_target()
-        target = json.loads((runner.directory / f"replay-target-{normal['boot']}.json").read_text())
-        retained = {"audio": runner.http.request("/api/audio/settings"),
-                    "slots": runner.http.request("/api/autopush/slots")}
-        if retained != configured:
-            raise Incomplete("Audio phase configuration did not survive the normal boot")
-        _, assets = reference_clips(ASSETS, case["phrase"])
-        proof = {"schema": 1, "case": case, "identity": runner.expected,
-                 "configured": configured, "retained": retained, "normal_before": normal,
-                 "normal_after": after, "maintenance_before": maintenance,
-                 "microphone_device": device, "microphone_ready_ns": microphone.ready_ns,
-                 "idle": idle, "tail": tail, "target_capture": target,
-                 "admitted_target": dict(runner.journal.value["replay_target"]),
-                 "reference_sha256": assets,
-                 "artifacts": {name: file_sha(directory / name) for name in ARTIFACTS}}
-        atomic_json(directory / "phase.json", proof)
-        item.update(completed=True, bundle_sha256=file_sha(directory / "phase.json"))
-        atomic_json(runner.directory / "observations.json", runner.plan)
+    for case in cases_at_level(recipe, level):
+        previous_boot = collect_audio_phase(runner, case, device, previous_boot)
     return []
+
+
+def collect_audio_phase(runner, case, device, previous_boot):
+    label = case["label"]
+    directory = runner.directory / ("audio-" + label)
+    directory.mkdir(mode=0o700)
+    item = {"label": label, "bundle_file": f"audio-{label}/phase.json", "completed": False,
+            "noise_baseline_policy": NOISE_BASELINE_POLICY, "post_phrase_policy": runner.plan["post_phrase_policy"]}
+    runner.plan["audio"].append(item)
+    atomic_json(runner.directory / "observations.json", runner.plan)
+    configured = configure(runner, case)
+    maintenance = runner.status()
+    runner.mode("normal")
+    normal = runner.status()
+    if (normal["mode"] != "normal" or normal["boot"] in (maintenance["boot"], previous_boot)
+            or normal["persist"] != 0 or normal["enabled"] is not False):
+        raise Incomplete("Audio phase did not enter a fresh normal boot with admitted settings")
+    microphone = MicrophoneCapture(directory / "microphone", device)
+    microphone_complete = False
+    try:
+        microphone.start(runner.pump, settled_baseline=True)
+        def pump():
+            runner.pump()
+            problem = microphone.health_problem()
+            if problem:
+                raise Incomplete(problem)
+        # Recorder admission proves real samples; this additional interval
+        # precedes even the emulator and supplies the acoustic noise control.
+        deadline = time.monotonic() + (NOISE_WARMUP_SAMPLES + NOISE_BASELINE_SAMPLES) / SAMPLE_RATE + .1
+        while time.monotonic() < deadline:
+            pump()
+            time.sleep(.05)
+        runner.replay = ReplaySession(ROOT / "tools/v1replay/.build/v1replay",
+            directory / "replay", "audio", authored=authored_input(case), detector_volume=case["detector"])
+        runner.replay.start()
+        idle = runner.replay.release_after_idle(3, pump=pump)
+        runner.replay.wait_complete(pump=pump)
+        tail = runner.replay.hold_quiet(8, pump=pump)
+        after = runner.status()
+        if any(after[key] != normal[key] for key in ("git", "image", "boot", "mode", "slot", "persist", "enabled")):
+            raise Incomplete("DUT identity or audio configuration changed during the cue")
+        replay_result = runner.replay.finish(True)
+        if not replay_result["lifecycle_completed"]:
+            raise Incomplete("Audio replay did not stop cleanly")
+        runner.replay = None
+        microphone_complete = True
+    finally:
+        microphone_result = microphone.finish(microphone_complete)
+    if microphone_result["result"] != "CAPTURED":
+        raise Incomplete("Audio microphone recording did not finalize")
+    # This captures the actual detector session from the preceding normal
+    # boot and admits its last-connected address to restoration accounting.
+    runner.observe_replay_target()
+    target = json.loads((runner.directory / f"replay-target-{normal['boot']}.json").read_text())
+    retained = {"audio": runner.http.request("/api/audio/settings"),
+                "slots": runner.http.request("/api/autopush/slots")}
+    if retained != configured:
+        raise Incomplete("Audio phase configuration did not survive the normal boot")
+    _, assets = reference_clips(ASSETS, case["phrase"])
+    proof = {"schema": 2, "case": case, "identity": runner.expected,
+             "post_phrase_policy": item["post_phrase_policy"],
+             "noise_calibration": fixed_noise_calibration(read_recording(directory / "microphone/microphone.wav")),
+             "configured": configured, "retained": retained, "normal_before": normal,
+             "normal_after": after, "maintenance_before": maintenance,
+             "microphone_device": device, "microphone_ready_ns": microphone.ready_ns,
+             "idle": idle, "tail": tail, "target_capture": target,
+             "admitted_target": dict(runner.journal.value["replay_target"]),
+             "reference_sha256": assets,
+             "artifacts": {name: file_sha(directory / name) for name in ARTIFACTS}}
+    atomic_json(directory / "phase.json", proof)
+    item.update(completed=True, bundle_sha256=file_sha(directory / "phase.json"))
+    atomic_json(runner.directory / "observations.json", runner.plan)
+    if case["speaker"] and case["detector"]:
+        # Give the operator a measured answer as soon as this real encounter
+        # finishes. Final grading still reopens the original sound and video.
+        observed, samples, clips, delivery = validate_phase(
+            runner.directory, item, case, runner.plan["identity"])
+        measurement = audible_case(observed, samples, clips, delivery)
+        atomic_json(directory / "acoustic-check.json", measurement)
+        print(speech_summary(label, case["speaker"], measurement,
+                             warn_quiet_margin=runner.plan["audio_case_set"] != "k-volume"),
+              file=sys.stderr, flush=True)
+        if measurement["result"] == "FAIL":
+            runner.checks.append({"check": "audio_" + label + "_acoustic_contradiction",
+                                  "result": "FAIL", "evidence": f"audio-{label}/acoustic-check.json"})
+    return normal["boot"]
+
+
+def speech_summary(label, level, result, *, warn_quiet_margin=True):
+    detail = [*result["incomplete"], *result["failures"]]
+    detail.extend(f"{word['expected']} vs {word['competitor']}"
+                  for word in result["clip_identity"] if word["margin"] < MIN_IDENTITY_MARGIN)
+    if result["result"] != "PASS" and not detail:
+        detail.extend(k for k in ("timely_onset", "phrase_completion") if result[k]["result"] != "PASS")
+    # Even an identified phrase cannot support mute when its background alone
+    # would require an insensitive threshold. A second reference cannot repair this one.
+    rms_limit, ceiling = silence_limits(result["baseline_rms"], result["signal_rms"])
+    if warn_quiet_margin and rms_limit > ceiling:
+        shortfall = f", {20 * math.log10(rms_limit / ceiling):.1f} dB short" if ceiling > 0 else ""
+        detail.append(f"insufficient separation for mute (required quiet RMS {rms_limit:.6f}, "
+                      f"maximum {ceiling:.6f}{shortfall})")
+    suffix = " — " + ", ".join(detail) if detail else ""
+    return (f"Audio {label}: {result['result']} at DUT volume {level}/100, "
+            f"{result['signal_noise_db']:.1f} dB speech/background{suffix}")
 
 
 def require(condition, reason):
@@ -237,8 +311,15 @@ def validate_phase(directory, item, case, identity):
     path = base / "phase.json"
     proof = load_json(path)
     require(file_sha(path) == item.get("bundle_sha256"), "Audio phase metadata hash changed")
-    require(proof.get("schema") == 1 and proof.get("case") == case and proof.get("identity") == identity,
+    settled = "noise_baseline_policy" in item
+    require(type(proof.get("schema")) is int and proof["schema"] == (2 if settled else 1)
+            and ("noise_calibration" in proof) == settled
+            and (not settled or item["noise_baseline_policy"] == NOISE_BASELINE_POLICY)
+            and proof.get("case") == case and proof.get("identity") == identity,
             "Audio phase expectation or firmware identity changed")
+    require(("post_phrase_policy" in proof) == ("post_phrase_policy" in item)
+            and ("post_phrase_policy" not in proof or proof["post_phrase_policy"] == item["post_phrase_policy"] == POST_PHRASE_POLICY),
+            "Post-announcement policy differs from the acquired phase")
     require(set(proof.get("artifacts", {})) == set(ARTIFACTS), "Audio artifact inventory is incomplete")
     for name in ARTIFACTS:
         artifact = base / name
@@ -321,6 +402,9 @@ def validate_phase(directory, item, case, identity):
             "Audio replay launch was not owned, paused and volume-pinned")
     capture = load_json(base / "microphone/capture.json")
     intent = load_json(base / "microphone/intent.json")
+    require(("noise_baseline_policy" in intent) == settled
+            and (not settled or intent["noise_baseline_policy"] == NOISE_BASELINE_POLICY),
+            "Pre-recording microphone intent differs from the phase noise policy")
     native_ready = load_json(base / "microphone/ready.json")
     require(capture.get("result") == "CAPTURED" and capture.get("collection_completed") is True
             and capture.get("returncode") == 0 and not capture.get("errors")
@@ -372,6 +456,19 @@ def validate_phase(directory, item, case, identity):
     origin = [native["origin_min_host_ns"], native["origin_max_host_ns"]]
     require(all(type(value) is int and value > 0 for value in origin) and origin[0] <= origin[1],
             "Microphone source clock has no bounded origin interval")
+    if settled:
+        calibration = fixed_noise_calibration(samples)
+        end_ns = calibration["graded_samples"][1] * 1_000_000_000 // SAMPLE_RATE
+        launch_ns = launch["host_monotonic_ns"]
+        transport_ns = events[active_start].get("observerHostMonotonicNs")
+        accepted_ns = [e["hostMonotonicNs"] for e in events if e.get("state") == "notification_accepted"]
+        require(type(transport_ns) is int and type(launch_ns) is int and launch_ns <= transport_ns <= start
+                and accepted_ns and all(type(t) is int and launch_ns <= t for t in accepted_ns),
+                "Replay transport or accepted packets predate the recorded microphone calibration boundary")
+        require(proof["noise_calibration"] == calibration
+                and launch_ns - ready >= end_ns
+                and origin[1] + sample_ns + end_ns <= launch_ns <= start,
+                "Fixed noise calibration differs from PCM or extends past the first possible replay launch")
     proof["audio_source_origin_bounds_ns"] = origin
     proof["audio_origin_bounds_ns"] = [origin[0] - sample_ns, origin[1] + sample_ns]
     require(proof["audio_origin_bounds_ns"][0] + round(len(samples) / SAMPLE_RATE * 1e9)
@@ -394,11 +491,11 @@ def acoustic_observation(proof, samples, delivery):
 
 def audible_case(proof, samples, clips, delivery):
     observation = acoustic_observation(proof, samples, delivery)
-    result = {**phrase_observation(samples, clips, observation=observation),
+    options = {"settled_baseline": True} if proof.get("schema") == 2 else {}
+    result = {**phrase_observation(samples, clips, observation=observation, **options),
               "observed_sample_range": list(observation)}
-    result["phrase_identity"] = {"result": result["result"],
-                                 "failures": result.get("failures", []),
-                                 "incomplete": result.get("incomplete", [])}
+    result.setdefault("phrase_identity", {"result": result["result"],
+                      "failures": result.get("failures", []), "incomplete": result.get("incomplete", [])})
     if result["phrase_identity"]["result"] != "PASS":
         # An ambiguous/weak best match still has a numerical offset, but that
         # offset cannot establish when an identified announcement occurred.
@@ -442,8 +539,29 @@ def audible_case(proof, samples, clips, delivery):
         "recording_sample_range": [observation[0] + round(word["feature_start"] * HOP / ANALYSIS_RATE * SAMPLE_RATE),
             observation[0] + round(word["feature_start"] * HOP / ANALYSIS_RATE * SAMPLE_RATE) + len(clip)]}
         for word, clip in zip(result.get("clip_identity", []), clips)]
-    statuses = (result["phrase_identity"]["result"], onset_status, finish_status)
-    result["result"] = aggregate(statuses)
+    speech_status = result["result"]
+    if proof.get("post_phrase_policy") == POST_PHRASE_POLICY:
+        first_word, second_word = result["word_evidence"][:2]
+        source_start = first_word["recording_sample_range"][0]
+        source_end = second_word["recording_sample_range"][1]
+        tail_start = result["word_evidence"][-1]["recording_sample_range"][1]
+        require(observation[0] <= source_start < source_end <= tail_start < observation[1],
+                "Physical speech reference or post-announcement samples are outside the admitted interval")
+        tail = grade_post_phrase_speech(samples[tail_start:observation[1]], samples[source_start:source_end],
+                                        proof["case"]["phrase"],
+                                        quiet_limit=result["outside_quiet_rms_limit"])
+        result["post_phrase_speech"] = {**tail, "policy": POST_PHRASE_POLICY,
+                                       "recording_sample_range": [tail_start, observation[1]],
+                                       "physical_reference_samples": [source_start, source_end]}
+        # Preserve sound level and exact windows as diagnostics. Phrase identity
+        # keeps earlier/overlapping interference, duplicate and weak-voice gates.
+        result["incomplete"] = list(result["phrase_identity"]["incomplete"])
+        if tail["result"] == "INCOMPLETE":
+            result["incomplete"].append(tail["reason"])
+        if tail["result"] == "FAIL":
+            result["failures"].append(tail["reason"])
+        speech_status = tail["result"]
+    result["result"] = aggregate((speech_status, onset_status, finish_status))
     return result
 
 
@@ -456,6 +574,37 @@ def silent_case(proof, samples, delivery, positive_controls):
     first, last = acoustic_observation(proof, samples, delivery)
     return {**silence_observation(samples[first:last], positive_controls, sample_offset=first),
             "observed_sample_range": [first, last]}
+
+
+def detector_mute_policy(plan, *, regrade=False):
+    criterion = plan.get("detector_mute_criterion")
+    require(criterion in (None, DETECTOR_MUTE_CRITERION), "Unknown detector mute criterion")
+    return regrade or criterion == DETECTOR_MUTE_CRITERION
+
+
+def muted_case(phase, positive_phases, *, speech_suppression):
+    """Grade only the detector-zero phase by speech; retain speaker-zero silence."""
+    proof, samples, delivery = phase
+    if not speech_suppression or proof["case"]["detector"] != 0:
+        return silent_case(proof, samples, delivery, [measured for _, measured in positive_phases])
+
+    first, last = acoustic_observation(proof, samples, delivery)
+    controls, witnesses = [], []
+    for (reference, pcm, _), result in positive_phases:
+        require(result["result"] == "PASS" and reference["case"]["detector"] > 0
+                and reference["case"]["speaker"] == proof["case"]["speaker"],
+                "Detector mute requires a positive phase at the same DUT speaker volume")
+        onset = round(result["start_s"] * SAMPLE_RATE)
+        end = round((result["start_s"] + result["duration_s"]) * SAMPLE_RATE)
+        admitted_start, admitted_end = result["observed_sample_range"]
+        require(admitted_start <= onset < end <= admitted_end <= len(pcm),
+                "Speech control is outside its admitted sample bounds")
+        label, phrase = reference["case"]["label"], reference["case"]["phrase"]
+        controls.append((label, phrase, pcm[onset:end]))
+        witnesses.append({"label": label, "phrase": phrase, "sample_range": [onset, end]})
+    return {**grade_suppressed_voice(samples[first:last], controls, target=proof["case"]["phrase"],
+                                     all_words=proof.get("post_phrase_policy") == POST_PHRASE_POLICY),
+            "observed_sample_range": [first, last], "physical_controls": witnesses}
 
 
 def visual_case(frames, proof):
@@ -478,7 +627,7 @@ def visual_case(frames, proof):
     return result, {"idle": control, "samples": observed}
 
 
-def analyze_audio_cases(directory, *, output_directory=None):
+def analyze_audio_cases(directory, *, output_directory=None, regrade_detector_mute=False):
     """One recipe/grader for live collection and immutable offline reanalysis."""
     directory = Path(directory)
     output = Path(output_directory) if output_directory is not None else directory
@@ -490,7 +639,8 @@ def analyze_audio_cases(directory, *, output_directory=None):
         hint = plan.get("audio_case_set", plan.get("suite"))
         if isinstance(hint, str) and hint in CASE_SETS:
             recipe, cases = hint, CASE_SETS[hint]
-        recipe, cases = selected_cases(plan)
+        recipe, cases = selected_cases(plan, directory)
+        speech_mute = detector_mute_policy(plan, regrade=regrade_detector_mute)
         require(plan.get("capture_completed") is True, "The continuous camera did not finish")
         try:
             frames, camera_error = RecordedFrames(directory / "camera"), None
@@ -559,11 +709,16 @@ def analyze_audio_cases(directory, *, output_directory=None):
         silence_controls = (("detector_zero", ("before", "recovery")),) if recipe == "k-volume" else (
             ("detector_zero", ("ka", "x")), ("speaker_zero", ("x", "recovery")))
         for label, controls in silence_controls:
-            if visual[label]["result"] != "PASS" or any(visual[name]["result"] != "PASS"
-                    or acoustic[name]["result"] != "PASS" for name in controls):
-                acoustic[label] = {"result": "INCOMPLETE", "reason": "Silence requires camera-confirmed live alerts and both positive controls"}
+            missing = [f"{name} display" for name in (label, *controls) if visual[name]["result"] != "PASS"]
+            missing.extend(f"{name} speech" for name in controls if acoustic[name]["result"] != "PASS")
+            if missing:
+                reason = "Silence requires camera-confirmed live alerts and both positive controls"
+                if speech_mute and label == "detector_zero":
+                    reason = "Detector-zero voice suppression lacks passing controls (" + ", ".join(missing) + ")"
+                acoustic[label] = {"result": "INCOMPLETE", "reason": reason}
             else:
-                acoustic[label] = silent_case(*valid[label], [acoustic[name] for name in controls])
+                acoustic[label] = muted_case(valid[label], [(valid[name], acoustic[name]) for name in controls],
+                                            speech_suppression=speech_mute)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, StopIteration, Incomplete, CaptureError) as error:
         reason = str(error) or type(error).__name__
         for case in cases:
@@ -591,7 +746,8 @@ def analyze_audio_cases(directory, *, output_directory=None):
                   "claim": "recorded original configuration-restoration result; no new device operation"},
               "analyzer_sha256": {str(path.relative_to(ROOT)): file_sha(path) for path in (
                   ROOT / "scripts/behavior_bench.py", ROOT / "scripts/bench/behavior_audio_runner.py",
-                  ROOT / "scripts/bench/behavior_audio.py", ROOT / "scripts/bench/behavior_capture.py",
+                  ROOT / "scripts/bench/behavior_audio.py", ROOT / "scripts/bench/behavior_mute.py",
+                  ROOT / "scripts/bench/behavior_capture.py",
                   ROOT / "scripts/bench/behavior_encounter.py", ROOT / "scripts/bench/behavior_visual.py")},
               "qualification_replaced": False}
     if output_directory is not None:

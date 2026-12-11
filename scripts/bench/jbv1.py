@@ -547,11 +547,14 @@ class Jbv1Driver:
             raise
         return self._record_action(label,action,value)
 
-    def area_long_press(self, label, selector, *, context, value=None):
+    def area_long_press(self, label, selector, *, context, value=None, snapshot_ready=None, deadline_ns=None):
         if getattr(selector,"package",None)!=self.package:
             raise Incomplete("JBV1 actions require an exact package-qualified selector")
         try:
-            action=self.device.area_long_press(selector,context=context,duration_ms=900)
+            options = {}
+            if snapshot_ready is not None or deadline_ns is not None:
+                options.update(snapshot_ready=snapshot_ready, deadline_ns=deadline_ns)
+            action = self.device.area_long_press(selector, context=context, duration_ms=900, **options)
         except Exception as exc:
             if getattr(exc,"control_receipt",None) is not None:
                 self._record_action(label,exc,value,input_method="adb_area_long_press",control_error=True)
@@ -559,8 +562,12 @@ class Jbv1Driver:
         return self._record_action(label,action,value)
 
     def semantic_click(self, label, selector, *, value=None, clickable_ancestor=False, expected_checked=None,
-                       checkable_target=False, context=(), context_mode="positive_context"):
+                       checkable_target=False, context=(), context_mode="positive_context", snapshot_ready=None, deadline_ns=None):
         parameters = {}
+        if snapshot_ready is not None:
+            parameters["snapshot_ready"] = snapshot_ready
+        if deadline_ns is not None:
+            parameters["deadline_ns"] = deadline_ns
         if clickable_ancestor:
             parameters["clickable_ancestor"] = True
         if expected_checked is not None:

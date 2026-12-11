@@ -87,7 +87,7 @@ class OfflineAudioCliTests(unittest.TestCase):
         (directory / ".runner.lock").touch()
         return directory
 
-    def reanalyze(self, directory, output):
+    def reanalyze(self, directory, output, *, speech_mute=False):
         with ExitStack() as stack:
             # Substitute camera observations, keeping actual source admission,
             # shared grading, report writing and the CLI dispatch in the path.
@@ -108,10 +108,13 @@ class OfflineAudioCliTests(unittest.TestCase):
             runner = stack.enter_context(mock.patch.object(bench, "Runner"))
             stack.enter_context(redirect_stderr(io.StringIO()))
             stack.enter_context(redirect_stdout(io.StringIO()))
-            code = bench.main(["analyze", "--out-dir", str(directory), "--analysis-dir", str(output)])
+            args = ["analyze", "--out-dir", str(directory), "--analysis-dir", str(output)]
+            if speech_mute:
+                args.append("--regrade-detector-mute")
+            code = bench.main(args)
         lease.assert_not_called()
         runner.assert_not_called()
-        analyzer.assert_called_once_with(directory, output_directory=output)
+        analyzer.assert_called_once_with(directory, output_directory=output, regrade_detector_mute=speech_mute)
         return code, json.loads((output / "audio-result.json").read_text()), camera, recognizer
 
     def test_normal_cli_selects_each_shared_recipe_without_rewriting_originals(self):
@@ -136,6 +139,24 @@ class OfflineAudioCliTests(unittest.TestCase):
                     self.assertTrue((output / f'audio-{case["label"]}/onset.json').is_file())
                 self.assertEqual(recognizer.call_count, 3 if recipe == "audio" else 2)
                 camera.assert_called_once_with(source / "camera")
+
+    def test_new_capture_and_explicit_regrade_select_the_speech_criterion(self):
+        source = self.capture("audio", tone_offset=100)
+        original = file_hashes(source)
+        _, report, _, _ = self.reanalyze(source, self.directory / "speech-regrade", speech_mute=True)
+        rows = {row["check"]: row for row in report["checks"]}
+        self.assertEqual(rows["audio_detector_zero"]["criterion"], audio.DETECTOR_MUTE_CRITERION)
+        self.assertNotIn("criterion", rows["audio_speaker_zero"])
+        self.assertEqual(file_hashes(source), original)
+
+        observations = source / "observations.json"
+        plan = json.loads(observations.read_text())
+        plan["detector_mute_criterion"] = audio.DETECTOR_MUTE_CRITERION
+        save(observations, plan)
+        _, report, _, _ = self.reanalyze(source, self.directory / "marked")
+        rows = {row["check"]: row for row in report["checks"]}
+        self.assertEqual(rows["audio_detector_zero"]["criterion"], audio.DETECTOR_MUTE_CRITERION)
+        self.assertNotIn("criterion", rows["audio_speaker_zero"])
 
     def test_legacy_k_capture_inventory_selects_the_supported_recipe(self):
         source = self.capture(legacy=True)
@@ -353,6 +374,61 @@ class LivePhraseTimingTests(unittest.TestCase):
         self.assertGreater(after["host_onset_bounds_ns"][0], self.proof["tail"]["clear_accepted_ns"])
         self.assertEqual(after["timely_onset"]["end_event"], "microphone matched first word begins")
         self.assertEqual(after["phrase_completion"]["end_event"], "microphone matched final word ends")
+
+    def test_only_later_foreign_sound_preserves_timing_and_never_qualifies_silence(self):
+        rate = audio.SAMPLE_RATE
+        phrase = .3 * np.concatenate(self.clips).astype(np.float64) / 32768
+        tone = .05 * np.sin(2 * np.pi * 1000 * np.arange(rate // 3) / rate)
+        first = round(9.5 * rate)
+        for location, signal, timed in ((18, tone, True), (7.5, tone, False), (18, phrase, False)):
+            with self.subTest(location=location, duplicate=signal is phrase):
+                pcm = np.random.default_rng(47).normal(0, .00005, len(self.samples))
+                pcm[first:first + len(phrase)] += phrase
+                other = round(location * rate)
+                pcm[other:other + len(signal)] += signal
+                result = audio.audible_case(self.proof, pcm, self.clips, self.delivery)
+                self.assertNotEqual(result["result"], "PASS")
+                self.assertEqual("host_onset_bounds_ns" in result, timed)
+                self.assertEqual(result["phrase_identity"]["result"] == "PASS", timed)
+                if timed:
+                    self.assertEqual(result["result"], "INCOMPLETE")
+                    self.assertEqual(result["timely_onset"]["result"], "PASS")
+                    self.assertEqual(result["phrase_completion"]["result"], "PASS")
+                    self.assertEqual(audio.silent_case(self.proof, pcm, self.delivery,
+                                                      [result, result])["result"], "INCOMPLETE")
+
+    def test_voice_only_tail_distinguishes_tone_duplicate_and_partial_speech(self):
+        rate = audio.SAMPLE_RATE
+        phrase = .3 * np.concatenate(self.clips).astype(np.float64) / 32768
+        prefix = phrase[:sum(len(word) for word in self.clips[:2])]
+        band_word = phrase[:len(self.clips[0])]
+        tone = .05 * np.sin(2 * np.pi * 3124 * np.arange(rate // 3) / rate)
+        proof = dict(self.proof, post_phrase_policy=audio.POST_PHRASE_POLICY)
+        for sound, expected in ((tone, "PASS"), (phrase, "FAIL"), (prefix * .5, "FAIL"), (band_word, "INCOMPLETE")):
+            with self.subTest(extra_samples=len(sound), expected=expected):
+                pcm = np.random.default_rng(83).normal(0, .00005, len(self.samples))
+                first, other = round(9.5 * rate), round(18.0 * rate)
+                pcm[first:first + len(phrase)] += phrase
+                pcm[other:other + len(sound)] += sound
+                result = audio.audible_case(proof, pcm, self.clips, self.delivery)
+                self.assertEqual(result["result"], expected, result)
+                if expected == "PASS":
+                    self.assertGreater(result["unexpected_sound_windows"], 0)
+                    self.assertEqual(result["post_phrase_speech"]["result"], "PASS")
+                    self.assertTrue(all(row["detected"] for row in result["post_phrase_speech"]["probes"]))
+
+    def test_speaker_zero_retains_its_broad_sound_requirement(self):
+        rate = audio.SAMPLE_RATE
+        pcm = np.random.default_rng(47).normal(0, .00005, len(self.samples))
+        at = round(18.0 * rate)
+        pcm[at:at + 441] += .05 * np.sin(2 * np.pi * 3124 * np.arange(441) / rate)
+        proof = {**self.proof, "case": {**self.proof["case"], "speaker": 0, "detector": 4},
+                 "post_phrase_policy": audio.POST_PHRASE_POLICY}
+        positive = {"result": "PASS", "signal_rms": .05, "baseline_rms": .00005}
+        muted = audio.muted_case((proof, pcm, self.delivery),
+                                 [((proof, pcm, self.delivery), positive)] * 2, speech_suppression=True)
+        self.assertEqual(muted["result"], "FAIL")
+        self.assertIn("significant_sound_events", muted)
 
     def test_onset_interval_straddling_clear_is_incomplete_with_identity_retained(self):
         with mock.patch.object(audio, "phrase_observation", return_value={

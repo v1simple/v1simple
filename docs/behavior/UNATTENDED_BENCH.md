@@ -38,8 +38,8 @@ and refuses deletion if that profile acquired a slot reference or an external ed
 This suite uses 1 GB of free-space allowance and does not require a camera.
 
 `--suite acceptance` combines profiles, colors, clearance, and five externally
-recorded speaker cases: Ka speech, detector-zero silence, X speech, speaker-zero
-silence, and audible recovery. Every speaker case starts on a fresh normal boot;
+recorded speaker cases: Ka speech, detector-zero announcement suppression, X speech,
+speaker-zero silence, and audible recovery. Every speaker case starts on a fresh normal boot;
 the camera independently checks the associated alert and its disappearance. The
 existing default `all` continues to mean colors plus clearance.
 
@@ -49,9 +49,32 @@ fresh-boot sequence, and verified restoration as acceptance, without repeating
 profiles, color previews, or the separate clearance suite. It requires 12 GB free
 per cycle and the same candidate, microphone, and real-detector-off admission.
 
+For audible phases, the bench uses the saved DUT voice volume up to a ceiling
+of 50/100. A muted starting level holds the audio test. Aim the external
+microphone at the speaker opening and keep it fixed for the silence controls.
+Each audible phase prints its speech-to-background ratio and ambiguous words
+as soon as the recording is measured. The detector-zero check looks for an
+alert's band and frequency words in order, using the shipped voice assets.
+One possible band, number or direction word leaves the measurement incomplete. A pass requires two camera-confirmed audible controls and the
+ability to detect their recorded speech at half amplitude at multiple points
+in the muted recording, including its loudest quarter-second. Where the
+positive encounters use different bands, a probe from the shipped target
+clips also checks that the target prefix can be detected in that background.
+A recording that hides a probe is incomplete. The speaker-zero check retains
+the quiet RMS limit. During audible encounters the grader separately checks
+for an additional alert announcement after the verified phrase. It retains
+other sound and its sample intervals in the report. If any off-phrase window
+exceeds the noise limit, the grader places both words of a half-level speech
+probe over each affected tail window and checks that the prefix remains detectable.
+A frozen PCM interval long enough to conceal a shipped spoken word or an above-limit
+sound cut off at the observation end prevents a pass. Possible speech
+or inadequate sensitivity remains incomplete. The original WAV and per-word scores remain available.
+Add `--regrade-detector-mute` to the offline `analyze` command to apply the
+announcement check to a previously collected audio or K-volume capture.
+
 `--suite k-volume` runs matched K 24.150 GHz encounters with detector volume
-4 → 0 → 4 and fixed speaker volume 97. Its six acoustic/optical checks require
-two complete identified phrases, controlled silence between them, readable live
+4 → 0 → 4 at the same capped DUT voice volume. Its six acoustic/optical checks require
+two complete identified phrases, suppressed K speech between them, readable live
 alerts, native-frame onset evidence, and clear. Collection and offline analysis
 use the same named recipes and graders in
 [`behavior_audio_runner.py`](../../scripts/bench/behavior_audio_runner.py).
@@ -652,8 +675,11 @@ WAV, and the capture-clock mapping. Missing samples, writer backpressure, early
 exit, or incomplete observation coverage stop qualification. Acoustic checks
 compare the shipped phrase and individual words, reject competing words or extra
 speech, and account for measured clock uncertainty and analysis resolution.
-Phrase identity, first-word onset and completion are separate results. For a
-live encounter, the whole first-word interval must follow host acceptance of
+Phrase identity, first-word onset and completion are separate results. When
+an unexplained sound occurs entirely after one uniquely identified and aligned
+phrase, the acoustic encounter stays incomplete. The camera can still grade the
+first-word interval. The encounter cannot serve as a positive mute control.
+For a live encounter, the whole first-word interval must follow host acceptance of
 the live table and precede host acceptance of its clear. An interval entirely
 after clear fails onset even when every word is correct; a boundary-straddling
 interval is incomplete. A phrase already started may finish within the retained

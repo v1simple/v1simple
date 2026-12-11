@@ -10,7 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
-from android import AndroidDevice, Selector, parse_ui
+from android import AndroidControlError, AndroidDevice, Selector, parse_ui
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
 from jbv1 import (
     SELECTED_APP_BUILD,
@@ -45,7 +45,7 @@ from jbv1_profile_editor import (
     verify_sorter_inventory,
 )
 from jbv1_programming import (
-    _latest_model,
+    _latest_model, _quick_area_bounds,
 )
 from jbv1_programming import _Navigation as SharedNavigation
 from jbv1_programming_contract import (
@@ -178,6 +178,77 @@ def read_fields(snapshot, *, option=LASER, association_peek=False):
     return fields
 
 
+def _menu_readmission(error, driver, count):
+    """Bind a completed, zero-input rejection to the one connected-profile menu click."""
+    if (error.code != "controller_rejected_or_uncertain" or len(driver.actions) != count + 1
+            or SELECTED_APP_BUILD.get() != ("2026.11.30", "2026113000")):
+        return None
+    action, snap, receipt = driver.actions[-1], error.snapshot, dict(error.control_receipt)
+    method = "semantic_click"
+    zero = {"response_admitted": True, "control_error": "target_not_unique", "action_attempted": "false",
+            "accepted": "unknown", "control_action": "click", "input_method": method, "control_protocol": "4",
+            "control_version": "1.15", "action_id": "16", "target_role": "anchor",
+            "before_ns": "0", "action_start_ns": "0", "action_end_ns": "0"}
+    if (not all(_exact(receipt.get(k), v) for k, v in zero.items()) or snap is None
+            or action.get("kind") != "open_profiles_menu" or action.get("outcome") != "error"
+            or action.get("input_method") != method or action.get("error_code") != error.code
+            or not _exact(action.get("control_receipt"), receipt) or not _bounds(action.get("host_bounds_ns"))
+            or action["host_bounds_ns"] != [error.host_start_ns, error.host_end_ns]
+            or action.get("session_id") != driver.session_id or action.get("boot_id") != driver.boot_id
+            or snap.boot_id != driver.boot_id or snap.foreground_activity != PACKAGE+"/.V1Screen"
+            or not driver.device.observer_apk_sha256 or snap.observer_apk_sha256 != driver.device.observer_apk_sha256
+            or receipt.get("observer_apk_sha256") != snap.observer_apk_sha256 or not isinstance(receipt.get("request"), str)
+            or len(receipt["request"]) != 32 or not isinstance(error.raw_control_response, str)
+            or action.get("raw_control_response", {}).get("sha256") != hashlib.sha256(error.raw_control_response.encode()).hexdigest()):
+        return None
+    lines = error.raw_control_response.splitlines()
+    for key in ("request", "control_error", "action_attempted", "accepted", "before_ns", "action_start_ns", "action_end_ns"):
+        prefix = "INSTRUMENTATION_RESULT: " + key + "="
+        if [line for line in lines if line.startswith(prefix)] != [prefix + receipt[key]]:
+            return None
+    if [line for line in lines if line.startswith("INSTRUMENTATION_CODE:")] != ["INSTRUMENTATION_CODE: 0"]:
+        return None
+    sources = [r for r in driver.observations if r["source_id"] == action.get("source_id")]
+    if len(sources) != 1:
+        return None
+    source, raw = sources[0], action.get("raw_source", {})
+    icon = _selector("ivSettings", class_name="android.widget.ImageView", enabled=True, clickable=True)
+    matches = [n for n in snap.nodes if icon.matches(n)]
+    if (len(matches) != 1 or action.get("target", {}).get("resource_id") != icon.resource_id
+            or action["target"].get("bounds") != list(matches[0].bounds)
+            or raw.get("sha256") != hashlib.sha256(snap.raw_xml.encode()).hexdigest()
+            or raw["sha256"] != source.get("ui_xml_sha256") or raw.get("host_bounds_ns") != source.get("host_bounds_ns")
+            or not _bounds(source.get("host_bounds_ns")) or source["host_bounds_ns"][1] > error.host_start_ns
+            or source.get("session_id") != driver.session_id or source.get("boot_id") != driver.boot_id
+            or source.get("foreground_activity") != snap.foreground_activity
+            or source.get("observer_apk_sha256") != snap.observer_apk_sha256):
+        return None
+    return source
+
+
+def _menu_layout(nodes, icon):
+    bounds = _quick_area_bounds(nodes, icon)
+    if bounds is None:
+        return None
+    # A visible address row can appear before the settings ribbon has moved above it.
+    # The address value and even presence of a location are immaterial to opening the menu.
+    addresses = [n.bounds for n in nodes if _selector("tvLocationAddress").matches(n)]
+    if len(addresses) > 1 or addresses and bounds[3] > addresses[0][1]:
+        return None
+    return bounds, addresses[0] if addresses else None
+
+
+def _connected_menu_context(row):
+    fields = row["fields"]
+    if (row["foreground_activity"] != PACKAGE+"/.V1Screen" or fields.get("screen") != "v1"
+            or fields.get("connected") is not True or fields.get("has_alert") is not False
+            or fields.get("device_generation") != "GN2" or fields.get("profiles_menu_visible") is not False
+            or not fields.get("app_info") or not fields.get("programming_profile_label")):
+        return None
+    return (row["boot_id"], row["session_id"], row["observer_apk_sha256"],
+            fields["app_info"], fields["programming_profile_label"])
+
+
 class Navigation(SharedNavigation):
     def __init__(self, runner, driver, proof, path, *, option=LASER):
         super().__init__(runner, driver, proof, path)
@@ -193,13 +264,56 @@ class Navigation(SharedNavigation):
             self.save()
             return self.wait({"screen": "profiles_catalog"}, "profiles_catalog_from_editor",
                              start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
-        resource, text = ("btOptions", "Menu") if row["fields"].get("screen") == "main" else ("ivSettings", None)
-        action = self.driver.semantic_click("open_profiles_menu", _selector(resource, **({"text": text} if text else {})))
+        if row["fields"].get("screen") == "main":
+            action = self.driver.semantic_click("open_profiles_menu", _selector("btOptions", text="Menu"))
+        elif row["fields"].get("screen") == "v1" and row["fields"].get("connected") is True:
+            action = self.open_connected_menu(row, deadline_ns)
+        else:
+            raise Incomplete("profile catalog requires the main menu or connected V1 screen")
         self.save()
         menu = self.wait({"profiles_menu_visible": True}, "profiles_menu", start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
         action = self.driver.semantic_click("open_profiles_catalog", _selector("tvProfiles", text=menu["fields"]["profiles_menu_text"]))
         self.save()
         return self.wait({"screen": "profiles_catalog"}, "profiles_catalog", start_ns=action["host_bounds_ns"][1], deadline_ns=deadline_ns)
+
+    def open_connected_menu(self, before, deadline_ns):
+        icon = _selector("ivSettings", class_name="android.widget.ImageView", enabled=True, clickable=True)
+        def click(label, *, after=None):
+            previous = None
+
+            def ready(snap):
+                nonlocal previous
+                if (snap.foreground_activity != PACKAGE+"/.V1Screen" or snap.boot_id != before["boot_id"]
+                        or snap.observer_apk_sha256 != before["observer_apk_sha256"]):
+                    raise Incomplete("profile menu foreground, boot or observer changed")
+                fields = self.driver.read_fields(snap)
+                if (fields.get("screen") != "v1" or fields.get("connected") is not True
+                        or fields.get("device_generation") != "GN2" or fields.get("profiles_menu_visible") is not False
+                        or fields.get("app_info") != before["fields"]["app_info"]
+                        or fields.get("programming_profile_label") != before["fields"]["programming_profile_label"]):
+                    raise Incomplete("profile menu no longer has the same connected source")
+                if after is not None and (fields.get("has_alert") is not False or snap.host_start_ns < after):
+                    raise Incomplete("profile menu could not readmit the same quiet connected screen")
+                layout = _menu_layout(snap.nodes, icon)
+                if layout is not None and layout == previous:
+                    return True
+                self.driver._record(snap, "profile_menu_layout" if after is None else "profile_menu_after_zero_input")
+                _pump(self.runner)
+                previous = layout
+                return False
+
+            return self.driver.semantic_click(label, icon, snapshot_ready=ready, deadline_ns=deadline_ns)
+
+        count = len(self.driver.actions)
+        try:
+            return click("open_profiles_menu")
+        except AndroidControlError as exc:
+            source = _menu_readmission(exc, self.driver, count)
+            context = _connected_menu_context(before)
+            if not source or not context or _connected_menu_context(source) != context:
+                raise
+            self.save()
+        return click("open_profiles_menu_after_zero_input", after=self.driver.actions[-1]["host_bounds_ns"][1])
 
     def leave_catalog(self, *, deadline_ns, connected=True):
         action = self.driver.tap("leave_profiles_catalog", Selector(package=PACKAGE,
@@ -466,18 +580,68 @@ class Owner:
         self.save()
         self.navigation.leave_catalog(deadline_ns=time.monotonic_ns()+15_000_000_000)
 
-    def seal(self, replay_hash):
+    def _verify_incomplete_return(self, final, events):
+        # A failed experiment can return its equipment. Require the same live
+        # owner, the original persisted model, app bodies and semantic return.
+        flushed = Path(self.runner.directory)/"jbv1/replay/detector-state.json"
+        if (self.data.get("restoration") != "verified" or final.get("errors") != []
+                or final.get("scenario") != "jbv1-programming" or final.get("authored_timeline_completed") is not True
+                or flushed.is_symlink() or not _exact(json.loads(flushed.read_bytes()), self.original)):
+            raise Incomplete("profile incomplete run lacks its verified return and flushed original fixture")
+        from jbv1_programming_contract import find_user_bytes_baseline
+
+        read = self.data["restoration_readback"]
+        wire = read["wire"]
+        recovered = find_user_bytes_baseline(events, self.original, before_ns=wire["witness"]["host_bounds_ns"][0],
+                                             after_event_index=wire["wire"]["baseline_event_index"])
+        if (wire["result"] != "PASS" or not _exact(wire["model"], self.original) or not _exact(wire["wire"], recovered)):
+            raise Incomplete("profile return readback differs from the original detector model")
+        inventory = self.data["sorter_return_inventory"]
+        logical = read["editor"]
+        association = logical.get("association_witness")
+        fields = complete_association(*(row["fields"] for row in association)) if association else logical["witness"]["fields"]
+        witnesses = [wire["witness"], read["catalog"], logical["witness"], *(association or []),
+                     *(row["witness"] for row in inventory["entries"])]
+        observations = {row["source_id"]: row for row in self.driver.observations}
+        catalog_observed = any(row["fields"].get("screen") == "profiles_catalog"
+                               and row["host_bounds_ns"][0] >= read["catalog"]["host_bounds_ns"][0]
+                               and _exact(row["fields"].get("catalog"), inventory["catalog"])
+                               for row in self.driver.observations)
+        if (not catalog_observed or not _exact(fields, logical["fields"])
+                or any(not _exact(observations.get(row["source_id"]), row) for row in witnesses)):
+            raise Incomplete("profile return lost its original app observations")
+        actual = admit_sorter_inventory(inventory["catalog"], inventory["entries"], self.original,
+                                       after_catalog=inventory["catalog"], option=self.option)
+        if not _exact(actual, inventory):
+            raise Incomplete("profile return inventory differs from its original observed bodies")
+        returned = verify_profile_return(self.data["profile_baseline"], inventory["catalog"], fields)
+        sorter = verify_sorter_inventory(self.data["sorter_inventory"], inventory)
+        if not _exact(returned, self.data["restoration_result"]) or not _exact(sorter, self.data["sorter_return"]):
+            raise Incomplete("profile return no longer agrees with its live catalog and body verification")
+        for intent in self.data["intents"]:
+            if not intent["restoring"]:
+                continue
+            if intent.get("body_only_compensation") is True:
+                preservation = intent.get("preservation_result", {})
+                if (intent.get("status") != "preservation_verified" or preservation.get("result") != "PASS"
+                        or not _exact(preservation.get("readback"), read)):
+                    raise Incomplete("profile body-only compensation lacks its verified original readback")
+            elif (intent.get("status") != "verified" or intent.get("result", {}).get("result") != "PASS"
+                  or self.grade(intent, events=events)["result"] != "PASS"):
+                raise Incomplete("profile restoring Save cannot be verified from the final source")
+
+    def seal(self, replay_hash, *, equipment_only=False):
         self.data["final_source_admission"] = "unverified"
         self.save()
         try:
-            return self._seal(replay_hash)
+            return self._seal(replay_hash, equipment_only=equipment_only)
         except BaseException:
             if self.data["final_source_admission"] != "verified":
                 self.data["restoration"] = "unverified"
                 self.save()
             raise
 
-    def _seal(self, replay_hash):
+    def _seal(self, replay_hash, *, equipment_only=False):
         fixture = self.navigation.proof["fixture_source"]
         source = Path(self.runner.directory)/fixture["selected_model_path"]
         if (source.is_symlink() or hashlib.sha256(source.read_bytes()).hexdigest() != fixture["selected_model_sha256"]
@@ -485,7 +649,7 @@ class Owner:
             raise Incomplete("the immutable admitted detector fixture changed")
         path = Path(self.runner.directory)/"jbv1/replay/behavior_replay_result.json"
         raw = path.read_bytes()
-        if self.runner.replay is not None or hashlib.sha256(raw).hexdigest() != replay_hash:
+        if self.runner.replay is not None or path.is_symlink() or hashlib.sha256(raw).hexdigest() != replay_hash:
             raise Incomplete("profile final replay is not the pinned completely drained source")
         final = json.loads(raw)
         events = final["events"]
@@ -525,7 +689,13 @@ class Owner:
                                  option=self.option, association_peek=row["source_id"] in logical_sources)
             if not _exact(actual, row["fields"]):
                 raise Incomplete("profile derived projection changed")
+        if equipment_only:
+            self._verify_incomplete_return(final, events[:stops[0]])
         self.data["final_source_admission"] = "verified"
+        if equipment_only:
+            self.data.update(qualification_evidence="unverified", collection_completed=False)
+            self.save()
+            raise Incomplete("profile equipment returned; live qualification did not complete")
         self.save()
         checks = []
         for intent in self.data["intents"]:
@@ -541,7 +711,7 @@ class Owner:
             checks.append(intent["sealed_result"])
         original_value = self.option.value(self.original["userBytes"])
         expected_values = [*other_values(self.option, original_value), original_value]
-        if (len(checks) != len(expected_values)
+        if (final.get("lifecycle_completed") is False or len(checks) != len(expected_values)
                 or not _exact([row["enabled"] for row in self.data["intents"]], expected_values)
                 or [row["restoring"] for row in self.data["intents"]] != [False]*(len(expected_values)-1)+[True]
                 or any(row["result"] != "PASS" for row in checks)):
@@ -679,11 +849,12 @@ def run_profiles(runner):
                 proof["replay_sha256"] = digest
                 if final.get("graceful_stop_confirmed") is True:
                     runner.replay = None
-                if (owner is None or owner.data["restoration"] != "verified" or final.get("lifecycle_completed") is not True
+                if (owner is None or owner.data["restoration"] != "verified" or final.get("graceful_stop_confirmed") is not True
                         or not _exact(json.loads((directory/"replay/detector-state.json").read_text()), seed)):
                     raise Incomplete("profile source lifecycle or flushed original fixture remains unverified")
+                equipment_only = not proof["collection_completed"] or final.get("lifecycle_completed") is not True
+                sealed = owner.seal(digest, equipment_only=equipment_only)
                 proof["checks"].append({"check": LIFECYCLE_CHECK, "result": "PASS", "scope": "finite clear source; graceful original modeled fixture flushed"})
-                sealed = owner.seal(digest)
                 proof["checks"].extend([
                     {**sealed[0], "check": write_check}, {**sealed[1], "check": RESTORATION_CHECK}])
             except BaseException as exc:  # noqa: BLE001 - independent preservation must run on interruption

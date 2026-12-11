@@ -77,6 +77,14 @@ def _selector_dict(selector):
     return {key: value for key, value in vars(selector).items() if value is not None}
 
 
+def _quick_area_bounds(nodes, selector):
+    if any(node.package == PACKAGE and node.visible and node.text.splitlines()[:1] == ["V1 ONLINE"]
+           for node in nodes):
+        return None
+    targets = [node.bounds for node in nodes if selector.matches(node)]
+    return targets[0] if len(targets) == 1 else None
+
+
 def read_programming_fields(snapshot):
     """Read actual band summaries; front Laser state requires independent pixels."""
     nodes = parse_ui(snapshot.raw_xml)
@@ -416,13 +424,33 @@ class _Navigation:
         self.save()
         return result
 
+    def hold_quick_area(self, label, before, context, deadline_ns):
+        area = _selector("llSettings", class_name="android.widget.LinearLayout", enabled=True)
+        previous_bounds = None
+
+        def settled(snapshot):
+            nonlocal previous_bounds
+            if snapshot.boot_id != before["boot_id"] or snapshot.foreground_activity != PACKAGE + "/.V1Screen":
+                raise Incomplete("programming screen or Android boot changed before the menu hold")
+            # The V1 ONLINE banner can clear as the location row appears and moves llSettings.
+            # Re-resolve the area before dispatch. A screen read never repeats a gesture.
+            bounds = _quick_area_bounds(snapshot.nodes, area)
+            if bounds is not None and bounds == previous_bounds:
+                return True
+            self.driver._record(snapshot, "programming_menu_layout")
+            _pump(self.runner)
+            previous_bounds = bounds
+            return False
+
+        return self.driver.area_long_press(label, area, context=context,
+                                           snapshot_ready=settled, deadline_ns=deadline_ns)
+
     def open_quick(self, before, *, deadline_ns):
         fields = before["fields"]
         context = tuple(_selector(resource, text=text) for resource, text in (
             ("tvJBV1info", fields["app_info"]), ("tvV1C", "GN2"),
             ("tvXEnabled", fields["x_programming_text"]), ("tvProfileSweeps", "Unknown")))
-        action = self.driver.area_long_press("open_programming_quick_change", _selector(
-            "llSettings", class_name="android.widget.LinearLayout"), context=context)
+        action = self.hold_quick_area("open_programming_quick_change", before, context, deadline_ns)
         self.save()
         receipt = action.get("control_receipt") or {}
         if (action.get("input_method") != "adb_area_long_press" or receipt.get("command_completed") is not True

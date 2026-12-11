@@ -362,8 +362,7 @@ class _Navigation(_SharedNavigation):
         context = tuple(_selector(resource, text=text) for resource, text in (
             ("tvJBV1info", fields["app_info"]), ("tvV1C", "GN2"),
             ("tvProfileSweeps", fields["programming_profile_label"])))
-        action = self.driver.area_long_press("open_cf_quick_change", _selector("llSettings",
-            class_name="android.widget.LinearLayout"), context=context)
+        action = self.hold_quick_area("open_cf_quick_change", before, context, deadline_ns)
         receipt = action.get("control_receipt") or {}
         self.save()
         if receipt.get("command_completed") is not True or receipt.get("transport_outcome") != "command_completed":

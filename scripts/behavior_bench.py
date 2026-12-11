@@ -286,6 +286,7 @@ class Runner:
                          *(path for path in (ROOT / "tools/android-observer").rglob("*")
                            if path.is_file() and path.suffix in {".java", ".xml", ".py"})]}
         self._last_progress = 0.0
+        self.check_cancelled = getattr(args, "check_cancelled", None) if args.command == "run" else None
 
     def status(self):
         actual = self.device.status()
@@ -361,6 +362,8 @@ class Runner:
         return actual
 
     def pump(self):
+        if self.check_cancelled:
+            self.check_cancelled()
         self.link.read(4096)
         if self.camera and not self.capture_finished:
             problem = self.camera.health_problem()
@@ -895,6 +898,7 @@ class Runner:
                 self.checks.append({"result": "FAIL", "check": "device_behavior", "reason": str(exc)})
             progress(error)
         finally:
+            self.check_cancelled = None
             if self.replay:
                 cleanup("replay shutdown", lambda: self.replay.finish(False))
                 self.replay = None
@@ -1327,7 +1331,7 @@ def restore_campaign(args, directory: Path, runner_factory=Runner) -> dict:
     return result
 
 
-def main(argv=None, *, held_lease=None):
+def main(argv=None, *, held_lease=None, check_cancelled=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.set_defaults(replay_executable=str(ROOT / "tools/v1replay/.build/v1replay"))
     parser.add_argument("command", choices=("run", "restore", "analyze"))
@@ -1358,6 +1362,8 @@ def main(argv=None, *, held_lease=None):
                         help="fresh Android hierarchy backend; observer avoids waiting for a stable alert screen")
     parser.add_argument("--android-observer-apk-sha256",
                         help="expected installed observer hash; defaults to the local built observer APK")
+    parser.add_argument("--regrade-detector-mute", action="store_true",
+                        help="look for alert speech in the retained detector-zero recording")
     parser.add_argument("--analysis-dir", help="new private destination for audio/K reanalysis; originals stay unchanged")
     parser.add_argument("--cycles", type=int, default=1, help="complete independent suite cycles, each restored before advancing")
     parser.add_argument("--microphone", help="explicit external acoustic capture input for audio/acceptance")
@@ -1367,6 +1373,7 @@ def main(argv=None, *, held_lease=None):
     parser.add_argument("--tolerance", type=float, default=.35,
                         help="predeclared optical observation allowance, not a device latency guarantee")
     args = parser.parse_args(argv)
+    args.check_cancelled = check_cancelled
     if args.replay_address and (args.command != "run" or args.suite not in JBV1_SUITES
             or not args.real_v1_off or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", args.replay_address)):
         parser.error("replay-address requires a JBV1 run, --real-v1-off and an uppercase Bluetooth address")
@@ -1388,6 +1395,8 @@ def main(argv=None, *, held_lease=None):
         parser.error("cycles must be 1 through 100")
     if args.command != "run" and args.cycles != 1:
         parser.error("cycles is a run-only selection")
+    if args.regrade_detector_mute and args.command != "analyze":
+        parser.error("regrade-detector-mute is an analyze-only option")
     if args.analysis_dir and args.command != "analyze":
         parser.error("analysis-dir is an analyze-only destination")
     if args.release_package and (args.command != "run" or args.candidate_manifest or args.firmware):
@@ -1460,7 +1469,8 @@ def main(argv=None, *, held_lease=None):
                 if target == directory or directory in target.parents:
                     raise Incomplete("Audio analysis destination must be separate from the original capture")
                 output = private_output(args.analysis_dir)
-                checks = analyze_audio_cases(directory, output_directory=output)
+                checks = analyze_audio_cases(directory, output_directory=output,
+                                             regrade_detector_mute=args.regrade_detector_mute)
                 for check in checks:
                     progress(check["check"] + ": " + check["result"])
                     if "onset" in check:
@@ -1478,6 +1488,8 @@ def main(argv=None, *, held_lease=None):
                 report = json.loads((output / "audio-result.json").read_text())
                 progress("Original configuration restoration: " + report["restoration"]["recorded_status"])
                 return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
+            if args.regrade_detector_mute:
+                raise Incomplete("Detector mute regrading requires an audio or K-volume capture")
             if plan.get("suite") in ("profiles", "acceptance"):
                 raise Incomplete("This command cannot requalify an acceptance/profile run")
             if plan.get("suite") in JBV1_SUITES:

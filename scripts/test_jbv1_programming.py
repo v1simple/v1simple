@@ -8,14 +8,14 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
-from android import AndroidControlTargetMissing, AndroidObservationDeadline, UiSnapshot, parse_ui
+from android import AndroidControlTargetMissing, AndroidDevice, AndroidObservationDeadline, UiSnapshot, parse_ui
 from behavior_state import Incomplete, atomic_json
 import jbv1_programming as subject
 from jbv1 import SUPPORTED_VERSION
@@ -40,6 +40,49 @@ def summary(text="XO", *, visible="true", duplicate=False, activity="V1Screen", 
 
 
 class ProgrammingReaderTests(unittest.TestCase):
+    def test_quick_area_waits_for_two_settled_reads_before_a_single_hold(self):
+        device = AndroidDevice("fixture", runner=Mock(), observation_backend="observer")
+        current_time = 0
+        device._clock_ns = lambda: current_time
+        device._boot_id = Mock(return_value="image-boot")
+        device._foreground = Mock(return_value=subject.PACKAGE + "/.V1Screen")
+        device._observer_identity = Mock(return_value="b" * 64)
+        device._run = Mock()
+        context = tuple(subject._selector(resource, text=text) for resource, text in
+                        (("tvV1C", "GN2"), ("tvProfileSweeps", "Unknown")))
+        driver = Mock(device=device)
+        driver.area_long_press.side_effect = lambda label, selector, **kwargs: device.area_long_press(selector, **kwargs)
+        navigation = subject._Navigation(SimpleNamespace(pump=Mock(), replay=None), driver, {}, None)
+        for stuck in (False, True):
+            current_time = 0
+            sequence = iter(((True, 200), (True, 200), (False, 200), (False, 171), (False, 171)))
+            def fresh(*, deadline_ns):
+                nonlocal current_time
+                current_time += 1_000_000_000
+                banner, y = (True, 200) if stuck else next(sequence)
+                controls = node(subject.PACKAGE + ":id/llSettings", **{"class": "android.widget.LinearLayout",
+                    "bounds": f"[50,{y}][250,{y+60}]"})
+                controls += node(subject.PACKAGE + ":id/tvV1C", "GN2")
+                controls += node(subject.PACKAGE + ":id/tvProfileSweeps", "Unknown")
+                if banner:
+                    controls += node(text="V1 ONLINE\nfixture")
+                raw = "<hierarchy>" + node(children=controls, bounds="[0,0][400,400]") + "</hierarchy>"
+                return replace(image_snapshot(current_time-1, current_time), raw_xml=raw, nodes=parse_ui(raw))
+            device.snapshot = Mock(side_effect=fresh)
+            device._run.reset_mock()
+            with self.subTest(banner_stuck=stuck):
+                if stuck:
+                    with self.assertRaises(AndroidObservationDeadline) as caught:
+                        navigation.hold_quick_area("fixture_hold", {"boot_id":"image-boot"}, context, 5_500_000_000)
+                    self.assertEqual(caught.exception.code, "area_did_not_settle_before_hold")
+                    device._run.assert_not_called()
+                else:
+                    result = navigation.hold_quick_area("fixture_hold", {"boot_id":"image-boot"}, context, 7_000_000_000)
+                    self.assertEqual(device.snapshot.call_count, 5)
+                    self.assertEqual(result.control_receipt["target_bounds"], "[50,171][250,231]")
+                    self.assertEqual(device._run.call_args.args[0], ["shell","input","swipe","150","201","150","201","900"])
+                    self.assertEqual(device._run.call_count, 1)
+
     def test_idle_exit_reopens_only_the_original_disconnected_app_before_first_input(self):
         import jbv1
         from unittest.mock import Mock

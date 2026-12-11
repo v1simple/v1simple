@@ -166,9 +166,9 @@ class SaveFlow:
         with patch('jbv1_profiles.time.monotonic_ns',side_effect=lambda:self.now):
             return self.owner.change(initial,logical,enabled,**kwargs)
 
-    def seal(self):
+    def seal(self, *, lifecycle_completed=True):
         final={'events':[*self.runner.replay.events,{'state':'stopping','sessionTransportActive':True},{'state':'stopped'}],
-            'graceful_stop_confirmed':True,'returncode':0}
+            'graceful_stop_confirmed':True,'returncode':0,'lifecycle_completed':lifecycle_completed}
         folder=self.root/'jbv1/replay';folder.mkdir()
         raw=json.dumps(final).encode();(folder/'behavior_replay_result.json').write_bytes(raw)
         self.runner.replay=None
@@ -342,6 +342,18 @@ class ProfileOptionTests(unittest.TestCase):
             self.assertEqual([row['result'] for row in results],['PASS','PASS'])
             self.assertEqual(clocks,[(i['closed_ns'],i['receipt_deadline_ns'],i['workflow_deadline_ns']) for i in flow.owner.data['intents']])
             self.assertEqual(flow.owner.data['qualification_evidence'],'verified')
+
+    def test_complete_save_epochs_cannot_qualify_an_incomplete_source_lifecycle(self):
+        with TemporaryDirectory() as directory:
+            flow = SaveFlow(directory)
+            logical = {"witness": flow.off[1], "fields": flow.off[1]["fields"], "association_witness": None}
+            changed = flow.change(flow.initial, logical, False)
+            flow.change(changed["wire"], changed["editor"], True, restoring=True)
+            flow.owner.restore()
+            with self.assertRaises(Incomplete):
+                flow.seal(lifecycle_completed=False)
+            self.assertEqual(flow.owner.data["qualification_evidence"], "unverified")
+            self.assertFalse(flow.owner.data["collection_completed"])
 
     def test_uncertain_applied_ka_save_owns_original_only_compensation_without_promotion(self):
         with TemporaryDirectory() as directory:

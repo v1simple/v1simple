@@ -43,7 +43,7 @@ class ProfileRuntimeTests(unittest.TestCase):
                     self.assertEqual(result["profiles_menu_text"],correct if variation=="correct" else None)
 
     def test_connected_menu_click_uses_fresh_scoped_observed_text(self):
-        driver=SimpleNamespace(observe=Mock(return_value={"fields":{"screen":"v1"}}),
+        driver=SimpleNamespace(actions=[],observe=Mock(return_value={"fields":{"screen":"v1","connected":True}}),
             semantic_click=Mock(return_value={"host_bounds_ns":[100,110]}),device=SimpleNamespace())
         nav=Navigation(SimpleNamespace(),driver,{},Path("unused"));nav.save=Mock()
         nav.wait=Mock(side_effect=[{"fields":{"profiles_menu_text":"PROFILES","profiles_menu_visible":True}},

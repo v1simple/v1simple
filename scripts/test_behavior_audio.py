@@ -38,6 +38,32 @@ class AudioOracleTests(unittest.TestCase):
         cls.k, _ = audio.reference_clips(cls.assets, "k")
         cls.x, _ = audio.reference_clips(cls.assets, "x")
 
+    def test_fixed_warmup_does_not_mask_sustained_noise_or_late_emission(self):
+        rate = audio.SAMPLE_RATE
+        original = recording(self.ka)
+        original[:rate//2] = .09
+        window = (3*rate, len(original))
+        calibrated = audio.phrase_observation(original, self.ka, observation=window, settled_baseline=True)
+        self.assertEqual(calibrated["result"], "PASS")
+        self.assertGreater(audio.phrase_observation(original, self.ka, observation=window)["baseline_rms"],
+                           calibrated["baseline_rms"] * 50)
+        noisy = original.copy()
+        noisy[:3*rate] = np.random.default_rng(77).normal(0,.03,3*rate)
+        self.assertNotEqual(audio.phrase_observation(noisy,self.ka,observation=window,
+                                                   settled_baseline=True)["result"], "PASS")
+        late = original.copy()
+        late[-rate:-rate//2] = .05
+        self.assertNotEqual(audio.phrase_observation(late,self.ka,observation=window,
+                                                   settled_baseline=True)["result"], "PASS")
+        muted = original[rate:3*rate].copy()
+        muted[rate:rate+441] += .05
+        self.assertEqual(audio.silence_observation(muted,[calibrated,calibrated])["result"], "FAIL")
+        with self.assertRaises(audio.Incomplete):
+            audio.phrase_observation(original,self.ka,observation=(rate,len(original)),settled_baseline=True)
+        for invalid in (original[:rate],np.zeros(3*rate)):
+            with self.assertRaises(audio.Incomplete):
+                audio.fixed_noise_calibration(invalid)
+
     def test_independent_mulaw_formula_known_endpoints(self):
         self.assertEqual(audio.decode_mulaw(bytes([0, 128, 127, 255])).tolist(), [-32124, 32124, 0, 0])
 

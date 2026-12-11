@@ -100,6 +100,8 @@ Automation driving these keys needs a PTY. Pausing holds a sample without retran
 
 Prefer relative `offsetSeconds`. Legacy `timestamp` values are converted to relative time, spreading whole-second samples within their second. The encounter supplies `band` and `frequencyMHz`. Samples can carry `strength`, `frequencyGHz`, `direction` and `muteState`. A sample can override `band`, use `active: false` for a count-zero clear, or give `phaseIndex` (0–9999) for a generated `external_N` label. [Input decoder](Sources/v1replay/Encounter.swift)
 
+An optional sample field `"detectorVolume": {"main": 4, "muted": 0}` sets the two current detector volumes (0–9) at the start of that sample. Consecutive identical pairs create one checkpoint. To exercise a volume change before an alert, put the checkpoint on a preceding clear sample. Packet export and playback carry the resulting pair in the ID31 display frame.
+
 <a id="expected-bench-csv"></a>
 
 The expected bench CSV gives offset, phase, active count, priority frequency/band/direction/bars, authored arrow blink and up to two secondary cards in alert-table order. Absent fields are empty. Frequencies are MHz. Card strength scales from raw 0–8 to six cells. Display grace and card persistence require a panel observation.

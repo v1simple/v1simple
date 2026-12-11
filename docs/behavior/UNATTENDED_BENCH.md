@@ -72,15 +72,17 @@ or inadequate sensitivity remains incomplete. The original WAV and per-word scor
 Add `--regrade-detector-mute` to the offline `analyze` command to apply the
 announcement check to a previously collected audio or K-volume capture.
 
-`--suite k-volume` runs matched K 24.150 GHz encounters with detector volume
-4 → 0 → 4 at the same capped DUT voice volume. Its six acoustic/optical checks require
-two complete identified phrases, suppressed K speech between them, readable live
-alerts, native-frame onset evidence, and clear. Collection and offline analysis
-use the same named recipes and graders in
-[`behavior_audio_runner.py`](../../scripts/bench/behavior_audio_runner.py).
-This three-phase recipe requires 8 GB and the same candidate, microphone and
-real-detector-off admission as `audio`. The existing `all`, `audio` and
-`acceptance` selections retain their meanings.
+`--suite k-volume` sends three fresh K 24.150 GHz alerts on one normal boot
+and one detector connection. The replay sets detector volume to 4, then 0,
+then 4 while the table is clear before each alert. V2 keeps its saved speaker
+level capped at 50. The camera must see all three alerts appear and clear.
+One microphone WAV must identify the full K phrase on the first and last
+alerts and show that voice was suppressed on the middle alert. Both voiced
+controls must be detectable against the middle recording's background.
+The original WAV is `audio-k-volume/microphone/microphone.wav`. The
+`audio-result.json` report identifies each measured interval. This recipe
+requires 8 GB and the same candidate, microphone and real-detector-off
+admission as `audio`.
 
 `--suite warning` is a camera-only zero-detector-volume regression. It sends the
 fixed nine-second K encounter after seven seconds of connected idle, clears it,
@@ -766,7 +768,12 @@ reanalysis requires a new private destination separate from the source:
 
 The CLI prints each speaker/screen result. `audio-result.json` joins the recorded
 image/boot, phase bundle hashes, replay source, WAV and sample ranges, camera
-evidence and original configuration-restoration receipt. Each
+evidence and original configuration-restoration receipt. For a single-session
+K-volume capture, the per-encounter reports identify the accepted volume
+packet and the original camera frames for idle, K, and clear. The audible
+controls also identify frames showing K during the spoken phrase.
+
+For the five-case audio recipe and older per-boot K-volume recordings, each
 `audio-<phase>/onset.json` retains the requested stimulus, exact accepted first
 bundle, decoded native exposures, and preceding/first-readable witnesses for
 band, band plus frequency, and complete primary content including direction and

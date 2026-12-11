@@ -59,10 +59,11 @@ private struct EncounterFile: Decodable {
         let active: Bool?
         let phaseIndex: Int?
         let alerts: [Alert]?
+        let detectorVolume: DetectorVolume?
 
         private enum CodingKeys: String, CodingKey {
             case offsetSeconds, timestamp, strength, frequencyGHz, direction
-            case muteState, band, active, phaseIndex, alerts
+            case muteState, band, active, phaseIndex, alerts, detectorVolume
         }
 
         init(from decoder: Decoder) throws {
@@ -71,6 +72,8 @@ private struct EncounterFile: Decodable {
             timestamp = try values.decodeIfPresent(String.self, forKey: .timestamp)
             muteState = try values.decodeIfPresent(String.self, forKey: .muteState)
             phaseIndex = try values.decodeIfPresent(Int.self, forKey: .phaseIndex)
+            detectorVolume = values.contains(.detectorVolume)
+                ? try values.decode(DetectorVolume.self, forKey: .detectorVolume) : nil
             if values.contains(.alerts) {
                 // Explicit array ownership is exclusive. Do not ignore a null
                 // array or silently fall back to contradictory scalar fields.
@@ -186,7 +189,7 @@ enum ReplayBogeyCounter: Equatable {
 
 /// One detector-authored current-volume pair carried by infDisplayData aux2.
 /// Saved-volume state is deliberately outside this replay stimulus.
-struct DetectorVolume: Equatable {
+struct DetectorVolume: Equatable, Decodable {
     let mainVolume: UInt8
     let muteVolume: UInt8
 
@@ -195,6 +198,19 @@ struct DetectorVolume: Equatable {
         precondition(muteVolume <= 9, "detector mute volume must be 0...9")
         self.mainVolume = mainVolume
         self.muteVolume = muteVolume
+    }
+
+    private enum CodingKeys: String, CodingKey { case main, muted }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let main = try fields.decode(UInt8.self, forKey: .main)
+        let muted = try fields.decode(UInt8.self, forKey: .muted)
+        guard main <= 9, muted <= 9 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                debugDescription: "detector volumes must be 0...9"))
+        }
+        self.init(mainVolume: main, muteVolume: muted)
     }
 }
 
@@ -477,7 +493,8 @@ struct Encounter {
                 timed.append(TimedSample(offset: offsets[index],
                     phase: sample.phaseIndex.map { "external_\($0)" } ?? "external",
                     muted: (sample.muteState ?? "") == mutedWhen, alerts: alerts,
-                    laserDisplayOnly: file.laserDisplayOnly == true, sourceIndex: index))
+                    laserDisplayOnly: file.laserDisplayOnly == true,
+                    detectorVolume: sample.detectorVolume, sourceIndex: index))
                 continue
             }
             if file.laserDisplayOnly == true {
@@ -515,7 +532,7 @@ struct Encounter {
                     direction: direction,
                     isPriority: true
                 )],
-                sourceIndex: index
+                detectorVolume: sample.detectorVolume, sourceIndex: index
             ))
         }
 

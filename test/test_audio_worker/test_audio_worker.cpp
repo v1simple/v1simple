@@ -123,6 +123,16 @@ static void configureFullPhrase(AudioRuntime& runtime) {
     g_mock_i2s_state.capturePcm = true;
 }
 
+static RenderFrame parsedV1Frame(const PacketParser& parser) {
+    V1Snapshot snapshot;
+    snapshot.state = parser.getDisplayState();
+    snapshot.hasDisplayRadar = parser.hasDisplayRadar();
+    snapshot.hasRenderablePriority = parser.getRenderablePriorityAlert(snapshot.priority);
+    snapshot.alerts = parser.getAllAlerts().data();
+    snapshot.alertCount = static_cast<int>(parser.getAlertCount());
+    return RenderFrameComposer{}.compose(snapshot, {});
+}
+
 void test_parsed_full_phrase_emits_exact_stereo_pcm_once() {
     AudioRuntime runtime;
     configureFullPhrase(runtime);
@@ -193,6 +203,52 @@ void test_detector_zero_then_live_and_new_episode_preserve_exact_pcm() {
     }
     TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
     assertPhrase(expected);
+}
+
+void test_three_fresh_k_encounters_follow_detector_volume_on_one_session() {
+    AudioRuntime runtime;
+    configureFullPhrase(runtime);
+    runtime.settings.settings.muteVoiceIfVolZero = true;
+    audio_set_volume(50);
+    const auto phrase = referencePhrase({"band_k.mul", "tens_24.mul", "digit_1.mul", "tens_50.mul", "dir_ahead.mul"});
+    auto present = [&](const RenderFrame& frame) {
+        const auto observed = makeV1VoiceObservation(frame, runtime.parser.alertLifetime(),
+                                                     runtime.ble.isProxyClientConnected());
+        runtime.coordinator.onParsedPresentation(observed, fixtureVoiceSettings(runtime.settings.get()), mockMillis);
+    };
+    unsigned expectedJobs = 0;
+    for (const uint8_t mainVolume : {4, 0, 4}) {
+        const uint8_t volumeByte = mainVolume << 4; // InfDisplayData carries main/muted in its last byte.
+        runtime.packet(PACKET_ID_ALERT_DATA, {0, 0, 0, 0, 0, 0, 0});
+        runtime.packet(PACKET_ID_DISPLAY_DATA, {0x77, 0x77, 0, 0, 0, 0x0c, 0x04, volumeByte});
+        const RenderFrame clear = parsedV1Frame(runtime.parser);
+        TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, clear.primaryKind);
+        TEST_ASSERT_EQUAL_UINT8(mainVolume, clear.context.mainVolume);
+        present(clear);
+        const auto idleEpisode = runtime.parser.alertLifetime();
+        g_mock_i2s_state.pcmWrites.clear();
+        if (mainVolume) ++expectedJobs;
+
+        for (unsigned sample = 0; sample < 28; ++sample) {
+            mockMillis += 333;
+            // One priority K 24.150 GHz alert, six bars, ahead; neither mute flag is set.
+            runtime.packet(PACKET_ID_ALERT_DATA, {0x11, 0x5e, 0x56, 0xb3, 0, 0x24, 0x80});
+            runtime.packet(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x3f, 0x24, 0x24, 0x0c, 0x04, volumeByte});
+            const RenderFrame frame = parsedV1Frame(runtime.parser);
+            TEST_ASSERT_EQUAL_UINT32(idleEpisode + 1, runtime.parser.alertLifetime());
+            TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
+            TEST_ASSERT_EQUAL(BAND_K, frame.v1Priority.band);
+            TEST_ASSERT_EQUAL_UINT16(24150, frame.v1Priority.frequency);
+            TEST_ASSERT_EQUAL_UINT8(mainVolume, frame.context.mainVolume);
+            TEST_ASSERT_FALSE(frame.context.muted);
+            TEST_ASSERT_FALSE(frame.context.softMuted);
+            present(frame);
+            TEST_ASSERT_EQUAL_UINT(expectedJobs, g_mock_task_notify_state.giveCalls);
+            if (audio_playing.load()) runAcceptedJob();
+        }
+        if (mainVolume) assertPhrase(phrase);
+        else TEST_ASSERT_TRUE(g_mock_i2s_state.pcmWrites.empty());
+    }
 }
 
 void test_local_speaker_zero_keeps_pcm_and_applies_codec_mute_at_every_write() {
@@ -1604,13 +1660,8 @@ static void checkLaserPriorityPhrase(uint8_t radarCount, bool direction, bool an
     }
     // The front laser indication comes from the display packet, outside the radar table.
     runtime.packet(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 0x0F, 0x21, 0x21, 0x04, 0, 0x50});
-    V1Snapshot snapshot;
-    snapshot.state = runtime.parser.getDisplayState();
-    snapshot.hasRenderablePriority = runtime.parser.getRenderablePriorityAlert(snapshot.priority);
-    snapshot.alerts = runtime.parser.getAllAlerts().data();
-    snapshot.alertCount = static_cast<int>(runtime.parser.getAlertCount());
     TEST_ASSERT_TRUE(runtime.parser.canPresentRadarTable());
-    const RenderFrame frame = RenderFrameComposer{}.compose(snapshot, {});
+    const RenderFrame frame = parsedV1Frame(runtime.parser);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
     TEST_ASSERT_EQUAL(BAND_LASER, frame.v1Priority.band);
     TEST_ASSERT_EQUAL_INT(radarCount, frame.cardCount);
@@ -1882,6 +1933,7 @@ int main() {
     RUN_TEST(test_parsed_full_phrase_emits_exact_stereo_pcm_once);
     RUN_TEST(test_phrase_buffer_fallbacks_preserve_exact_pcm);
     RUN_TEST(test_detector_zero_then_live_and_new_episode_preserve_exact_pcm);
+    RUN_TEST(test_three_fresh_k_encounters_follow_detector_volume_on_one_session);
     RUN_TEST(test_local_speaker_zero_keeps_pcm_and_applies_codec_mute_at_every_write);
     RUN_TEST(test_volume_preview_emits_only_ka_ahead_pcm);
     RUN_TEST(test_preserving_upgrade_plays_exact_stock_pcm_for_missing_ku_and_photo);

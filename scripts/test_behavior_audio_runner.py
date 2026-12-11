@@ -45,7 +45,7 @@ def capture_replies(volume, when, first_sequence=2):
                          when, first_sequence+index) for index, (identifier, payload) in enumerate(payloads)]
 
 
-def native_recording_receipt(base, ns):
+def native_recording_receipt(base, ns, *, seconds=25, device="test microphone"):
     directory = base / "microphone"
     source_format = {"sample_rate": 48000, "channels": 1, "bits_per_channel": 16,
                      "format_id": 1819304813, "format_flags": 12, "bytes_per_frame": 2}
@@ -55,31 +55,31 @@ def native_recording_receipt(base, ns):
              "source_duration_value": 960, "source_duration_timescale": 48000,
              "audio_pts_value": index*960, "audio_pts_timescale": 48000,
              "host_start_ns": ns(index*.02), "host_end_ns": ns((index+1)*.02),
-             "callback_host_ns": ns((index+1)*.02+.001)} for index in range(1250)]
+             "callback_host_ns": ns((index+1)*.02+.001)} for index in range(seconds * 50)]
     (directory / "audio_timing.ndjson").write_text("".join(json.dumps(row)+"\n" for row in rows))
-    ready = {"schema_version": 1, "event": "ready", "device": "test microphone",
+    ready = {"schema_version": 1, "event": "ready", "device": device,
              "source_clock": "avcapture_session_synchronization_clock", "first_host_ns": ns(0),
              "ready_host_ns": ns(.025), "source_duration_s": .02, "source_format": source_format,
              "output_format": {"sample_rate": subject.SAMPLE_RATE, "channels": 1, "bits_per_channel": 16}}
     save(directory / "ready.json", ready)
-    summary = {"schema_version": 1, "event": "finished", "device": "test microphone",
+    summary = {"schema_version": 1, "event": "finished", "device": device,
                "result": "CAPTURED", "reason": "none", "shutdown_reason": "q",
-               "source_clock": ready["source_clock"], "first_host_ns": ns(0), "last_host_ns": ns(25),
-               "ready_host_ns": ready["ready_host_ns"], "finished_host_ns": ns(25.08),
-               "source_format": source_format, "source_buffers": len(rows), "source_sample_frames": 25*48000,
-               "source_duration_s": 25, "encoded_sample_frames": 25*subject.SAMPLE_RATE, "duration_s": 25,
+               "source_clock": ready["source_clock"], "first_host_ns": ns(0), "last_host_ns": ns(seconds),
+               "ready_host_ns": ready["ready_host_ns"], "finished_host_ns": ns(seconds + .08),
+               "source_format": source_format, "source_buffers": len(rows), "source_sample_frames": seconds*48000,
+               "source_duration_s": seconds, "encoded_sample_frames": seconds*subject.SAMPLE_RATE, "duration_s": seconds,
                "sample_rate": subject.SAMPLE_RATE, "channels": 1, "bits_per_channel": 16,
                "timing_errors": 0, "writer_drops": 0}
     save(directory / "native_summary.json", summary)
     save(directory / "capture.json", {"result": "CAPTURED", "returncode": 0, "errors": [],
-         "collection_completed": True, "device": "test microphone", "duration_s": 25,
-         "recorder_backend": "avfoundation_native", "first_host_ns": ns(0), "last_host_ns": ns(25),
-         "started_host_ns": ns(-.1), "finished_host_ns": ns(25.1), "stop_requested_host_ns": ns(25.05),
+         "collection_completed": True, "device": device, "duration_s": seconds,
+         "recorder_backend": "avfoundation_native", "first_host_ns": ns(0), "last_host_ns": ns(seconds),
+         "started_host_ns": ns(-.1), "finished_host_ns": ns(seconds + .1), "stop_requested_host_ns": ns(seconds + .05),
          "ready_host_ns": ns(1), "ready_media_s": .02,
          "native_summary_sha256": subject.file_sha(directory / "native_summary.json"),
          "timing_sha256": subject.file_sha(directory / "audio_timing.ndjson"),
          "wav_sha256": subject.file_sha(directory / "microphone.wav")})
-    save(directory / "intent.json", {"device": "test microphone", "started_host_ns": ns(-.1),
+    save(directory / "intent.json", {"device": device, "started_host_ns": ns(-.1),
                                       "recorder_backend": "avfoundation_native"})
 
 

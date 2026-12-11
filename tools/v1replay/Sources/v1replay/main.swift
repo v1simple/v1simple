@@ -459,27 +459,6 @@ func runCrib() {
     """)
 }
 
-func playbackPacketPlan(for sample: TimedSample,
-                        controlState: V1.Session.ControlState,
-                        blinkBogey: Bool,
-                        arrowBlinkProfile: ArrowBlinkProfile,
-                        header: V1.Header,
-                        checksum: Bool,
-                        includeAlertTable: Bool) -> V1.PlaybackPacketPlan {
-    return V1.PlaybackPacketPlan(
-        sample: sample,
-        controlState: controlState,
-        displayOn: true,
-        muted: sample.muted,
-        blinkBogey: blinkBogey,
-        blinkArrow: arrowBlinkProfile.shouldBlink(sample),
-        blinkBand: arrowBlinkProfile.shouldBlink(sample),
-        header: header,
-        checksum: checksum,
-        includeAlertTable: includeAlertTable
-    )
-}
-
 func characteristicName(for channel: V1.ReplyChannel) -> String {
     switch channel {
     case .displayShort: return "B2CE"
@@ -541,31 +520,31 @@ func runExport() throws {
     let checksum = !args.bool("no-checksum")
     let mode = try makeMode()
     let (mainVolume, mutedVolume) = makeVolumePair()
-    let controlState = V1.Session.ControlState(
-        mode: mode,
-        mainVolume: mainVolume,
-        mutedVolume: mutedVolume,
-        savedMainVolume: mainVolume,
-        savedMutedVolume: mutedVolume
-    )
+    var session = V1.Session(config: .init(mode: mode, mainVolume: mainVolume, mutedVolume: mutedVolume))
     let sendAlerts = !args.bool("no-alerts")
     let blinkBogey = args.bool("blink-bogey")
     let arrowBlinkProfile = try makeArrowBlinkProfile(benchDefault: false)
     var lines: [String] = []
 
+    func packetPlan(at index: Int, sample: TimedSample) -> V1.PlaybackPacketPlan {
+        if let volume = encounter.detectorVolumeCheckpoint(at: index) {
+            session.applyDetectorCurrentVolume(main: volume.mainVolume, muted: volume.muteVolume)
+        }
+        return V1.PlaybackPacketPlan(sample: sample, controlState: session.controlState,
+            displayOn: true, muted: sample.muted, blinkBogey: blinkBogey,
+            blinkArrow: arrowBlinkProfile.shouldBlink(sample), blinkBand: arrowBlinkProfile.shouldBlink(sample),
+            header: header, checksum: checksum, includeAlertTable: sendAlerts)
+    }
+
     switch format {
     case "csv":
         // Preserve the packet-oriented CSV used by demo and external replay.
         lines.append("offset_s,index,bars,direction,muted,characteristic,packet_hex")
-        for sample in encounter.samples {
+        for (index, sample) in encounter.samples.enumerated() {
             let primary = sample.priorityAlert
             let bars = primary?.strength ?? 0
             let direction = primary?.direction.label ?? "NONE"
-            let plan = playbackPacketPlan(
-                for: sample, controlState: controlState,
-                blinkBogey: blinkBogey, arrowBlinkProfile: arrowBlinkProfile,
-                header: header, checksum: checksum, includeAlertTable: sendAlerts
-            )
+            let plan = packetPlan(at: index, sample: sample)
             for emission in plan.emissions {
                 lines.append(String(format: "%.3f,%d,%d,%@,%@,%@,%@",
                                     sample.offset, sample.sourceIndex, bars, direction,
@@ -580,15 +559,11 @@ func runExport() throws {
                      + String(format: "%.1f", encounter.duration) + "s")
         lines.append("# paste the hex into LightBlue's notify value field, in order")
         var previous: Double = 0
-        for sample in encounter.samples {
+        for (index, sample) in encounter.samples.enumerated() {
             let wait = sample.offset - previous
             previous = sample.offset
             let primary = sample.priorityAlert
-            let plan = playbackPacketPlan(
-                for: sample, controlState: controlState,
-                blinkBogey: blinkBogey, arrowBlinkProfile: arrowBlinkProfile,
-                header: header, checksum: checksum, includeAlertTable: sendAlerts
-            )
+            let plan = packetPlan(at: index, sample: sample)
             lines.append(String(format: "wait %.3fs", wait))
             let description = primary.map { "\($0.strength) bar(s) \($0.direction.label)" } ?? "idle"
             for emission in plan.emissions {
@@ -602,12 +577,8 @@ func runExport() throws {
         }
 
     default:
-        for sample in encounter.samples {
-            let plan = playbackPacketPlan(
-                for: sample, controlState: controlState,
-                blinkBogey: blinkBogey, arrowBlinkProfile: arrowBlinkProfile,
-                header: header, checksum: checksum, includeAlertTable: sendAlerts
-            )
+        for (index, sample) in encounter.samples.enumerated() {
+            let plan = packetPlan(at: index, sample: sample)
             for emission in plan.emissions {
                 lines.append(String(
                     format: "%8.3f  %@  %@", sample.offset,

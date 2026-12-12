@@ -10,6 +10,7 @@ from copy import deepcopy
 from contextvars import ContextVar
 from contextlib import contextmanager
 from functools import wraps
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +18,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from android import AndroidDevice, parse_ui
+from android import AndroidControlError, AndroidDevice, AndroidError, OBSERVER_VERSION, parse_ui
 from behavior_state import Incomplete, atomic_json
 from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION as SUPPORTED_VERSION, _admit, _bounds,
                   _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
@@ -43,6 +44,7 @@ PROOF_FILE = "alerts.json"
 FIXTURE_SUITE = "jbv1-alerts"
 RECOVERY_MARKER = "jbv1-alerts-recovery.json"
 SCOPE = "settled single X/K/Laser native identity; X/K physical primary; full physical proxy rune; no physical Laser primary, RF, audio or latency claim"
+CONNECT = _selector("btConnect", text="Connect", clickable=True)
 CLEAR_SCOPE = "positive primary idle label and captured unique empty priority widget; retained table history remains observable"
 NON_TARGET_VERSION_DESTINATIONS = {0:"Concealed/Tech Display",1:"Remote Audio",2:"SAVVY",
     3:"Third-party 1",4:"Third-party 2",5:"Third-party 3",6:"V1connection",7:"Reserved"}
@@ -526,6 +528,98 @@ def run_alert_matrix(runner):
         SILENT_RIDE.reset(token)
 
 
+def _connect_original(directory, ref, name):
+    path = directory / name
+    if ref["path"] != name or path.is_symlink():
+        raise Incomplete("initial Connect original changed location")
+    data = path.read_bytes()
+    if ref["size_bytes"] != len(data) or hashlib.sha256(data).hexdigest() != ref["sha256"]:
+        raise Incomplete("initial Connect original changed")
+    return data.decode()
+
+
+def _connect_reply(directory, action, index, code):
+    response = _connect_original(directory, action["raw_control_response"], f"action-{index:05d}-response.txt")
+    if re.findall(r"^INSTRUMENTATION_CODE:.*$", response, re.MULTILINE) != [f"INSTRUMENTATION_CODE: {code}"]:
+        raise Incomplete("incorrect completion code in the original Connect controller reply")
+    try:
+        return AndroidDevice._popup_fields(response)
+    except AndroidError as exc:
+        raise Incomplete("invalid initial Connect controller reply") from exc
+
+
+def _verify_connect_refusal(directory, action, rows):
+    """Read the first controller reply before permitting a fresh initial Connect."""
+    sources = [row for row in rows if row["source_id"] == action.get("source_id")]
+    if len(sources) != 1:
+        raise Incomplete("initial Connect refusal has no unique observation")
+    source = sources[0]
+    baseline = rows[0]
+    receipt = action["control_receipt"]
+    if (action.get("kind") != "connect" or action.get("outcome") != "error"
+            or action.get("error_code") != "controller_rejected_or_uncertain" or action.get("input_method") != "semantic_click"
+            or any(action.get(key) != source.get(key) or source.get(key) != baseline.get(key) for key in ("boot_id", "session_id"))
+            or source["foreground_activity"] != PACKAGE + "/.MainActivity" or source["package"] != PACKAGE
+            or source["fields"].get("connected") is not False or source["fields"].get("screen") != "main"
+            or source["observer_apk_sha256"] != baseline["observer_apk_sha256"]
+            or source["observer_apk_sha256"] != receipt.get("observer_apk_sha256")
+            or source["observer_version"] != OBSERVER_VERSION or not _bounds(action["host_bounds_ns"])
+            or not _bounds(source["host_bounds_ns"]) or source["host_bounds_ns"][1] > action["host_bounds_ns"][0]):
+        raise Incomplete("initial Connect refusal is not bound to the disconnected phone and observer")
+
+    raw = action["raw_source"]
+    xml = _connect_original(directory, raw, "action-00001-source.xml")
+    if (raw["sha256"] != source["ui_xml_sha256"] or any(raw[key] != source[key] for key in
+            ("boot_id", "foreground_activity", "host_bounds_ns"))):
+        raise Incomplete("initial Connect refusal has no matching source capture")
+    buttons = [node for node in parse_ui(xml) if CONNECT.matches(node)]
+    if len(buttons) != 1:
+        raise Incomplete("initial Connect original has no unique clickable Connect")
+    button = buttons[0]
+    desc = AndroidDevice._control_description(button)
+    payload = json.loads(base64.b64decode(receipt["request_target_base64"], validate=True))
+    selector = {k: v for k, v in vars(CONNECT).items() if v is not None}
+    if (not button.enabled or payload.get("path") != [desc] or not _exact(payload.get("selector"), selector)
+            or not _exact(payload.get("target_steps"), 0) or payload.get("clickable_ancestor") is not False
+            or payload.get("checkable_target") is not False or payload.get("context") != []
+            or action.get("target") != {"resource_id":button.resource_id,"text":button.text,
+                                        "content_desc":button.content_desc,"bounds":list(button.bounds)}):
+        raise Incomplete("initial Connect refusal used a different target")
+
+    fields = _connect_reply(directory, action, 1, 0)
+    if any(receipt.get(key) != value for key, value in fields.items()):
+        raise Incomplete("initial Connect refusal reply differs from its receipt")
+    required = {"control_error":"foreground_package_changed", "action_attempted":"false", "accepted":"unknown",
+                "action_id":"16", "control_action":"click", "control_protocol":"4", "control_version":OBSERVER_VERSION,
+                "before_ns":"0", "action_start_ns":"0", "action_end_ns":"0", "target_role":"anchor",
+                "target_base64":"", "target_actions":""}
+    if (not all(fields.get(k) == v for k, v in required.items()) or receipt.get("response_admitted") is not True
+            or not re.fullmatch(r"[0-9a-f]{32}",fields.get("request",""))
+            or not 0 < int(fields["device_start_ns"]) <= int(fields["device_end_ns"])):
+        raise Incomplete("initial Connect does not prove the controller sent zero input")
+
+
+def _first_connect(driver, deadline):
+    try:
+        return driver.semantic_click("connect", CONNECT)
+    except AndroidControlError as exc:
+        if (len(driver.actions) != 1 or exc.code != "controller_rejected_or_uncertain"
+                or exc.control_receipt.get("control_error") != "foreground_package_changed"):
+            raise
+        first = driver.actions[0]
+        _verify_connect_refusal(driver.directory, first, driver.observations)
+        if time.monotonic_ns() >= deadline:
+            raise Incomplete("initial Connect expired after a refused input")
+    # Only a fresh, same-boot disconnected Main may supply the one actual click.
+    def ready(snapshot):
+        if snapshot.boot_id != driver.boot_id:
+            raise Incomplete("Android rebooted after the first Connect admission")
+        return (snapshot.host_start_ns >= first["host_bounds_ns"][1]
+                and snapshot.observer_apk_sha256 == first["control_receipt"]["observer_apk_sha256"]
+                and _disconnected_main(snapshot))
+    return driver.semantic_click("connect", CONNECT, snapshot_ready=ready, deadline_ns=deadline)
+
+
 def _run_alert_matrix(runner, mode):
     """Use the admitted camera/DUT/app owners; all actual controls are Connect."""
     from behavior_capture import ReplaySession
@@ -622,7 +716,7 @@ def _run_alert_matrix(runner, mode):
         _hold(runner,proof,phase,"before_phone")
         connect_start = len(replay.events)
         deadline = time.monotonic_ns()+60*NS
-        action = driver.semantic_click("connect",_selector("btConnect",text="Connect",clickable=True))
+        action = _first_connect(driver, deadline)
         proof["connections"].append({"action":action,"deadline_ns":deadline,"after_event_index":connect_start})
         _wait_native(runner,driver,phase,deadline_ns=deadline,label="initial_connected_clear")
         original = _wire_baseline(runner,driver,seed,after_index=connect_start,deadline_ns=deadline,label="initial_original_wire")
@@ -805,13 +899,33 @@ def _raw_observations(directory, proof):
     return rows
 
 
-def _regrade_native(proof, rows, prefix, phases):
+def _verify_connect_inputs(directory, proof, rows):
     connections = proof.get("connections")
+    actions = proof.get("android_actions")
+    if isinstance(actions, list) and len(actions) == 3 and len(connections or []) == 2:
+        _verify_connect_refusal(directory/"jbv1/android", actions[0], rows)
+        fresh_rows = [row for row in rows if row["source_id"] == actions[1].get("source_id")]
+        if len(fresh_rows) != 1:
+            raise Incomplete("renewed Connect lacks its unique pre-input observation")
+        fresh = fresh_rows[0]
+        accepted = actions[1]["control_receipt"]
+        native = _connect_reply(directory/"jbv1/android", actions[1], 2, -1)
+        if (native.get("action_attempted") != "true" or native.get("accepted") != "true" or native.get("control_error")
+                or native.get("target_base64") != accepted.get("request_target_base64")
+                or any(native.get(k) != accepted.get(k) for k in ("request","control_version","control_protocol","control_action","action_id"))):
+            raise Incomplete("renewed Connect lacks its original accepted controller reply")
+        if (not re.fullmatch(r"[0-9a-f]{32}", actions[1]["control_receipt"].get("request",""))
+                or fresh["boot_id"] != actions[0]["boot_id"] or fresh["session_id"] != actions[0]["session_id"]
+                or fresh["host_bounds_ns"][0] < actions[0]["host_bounds_ns"][1]
+                or actions[0]["control_receipt"]["request"] == actions[1]["control_receipt"].get("request")
+                or actions[0]["host_bounds_ns"][0] < connections[0]["deadline_ns"] - 60*NS):
+            raise Incomplete("renewed initial Connect lacks a fresh source in the same input window")
+        actions = actions[1:]
     if (not isinstance(connections,list) or len(connections) != 2
             or [row.get("action",{}).get("kind") for row in connections] != ["connect","final_read_connect"]
-            or not _exact([row["action"] for row in connections],proof.get("android_actions"))):
+            or not _exact([row["action"] for row in connections],actions)):
         raise Incomplete("broader alerts require exactly the two retained Connect inputs and no settings controls")
-    connect_selector = {key:value for key,value in vars(_selector("btConnect",text="Connect",clickable=True)).items() if value is not None}
+    connect_selector = {key:value for key,value in vars(CONNECT).items() if value is not None}
     for connection in connections:
         action = connection["action"]
         source = [row for row in rows if row["source_id"] == action.get("source_id")]
@@ -819,6 +933,11 @@ def _regrade_native(proof, rows, prefix, phases):
                 or source[0]["fields"].get("connected") is not False or source[0]["fields"].get("screen") != "main"
                 or type(connection.get("deadline_ns")) is not int or action["host_bounds_ns"][1] > connection["deadline_ns"]):
             raise Incomplete("Connect control lacks its once-only accepted native Main/button/source binding")
+    return connections
+
+
+def _regrade_native(proof, rows, prefix, phases, *, directory):
+    connections = _verify_connect_inputs(directory, proof, rows)
     saved = proof.get("phases")
     if not isinstance(saved,list) or [row.get("phase",{}).get("phase_index") for row in saved] != list(range(1,7)):
         raise Incomplete("all exact six app-phase results are required")
@@ -925,7 +1044,7 @@ def _analyze_alert_matrix(directory, *, frames_factory=None):
         raise Incomplete("broader physical analysis requires completed identity-bound collection/capture")
     prefix,phases,source_audit = _source_admission(directory,proof)
     rows = _raw_observations(directory,proof)
-    native = _regrade_native(proof,rows,prefix,phases)
+    native = _regrade_native(proof,rows,prefix,phases,directory=directory)
     stages = proof.get("stages",[])
     if [(stage.get("name"),stage.get("phase_index")) for stage in stages] != list(recipe_value("STAGES", STAGES)):
         raise Incomplete("broader physical evidence lacks its prescribed eight states")

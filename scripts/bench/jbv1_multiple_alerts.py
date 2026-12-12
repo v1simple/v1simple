@@ -287,7 +287,7 @@ def _analyze_multiple_alerts(directory, *, frames_factory=None, admitted_proof=N
     admit_model_copy(directory, FIXTURE_SUITE, proof.get("fixture", {}).get("model"), loader=load_multiple_model)
     prefix,phases,audit = collector._source_admission(directory,proof)
     rows = collector._raw_observations(directory,proof)
-    native = collector._regrade_native(proof,rows,prefix,phases)
+    native = collector._regrade_native(proof,rows,prefix,phases,directory=directory)
     stages = proof.get("stages",[])
     if [(row.get("name"),row.get("phase_index")) for row in stages] != list(STAGES):
         raise Incomplete("multiple-alert physical states differ from the prescribed phases")

@@ -55,9 +55,6 @@ class AudioOracleTests(unittest.TestCase):
         late[-rate:-rate//2] = .05
         self.assertNotEqual(audio.phrase_observation(late,self.ka,observation=window,
                                                    settled_baseline=True)["result"], "PASS")
-        muted = original[rate:3*rate].copy()
-        muted[rate:rate+441] += .05
-        self.assertEqual(audio.silence_observation(muted,[calibrated,calibrated])["result"], "FAIL")
         with self.assertRaises(audio.Incomplete):
             audio.phrase_observation(original,self.ka,observation=(rate,len(original)),settled_baseline=True)
         for invalid in (original[:rate],np.zeros(3*rate)):
@@ -164,99 +161,10 @@ class AudioOracleTests(unittest.TestCase):
         result = audio.phrase_observation(np.concatenate([recording(self.ka), extra]), self.ka)
         self.assertNotEqual(result["result"], "PASS", result)
 
-    def test_dead_microphone_cannot_pass_audible_or_silent_cases(self):
+    def test_dead_microphone_cannot_identify_speech(self):
         dead = np.zeros(audio.SAMPLE_RATE * 12)
         positive = audio.phrase_observation(dead, self.ka)
         self.assertEqual(positive["result"], "INCOMPLETE")
-        self.assertEqual(audio.silence_observation(dead, [positive, positive])["result"], "INCOMPLETE")
-
-    def test_zero_volume_requires_two_good_positive_controls(self):
-        positive = audio.phrase_observation(recording(self.ka), self.ka)
-        quiet = recording([np.zeros(audio.SAMPLE_RATE * 2, dtype=np.int16)])
-        self.assertEqual(audio.silence_observation(quiet, [positive])["result"], "INCOMPLETE")
-        self.assertEqual(audio.silence_observation(quiet, [positive, positive])["result"], "PASS")
-
-    def test_flat_microphone_only_during_silence_cannot_use_adjacent_positive_controls(self):
-        positive = audio.phrase_observation(recording(self.ka), self.ka)
-        self.assertEqual(positive["result"], "PASS", positive)
-        # A recorder can remain alive and produce correctly sized PCM while
-        # its input disappears. Other captures cannot validate these samples.
-        for level in (0., 3 / 32768):
-            with self.subTest(level=level):
-                dead = np.full(audio.SAMPLE_RATE * 12, level)
-                result = audio.silence_observation(dead, [positive, positive])
-                self.assertEqual(result["result"], "INCOMPLETE", result)
-
-    def test_audible_output_in_zero_volume_case_fails(self):
-        positive = audio.phrase_observation(recording(self.ka), self.ka)
-        result = audio.silence_observation(recording(self.k, gain=.06), [positive, positive])
-        self.assertEqual(result["result"], "FAIL", result)
-
-    def test_silence_report_maps_loud_window_to_recording_time(self):
-        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .1}
-        size, rate = audio.QUIET_WINDOW_SAMPLES, audio.SAMPLE_RATE
-        samples = np.concatenate((np.zeros(size), np.full(size, .03), np.zeros(size)))
-        result = audio.silence_observation(samples, [control, control], sample_offset=rate * 5)
-        self.assertEqual(result["windows_over_limit"], 1)
-        window, = result["over_limit_window_details"]
-        self.assertEqual(window["recording_intervals_s"], [[5 + size / rate, 5 + 2 * size / rate]])
-        self.assertAlmostEqual(window["rms"], .03)
-
-    def test_twenty_ms_burst_has_one_verdict_across_the_diagnostic_grid(self):
-        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .068}
-        rate, size = audio.SAMPLE_RATE, audio.BURST_WINDOW_SAMPLES
-        quiet = np.tile([1 / 32768, -1 / 32768], rate)
-        untouched = quiet.copy()
-        self.assertEqual(audio.silence_observation(quiet, [control, control])["result"], "PASS")
-        tone = .035 * np.sin(2 * np.pi * 1000 * np.arange(size) / rate)
-        # Include both positions of the reported 25 ms boundary failure, then
-        # sweep different alignments throughout the entire old 50 ms grid.
-        offsets = [11350, 11902, *range(11020, 12122, 73), 0, len(quiet) - size]
-        for offset in offsets:
-            with self.subTest(offset=offset):
-                samples = quiet.copy()
-                samples[offset:offset + size] += tone
-                result = audio.silence_observation(samples, [control, control], sample_offset=rate * 7)
-                self.assertEqual(result["result"], "FAIL", result)
-                event, = result["significant_sound_events"]
-                first, last = event["peak_window_sample_range"]
-                self.assertEqual(last - first, size)
-                self.assertGreater(event["peak_window_rms"], result["quiet_rms_limit"])
-                self.assertGreaterEqual(first, rate * 7)
-                self.assertLessEqual(last, rate * 7 + len(samples))
-        np.testing.assert_array_equal(quiet, untouched)
-
-    def test_silence_uses_twenty_ms_energy_instead_of_counting_loud_windows(self):
-        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .1}
-        rate = audio.SAMPLE_RATE
-        quiet = np.tile([1 / 32768, -1 / 32768], rate)
-        # A brief loud burst can carry more than the admitted 20 ms energy;
-        # a long sub-threshold sound cannot accumulate unrelated window votes.
-        brief = quiet.copy()
-        brief[rate:rate + round(.001 * rate)] += .1
-        result = audio.silence_observation(brief, [control, control])
-        self.assertEqual(result["result"], "FAIL", result)
-        self.assertEqual(len(result["significant_sound_events"]), 1)
-        below = np.tile([.0039, -.0039], rate)
-        self.assertEqual(audio.silence_observation(below, [control, control])["result"], "PASS")
-        above = np.tile([.0041, -.0041], rate)
-        result = audio.silence_observation(above, [control, control])
-        self.assertEqual(result["result"], "FAIL", result)
-        self.assertEqual(len(result["significant_sound_events"]), 1)
-
-    def test_separate_bursts_have_separate_source_sample_witnesses(self):
-        control = {"result": "PASS", "baseline_rms": .0001, "signal_rms": .1}
-        rate, size = audio.SAMPLE_RATE, audio.BURST_WINDOW_SAMPLES
-        samples = np.tile([1 / 32768, -1 / 32768], rate)
-        for offset in (rate // 2, rate):
-            samples[offset:offset + size] += .025
-        result = audio.silence_observation(samples, [control, control], sample_offset=rate * 5)
-        self.assertEqual(result["result"], "FAIL", result)
-        first, second = result["significant_sound_events"]
-        self.assertLess(first["supporting_sample_range"][1], second["supporting_sample_range"][0])
-        for event in (first, second):
-            self.assertEqual(event["peak_window_recording_interval_s"],
-                             [value / rate for value in event["peak_window_sample_range"]])
 
     def test_report_does_not_assign_sound_to_excluded_samples(self):
         size, rate = audio.QUIET_WINDOW_SAMPLES, audio.SAMPLE_RATE
@@ -283,129 +191,6 @@ class AudioOracleTests(unittest.TestCase):
             path.write_bytes(path.read_bytes()[:-100])
             with self.assertRaises(audio.Incomplete):
                 audio.read_recording(path)
-
-
-class LaserCountOracleTests(unittest.TestCase):
-    short = ("band_laser", "dir_ahead")
-    full = (*short, "digit_2", "bogeys")
-    radar = ("band_k", "dir_ahead", "digit_2", "bogeys")
-
-    @staticmethod
-    def capture(words, **options):
-        clips = [audio.decode_mulaw((audio.ASSETS / (name + ".mul")).read_bytes()) for name in words]
-        samples = recording(clips, **options)
-        return samples, (round(2.6 * audio.SAMPLE_RATE), len(samples))
-
-    @classmethod
-    def setUpClass(cls):
-        cls.controls = []
-        for gain, echo in ((.25, False), (.30, True)):
-            samples, observation = cls.capture(cls.radar, gain=gain, echo=echo)
-            cls.controls.append(audio.count_reference_observation(samples, observation=observation,
-                                                                   clip_names=cls.radar))
-
-    def grade(self, samples, interval, count=True):
-        return audio.laser_count_observation(samples, observation=interval, expected_count=count,
-                                            count_reference=self.controls)
-
-    def test_release_and_fixed_hypotheses_grade_the_same_audio_oppositely(self):
-        for control in self.controls:
-            self.assertEqual(control["result"], "PASS", control)
-            self.assertGreater(control["signal_rms"], control["baseline_rms"])
-        for echo in (False, True):
-            for has_count, words in ((False, self.short), (True, self.full)):
-                data, interval = self.capture(words, echo=echo)
-                for expected in (False, True):
-                    with self.subTest(echo=echo, words=words, expected=expected):
-                        result = self.grade(data, interval, count=expected)
-                        self.assertEqual(result["result"], "PASS" if has_count == expected else "FAIL", result)
-                        self.assertEqual(result["observed_words"], list(words))
-                        self.assertEqual(result["observed_count"], 2 if has_count else 0)
-                        if has_count:
-                            noun = result["two_bogeys"]["clip_identity"][-1]
-                            self.assertNotEqual(noun["competitor"], "bogeys")
-                            self.assertTrue((audio.ASSETS / (noun["competitor"] + ".mul")).is_file())
-                            self.assertGreaterEqual(noun["margin"], audio.MIN_IDENTITY_MARGIN)
-                        else:
-                            self.assertEqual(result["suffix_quiet"]["significant_sound_events"], [])
-
-    def test_other_numbers_must_form_their_own_complete_phrases(self):
-        for value in range(17):
-            if value == 2:
-                continue
-            number = f"digit_{value}" if value < 10 else f"tens_{value}"
-            words = (*self.short, number, "bogeys")
-            samples, interval = self.capture(words, echo=True)
-            with self.subTest(count=value):
-                result = self.grade(samples, interval)
-                self.assertEqual(result["result"], "FAIL", result)
-                self.assertEqual(result["observed_words"], list(words))
-                self.assertEqual(result["observed_count"], value)
-                self.assertEqual(self.grade(samples, interval, count=False)["result"], "FAIL")
-
-    def test_partial_reordered_duplicate_or_wrong_direction_is_inconclusive(self):
-        for words in ((*self.short, "digit_2"), (*self.short, "bogeys"), (*self.short, "bogeys", "digit_2"),
-                      ("band_laser", "dir_side", "digit_2", "bogeys"), (*self.full, *self.full)):
-            samples, interval = self.capture(words)
-            with self.subTest(words=words):
-                result = self.grade(samples, interval, count=False)
-                self.assertEqual(result["result"], "INCOMPLETE", result)
-                self.assertIsNone(result["observed_count"])
-
-    def test_only_the_admitted_cue_can_supply_a_target_or_count(self):
-        samples, _ = self.capture(self.full)
-        # Only the first asset starts in this cue. Its suffix is outside.
-        first = round(2.6 * audio.SAMPLE_RATE)
-        for end in (3.0, 3.8, 4.2):
-            result = self.grade(samples, (first, round(end * audio.SAMPLE_RATE)))
-            self.assertEqual(result["result"], "INCOMPLETE", result)
-            self.assertIsNone(result["observed_count"])
-        # Long enough for a whole phrase. Put the real phrase immediately
-        # beyond the right boundary, then immediately before the left one.
-        quiet = np.random.default_rng(71).normal(0, .00005, 3 * audio.SAMPLE_RATE)
-        late = np.r_[samples[:3*audio.SAMPLE_RATE], quiet, samples[3*audio.SAMPLE_RATE:]]
-        early_end = 3 * audio.SAMPLE_RATE + sum((audio.ASSETS / (n + ".mul")).stat().st_size for n in self.full)
-        for data, interval in ((late, (first, 6 * audio.SAMPLE_RATE)), (samples, (early_end, len(samples)))):
-            result = self.grade(data, interval)
-            self.assertEqual(result["result"], "INCOMPLETE", result)
-            self.assertIsNone(result["observed_count"])
-
-    def test_weak_capture_partial_dropout_and_noisy_tail_cannot_prove_an_omission(self):
-        clean, interval = self.capture(self.short)
-        rate = audio.SAMPLE_RATE
-        rng = np.random.default_rng(52)
-        bad_tail = clean.copy()
-        bad_tail[5*rate:5*rate + rate//3] = rng.normal(0, .015, rate//3)
-        dropout = clean.copy()
-        dropout[5*rate:5*rate + rate//3] = 2 / 32768
-        weak, weak_interval = self.capture(self.full, gain=.004, noise=.002)
-        for samples, window in ((np.zeros_like(clean), interval), (rng.normal(0, .001, len(clean)), interval),
-                                (bad_tail, interval), (dropout, interval), (weak, weak_interval)):
-            result = self.grade(samples, window, count=False)
-            self.assertEqual(result["result"], "INCOMPLETE", result)
-            self.assertIsNone(result["observed_count"])
-
-    def test_missing_or_failed_positive_controls_leave_both_hypotheses_open(self):
-        samples, interval = self.capture(self.short)
-        wrong, other_interval = self.capture(self.radar[:-1])
-        failed = audio.count_reference_observation(wrong, observation=other_interval, clip_names=self.radar)
-        self.assertEqual(failed["result"], "INCOMPLETE", failed)
-        for controls in ([], self.controls[:1], [self.controls[0], failed]):
-            result = audio.laser_count_observation(samples, observation=interval, expected_count=True,
-                                                  count_reference=controls)
-            self.assertEqual(result["result"], "INCOMPLETE", result)
-            self.assertIsNone(result["observed_count"])
-
-    def test_faint_count_words_below_quiet_limit_cannot_fill_a_short_control(self):
-        clips = [audio.decode_mulaw((audio.ASSETS / (name + ".mul")).read_bytes()) for name in self.full]
-        faint = [clip.astype(float) * .01 for clip in clips[2:]]
-        pause = np.zeros(audio.SAMPLE_RATE)
-        for tail in (faint, [pause, *faint], [pause, faint[-1]]):
-            samples = recording([*clips[:2], *tail])
-            result = self.grade(samples, (round(2.6 * audio.SAMPLE_RATE), len(samples)), count=False)
-            self.assertEqual(result["result"], "INCOMPLETE", result)
-            self.assertIsNone(result["observed_count"])
-            self.assertGreaterEqual(result["possible_suffix_word"]["score"], audio.MIN_CLIP_SCORE)
 
 
 class MicrophoneLifecycleTests(unittest.TestCase):

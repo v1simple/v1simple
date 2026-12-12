@@ -243,7 +243,7 @@ class Fixture:
         if "proven_failure" in self.failures:
             raise bench.BehaviorFailure("fixture proved contradiction")
 
-    def execute(self, *, command="run", analysis=None, audio_analysis=None, base_url="http://localhost:18765", ssid="Fixture",
+    def execute(self, *, command="run", analysis=None, base_url="http://localhost:18765", ssid="Fixture",
                 shared_session=None, finalizer=None, collector_override=None, evidence_only=False):
         args = SimpleNamespace(command=command, base_url=base_url, port=None,
                                git=IDENTITY["git"], image=IDENTITY["image"], suite=self.suite,
@@ -286,11 +286,6 @@ class Fixture:
             if "audio_collection" in self.failures:
                 raise bench.Incomplete("fixture microphone unavailable after setup")
             return []
-
-        def analyze_audio(_directory):
-            self.events.append("audio_analysis")
-            return ([{"check": name, "result": "PASS"} for name in sorted(bench.required_checks(self.suite))]
-                    if audio_analysis is None else audio_analysis)
 
         def collect_jbv1(runner):
             self.events.append(self.suite + "_collect")
@@ -347,7 +342,6 @@ class Fixture:
             stack.enter_context(patch.object(bench, "analyze", side_effect=analyze))
             if self.suite in ("audio", "k-volume"):
                 stack.enter_context(patch("behavior_audio_runner.run_audio_cases", side_effect=collect_audio))
-                stack.enter_context(patch("behavior_audio_runner.analyze_audio_cases", side_effect=analyze_audio))
             if self.suite == "warning":
                 stack.enter_context(patch.object(bench, "analyze_warning", side_effect=lambda *a, **kw:
                     [{"check": name, "result": "PASS"} for name in bench.WARNING_CHECKS]))
@@ -932,13 +926,6 @@ class CoordinatorTests(unittest.TestCase):
                     self.assertEqual(receipt["exception_type"], "TimeoutError")
                     self.assertNotIn("response", receipt)
 
-    def test_audio_suite_has_only_ten_named_acoustic_and_optical_requirements(self):
-        expected = {"audio_ka", "audio_ka_visual", "audio_detector_zero", "audio_detector_zero_visual",
-                    "audio_x", "audio_x_visual", "audio_speaker_zero", "audio_speaker_zero_visual",
-                    "audio_recovery", "audio_recovery_visual"}
-        self.assertEqual(bench.required_checks("audio"), expected)
-        self.assertTrue(expected <= bench.required_checks("acceptance"))
-
     def test_warning_scope_preserves_defaults_and_restores_after_collection_failure(self):
         self.assertEqual(bench.required_checks("warning"), set(bench.WARNING_CHECKS))
         self.assertFalse(set(bench.WARNING_CHECKS) & bench.required_checks("all"))
@@ -1311,32 +1298,21 @@ class CoordinatorTests(unittest.TestCase):
                 fixture.runner.restore()
         self.assertEqual(fixture.config, fixture.initial)
 
-    def test_audio_only_runner_collects_with_camera_then_restores_before_analysis(self):
-        fixture = Fixture(self.directory, suite="audio")
-        result = fixture.execute()
-        self.assertEqual(result["result"], "PASS", result)
-        self.assertEqual(result["scope"], "audio")
-        self.assertEqual(len(result["checks"]), 10)
-        self.assertEqual(fixture.config, fixture.initial)
-        self.assertEqual(result["restoration"], "verified")
-        self.assertEqual(fixture.runner.plan["previews"], [])
-        self.assertEqual(fixture.runner.plan["replays"], [])
-        self.assertNotIn("display_analysis", fixture.events)
-        self.assertLess(fixture.events.index("camera_start"), fixture.events.index("audio_collect"))
-        self.assertLess(fixture.events.index("restore_write"), fixture.events.index("audio_analysis"))
-        self.assertLess(fixture.events.index("usb_close"), fixture.events.index("audio_analysis"))
-
-    def test_k_volume_uses_normal_preserving_runner_with_six_named_checks(self):
-        expected = {"audio_before", "audio_before_visual", "audio_detector_zero", "audio_detector_zero_visual",
-                    "audio_recovery", "audio_recovery_visual"}
-        self.assertEqual(bench.required_checks("k-volume"), expected)
-        fixture = Fixture(self.directory, suite="k-volume")
-        result = fixture.execute()
-        self.assertEqual(result["result"], "PASS", result)
-        self.assertEqual({row["check"] for row in result["checks"]}, expected)
-        self.assertEqual(fixture.config, fixture.initial)
-        self.assertEqual(result["restoration"], "verified")
-        self.assertLess(fixture.events.index("restore_write"), fixture.events.index("audio_analysis"))
+    def test_audio_suites_capture_and_restore_without_issuing_a_product_verdict(self):
+        for suite in ("audio", "k-volume"):
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as directory:
+                fixture = Fixture(Path(directory), suite=suite)
+                result = fixture.execute()
+                self.assertEqual(result["result"], "CAPTURED", result)
+                self.assertEqual(result["product_review"], "PENDING")
+                self.assertEqual(result["scope"], suite)
+                self.assertEqual(result["checks"], [])
+                self.assertEqual(fixture.config, fixture.initial)
+                self.assertEqual(result["restoration"], "verified")
+                self.assertNotIn("display_analysis", fixture.events)
+                self.assertLess(fixture.events.index("camera_start"), fixture.events.index("audio_collect"))
+                self.assertLess(fixture.events.index("audio_collect"), fixture.events.index("restore_write"))
+                self.assertIn("usb_close", fixture.events)
 
     def test_single_run_api_distinguishes_capture_from_product_review_without_camera(self):
         args = ["run", "--suite", "profiles", "--git", IDENTITY["git"], "--image", IDENTITY["image"],
@@ -1368,18 +1344,12 @@ class CoordinatorTests(unittest.TestCase):
                 self.assertNotIn("audio_analysis", fixture.events)
                 self.assertEqual(result, json.loads((Path(directory) / "result.json").read_text()))
 
-    def test_audio_incomplete_collection_restores_and_missing_checks_cannot_pass(self):
+    def test_audio_incomplete_collection_restores_without_passing(self):
         fixture = Fixture(self.directory, ("audio_collection",), suite="audio")
         result = fixture.execute()
         self.assertEqual(result["result"], "INCOMPLETE")
         self.assertEqual(result["restoration"], "verified")
         self.assertEqual(fixture.config, fixture.initial)
-        self.assertNotIn("audio_analysis", fixture.events)
-        for missing in ([], [{"check": "audio_ka", "result": "PASS"}]):
-            with tempfile.TemporaryDirectory() as directory:
-                result = Fixture(Path(directory), suite="audio").execute(audio_analysis=missing)
-                self.assertEqual(result["result"], "INCOMPLETE")
-                self.assertEqual(result["restoration"], "verified")
 
     def test_earlier_optical_failure_survives_later_analysis_exception(self):
         result = self.fixture("analysis_late_failure").execute(analysis=[{"result": "FAIL", "check": "early_pixels"}])

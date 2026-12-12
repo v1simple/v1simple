@@ -80,7 +80,7 @@ def save_events(base, events):
     (base / "replay/v1replay.log").write_text("\n".join(lines) + "\n")
 
 
-class ContinuousKGrade(unittest.TestCase):
+class ContinuousKCapture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory()
@@ -94,7 +94,7 @@ class ContinuousKGrade(unittest.TestCase):
         cls.events = write_trace(cls.base)
         cls.proof.pop("case")
         cls.proof.update(schema=3, cases=list(cls.cases), usb_identity=USB_IDENTITY[:],
-                         microphone_device=cls.device, post_phrase_policy=audio.POST_PHRASE_POLICY,
+                         microphone_device=cls.device,
                          microphone_ready_ns=ns(.1),
                          idle={"idle_started_ns": ns(4.5), "release_before_ns": ns(7.6),
                                "release_after_ns": ns(7.8), "capture_replies":audio.accepted_capture_replies(cls.events, 4)},
@@ -122,11 +122,10 @@ class ContinuousKGrade(unittest.TestCase):
         cls.pcm[32 * cls.rate:32 * cls.rate + len(t)] += np.round(600*np.sin(2*np.pi*660*t)).astype(np.int16)
         cls.plan = {"capture_completed": True, "identity": cls.identity, "suite": "k-volume", "audio_case_set": "k-volume",
                     "audio_level_policy": "saved_capped_at_50", "noise_baseline_policy": audio.NOISE_BASELINE_POLICY,
-                    "post_phrase_policy": audio.POST_PHRASE_POLICY, "detector_mute_criterion": audio.DETECTOR_MUTE_CRITERION,
                     "audio_session": {"kind": subject.K_VOLUME_SESSION, "bundle_file": subject.BUNDLE, "completed": True},
                     "audio": [{"label": c["label"], "bundle_file": subject.BUNDLE, "completed": True,
                                "noise_baseline_policy": audio.NOISE_BASELINE_POLICY,
-                               "post_phrase_policy": audio.POST_PHRASE_POLICY} for c in cls.cases]}
+                               } for c in cls.cases]}
         cls.write_wav(cls.pcm)
 
     @classmethod
@@ -160,58 +159,8 @@ class ContinuousKGrade(unittest.TestCase):
     def admit(self):
         return subject.load_continuous_cases(self.path, self.plan, self.cases)
 
-    def test_continuous_positive_muted_office_noise_positive_from_one_wav(self):
-        admitted = self.admit()
-        controls = []
-        for name in ("before", "recovery"):
-            p, pcm, clips, delivery, _ = admitted[name]
-            measured = audio.audible_case(p, pcm, clips, delivery)
-            self.assertEqual(measured["result"], "PASS", (name, measured.get("incomplete"), measured.get("failures")))
-            controls.append(((p, pcm, delivery), measured))
-        p, pcm, _, delivery, _ = admitted["detector_zero"]
-        grade = audio.muted_case((p, pcm, delivery), controls, speech_suppression=True)
-        self.assertEqual(grade["result"], "PASS", grade.get("incomplete"))
-        start = 34 * self.rate
-        pcm[start:start + len(self.phrase)] += self.phrase / 32768
-        self.assertEqual(audio.muted_case((p, pcm, delivery), controls, speech_suppression=True)["result"], "FAIL")
-
-    def test_six_rows_from_independent_optical_pixels_and_one_wav(self):
-        from test_behavior_encounter import Frames
-        from test_read_replay_fields import ReadReplayFieldsTest
-        live = ReadReplayFieldsTest.radar_frame()
-        live[420:440, 1060:1180] = (240, 240, 240)
-        idle = np.zeros_like(live)
-        idle[188:278, 240:312] = live[188:278, 240:312]
-        idle[309:317, 500:800] = (240, 100, 40)
-        idle[420:440, 1060:1180] = (240, 240, 240)
-
-        class RecordedPixels:
-            registration = Frames.registration
-            manifest = {"capture_id": "fixture"}
-            host = [ns(i / 200) for i in range(68 * 200)]
-            rows = [{"frame_seq": i} for i in range(len(host))]
-
-            def decoded_samples(self, start, end):
-                # Sample five independently timed native frames from this
-                # known timeline. The production code reads all display pixels.
-                result = []
-                for t in np.linspace(start, end, 5):
-                    index = round((t - ns(0)) / 5_000_000)
-                    seconds = index / 200
-                    active = any(l <= seconds < r for l, r in ((12, 22), (30, 40), (48, 58)))
-                    result.append({"host_monotonic_ns": self.host[index], "video_pts_seconds": seconds,
-                                   "rgb": live if active else idle})
-                return result
-
-        with patch.object(audio, "RecordedFrames", return_value=RecordedPixels()), tempfile.TemporaryDirectory() as output:
-            rows = audio.analyze_audio_cases(self.path, output_directory=output, require_continuous=True)
-            self.assertEqual([(r["check"], r["result"]) for r in rows], [(n, "PASS") for n in audio.audio_check_names("k-volume")])
-            report = json.loads((Path(output) / "audio-result.json").read_text())
-            self.assertEqual(report["checks"], rows)
-            self.assertEqual(report["audio_session_kind"], subject.K_VOLUME_SESSION)
-            microphones = [p["microphone"] for p in report["phases"].values()]
-            self.assertEqual(len({m["path"] for m in microphones}), 1)
-            self.assertEqual(len({tuple(m["sample_range"]) for m in microphones}), 3)
+    def test_all_encounters_share_one_admitted_recording(self):
+        self.assertEqual(set(self.admit()), {"before", "detector_zero", "recovery"})
 
     def test_resealed_disconnect_subscription_restart_or_missing_checkpoint_cannot_pass(self):
         changes = [{"state": "session_transport", "active": False}, {"state": "advertising_state", "displaySubscribed": False},
@@ -242,17 +191,6 @@ class ContinuousKGrade(unittest.TestCase):
                 self.admit()
         finally:
             moved.rename(wav)
-
-    def test_strict_analysis_rejects_legacy_and_missing_camera(self):
-        with tempfile.TemporaryDirectory() as output:
-            rows = audio.analyze_audio_cases(self.path, output_directory=output, require_continuous=True)
-            self.assertEqual([r["result"] for r in rows if r["check"].endswith("_visual")], ["INCOMPLETE"]*3)
-            self.assertEqual(next(r for r in rows if r["check"] == "audio_detector_zero")["result"], "INCOMPLETE")
-        legacy = {k: v for k, v in self.plan.items() if k != "audio_session"}
-        save(self.path / "observations.json", legacy)
-        with tempfile.TemporaryDirectory() as output:
-            rows = audio.analyze_audio_cases(self.path, output_directory=output, require_continuous=True)
-            self.assertEqual([r["result"] for r in rows], ["INCOMPLETE"] * 6)
 
     def test_missing_start_log_or_wrong_accepted_volume_cannot_pass(self):
         for problem in ("start", "log", "volume", "clear", "extra_final_alert", "final_volume"):

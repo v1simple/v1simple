@@ -172,23 +172,21 @@ def _read_statuses(raw, statuses, keys):
 
 
 def load_continuous_cases(directory, plan, cases):
-    from behavior_audio_runner import (DETECTOR_MUTE_CRITERION, NOISE_BASELINE_POLICY, POST_PHRASE_POLICY,
+    from behavior_audio_runner import (NOISE_BASELINE_POLICY,
                                       file_sha, load_json, validate_audio_evidence)
     session = plan["audio_session"]
     base = directory / "audio-k-volume"
     path = directory / BUNDLE
     require(not base.is_symlink() and session["kind"] == K_VOLUME_SESSION
             and plan["audio_case_set"] == "k-volume" and plan["audio_level_policy"] == "saved_capped_at_50"
-            and plan["detector_mute_criterion"] == DETECTOR_MUTE_CRITERION
-            and plan["noise_baseline_policy"] == NOISE_BASELINE_POLICY
-            and plan["post_phrase_policy"] == POST_PHRASE_POLICY,
+            and plan["noise_baseline_policy"] == NOISE_BASELINE_POLICY,
             "Missing continuous, saved-level K recording policies")
     proof = load_json(path)
     digest = file_sha(path)
     require(all(r.get("completed") is True and r.get("bundle_file") == BUNDLE
                 and r.get("bundle_sha256") == digest for r in [session, *plan["audio"]])
             and type(proof.get("schema")) is int and proof["schema"] == 3 and proof["cases"] == list(cases)
-            and proof["identity"] == plan["identity"] and proof["post_phrase_policy"] == POST_PHRASE_POLICY
+            and proof["identity"] == plan["identity"]
             and "antlion" in proof["microphone_device"].lower(), "K session, microphone or case identity mismatch")
     proof, samples, clips, delivery = validate_audio_evidence(base, proof, cases[0], plan["identity"],
                                                               settled=True, continuous=True)

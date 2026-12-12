@@ -176,7 +176,7 @@ class PhaseAdmissionTests(unittest.TestCase):
     def test_capture_only_retains_phase_without_running_acoustic_check(self):
         with tempfile.TemporaryDirectory() as directory:
             runner = SimpleNamespace(directory=Path(directory), args=SimpleNamespace(evidence_only=True, suite="audio"),
-                                     plan={"audio": [], "post_phrase_policy": subject.POST_PHRASE_POLICY})
+                                     plan={"audio": []})
             case = {"label": "ka", "speaker": 50, "detector": 3}
             with mock.patch.object(subject, "authored_input"), mock.patch.object(
                     subject, "record_audio_session", return_value={"normal_before": {"boot": 4}}), mock.patch.object(
@@ -492,48 +492,6 @@ class PhaseAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(subject.Incomplete, "Authored audio input changed"):
             self.validate()
 
-    def test_identified_phrase_before_replay_does_not_pass(self):
-        proof, samples, clips, delivery = self.validate()
-        with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 3, "duration_s": 2}):
-            result = subject.audible_case(proof, samples, clips, delivery)
-        self.assertEqual(result["phrase_identity"]["result"], "PASS")
-        self.assertEqual(result["timely_onset"]["result"], "FAIL")
-        self.assertEqual(result["result"], "FAIL")
-
-    def test_identified_phrase_inside_cue_retains_timing_bounds(self):
-        proof, samples, clips, delivery = self.validate()
-        with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 7.5, "duration_s": 2}):
-            result = subject.audible_case(proof, samples, clips, delivery)
-        self.assertEqual(result["result"], "PASS")
-        self.assertEqual(len(result["host_onset_bounds_ns"]), 2)
-
-    def test_onset_uncertainty_straddling_cue_cannot_pass(self):
-        proof, samples, clips, delivery = self.validate()
-        with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 7.055, "duration_s": 1}):
-            result = subject.audible_case(proof, samples, clips, delivery)
-        # Nominal onset is inside, but one feature hop straddles the cue.
-        self.assertEqual(result["timely_onset"]["result"], "INCOMPLETE")
-        self.assertEqual(result["result"], "INCOMPLETE")
-
-    def test_phrase_end_uncertainty_straddling_tail_cannot_pass(self):
-        proof, samples, clips, delivery = self.validate()
-        with mock.patch.object(subject, "phrase_observation", return_value={"result": "PASS", "start_s": 23.195, "duration_s": 1}):
-            result = subject.audible_case(proof, samples, clips, delivery)
-        # Nominal end is inside, but one feature hop straddles the tail.
-        self.assertEqual(result["phrase_completion"]["result"], "INCOMPLETE")
-        self.assertEqual(result["timely_onset"]["result"], "FAIL")
-        self.assertEqual(result["result"], "FAIL")
-
-    def test_contained_phrase_accepts_exact_inclusive_window_boundaries(self):
-        proof, samples, clips, delivery = self.validate()
-        allowance = (subject.math.ceil(1e9 / subject.SAMPLE_RATE) + 1
-                     + subject.math.ceil(subject.HOP / subject.ANALYSIS_RATE * 1e9)) / 1e9
-        for onset, duration in ((7.051 + allowance, 1), (15.5, 24.2 - allowance - 15.5)):
-            with self.subTest(onset=onset), mock.patch.object(subject, "phrase_observation",
-                    return_value={"result": "PASS", "start_s": onset, "duration_s": duration}):
-                result = subject.audible_case(proof, samples, clips, delivery)
-            self.assertEqual(result["result"], "PASS")
-
     def test_audio_sampling_uses_both_native_origin_bounds_and_accepted_cue(self):
         proof, samples, _, delivery = self.validate()
         proof["audio_origin_bounds_ns"] = [99_999_995_000, 100_000_017_000]
@@ -547,113 +505,7 @@ class PhaseAdmissionTests(unittest.TestCase):
         self.assertLessEqual(latest * subject.SAMPLE_RATE + last * billion, end * subject.SAMPLE_RATE)
         self.assertGreater(latest * subject.SAMPLE_RATE + (last + 1) * billion, end * subject.SAMPLE_RATE)
 
-    def test_silence_rejects_leakage_during_verified_cue_or_tail(self):
-        proof, samples, _, delivery = self.validate()
-        first, last = subject.acoustic_observation(proof, samples, delivery)
-        samples[::2] = 1 / 32768
-        samples[:first] += .02
-        samples[last:] += .02
-        positive = {"result": "PASS", "signal_rms": .05, "baseline_rms": .0001}
-        positives = [positive, positive]
-        self.assertEqual(subject.silent_case(proof, samples, delivery, positives)["result"], "PASS")
-        samples[last - 4_000:last] += .02
-        self.assertEqual(subject.silent_case(proof, samples, delivery, positives)["result"], "FAIL")
-
-
-class ChecklistTests(unittest.TestCase):
-    def test_missing_plan_still_returns_all_ten_incomplete_checks(self):
-        with tempfile.TemporaryDirectory() as directory:
-            result = subject.analyze_audio_cases(Path(directory))
-        self.assertEqual(len(result), 10)
-        self.assertEqual(len({row["check"] for row in result}), 10)
-        self.assertTrue(all(row["result"] == "INCOMPLETE" for row in result))
-
-    def run_case(self, *, duplicate_boot=False, silence_visual="PASS", positive="PASS", positive_visual="PASS"):
-        with tempfile.TemporaryDirectory() as directory:
-            directory = Path(directory)
-            items = []
-            for number, case in enumerate(subject.CASES):
-                base, proof, item, identity = fixture(directory, case, number)
-                if duplicate_boot and number == 4:
-                    for key in ("normal_before", "normal_after"):
-                        proof[key]["boot"] = 2
-                    proof["target_capture"]["provenance"]["capturedBootId"] = 2
-                    proof["admitted_target"]["captured_boot"] = 2
-                    reseal(base, proof, item)
-                items.append(item)
-            save(directory / "observations.json", {"capture_completed": True, "audio": items, "identity": identity})
-            def visual(_frames, proof):
-                case = proof["case"]
-                result = (silence_visual if case["label"] == "detector_zero" else
-                          positive_visual if case["speaker"] and case["detector"] else "PASS")
-                return {"result": result}, {"idle": []}
-            def clear(_frames, proof, _delivery, **_options):
-                anchor = proof["tail"]["idle_accepted_ns"]
-                return {"result": "PASS", "host_clear_bounds_ns": [anchor, anchor + 10_000_000]}
-            with mock.patch.object(subject, "RecordedFrames"), mock.patch.object(subject, "visual_case", side_effect=visual), \
-                 mock.patch("behavior_encounter.encounter_onset", return_value={"result": "PASS"}), \
-                 mock.patch("behavior_encounter.encounter_clear", side_effect=clear), \
-                 mock.patch("behavior_encounter.speech_live", return_value={"result": "PASS"}), \
-                 mock.patch.object(subject, "phrase_observation", return_value={"result": positive, "start_s": 7.5, "duration_s": 2}) as phrase, \
-                 mock.patch.object(subject, "silence_observation", return_value={"result": "PASS"}) as silence:
-                result = subject.analyze_audio_cases(directory)
-                return result, phrase.call_count, silence.call_count
-
-    def test_complete_five_phase_receipts_supply_fixed_checks_and_bracketing_controls(self):
-        result, phrase, silence = self.run_case()
-        self.assertTrue(all(row["result"] == "PASS" for row in result), result)
-        self.assertEqual((phrase, silence), (3, 2))
-
-    def test_silent_case_without_actual_visible_alert_cannot_pass(self):
-        result, _, silence = self.run_case(silence_visual="FAIL")
-        checks = {row["check"]: row for row in result}
-        self.assertEqual(checks["audio_detector_zero"]["result"], "INCOMPLETE")
-        self.assertEqual(checks["audio_detector_zero_visual"]["result"], "FAIL")
-        self.assertEqual(silence, 1)
-
-    def test_reused_boot_invalidates_remaining_phase_instead_of_changing_checklist(self):
-        result, _, _ = self.run_case(duplicate_boot=True)
-        self.assertEqual(len(result), 10)
-        self.assertEqual(result[-2]["result"], "INCOMPLETE")
-
-    def test_failed_positive_controls_block_both_silence_verdicts(self):
-        result, _, silence = self.run_case(positive="FAIL")
-        checks = {row["check"]: row for row in result}
-        self.assertEqual(checks["audio_detector_zero"]["result"], "INCOMPLETE")
-        self.assertEqual(checks["audio_speaker_zero"]["result"], "INCOMPLETE")
-        self.assertEqual(silence, 0)
-
-    def test_unverified_speech_cannot_pass_first_word_screen_evidence(self):
-        for identity, optical in (("INCOMPLETE", "PASS"), ("INCOMPLETE", "FAIL"), ("FAIL", "PASS")):
-            with self.subTest(identity=identity, optical=optical):
-                result, _, silence = self.run_case(positive=identity, positive_visual=optical)
-                checks = {row["check"]: row for row in result}
-                for label in ("ka", "x", "recovery"):
-                    self.assertEqual(checks[f"audio_{label}"]["result"], identity)
-                    visual = checks[f"audio_{label}_visual"]
-                    self.assertEqual(visual["onset"]["result"], "PASS")
-                    self.assertEqual(visual["clear"]["result"], "PASS")
-                    self.assertEqual(visual["speech_live"]["result"], "INCOMPLETE")
-                    self.assertEqual(visual["result"], "FAIL" if optical == "FAIL" else "INCOMPLETE")
-                for label in ("detector_zero", "speaker_zero"):
-                    self.assertEqual(checks[f"audio_{label}_visual"]["speech_live"]["result"], "PASS")
-                self.assertEqual(silence, 0)
-
-
 class WriteAndReplayTests(unittest.TestCase):
-    def test_speech_reference_preserves_diagnostics_without_predicting_mute(self):
-        control = {"result": "PASS", "clip_identity": [], "incomplete": [], "failures": [],
-                   "signal_noise_db": 20.0, "baseline_rms": .001, "signal_rms": .01}
-        summary = subject.speech_summary("before", 50, control)
-        self.assertIn("recorder PASS", summary)
-        self.assertIn("20.0 dB", summary)
-        self.assertIn("Mute grade pending", summary)
-        self.assertNotIn("insufficient separation for mute", summary)
-        control.update(result="FAIL", failures=["wrong phrase"])
-        summary = subject.speech_summary("before", 50, control)
-        self.assertIn("recorder FAIL", summary)
-        self.assertIn("wrong phrase", summary)
-
     def test_new_audio_plan_never_raises_saved_volume_and_legacy_keeps_original_levels(self):
         for recipe, cases in subject.CASE_SETS.items():
             plan = {"audio_case_set": recipe, "audio": [{"label": case["label"]} for case in cases]}
@@ -669,35 +521,6 @@ class WriteAndReplayTests(unittest.TestCase):
             for value in (0, -1, 101, True, None):
                 with self.assertRaises(subject.Incomplete):
                     subject.listening_level(value)
-
-    def test_post_phrase_policy_must_be_enrolled_for_every_phase(self):
-        cases = subject.CASE_SETS["audio"]
-        plan = {"audio_case_set": "audio", "post_phrase_policy": subject.POST_PHRASE_POLICY,
-                "audio": [{"label": case["label"], "post_phrase_policy": subject.POST_PHRASE_POLICY}
-                          for case in cases]}
-        self.assertEqual(subject.selected_cases(plan), ("audio", cases))
-        plan["audio"][0].pop("post_phrase_policy")
-        with self.assertRaisesRegex(subject.Incomplete, "Post-announcement measurement policy"):
-            subject.selected_cases(plan)
-
-    def test_speaker_source_requires_post_phrase_policy_and_exact_speaker_zero_item(self):
-        cases = subject.CASE_SETS["audio"]
-        field = "speaker_zero_source_policy"
-        plan = {"audio_case_set": "audio", "post_phrase_policy": subject.POST_PHRASE_POLICY,
-                field: subject.SPEAKER_ZERO_SOURCE_POLICY,
-                "audio": [{"label": case["label"], "post_phrase_policy": subject.POST_PHRASE_POLICY}
-                          for case in cases]}
-        speaker = next(item for item in plan["audio"] if item["label"] == "speaker_zero")
-        with self.assertRaisesRegex(subject.Incomplete, "Speaker-zero source"):
-            subject.selected_cases(plan)
-        speaker[field] = subject.SPEAKER_ZERO_SOURCE_POLICY
-        self.assertEqual(subject.selected_cases(plan), ("audio", cases))
-        for invalid in ({field: None}, {field: "unknown"}, {"audio_case_set": "k-volume"}):
-            with self.subTest(invalid=invalid), self.assertRaises(subject.Incomplete):
-                subject.selected_cases({**plan, **invalid})
-        plan["audio"][0][field] = subject.SPEAKER_ZERO_SOURCE_POLICY
-        with self.assertRaisesRegex(subject.Incomplete, "Speaker-zero source"):
-            subject.selected_cases(plan)
 
     def test_current_policy_rejects_evidence_at_the_legacy_forced_volume(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -30,7 +30,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/bench"))
 import usb_profiles as usb
 from behavior_browser import BrowserDriver, canonical_display
-from behavior_audio_runner import audio_check_names
 from behavior_capture import (CaptureError, CaptureSession, ReplaySession, RecordedFrames, verified_replay_delivery,
                               warning_scenario, accepted_capture_replies, terminal_clear_bundle, is_idle_notification)
 from behavior_state import (BehaviorFailure, DeviceHttpError, HttpDevice, Incomplete, RecoveryJournal,
@@ -52,7 +51,6 @@ JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-so
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 MAINTENANCE_JOIN_SECONDS = 120
 MAINTENANCE_FAST_PROBE_SECONDS = .5
-AUDIO_CHECKS = audio_check_names("audio")
 IDLE_CAMERA_RECIPE_SUITES = frozenset(("warning", "jbv1", "jbv1-dut-reset",
                                       "jbv1-multiple-alerts", "jbv1-dark-display"))
 
@@ -68,11 +66,6 @@ def required_checks(suite: str, *, profile_option="laser") -> set[str]:
         checks.update(f"clearance-{persist}_primary_{index}" for persist in (0, 3) for index in (0, 1))
     if suite in ("profiles", "acceptance"):
         checks.update("profiles_" + action for action in ("create", "edit", "collision", "retention", "delete"))
-    if suite == "laser-count":
-        from laser_count_recipe import LABELS
-        checks.update(LABELS)
-    if suite in AUDIO_SUITES:
-        checks.update(audio_check_names("k-volume" if suite == "k-volume" else "audio"))
     if suite == "warning":
         checks.update(WARNING_CHECKS)
     if suite == "jbv1":
@@ -128,9 +121,6 @@ def required_checks(suite: str, *, profile_option="laser") -> set[str]:
 
 def selected_required_checks(args) -> set[str]:
     """Keep the default one-argument recipe seam; select extra profile options explicitly."""
-    if args.suite == "laser-count" and getattr(args, "laser_mixed_only", False):
-        from laser_count_recipe import MIXED_LABELS
-        return set(MIXED_LABELS)
     option = getattr(args, "jbv1_profile_option", "laser")
     if args.suite == "jbv1-profiles" and option != "laser":
         return required_checks(args.suite, profile_option=option)
@@ -1358,15 +1348,12 @@ class Runner:
                 self.plan["capture_completed"] = False
                 error = error or f"Camera file finalization incomplete: {exc}"
             atomic_json(self.directory / "observations.json", self.plan)
-        evidence_only = getattr(self.args, "evidence_only", False)
+        evidence_only = getattr(self.args, "evidence_only", False) or (self.args.command == "run" and self.args.suite in (*AUDIO_SUITES, "laser-count"))
         grade = self.args.command == "run" and not evidence_only
         if grade and completed and self.plan["capture_completed"]:
             try:
                 if self.args.suite in VISUAL_SUITES:
                     analyze(self.directory, tolerance=self.args.tolerance, checks=self.checks)
-                if self.args.suite in AUDIO_SUITES:
-                    from behavior_audio_runner import analyze_audio_cases
-                    self.checks.extend(analyze_audio_cases(self.directory))
                 if self.args.suite == "warning":
                     self.checks.extend(analyze_warning(self.directory, tolerance=self.args.tolerance))
                 if self.args.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute"):
@@ -1398,13 +1385,6 @@ class Runner:
                     self.checks.extend(analyze_timing_train(self.directory))
             except Exception as exc:
                 error = error or f"Visual analysis incomplete: {exc}"
-        if grade and self.args.suite == "laser-count":
-            from laser_count_recipe import analyze_laser_count
-            self.checks.extend(analyze_laser_count(self.directory))
-            if restoration != "verified" or cleanup_errors:
-                for row in self.checks:
-                    row["result"] = "INCOMPLETE"
-                    row.setdefault("incomplete", []).append("DUT return was not verified")
         if grade:
             expected = selected_required_checks(self.args)
             names = [row.get("check") for row in self.checks if row.get("check") in expected]
@@ -1749,7 +1729,7 @@ def run_cycles(args, directory: Path, runner_factory=Runner) -> dict:
             manifest["cycles"].append({"name": name, "result": result["result"],
                                        "restoration": result["restoration"]})
             atomic_json(directory / "campaign.json", manifest)
-            if result["result"] != "PASS" or result["restoration"] != "verified":
+            if result["result"] != ("CAPTURED" if getattr(args, "evidence_only", False) else "PASS") or result["restoration"] != "verified":
                 break
             manifest["active_cycle"] = None
             atomic_json(directory / "campaign.json", manifest)
@@ -1760,6 +1740,9 @@ def run_cycles(args, directory: Path, runner_factory=Runner) -> dict:
                           "PASS" if not error and len(rows) == args.cycles and
                           all(row["result"] == "PASS" and row["restoration"] == "verified" for row in rows)
                           else "INCOMPLETE")
+    if getattr(args, "evidence_only", False) and not error and len(rows) == args.cycles and all(
+            row["result"] == "CAPTURED" and row["restoration"] == "verified" for row in rows):
+        manifest.update(result="CAPTURED", product_review="PENDING")
     manifest["error"] = error
     manifest["full_hardware_coverage"] = False
     atomic_json(directory / "campaign.json", manifest)
@@ -1822,9 +1805,6 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
                         help="fresh Android hierarchy backend; observer avoids waiting for a stable alert screen")
     parser.add_argument("--android-observer-apk-sha256",
                         help="expected installed observer hash; defaults to the local built observer APK")
-    parser.add_argument("--regrade-detector-mute", action="store_true",
-                        help="look for alert speech in the retained detector-zero recording")
-    parser.add_argument("--analysis-dir", help="new private destination for audio/K reanalysis; originals stay unchanged")
     parser.add_argument("--cycles", type=int, default=1, help="complete independent suite cycles, each restored before advancing")
     parser.add_argument("--microphone", help="explicit external acoustic capture input for audio/acceptance")
     parser.add_argument("--real-v1-off", action="store_true", help="attest the real detector is off for controlled emulator stimuli")
@@ -1835,7 +1815,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     args = parser.parse_args(argv)
     if evidence_only and (args.command != "run" or args.cycles != 1):
         parser.error("evidence_only requires a single run")
-    args.evidence_only = evidence_only
+    args.evidence_only = evidence_only or (args.command == "run" and args.suite in (*AUDIO_SUITES, "laser-count"))
     args.check_cancelled = check_cancelled
     if shared_session is not None:
         if args.command != "run" or args.cycles != 1 or held_lease is not shared_session.lease:
@@ -1865,10 +1845,6 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         parser.error("cycles must be 1 through 100")
     if args.command != "run" and args.cycles != 1:
         parser.error("cycles is a run-only selection")
-    if args.regrade_detector_mute and args.command != "analyze":
-        parser.error("regrade-detector-mute is an analyze-only option")
-    if args.analysis_dir and args.command != "analyze":
-        parser.error("analysis-dir is an analyze-only destination")
     if args.release_package and (args.command != "run" or args.candidate_manifest or args.firmware):
         parser.error("--release-package is a separate run-only candidate selection")
     if args.laser_mixed_only and (args.command != "run" or args.suite != "laser-count"):
@@ -1940,52 +1916,12 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
             plan = json.loads((directory / "observations.json").read_text())
             if not isinstance(plan, dict):
                 raise Incomplete("Recorded observations must contain a JSON object")
-            if plan.get("suite") == "laser-count":
-                if not args.analysis_dir:
-                    raise Incomplete("Laser-count reanalysis needs a separate new --analysis-dir")
-                target = Path(args.analysis_dir).expanduser().absolute()
-                if target == directory or directory in target.parents:
-                    raise Incomplete("Laser-count analysis destination must be outside the original capture")
-                from laser_count_recipe import analyze_laser_count
-                output = private_output(args.analysis_dir)
-                analyze_laser_count(directory, output)
-                result = json.loads((output / "laser-count-result.json").read_text())["result"]
-                return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[result]
-            if plan.get("suite") in ("audio", "k-volume"):
-                from behavior_audio_runner import analyze_audio_cases
-                if not args.analysis_dir:
-                    raise Incomplete("Audio reanalysis requires a new --analysis-dir outside the original capture")
-                target = Path(args.analysis_dir).expanduser().absolute()
-                if target == directory or directory in target.parents:
-                    raise Incomplete("Audio analysis destination must be separate from the original capture")
-                output = private_output(args.analysis_dir)
-                checks = analyze_audio_cases(directory, output_directory=output,
-                                             regrade_detector_mute=args.regrade_detector_mute)
-                for check in checks:
-                    progress(check["check"] + ": " + check["result"])
-                    if "onset" in check:
-                        for field, measurement in check["onset"].get("measurements", {}).items():
-                            progress(f"  {field}: {measurement['result']}; request to readable ms="
-                                     + str(measurement.get("request_to_readable_ms")))
-                    if "phrase_identity" in check:
-                        progress("  phrase identity=" + check["phrase_identity"]["result"]
-                                 + "; timely onset=" + check["timely_onset"]["result"]
-                                 + "; request to first word ms=" + str(check["timely_onset"].get("relative_to_first_request_ms"))
-                                 + "; completion=" + check["phrase_completion"]["result"])
-                    if "significant_sound_events" in check:
-                        progress("  significant sound events=" + str(len(check["significant_sound_events"])))
-                progress("Derived screen/speaker evidence: " + str(output / "audio-result.json"))
-                report = json.loads((output / "audio-result.json").read_text())
-                progress("Original configuration restoration: " + report["restoration"]["recorded_status"])
-                return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
-            if args.regrade_detector_mute:
-                raise Incomplete("Detector mute regrading requires an audio or K-volume capture")
+            if plan.get("suite") in ("audio", "k-volume", "laser-count"):
+                raise Incomplete("Review the original recordings independently")
             if plan.get("suite") in ("profiles", "acceptance"):
                 raise Incomplete("This command cannot requalify an acceptance/profile run")
             if plan.get("suite") in JBV1_SUITES:
                 raise Incomplete("A camera-only reread cannot requalify the JBV1 app, command and restoration checks; retain the original result")
-            if args.analysis_dir:
-                raise Incomplete("analysis-dir currently applies to the audio and K recipes")
             checks = (analyze_warning(directory, tolerance=args.tolerance) if plan.get("suite") == "warning"
                       else analyze(directory, tolerance=args.tolerance))
             return 1 if any(c["result"] == "FAIL" for c in checks) else 0 if checks and all(c["result"] == "PASS" for c in checks) else 2

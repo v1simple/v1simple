@@ -173,6 +173,20 @@ def reseal(base, proof, item):
 
 
 class PhaseAdmissionTests(unittest.TestCase):
+    def test_capture_only_retains_phase_without_running_acoustic_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = SimpleNamespace(directory=Path(directory), args=SimpleNamespace(evidence_only=True, suite="audio"),
+                                     plan={"audio": [], "post_phrase_policy": subject.POST_PHRASE_POLICY})
+            case = {"label": "ka", "speaker": 50, "detector": 3}
+            with mock.patch.object(subject, "authored_input"), mock.patch.object(
+                    subject, "record_audio_session", return_value={"normal_before": {"boot": 4}}), mock.patch.object(
+                    subject, "validate_phase") as validate:
+                self.assertEqual(subject.collect_audio_phase(runner, case, "fixture", 3), 4)
+                validate.assert_not_called()
+            phase = runner.plan["audio"][0]
+            self.assertTrue(phase["completed"])
+            self.assertEqual(phase["bundle_sha256"], subject.file_sha(runner.directory / phase["bundle_file"]))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -627,13 +641,18 @@ class ChecklistTests(unittest.TestCase):
 
 
 class WriteAndReplayTests(unittest.TestCase):
-    def test_speech_summary_reports_a_pass_that_cannot_support_mute(self):
+    def test_speech_reference_preserves_diagnostics_without_predicting_mute(self):
         control = {"result": "PASS", "clip_identity": [], "incomplete": [], "failures": [],
                    "signal_noise_db": 20.0, "baseline_rms": .001, "signal_rms": .01}
-        self.assertIn("PASS", subject.speech_summary("before", 50, control))
-        self.assertIn("8.0 dB short", subject.speech_summary("before", 50, control))
-        control["baseline_rms"] = .0003
-        self.assertNotIn("insufficient separation for mute", subject.speech_summary("before", 50, control))
+        summary = subject.speech_summary("before", 50, control)
+        self.assertIn("recorder PASS", summary)
+        self.assertIn("20.0 dB", summary)
+        self.assertIn("Mute grade pending", summary)
+        self.assertNotIn("insufficient separation for mute", summary)
+        control.update(result="FAIL", failures=["wrong phrase"])
+        summary = subject.speech_summary("before", 50, control)
+        self.assertIn("recorder FAIL", summary)
+        self.assertIn("wrong phrase", summary)
 
     def test_new_audio_plan_never_raises_saved_volume_and_legacy_keeps_original_levels(self):
         for recipe, cases in subject.CASE_SETS.items():

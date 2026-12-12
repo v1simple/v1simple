@@ -1358,7 +1358,9 @@ class Runner:
                 self.plan["capture_completed"] = False
                 error = error or f"Camera file finalization incomplete: {exc}"
             atomic_json(self.directory / "observations.json", self.plan)
-        if completed and self.args.command == "run" and self.plan["capture_completed"]:
+        evidence_only = getattr(self.args, "evidence_only", False)
+        grade = self.args.command == "run" and not evidence_only
+        if grade and completed and self.plan["capture_completed"]:
             try:
                 if self.args.suite in VISUAL_SUITES:
                     analyze(self.directory, tolerance=self.args.tolerance, checks=self.checks)
@@ -1396,27 +1398,37 @@ class Runner:
                     self.checks.extend(analyze_timing_train(self.directory))
             except Exception as exc:
                 error = error or f"Visual analysis incomplete: {exc}"
-        if self.args.command == "run" and self.args.suite == "laser-count":
+        if grade and self.args.suite == "laser-count":
             from laser_count_recipe import analyze_laser_count
             self.checks.extend(analyze_laser_count(self.directory))
             if restoration != "verified" or cleanup_errors:
                 for row in self.checks:
                     row["result"] = "INCOMPLETE"
                     row.setdefault("incomplete", []).append("DUT return was not verified")
-        if self.args.command == "run":
+        if grade:
             expected = selected_required_checks(self.args)
             names = [row.get("check") for row in self.checks if row.get("check") in expected]
             if set(names) != expected or len(names) != len(expected):
                 error = error or "The selected suite's complete, unique checks are required"
-        report = {"operation": self.args.command,
-                  "result": result_status(self.checks, completed=completed, restoration=restoration, error=error),
+        if evidence_only:
+            # Live readbacks can govern the next safe action. They cannot
+            # decide the product outcome for an independent review.
+            captured = (completed and not error and not cleanup_errors and restoration == "verified"
+                        and (self.camera is None or self.plan["capture_completed"]))
+            result = "CAPTURED" if captured else "INCOMPLETE"
+        else:
+            result = result_status(self.checks, completed=completed, restoration=restoration, error=error)
+        report = {"operation": self.args.command, "result": result,
                   "candidate": self.expected, "collection_completed": completed,
                   "restoration": restoration, "error": error, "checks": self.checks,
                   "cleanup_errors": cleanup_errors,
                   "firmware_changed": False, "no_device_receipt_latency_claim": True}
         if self.args.command == "run":
             report["scope"] = self.args.suite
-            report["required_checks"] = sorted(selected_required_checks(self.args))
+            if evidence_only:
+                report["product_review"] = "PENDING"
+            else:
+                report["required_checks"] = sorted(selected_required_checks(self.args))
             report["full_hardware_coverage"] = False
             report["not_exercised"] = ["physical_touch_and_boot_actuation", "power_supply_faults",
                                        "real_v1_apply", "physical_alp_gps_obd_transports"]
@@ -1776,7 +1788,8 @@ def restore_campaign(args, directory: Path, runner_factory=Runner) -> dict:
     return result
 
 
-def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=None, finalizer=None):
+def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=None, finalizer=None,
+         evidence_only=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.set_defaults(replay_executable=str(ROOT / "tools/v1replay/.build/v1replay"))
     parser.add_argument("command", choices=("run", "restore", "analyze"))
@@ -1820,6 +1833,9 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     parser.add_argument("--tolerance", type=float, default=.35,
                         help="predeclared optical observation allowance, not a device latency guarantee")
     args = parser.parse_args(argv)
+    if evidence_only and (args.command != "run" or args.cycles != 1):
+        parser.error("evidence_only requires a single run")
+    args.evidence_only = evidence_only
     args.check_cancelled = check_cancelled
     if shared_session is not None:
         if args.command != "run" or args.cycles != 1 or held_lease is not shared_session.lease:
@@ -2002,7 +2018,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
             signal.signal(signal.SIGTERM, previous_sigterm)
         def code_for(report):
             progress(f"{args.command}: {report['result']}; restoration={report['restoration']}; evidence={directory}")
-            return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
+            return {"PASS": 0, "CAPTURED": 0, "FAIL": 1, "INCOMPLETE": 2}[report["result"]]
         from concurrent.futures import Future
         if isinstance(result, Future):
             outcome = Future()

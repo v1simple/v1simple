@@ -1,14 +1,16 @@
 """An initial Connect may be admitted afresh only after a proven zero-input refusal."""
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 import hashlib
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock
 
 import test_bench_android as fixtures
 import jbv1_alerts as alerts
-from android import AndroidControlError, AndroidDevice, CONTROL_COMPONENT
+from android import AndroidControlError, AndroidDevice, AndroidObservationDeadline, CONTROL_COMPONENT
 
 
 NO_INPUT = {"control_error":"foreground_package_changed", "action_attempted":"false",
@@ -17,6 +19,59 @@ NO_INPUT = {"control_error":"foreground_package_changed", "action_attempted":"fa
 
 
 class InitialConnectTests(unittest.TestCase):
+    def after_refusal(self, *screens):
+        token = alerts.SELECTED_APP_BUILD.set(("2026.11.30", "2026113000"))
+        self.addCleanup(alerts.SELECTED_APP_BUILD.reset, token)
+        driver = self.setup_driver([dict(NO_INPUT), {}, {}])
+        read = driver.device.snapshot
+        driver.device.launch = Mock()
+        pending = iter(screens)
+
+        def snapshot(**kwargs):
+            if len(self.requests) == 1:
+                fields = next(pending, None)
+                if fields == "deadline":
+                    raise AndroidObservationDeadline("insufficient_observer_budget")
+                if fields:
+                    now = time.monotonic_ns()
+                    return replace(first[0], host_start_ns=now, host_end_ns=now,
+                                   nodes=(), raw_xml="<hierarchy/>", **fields)
+            row = read(**kwargs)
+            first.append(row)
+            return row
+
+        first = []
+        driver.device.snapshot = snapshot
+        return driver
+
+    def test_refused_connect_on_launcher_reopens_once_then_requires_fresh_main(self):
+        launcher = {"foreground_activity": "com.zui.launcher/.drawer.DrawerLauncher"}
+        driver = self.after_refusal(launcher, launcher)
+        deadline = time.monotonic_ns() + 60*alerts.NS
+        first = alerts._first_connect(driver, deadline)
+        driver.device.launch.assert_called_once_with(alerts.PACKAGE)
+        self.assertTrue((driver.directory/"initial-connect-launcher.json").is_file())
+        self.assertEqual(len(set(self.requests)), 2)
+        self.assertEqual([a["control_receipt"]["action_attempted"] for a in driver.actions], ["false", True])
+        final = driver.semantic_click("final_read_connect", alerts.CONNECT)
+        proof = {"connections":[{"action":first, "deadline_ns":deadline}, {"action":final, "deadline_ns":deadline}],
+                 "android_actions":driver.actions}
+        self.assertEqual(alerts._verify_connect_inputs(self.root, proof, driver.observations), proof["connections"])
+
+    def test_refused_connect_never_acts_on_changed_or_unready_screen(self):
+        launcher = {"foreground_activity": "com.zui.launcher/.drawer.DrawerLauncher"}
+        for fields in ({**launcher, "boot_id":"changed"}, {**launcher, "observer_apk_sha256":"b"*64},
+                       {"foreground_activity":alerts.PACKAGE+"/.V1Screen"}, {"foreground_activity":"other/.Screen"},
+                       launcher):
+            with self.subTest(fields=fields):
+                driver = self.after_refusal(fields, "deadline")
+                with self.assertRaises(alerts.Incomplete) as error:
+                    alerts._first_connect(driver, time.monotonic_ns() + 60*alerts.NS)
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(driver.device.launch.call_count, int(fields == launcher))
+                if fields == launcher:
+                    self.assertIn("DrawerLauncher", str(error.exception))
+
     def setup_driver(self, responses):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

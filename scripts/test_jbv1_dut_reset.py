@@ -350,6 +350,30 @@ class JoinTests(unittest.TestCase):
         proof,owner,events,controls=self.fixture()
         self.assertEqual(c.causal_joins(proof,owner,events,controls)[3]["expected"]["frequency"],"34.850")
 
+    def test_delivery_can_finish_before_host_records_write_completion(self):
+        proof, owner, events, controls = self.fixture()
+        for row in proof["stopped_phases"]:
+            control = controls[row["index"] - 1]
+            control["request_after_ns"] = row["phase"]["accepted_ns"] + 3_623_000
+        self.assertEqual(c.causal_joins(proof, owner, events, controls)[3]["expected"]["frequency"], "34.850")
+
+    def test_stopped_reads_must_bound_both_write_and_delivery(self):
+        for index in (2, 3):
+            for fault in ("early write", "late write", "late delivery", "different record"):
+                proof, owner, events, controls = self.fixture()
+                row = proof["stopped_phases"][index - 2]
+                control = controls[index - 1]
+                if fault == "early write":
+                    control["request_before_ns"] = row["before"]["host_end_ns"] - 1
+                elif fault == "late write":
+                    control["request_after_ns"] = row["after"]["host_start_ns"] + 1
+                elif fault == "late delivery":
+                    row["after"]["host_start_ns"] = row["phase"]["accepted_ns"] - 1
+                else:
+                    row["phase"]["accepted_ns"] += 1
+                with self.subTest(index=index, fault=fault), self.assertRaises(c.Incomplete):
+                    c.causal_joins(proof, owner, events, controls)
+
     def test_cached_rejoin_stale_ui_wrong_process_or_unbound_control_cannot_pass(self):
         for cause in ("cached_rejoin","missing_stopped","unknown_pid","wrong_boot","repeated_reset","bad_native","wrong_control","old_ui"):
             proof,owner,events,controls=self.fixture()

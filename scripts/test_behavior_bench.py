@@ -244,10 +244,11 @@ class Fixture:
             raise bench.BehaviorFailure("fixture proved contradiction")
 
     def execute(self, *, command="run", analysis=None, audio_analysis=None, base_url="http://localhost:18765", ssid="Fixture",
-                shared_session=None, finalizer=None, collector_override=None):
+                shared_session=None, finalizer=None, collector_override=None, evidence_only=False):
         args = SimpleNamespace(command=command, base_url=base_url, port=None,
                                git=IDENTITY["git"], image=IDENTITY["image"], suite=self.suite,
-                               tolerance=.35, ssid=ssid, headed=False, shared_session=shared_session, finalizer=finalizer)
+                               tolerance=.35, ssid=ssid, headed=False, shared_session=shared_session,
+                               finalizer=finalizer, evidence_only=evidence_only)
         real_atomic = bench.atomic_json
         real_save = bench.RecoveryJournal.save
 
@@ -1336,6 +1337,36 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(fixture.config, fixture.initial)
         self.assertEqual(result["restoration"], "verified")
         self.assertLess(fixture.events.index("restore_write"), fixture.events.index("audio_analysis"))
+
+    def test_single_run_api_distinguishes_capture_from_product_review_without_camera(self):
+        args = ["run", "--suite", "profiles", "--git", IDENTITY["git"], "--image", IDENTITY["image"],
+                "--out-dir", str(self.directory)]
+        def finish(runner):
+            self.assertTrue(runner.args.evidence_only)
+            runner.checks.append({"check": "diagnostic", "result": "FAIL"})
+            return runner.finish_files(True, None, "verified", [])
+        with (patch.object(bench, "require_space"), patch.object(bench, "private_output", return_value=self.directory),
+              patch.object(bench, "LoggedLink"), patch.object(bench.Runner, "execute", finish),
+              patch.object(bench, "progress")):
+            code = bench.main(args, evidence_only=True, held_lease=SimpleNamespace(fd=12))
+        self.assertEqual(code, 0)
+        report = json.loads((self.directory / "result.json").read_text())
+        self.assertEqual(report["result"], "CAPTURED")
+        self.assertEqual(report["product_review"], "PENDING")
+        self.assertEqual(report["checks"][0]["result"], "FAIL")
+
+    def test_evidence_only_closes_files_and_restores_without_a_product_verdict(self):
+        for failures in ((), ("audio_collection",), ("camera_verify",), ("restore",), ("usb_close",)):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
+                fixture = Fixture(Path(directory), failures, suite="audio")
+                with patch.object(bench, "result_status", side_effect=AssertionError("graded evidence")):
+                    result = fixture.execute(evidence_only=True)
+                self.assertEqual(result["result"], "INCOMPLETE" if failures else "CAPTURED", result)
+                self.assertEqual(result["product_review"], "PENDING")
+                self.assertNotIn("required_checks", result)
+                self.assertIn("restore_write", fixture.events)
+                self.assertNotIn("audio_analysis", fixture.events)
+                self.assertEqual(result, json.loads((Path(directory) / "result.json").read_text()))
 
     def test_audio_incomplete_collection_restores_and_missing_checks_cannot_pass(self):
         fixture = Fixture(self.directory, ("audio_collection",), suite="audio")

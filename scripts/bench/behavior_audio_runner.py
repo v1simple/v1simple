@@ -210,7 +210,8 @@ def collect_audio_phase(runner, case, device, previous_boot):
     atomic_json(directory / "phase.json", proof)
     item.update(completed=True, bundle_sha256=file_sha(directory / "phase.json"))
     atomic_json(runner.directory / "observations.json", runner.plan)
-    if case["speaker"] and case["detector"] and runner.args.suite != "laser-count":
+    if (not getattr(runner.args, "evidence_only", False)
+            and case["speaker"] and case["detector"] and runner.args.suite != "laser-count"):
         # The operator sees the speech measurement before final camera grading.
         observed, samples, clips, delivery = validate_phase(
             runner.directory, item, case, runner.plan["identity"])
@@ -306,22 +307,17 @@ def record_audio_session(runner, directory, case, device, scenario, previous_boo
             "artifacts": {name: file_sha(directory / name) for name in ARTIFACTS}}
 
 
-def speech_summary(label, level, result, *, warn_quiet_margin=True):
+def speech_summary(label, level, result):
     detail = [*result["incomplete"], *result["failures"]]
     detail.extend(f"{word['expected']} vs {word['competitor']}"
                   for word in result["clip_identity"] if word["margin"] < MIN_IDENTITY_MARGIN)
     if result["result"] != "PASS" and not detail:
         detail.extend(k for k in ("timely_onset", "phrase_completion") if result[k]["result"] != "PASS")
-    # Even an identified phrase cannot support mute when its background alone
-    # would require an insensitive threshold. A second reference cannot repair this one.
-    rms_limit, ceiling = silence_limits(result["baseline_rms"], result["signal_rms"])
-    if warn_quiet_margin and rms_limit > ceiling:
-        shortfall = f", {20 * math.log10(rms_limit / ceiling):.1f} dB short" if ceiling > 0 else ""
-        detail.append(f"insufficient separation for mute (required quiet RMS {rms_limit:.6f}, "
-                      f"maximum {ceiling:.6f}{shortfall})")
+    # This recording is an audible control. The separate mute recording
+    # and its corresponding controls are needed to assess suppression.
     suffix = " — " + ", ".join(detail) if detail else ""
-    return (f"Audio {label}: {result['result']} at DUT volume {level}/100, "
-            f"{result['signal_noise_db']:.1f} dB speech/background{suffix}")
+    return (f"Audio reference {label} — recorder {result['result']} at DUT volume {level}/100, "
+            f"{result['signal_noise_db']:.1f} dB speech/background{suffix}. Mute grade pending.")
 
 
 def require(condition, reason):

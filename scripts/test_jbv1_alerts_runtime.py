@@ -17,7 +17,7 @@ from android import ActionResult, UiSnapshot, parse_ui
 
 class CollectorFlowTests(unittest.TestCase):
     def exercise(self,root,module=subject,*,make_resolved=None,make_bundle=None,make_snapshot=None,
-                 run_case=None,replay_executable="fake",proof_file=None):
+                 run_case=None,replay_executable="fake",proof_file=None,evidence_only=False):
         clock=SimpleNamespace(value=100*NS)
         def tick(delta=20_000_000):
             clock.value+=delta
@@ -114,7 +114,7 @@ class CollectorFlowTests(unittest.TestCase):
         normal={"git":"g","image":"i","boot":"dut","mode":"normal","slot":0,"persist":0,"enabled":False}
         runner=SimpleNamespace(directory=root,camera=SimpleNamespace(mark=lambda *args,**kwargs:None),capture_finished=False,
             journal=SimpleNamespace(value={"baseline":{"device":{"proxy_ble":True},"obd":{"enabled":False},"slots":{"enabled":False}}}),
-            args=SimpleNamespace(detector_model=str(selected),android_observation="observer",android_observer_apk_sha256="a"*64,
+            args=SimpleNamespace(evidence_only=evidence_only,detector_model=str(selected),android_observation="observer",android_observer_apk_sha256="a"*64,
                 android_serial="synthetic",adb="adb",replay_executable=replay_executable),expected={"git":"g","image":"i"},
             plan={"identity":{"git":"g","image":"i"}},checks=[],replay=None,browser_open=lambda:None,save_display=lambda *args:None,
             http=SimpleNamespace(request=lambda *args:{"activeSlot":0,"slots":[{"alertPersist":0}]}),
@@ -177,6 +177,19 @@ class CollectorFlowTests(unittest.TestCase):
             self.assertEqual({row["check"] for row in combined},set(subject.CHECKS[:-1]))
             self.assertEqual(len(combined),len(subject.CHECKS)-1)
             self.assertTrue(all(row["result"]=="PASS" for row in combined))
+
+    def test_evidence_only_keeps_source_and_return_checks_but_captures_every_phase(self):
+        with tempfile.TemporaryDirectory() as value:
+            runner,proof,state,error=self.exercise(Path(value),evidence_only=True)
+            self.assertIsNone(error,str(error))
+            self.assertTrue(proof["collection_completed"])
+            self.assertEqual(len(proof["phases"]),6)
+            for row in proof["phases"]:
+                for read in ("native","settled_native"):
+                    self.assertEqual(row[read]["result"],"CAPTURED")
+                    self.assertIn("source_id",row[read]["witness"])
+            self.assertEqual(state["query"],2)
+            self.assertIsNone(runner.replay)
 
     def test_reversing_live_stage_name_and_index_fails_after_one_advance(self):
         with tempfile.TemporaryDirectory() as value:

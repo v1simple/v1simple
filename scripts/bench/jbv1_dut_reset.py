@@ -575,9 +575,16 @@ def causal_joins(proof, owner, events, controls):
         raise Incomplete("owned app stop does not join its prior running and subsequent absent PID reads")
     for row, index in zip(proof.get("stopped_phases", []), (2, 3)):
         before, after, control = named["before_stopped_phase_"+str(index)], named["after_stopped_phase_"+str(index)], controls[index-1]
-        if (not j._same(row, {"index": index, "before": before, "phase": {**phases[index], "control": control}, "after": after})
-                or not before["host_end_ns"] <= control["request_before_ns"] <= control["request_after_ns"] <= phases[index]["accepted_ns"] <= after["host_start_ns"]):
-            raise Incomplete("reset clear/new delivery was not observed wholly inside stopped-process boundaries")
+        phase = phases[index]
+        if not j._same(row, {"index": index, "before": before, "phase": {**phase, "control": control}, "after": after}):
+            raise Incomplete(f"reset phase {index} differs from its recorded process reads or source control")
+        # The replay may process the byte before the writer timestamps its return.
+        # Bound both timelines by the same stopped-process reads.
+        start, end = before["host_end_ns"], after["host_start_ns"]
+        if not start <= control["request_before_ns"] <= control["request_after_ns"] <= end:
+            raise Incomplete(f"reset phase {index} control write outside stopped-process reads")
+        if not control["request_before_ns"] <= phase["request"]["requestedHostMonotonicNs"] <= phase["accepted_ns"] <= end:
+            raise Incomplete(f"reset phase {index} delivery outside stopped-process reads")
     if [r.get("index") for r in proof.get("stopped_phases", [])] != [2, 3]:
         raise Incomplete("reset lacks both actual source advances while the app was stopped")
     launch = inputs[-1]

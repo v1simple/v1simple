@@ -164,6 +164,54 @@ class SettingReadbackTests(unittest.TestCase):
 
 
 class DriverTests(unittest.TestCase):
+    def test_mode_restore_rechecks_only_a_proven_pre_input_hierarchy_refusal(self):
+        from android import ActionResult, AndroidControlError
+        selector = subject._selector("tvStatus", text="1", clickable=True)
+        for variant in ("recover", "ambiguous", "attempted", "partial", "different_mode", "reboot", "repeat"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                fields = dict(mode="A", connected=True, counter="1", band="ka", frequency="34.700")
+                def control(selector, *, snapshot_ready=None):
+                    calls.append(selector)
+                    ui = snapshot(len(calls)*NS)
+                    ui.foreground_activity = subject.PACKAGE + "/.V1Screen"
+                    ui.observer_apk_sha256 = "a"*64
+                    ui.fields = fields.copy()
+                    if snapshot_ready:
+                        if variant == "different_mode":
+                            ui.fields["mode"] = "l"
+                        if variant == "reboot":
+                            ui.boot_id = "other"
+                        snapshot_ready(ui)
+                    start = ui.host_end_ns + 1
+                    if len(calls) == 1 or variant == "repeat":
+                        receipt = dict(response_admitted=True, control_action="long_click",
+                            control_error="hierarchy_changed", accepted="unknown", action_attempted="false",
+                            before_ns="0", action_start_ns="0", action_end_ns="0", request="r",
+                            observer_apk_sha256=ui.observer_apk_sha256)
+                        if variant == "attempted":
+                            receipt["action_attempted"] = "true"
+                        if variant == "partial":
+                            receipt.pop("action_start_ns")
+                        code = "uncertain_dispatch" if variant == "ambiguous" else "controller_rejected_or_uncertain"
+                        raise AndroidControlError(code, receipt, host_start_ns=start, host_end_ns=start+1,
+                                                  snapshot=ui, raw_control_response="refused")
+                    return ActionResult(start, start+1, ui, None, input_method="semantic_long_click",
+                        control_receipt=dict(response_admitted=True, action_attempted=True, accepted=True),
+                        raw_control_response="accepted")
+                driver = subject.Jbv1Driver(SimpleNamespace(observation_backend="observer", semantic_long_click=control),
+                    Path(tmp)/"android", session_id="run", package=subject.PACKAGE, read_fields=lambda ui:ui.fields)
+                if variant == "recover":
+                    action = driver.semantic_long_click("mode_restore", selector, value="l")
+                    self.assertEqual(action["source_id"], "ui-00002")
+                    self.assertEqual(len(driver.actions), 2)
+                else:
+                    with self.assertRaises((AndroidControlError, subject.Incomplete)):
+                        driver.semantic_long_click("mode_restore", selector, value="l")
+                self.assertEqual(len(calls), 1 if variant in ("ambiguous","attempted","partial") else 2)
+                self.assertEqual(driver.actions[0]["outcome"], "error")
+                self.assertEqual((driver.directory/"action-00001-response.txt").read_text(), "refused")
+
     def test_projection_error_retains_synced_raw_identity_without_admitting_or_consuming_a_ui_row(self):
         import hashlib
         import os

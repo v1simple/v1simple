@@ -18,7 +18,7 @@ import re
 import time
 
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
-from android import AndroidControlTargetMissing, OBSERVER_VERSION
+from android import AndroidControlError, AndroidControlTargetMissing, OBSERVER_VERSION
 
 CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv1_clear",
           "jbv1_reconnect", "jbv1_setting_readback", "jbv1_voltage", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
@@ -591,24 +591,30 @@ class Jbv1Driver:
             return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
         except AndroidControlTargetMissing as exc:
             observed = exc.snapshot
-            original = self.observations[0] if self.observations else {}
             if (selector != _selector("btConnect", text="Connect", clickable=True) or self.actions
-                    or SELECTED_APP_BUILD.get()[0] != "2026.11.30"
-                    or original.get("foreground_activity") != PACKAGE + "/.MainActivity"
-                    or original.get("fields", {}).get("connected") is not False
-                    or observed.boot_id != original.get("boot_id")
-                    or observed.foreground_activity != "com.zui.launcher/.drawer.DrawerLauncher"):
+                    or not self.reopen_initial_main(observed)):
                 raise
-        # Disconnected Main can finish itself while the upstream fixture starts.
-        # Only the initial, undispatched Connect has this recovery.
-        atomic_json(self.directory / "initial-connect-launcher.json", observation_record(
-            observed, session_id=self.session_id, source_id="initial-connect-launcher", fields={}))
-        self.device.launch(PACKAGE)
         fresh = self.device.snapshot()
         if fresh.boot_id != observed.boot_id or not _disconnected_main(fresh):
             raise Incomplete("JBV1 did not return to its original disconnected Main screen before Connect")
         self._record(fresh, "disconnected_main_before_initial_connect")
         return self._semantic_control(label, selector, value, "semantic_click", parameters=parameters)
+
+    def reopen_initial_main(self, observed):
+        """After a proven undispatched Connect, reopen an exited Main once."""
+        original = self.observations[0] if self.observations else {}
+        path = self.directory / "initial-connect-launcher.json"
+        if (SELECTED_APP_BUILD.get() != ("2026.11.30", "2026113000")
+                or original.get("foreground_activity") != PACKAGE + "/.MainActivity"
+                or original.get("fields", {}).get("connected") is not False
+                or observed.boot_id != original.get("boot_id")
+                or observed.foreground_activity != "com.zui.launcher/.drawer.DrawerLauncher"
+                or path.exists()):
+            return False
+        atomic_json(path, observation_record(
+            observed, session_id=self.session_id, source_id="initial-connect-launcher", fields={}))
+        self.device.launch(PACKAGE)
+        return True
 
     def validated_touch(self, label, selector, *, expected_checked, context, value=None):
         return self._semantic_control(label,selector,value,"validated_touch",parameters={
@@ -624,8 +630,43 @@ class Jbv1Driver:
         return self._semantic_control(label, selector, value, "validated_area_double_tap", parameters=parameters)
 
     def semantic_long_click(self, label, selector, *, value=None, clickable_ancestor=False):
+        try:
+            return self._semantic_control(label, selector, value, "semantic_long_click",
+                parameters={"clickable_ancestor":True} if clickable_ancestor else None)
+        except AndroidControlError as exc:
+            # The observer can lose a child while walking a changing alert.
+            # Only a complete refusal before ACTION_LONG_CLICK is recoverable.
+            receipt = exc.control_receipt
+            if (label != "mode_restore" or clickable_ancestor
+                    or selector != _selector("tvStatus", text="1", clickable=True)
+                    or exc.code != "controller_rejected_or_uncertain"
+                    or receipt.get("response_admitted") is not True
+                    or receipt.get("control_action") != "long_click"
+                    or receipt.get("control_error") != "hierarchy_changed"
+                    or receipt.get("action_attempted") != "false" or receipt.get("accepted") != "unknown"
+                    or any(receipt.get(k) != "0" for k in ("before_ns", "action_start_ns", "action_end_ns"))
+                    or not exc.raw_control_response or not self.actions[-1].get("source_id")
+                    or not receipt.get("observer_apk_sha256") or not receipt.get("request")):
+                raise
+            refused = self.actions[-1]
+            baseline = self.observations[-1]["fields"]
+            if (not _bounds(refused["host_bounds_ns"])
+                    or baseline.get("connected") is not True or baseline.get("counter") != "1"
+                    or baseline.get("band") != "ka" or baseline.get("frequency") != "34.700"
+                    or {"A": "l", "l": "L", "L": "A"}.get(baseline.get("mode")) != value):
+                raise
+
+        def unchanged(snapshot):
+            fields = self.read_fields(snapshot)
+            if (snapshot.boot_id != self.boot_id or snapshot.host_start_ns < refused["host_bounds_ns"][1]
+                    or snapshot.foreground_activity != PACKAGE + "/.V1Screen"
+                    or snapshot.observer_apk_sha256 != receipt["observer_apk_sha256"]
+                    or any(fields.get(k) != baseline[k] for k in ("connected", "mode", "counter", "band", "frequency"))):
+                raise Incomplete("Mode restoration no longer has the same live alert and mode")
+            return True
+
         return self._semantic_control(label, selector, value, "semantic_long_click",
-            parameters={"clickable_ancestor":True} if clickable_ancestor else None)
+                                      parameters={"snapshot_ready": unchanged})
 
     def semantic_set_progress(self, label, selector, value):
         return self._semantic_control(label,selector,value,"semantic_set_progress",parameters={"value":value})
@@ -1652,10 +1693,11 @@ def run_round_trip(runner):
         if any(after[key] != normal[key] for key in ("git", "image", "boot", "mode", "slot", "persist", "enabled")):
             raise Incomplete("DUT identity or admitted configuration changed during the app round trip")
         proof["normal_after"] = after
-        from jbv1_voltage import grade_voltage_round_trip
-        voltage = grade_voltage_round_trip(runner.replay.events,driver.observations)
-        proof["checks"].append(voltage)
-        _require_pass(voltage)
+        if not getattr(runner.args, "evidence_only", False):
+            from jbv1_voltage import grade_voltage_round_trip
+            voltage = grade_voltage_round_trip(runner.replay.events,driver.observations)
+            proof["checks"].append(voltage)
+            _require_pass(voltage)
         proof["collection_completed"] = True
     finally:
         if original_model is not None and runner.replay is not None and (Path(runner.directory)/"jbv1-soft-mute-recovery.json").exists():

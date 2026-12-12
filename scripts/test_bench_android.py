@@ -1209,6 +1209,27 @@ class AndroidTests(unittest.TestCase):
     def control_calls(self):
         return [value for value in self.args() if value[-1:] == [CONTROL_COMPONENT]]
 
+    def test_missing_foreground_before_click_rechecks_once_and_never_repeats_input(self):
+        absent = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n  topResumedActivity=null\n"
+        for final in (FOREGROUND, absent, FOREGROUND.replace(".MainActivity", ".OtherActivity"), "reboot"):
+            with self.subTest(final=final):
+                self.fake = FakeAdb()
+                device = self.semantic_device()
+                self.fake.foregrounds = [FOREGROUND, FOREGROUND, absent, FOREGROUND if final=="reboot" else final]
+                if final == "reboot":
+                    self.fake.boots = [BOOT]*3 + ["87654321-1234-5678-1234-567812345678"]
+                selector = Selector(resource_id="example.app:id/mute")
+                if final != FOREGROUND:
+                    with self.assertRaises(AndroidError):
+                        device.semantic_click(selector)
+                    self.assertEqual(self.control_calls(), [])
+                else:
+                    action = device.semantic_click(selector)
+                    self.assertEqual(len(self.control_calls()), 1)
+                    self.assertEqual(action.observation_retries[0]["raw_foreground_response"], absent)
+                    self.assertEqual(action.observation_retries[0]["stage"], "before_dispatch")
+                    self.assertEqual(action.snapshot.observation_retries, ())
+
     def test_semantic_long_click_is_explicit_single_dispatch_with_exact_target_and_receipt(self):
         device = self.semantic_device()
         result = device.semantic_long_click(Selector(resource_id="example.app:id/mute"))

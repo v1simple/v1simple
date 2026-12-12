@@ -18,7 +18,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from android import AndroidControlError, AndroidDevice, AndroidError, OBSERVER_VERSION, parse_ui
+from android import AndroidControlError, AndroidDevice, AndroidError, AndroidObservationDeadline, OBSERVER_VERSION, parse_ui
 from behavior_state import Incomplete, atomic_json
 from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION as SUPPORTED_VERSION, _admit, _bounds,
                   _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
@@ -471,6 +471,14 @@ def _wait_source(runner, index, *, deadline_ns, advance=False):
 
 def _wait_native(runner, driver, phase, *, deadline_ns, label, after_ns=None):
     start = max(phase["accepted_ns"],after_ns or 0)
+    if getattr(runner.args, "evidence_only", False) and phase["phase_index"] != 0:
+        # After the connected baseline, each controlled phase is passive.
+        # Retain both UI reads around the camera window even on a mismatch.
+        _pump(runner)
+        witness = driver.observe(label, deadline_ns=deadline_ns)
+        if witness["host_bounds_ns"][0] < start:
+            raise Incomplete("UI observation predates the selected source window")
+        return {"result": "CAPTURED", "witness": witness}
     result = _wait_app(runner,driver,phase_expected(phase["phase_index"]),start_ns=start,label=label,
         deadline_ns=deadline_ns,judge=lambda **window:grade_android_phase(driver.observations,phase["phase_index"],
             start_ns=start,**window))
@@ -610,14 +618,35 @@ def _first_connect(driver, deadline):
         _verify_connect_refusal(driver.directory, first, driver.observations)
         if time.monotonic_ns() >= deadline:
             raise Incomplete("initial Connect expired after a refused input")
-    # Only a fresh, same-boot disconnected Main may supply the one actual click.
+    # A refusal can race Main exiting to the launcher. Waiting on that
+    # screen alone will never bring the Connect button back.
+    after = first["host_bounds_ns"][1]
+    last = "no fresh foreground observation"
+
     def ready(snapshot):
+        nonlocal after, last
         if snapshot.boot_id != driver.boot_id:
             raise Incomplete("Android rebooted after the first Connect admission")
-        return (snapshot.host_start_ns >= first["host_bounds_ns"][1]
-                and snapshot.observer_apk_sha256 == first["control_receipt"]["observer_apk_sha256"]
-                and _disconnected_main(snapshot))
-    return driver.semantic_click("connect", CONNECT, snapshot_ready=ready, deadline_ns=deadline)
+        if snapshot.observer_apk_sha256 != first["control_receipt"]["observer_apk_sha256"]:
+            raise Incomplete("Android observer changed after the first Connect admission")
+        if snapshot.host_start_ns < after or time.monotonic_ns() >= deadline:
+            raise Incomplete("Initial Connect lacks a fresh observation inside its original deadline")
+        if _disconnected_main(snapshot):
+            return True
+        if snapshot.foreground_activity == PACKAGE + "/.V1Screen":
+            raise Incomplete("JBV1 already entered V1Screen after refused Connect")
+        last = snapshot.foreground_activity
+        if not last.startswith(PACKAGE + "/") and last != "com.zui.launcher/.drawer.DrawerLauncher":
+            last = "another app"
+        if driver.reopen_initial_main(snapshot):
+            after = time.monotonic_ns()
+        return False
+
+    try:
+        return driver.semantic_click("connect", CONNECT, snapshot_ready=ready, deadline_ns=deadline)
+    except AndroidObservationDeadline as exc:
+        raise Incomplete(f"Initial Connect refused before dispatch. Last foreground while waiting for "
+                         f"disconnected Main was {last} ({exc.code})") from exc
 
 
 def _run_alert_matrix(runner, mode):

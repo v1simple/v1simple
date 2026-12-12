@@ -1048,9 +1048,11 @@ class AndroidDevice:
         return ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
                             input_method, MappingProxyType(receipt))
 
-    def semantic_long_click(self, selector: Selector, *, clickable_ancestor: bool = False) -> ActionResult:
+    def semantic_long_click(self, selector: Selector, *, clickable_ancestor: bool = False,
+                            snapshot_ready: Callable[[UiSnapshot], bool] | None = None) -> ActionResult:
         """Invoke ACTION_LONG_CLICK once, optionally on its nearest capable ancestor."""
-        return self._semantic_action(selector, "long_click", clickable_ancestor=clickable_ancestor)
+        return self._semantic_action(selector, "long_click", clickable_ancestor=clickable_ancestor,
+                                     snapshot_ready=snapshot_ready)
 
     def semantic_click(self, selector: Selector, *, clickable_ancestor: bool = False,
                        expected_checked: bool | None = None, checkable_target: bool = False,
@@ -1485,8 +1487,25 @@ class AndroidDevice:
             payload["replacement_text"] = replacement_text
         if not snapshot.foreground_activity.startswith(node.package + "/"):
             raise AndroidError("semantic control target is outside the foreground package")
-        if (self._boot_id(deadline) != snapshot.boot_id
-                or self._foreground(deadline) != snapshot.foreground_activity):
+        if self._boot_id(deadline) != snapshot.boot_id:
+            raise AndroidError("Android session changed before semantic control")
+        # A transient empty dumpsys here is still before the controller call.
+        # Re-read once under the same deadline. The native controller will
+        # independently resolve the entire target again before acting.
+        pre_input_retries = snapshot.observation_retries
+        read_start = self._clock_ns()
+        try:
+            foreground = self._foreground(deadline)
+        except AndroidObservationTransient as exc:
+            if exc.code != "foreground_unavailable" or action != "click":
+                raise
+            attempt = {"code": exc.code, "host_start_ns": read_start, "host_end_ns": self._clock_ns(),
+                       "raw_foreground_response": exc.raw_foreground_response, "stage": "before_dispatch"}
+            pre_input_retries = (*pre_input_retries, attempt)
+            foreground = self._foreground(deadline)
+            if self._boot_id(deadline) != snapshot.boot_id:
+                raise AndroidError("Android session changed before semantic control")
+        if foreground != snapshot.foreground_activity:
             raise AndroidError("Android session changed before semantic control")
         digest = self._observer_identity(deadline)
         if digest != snapshot.observer_apk_sha256:
@@ -1682,7 +1701,7 @@ class AndroidDevice:
                           ("requested_value", payload["value"])):
             if item is not None:
                 receipt[key] = item
-        result = ActionResult(start, end, snapshot, node, anchor, snapshot.observation_retries,
+        result = ActionResult(start, end, snapshot, node, anchor, pre_input_retries,
                               input_method, MappingProxyType(receipt), raw_control_response=output)
         if show_on_screen:
             after = None

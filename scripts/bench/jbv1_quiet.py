@@ -665,5 +665,6 @@ def run_quiet(runner):
     runner.plan["quiet_detector_model"] = deepcopy(source)
     atomic_json(Path(runner.directory) / "observations.json", runner.plan)
     run_handoff(runner, deepcopy(supplied["model"]))
-    analyze_quiet(runner.directory)
+    if not getattr(runner.args, "evidence_only", False):
+        analyze_quiet(runner.directory)
     return []

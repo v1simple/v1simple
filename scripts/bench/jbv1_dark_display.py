@@ -1093,23 +1093,24 @@ def run_dark(runner):
                 proof['return_error']=type(exc).__name__+': '+str(exc);error=error or exc;owner.save()
         if error is not None:proof['collection_completed']=False
         checks=[]
-        try:
-            require(replay is not None and runner.replay is None and owner.data.get('restoration')=='verified','source/model/preferences return is unverified')
-            require(owner.data.get('fixture_recovery') is None,'fixture p recovery cannot qualify app OFF/ON')
-            stop=next(i for i,e in enumerate(replay.events) if e.get('state')=='stopping')
-            for intent in owner.data['intents']:
-                close=intent['closed_ns'];relevant={'detector_command','notification_requested','notification_accepted','session_transport'}
-                end=max([i+1 for i,e in enumerate(replay.events[:stop]) if e.get('state') in relevant and
-                    (type(e.get('hostMonotonicNs')) is not int or e['hostMonotonicNs']<=close)],default=0)
-                intent['sealed_result']=grade_control(replay.events[:stop],intent,driver.observations,owner.data,original,end_index=end,closed_ns=close)
-            require([i['on'] for i in owner.data['intents']]==[False,True],'dark qualification lacks both exact OFF/ON inputs')
-            checks.append({'check':WIRE,'result':'PASS'})
+        if not getattr(runner.args, "evidence_only", False):
             try:
-                proof['app_ui_grade']=grade_icon_evidence(Path(runner.directory),proof,owner.data)
-                checks.append({'check':UI,**proof['app_ui_grade']})
-            except BaseException as exc:
-                checks.append({'check':UI,'result':'INCOMPLETE','reason':str(exc)})
-        except BaseException as exc:checks.extend({'check':name,'result':'INCOMPLETE','reason':str(exc)} for name in (WIRE,UI))
+                require(replay is not None and runner.replay is None and owner.data.get('restoration')=='verified','source/model/preferences return is unverified')
+                require(owner.data.get('fixture_recovery') is None,'fixture p recovery cannot qualify app OFF/ON')
+                stop=next(i for i,e in enumerate(replay.events) if e.get('state')=='stopping')
+                for intent in owner.data['intents']:
+                    close=intent['closed_ns'];relevant={'detector_command','notification_requested','notification_accepted','session_transport'}
+                    end=max([i+1 for i,e in enumerate(replay.events[:stop]) if e.get('state') in relevant and
+                        (type(e.get('hostMonotonicNs')) is not int or e['hostMonotonicNs']<=close)],default=0)
+                    intent['sealed_result']=grade_control(replay.events[:stop],intent,driver.observations,owner.data,original,end_index=end,closed_ns=close)
+                require([i['on'] for i in owner.data['intents']]==[False,True],'dark qualification lacks both exact OFF/ON inputs')
+                checks.append({'check':WIRE,'result':'PASS'})
+                try:
+                    proof['app_ui_grade']=grade_icon_evidence(Path(runner.directory),proof,owner.data)
+                    checks.append({'check':UI,**proof['app_ui_grade']})
+                except BaseException as exc:
+                    checks.append({'check':UI,'result':'INCOMPLETE','reason':str(exc)})
+            except BaseException as exc:checks.extend({'check':name,'result':'INCOMPLETE','reason':str(exc)} for name in (WIRE,UI))
         checks.append({'check':SOURCE,'result':'PASS' if owner.data.get('restoration')=='verified' else 'INCOMPLETE',
             'scope':'full persistent model + transient display ON + captured preferences + graceful immutable source return'})
         proof['checks']=checks;runner.checks.extend(checks);owner.save()

@@ -93,7 +93,7 @@ class NativeAlertTests(unittest.TestCase):
     def test_clear_requires_positive_idle_and_actual_unique_empty_widget(self):
         base=ui(extra=xml_node("tvFreq","24.199")+xml_node("tvMuted","LO"))
         fields=subject.read_alert_fields(base)
-        self.assertIs(fields["has_alert"],True)
+        self.assertIs(fields["has_alert"],False)
         self.assertEqual(fields["table_frequencies"],["24.199"])
         self.assertIs(fields["primary_idle_observed"],True)
         self.assertEqual(self.grade(base)["result"],"PASS")

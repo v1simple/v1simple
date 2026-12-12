@@ -144,20 +144,23 @@ def _read_v1_nodes(nodes, *, app_version=None):
     band_names = {"X band": "x", "K band": "k", "Ka band": "ka", "Ku band": "ku", "Laser": "laser"}
     if frequency is not None and re.fullmatch(r"\d{2}\.\d{3}", frequency) and band in band_names:
         fields.update(has_alert=True, frequency=frequency, band=band_names[band])
-        if status and re.fullmatch(r"[1-9][0-9]?", status):
-            fields["counter"] = status
+    rows = _visible_table_frequencies(nodes, app_version)
+    if rows:
+        # The installed app retains detector encounters in this table after
+        # the primary warning clears. Preserve history without promoting it
+        # to a current warning or borrowing its frequency for the primary.
+        fields["table_frequencies"] = rows
+    positive_count = bool(status and re.fullmatch(r"[1-9][0-9]?", status))
+    if positive_count:
+        fields["counter"] = status
+    idle = _timing_primary_idle(nodes, fields)
+    fields.update(idle)
+    if idle["primary_idle_observed"] is True:
+        fields.update(primary_state="idle", has_alert=False)
+    elif fields.get("has_alert") is True or positive_count:
+        fields.update(primary_state="active", has_alert=True)
     else:
-        # A locked-out/muted table row can remain visible without a priority
-        # header. Its count/status2 still describes an alert, not an idle mode.
-        rows = _visible_table_frequencies(nodes, app_version)
-        positive_count = bool(status and re.fullmatch(r"[1-9][0-9]?", status))
-        if rows or positive_count:
-            fields.update(has_alert=True, table_frequencies=rows)
-            if positive_count:
-                fields["counter"] = status
-        elif (frequency is None and band is None and status in modes and secondary is None
-              and not any(_selector("tvMuted").matches(node) for node in nodes)):
-            fields["has_alert"] = False
+        fields["primary_state"] = "unknown"
     return fields
 
 
@@ -172,7 +175,6 @@ def read_stream_fields(sample):
     fields = _read_v1_nodes(matches)
     if fields.get("connected") is not True:
         return {}
-    fields.update(_timing_primary_idle(matches,fields))
     fields["clear_semantics"] = TIMING_CLEAR_SEMANTICS
     return fields
 

@@ -72,7 +72,7 @@ class RecipeTests(unittest.TestCase):
                         body=node('tvJBV1info','2026.11.04 411 v4.1038')+node('tvV1C','GN2')
                         if state['phase'] in (1,3,5):
                             body+=node('tvStatus','1')+node('tvStatus2','L')+node('tvPriorityFrequency','34.850' if state['phase']==3 and not stale_return else '34.700')+node('tvPriorityBand','Ka band')
-                        else:body+=node('tvStatus','L')
+                        else:body+=node('tvStatus','L')+node('tvPriorityFrequency','')
                     xml='<hierarchy>'+body+'</hierarchy>'
                     return UiSnapshot(parse_ui(xml),xml,start,time.monotonic_ns(),start/1e9,time.monotonic_ns()/1e9,foreground,state['boot'],
                         observation_backend='observer',observer_apk_sha256='a'*64,observer_protocol='1',observer_version='1.12')

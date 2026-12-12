@@ -131,7 +131,7 @@ class NativePolicyTests(unittest.TestCase):
     def test_clear_remains_positive_empty_priority_not_retained_table_absence(self):
         snapshot=helpers.ui(extra=helpers.xml_node("tvFreq","34.700"))
         row=observation_record(snapshot,session_id="multiple",source_id="ui-00001",fields=subject.read_alert_fields(snapshot))
-        self.assertTrue(row["fields"]["has_alert"])
+        self.assertFalse(row["fields"]["has_alert"])
         self.assertEqual(subject.grade_android_phase([row],6,start_ns=19*NS,deadline_ns=21*NS)["result"],"PASS")
         snapshot=helpers.ui(frequency="34.700",band="Ka band",status="L",secondary="L")
         row=observation_record(snapshot,session_id="multiple",source_id="ui-00001",fields=subject.read_alert_fields(snapshot))

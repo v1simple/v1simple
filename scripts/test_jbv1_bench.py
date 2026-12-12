@@ -680,7 +680,8 @@ class TimingStreamSourceTests(unittest.TestCase):
         with patch.object(subject,"_selector",side_effect=tracked):
             for ui in cases:
                 subject._read_v1_nodes(ui.nodes)
-        self.assertEqual(resources,set(subject.TIMING_RESOURCE_IDS))
+        # The versioned capture still queries tvMuted for retained table rows.
+        self.assertEqual(resources, set(subject.TIMING_RESOURCE_IDS) - {subject.PACKAGE + ":id/tvMuted"})
         self.assertEqual(len(subject.TIMING_RESOURCE_IDS),13)
 
     def test_clear_requires_positive_primary_idle_metadata_and_every_query_receipt(self):
@@ -699,15 +700,17 @@ class TimingStreamSourceTests(unittest.TestCase):
             result = subject.read_stream_fields(self.projected([row for row in fields if row[0] != missing],hidden_empty_priority=True))
             self.assertIsNot(result.get('primary_idle_observed'),True)
         alert = subject.read_stream_fields(self.projected([*fields,('tvFreq','24.125'),('tvMuted','LO')]))
-        self.assertIs(alert['has_alert'],True)
+        self.assertIs(alert['has_alert'],False)
+        self.assertEqual(alert['table_frequencies'],['24.125'])
 
-    def test_primary_idle_is_independent_of_retained_table_entries_and_preserves_global_alert_state(self):
+    def test_primary_idle_is_independent_of_retained_table_entries_and_preserves_history(self):
         fields = [('tvJBV1info',subject.SUPPORTED_VERSION+' fixture'),('tvV1C','GN2'),('tvStatus','L'),
                   ('tvPriorityFrequency',''),('tvFreq','34.700'),('tvFreq','34.750'),('tvMuted','')]
         result = subject.read_stream_fields(self.projected(fields,hidden_empty_priority=True))
         self.assertIs(result['primary_idle_observed'],True)
         self.assertEqual(result['primary_idle_label'],'L')
-        self.assertIs(result['has_alert'],True)
+        self.assertIs(result['has_alert'],False)
+        self.assertEqual(result['primary_state'],'idle')
         self.assertEqual(result['table_frequencies'],['34.700','34.750'])
 
     def test_primary_idle_needs_captured_unique_empty_priority_not_zero_or_cached_value(self):
@@ -1215,7 +1218,7 @@ class SemanticAppTests(unittest.TestCase):
 
     def test_clear_needs_explicit_connected_controls_and_idle_mode_not_merely_absence(self):
         idle = self.ui([("tvJBV1info", subject.SUPPORTED_VERSION+" 711 v4.1038"),
-                        ("tvV1C", "GN2"), ("tvStatus", "L")])
+                        ("tvV1C", "GN2"), ("tvStatus", "L"), ("tvPriorityFrequency", "")])
         self.assertFalse(subject.read_v1_fields(idle)["has_alert"])
         unknown = self.ui([("tvV1C", "GN2")])
         self.assertNotIn("has_alert", subject.read_v1_fields(unknown))
@@ -1251,7 +1254,8 @@ class SemanticAppTests(unittest.TestCase):
         hidden = UiNode(MappingProxyType({"resource-id": subject.PACKAGE+":id/tvPriorityFrequency",
             "package": subject.PACKAGE, "text": "34.700", "visible-to-user": "false"}), (0,0,40,40))
         ui.nodes = (*ui.nodes, hidden)
-        self.assertFalse(subject.read_v1_fields(ui)["has_alert"])
+        self.assertNotIn("has_alert", subject.read_v1_fields(ui))
+        self.assertEqual(subject.read_v1_fields(ui)["primary_state"], "unknown")
         dialog = self.ui([("tvAlertV1", "4"), ("tvAlertV1Muted", "0")])
         controls = tuple(UiNode(MappingProxyType({"resource-id": subject.PACKAGE+":id/"+name,
             "package": subject.PACKAGE, "clickable": "true"}), (0,0,40,40)) for name in ("ivSound", "ivClose"))

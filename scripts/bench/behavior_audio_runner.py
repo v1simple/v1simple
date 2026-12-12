@@ -13,9 +13,12 @@ import re
 import sys
 import time
 
+import numpy as np
+
 from behavior_audio import (NOISE_BASELINE_POLICY, NOISE_BASELINE_SAMPLES, NOISE_WARMUP_SAMPLES, fixed_noise_calibration,
                             ANALYSIS_RATE, HOP, MIN_IDENTITY_MARGIN, MicrophoneCapture, SAMPLE_RATE, file_sha, phrase_observation,
-                            read_recording, reference_clips, silence_limits, silence_observation, verify_native_recording)
+                            read_recording, reference_clips, significant_sound_events, silence_limits, silence_observation,
+                            verify_native_recording)
 from behavior_capture import (CaptureError, RecordedFrames, ReplaySession, accepted_capture_replies, is_idle_notification,
                               terminal_clear_bundle, verified_replay_delivery)
 from laser_count_recipe import laser_cases
@@ -28,6 +31,7 @@ from behavior_visual import evaluate_clearance, observe_frame, observe_warning_f
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "tools/freq_audio/mulaw"
 POST_PHRASE_POLICY = "voice_only_with_sound_witness_v1"
+SPEAKER_ZERO_SOURCE_POLICY = "sound_source_v1"
 CASES = (
     {"label": "ka", "phrase": "ka", "band": "Ka", "frequency": 34700, "speaker": 97, "detector": 4},
     {"label": "detector_zero", "phrase": "k", "band": "K", "frequency": 24150, "speaker": 97, "detector": 0},
@@ -75,6 +79,12 @@ def selected_cases(plan, directory=None):
             and all(("post_phrase_policy" in item) == ("post_phrase_policy" in plan)
                     and item.get("post_phrase_policy") == policy for item in plan["audio"]),
             "Post-announcement measurement policy is missing, mixed or unknown")
+    source_policy = plan.get("speaker_zero_source_policy")
+    require(("speaker_zero_source_policy" not in plan or
+             (name == "audio" and policy == POST_PHRASE_POLICY and source_policy == SPEAKER_ZERO_SOURCE_POLICY))
+            and all(("speaker_zero_source_policy" in item) == (source_policy is not None and item["label"] == "speaker_zero")
+                    and item.get("speaker_zero_source_policy") == (source_policy if item["label"] == "speaker_zero" else None)
+                    for item in plan["audio"]), "Speaker-zero source policy is missing, mixed or unknown")
     if "audio_level_policy" in plan:
         from behavior_state import RecoveryJournal
         require(plan["audio_level_policy"] == "saved_capped_at_50", "Unknown audio level policy")
@@ -170,6 +180,8 @@ def run_audio_cases(runner):
     runner.plan["audio_level_policy"] = "saved_capped_at_50"
     runner.plan["detector_mute_criterion"] = DETECTOR_MUTE_CRITERION
     runner.plan["post_phrase_policy"] = POST_PHRASE_POLICY
+    if recipe == "audio":
+        runner.plan["speaker_zero_source_policy"] = SPEAKER_ZERO_SOURCE_POLICY
     previous_boot = None
     cases = cases_at_level(recipe, level) if recipe != "laser-count" else laser_cases(
         level, mixed_only=runner.plan.get("laser_mixed_only") is True)
@@ -187,10 +199,14 @@ def collect_audio_phase(runner, case, device, previous_boot):
     directory.mkdir(mode=0o700)
     item = {"label": label, "bundle_file": f"audio-{label}/phase.json", "completed": False,
             "noise_baseline_policy": NOISE_BASELINE_POLICY, "post_phrase_policy": runner.plan["post_phrase_policy"]}
+    if label == "speaker_zero":
+        item["speaker_zero_source_policy"] = runner.plan["speaker_zero_source_policy"]
     runner.plan["audio"].append(item)
     atomic_json(runner.directory / "observations.json", runner.plan)
     proof = record_audio_session(runner, directory, case, device, authored_input(case), previous_boot)
     proof.update(schema=2, case=case)
+    if "speaker_zero_source_policy" in item:
+        proof["speaker_zero_source_policy"] = item["speaker_zero_source_policy"]
     atomic_json(directory / "phase.json", proof)
     item.update(completed=True, bundle_sha256=file_sha(directory / "phase.json"))
     atomic_json(runner.directory / "observations.json", runner.plan)
@@ -359,6 +375,11 @@ def validate_phase(directory, item, case, identity):
     require(("post_phrase_policy" in proof) == ("post_phrase_policy" in item)
             and ("post_phrase_policy" not in proof or proof["post_phrase_policy"] == item["post_phrase_policy"] == POST_PHRASE_POLICY),
             "Post-announcement policy differs from the acquired phase")
+    require(("speaker_zero_source_policy" in proof) == ("speaker_zero_source_policy" in item)
+            and ("speaker_zero_source_policy" not in proof or
+                 (label == "speaker_zero" and proof.get("post_phrase_policy") == POST_PHRASE_POLICY
+                  and proof["speaker_zero_source_policy"] == item["speaker_zero_source_policy"] == SPEAKER_ZERO_SOURCE_POLICY)),
+            "Speaker-zero source policy differs from the acquired phase")
     return validate_audio_evidence(base, proof, case, identity, settled=settled)
 
 
@@ -633,11 +654,78 @@ def detector_mute_policy(plan, *, regrade=False):
     return regrade or criterion == DETECTOR_MUTE_CRITERION
 
 
+def speaker_zero_source(phase, positive_phases, sound):
+    """Distinguish a delivered alert announcement from other measured sound."""
+    proof, samples, delivery = phase
+    if sound["result"] == "INCOMPLETE" or (sound["result"] == "FAIL" and
+            (not sound.get("significant_sound_events") or sound["failures"] != ["sound exceeded the admitted quiet threshold"])):
+        return sound
+    if len(positive_phases) != 2:
+        return {**sound, "acoustic_result": sound["result"], "result": "INCOMPLETE",
+                "failures": [], "incomplete": ["Speaker-zero requires the recorded X and Ka recovery controls"]}
+    before, after = [positive[0] for positive, _ in positive_phases]
+    if ([before["case"]["label"], after["case"]["label"]] != ["x", "recovery"]
+            or not 0 < before["case"]["speaker"] == after["case"]["speaker"] <= 50
+            or before["tail"]["observed_until_ns"] >= proof["audio_origin_bounds_ns"][0]
+            or proof["tail"]["observed_until_ns"] >= after["audio_origin_bounds_ns"][0]
+            or any(ref["identity"] != proof["identity"] or ref["microphone_device"] != proof["microphone_device"]
+                   or ref["admitted_target"]["address"] != proof["admitted_target"]["address"]
+                   or ref["case"]["detector"] != proof["case"]["detector"]
+                   or any(observed.get(key, {}).get("result") != "PASS"
+                          for key in ("phrase_identity", "timely_onset", "phrase_completion"))
+                   for (ref, _, _), observed in positive_phases)):
+        return {**sound, "acoustic_result": sound["result"], "acoustic_failures": sound["failures"],
+                "result": "INCOMPLETE", "failures": [],
+                "incomplete": ["Speaker-zero lacks matching positive controls before and after the muted encounter"]}
+    if sound["result"] == "PASS":
+        first, last = sound["observed_sample_range"]
+        peak_at = first + int(np.argmax(np.abs(samples[first:last])))
+        _, ceiling = silence_limits(max(row["baseline_rms"] for _, row in positive_phases),
+                                    min(row["signal_rms"] for _, row in positive_phases))
+        peak = abs(float(samples[peak_at]))
+        sound = {**sound, "speaker_peak_guard": {"recording_sample": peak_at,
+                 "recording_time_s": peak_at / SAMPLE_RATE, "absolute_peak": peak,
+                 "maximum_discriminating_amplitude": ceiling}}
+        if peak <= ceiling:
+            return sound
+    result = {**sound, "acoustic_result": sound["result"], "acoustic_failures": sound["failures"],
+              "speaker_source": "unresolved", "result": "INCOMPLETE", "failures": [],
+              "incomplete": ["Above-limit sound was recorded; its source at the speaker or in the room is unresolved"]}
+    if sound["result"] == "PASS":
+        return result
+    clips, assets = reference_clips(ASSETS, proof["case"]["phrase"])
+    require(assets == proof["reference_sha256"], "Speaker-zero phrase reference changed")
+    match = audible_case(proof, samples, clips, delivery)
+    if match["result"] != "PASS":
+        return result
+    # A separate room burst must not date a much quieter phrase. Require
+    # over-limit energy within each of the independently identified words.
+    words = match["word_evidence"]
+    if len(words) != len(clips):
+        return result
+    peaks = []
+    for word in words:
+        start, end = word["recording_sample_range"]
+        events, _ = significant_sound_events(samples[start:end], sound["quiet_rms_limit"], sample_offset=start)
+        if not events:
+            return result
+        peaks.append(max(events, key=lambda event: event["peak_window_rms"]))
+    witness = {key: match[key] for key in ("phrase_identity", "word_evidence", "timely_onset", "phrase_completion")}
+    witness["above_limit_word_peaks"] = peaks
+    return {**result, "result": "FAIL", "speaker_source": "matched_alert_phrase", "speaker_phrase_evidence": witness,
+            "failures": ["The expected alert announcement was recorded at local speaker zero"], "incomplete": []}
+
+
 def muted_case(phase, positive_phases, *, speech_suppression):
     """Grade only the detector-zero phase by speech; retain speaker-zero silence."""
     proof, samples, delivery = phase
     if not speech_suppression or proof["case"]["detector"] != 0:
-        return silent_case(proof, samples, delivery, [measured for _, measured in positive_phases])
+        sound = silent_case(proof, samples, delivery, [measured for _, measured in positive_phases])
+        if (proof.get("speaker_zero_source_policy") == SPEAKER_ZERO_SOURCE_POLICY
+                and proof.get("post_phrase_policy") == POST_PHRASE_POLICY and proof["case"]["label"] == "speaker_zero"
+                and proof["case"]["speaker"] == 0):
+            return speaker_zero_source(phase, positive_phases, sound)
+        return sound
 
     first, last = acoustic_observation(proof, samples, delivery)
     controls, witnesses = [], []

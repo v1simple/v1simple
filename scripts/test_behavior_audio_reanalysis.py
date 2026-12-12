@@ -451,6 +451,104 @@ class LivePhraseTimingTests(unittest.TestCase):
         self.assertNotIn("host_onset_bounds_ns", result)
 
 
+class SpeakerZeroSourceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        directory = Path(tmp.name)
+        cls.controls = []
+        for i, case in enumerate(audio.cases_at_level("audio", 50)[2:]):
+            _, _, item, identity = fixture(directory, case, i)
+            proof, samples, clips, delivery = audio.validate_phase(directory, item, case, identity)
+            proof["post_phrase_policy"] = audio.POST_PHRASE_POLICY
+            pcm = np.random.default_rng(17 + i).normal(0, .00005, len(samples))
+            phrase = .3 * np.concatenate(clips).astype(np.float64) / 32768
+            if case["label"] == "speaker_zero":
+                cls.proof, cls.quiet, cls.delivery, cls.phrase = proof, pcm, delivery, phrase
+                continue
+            first = round(9.5 * audio.SAMPLE_RATE)
+            pcm[first:first + len(phrase)] += phrase
+            observation = audio.audible_case(proof, pcm, clips, delivery)
+            if observation["result"] != "PASS":
+                raise AssertionError(observation)
+            cls.controls.append(((proof, pcm, delivery), observation))
+        cls.proof["speaker_zero_source_policy"] = audio.SPEAKER_ZERO_SOURCE_POLICY
+
+    def measure(self, pcm, *, proof=None, controls=None):
+        return audio.muted_case((self.proof if proof is None else proof, pcm, self.delivery),
+                                self.controls if controls is None else controls, speech_suppression=True)
+
+    def test_calibrated_clean_and_lonely_or_repeated_office_sound(self):
+        clear = self.measure(self.quiet)
+        self.assertEqual(clear["result"], "PASS")
+        ceiling = clear["speaker_peak_guard"]["maximum_discriminating_amplitude"]
+        for count, burst in ((1, 1), (1, round(.004 * audio.SAMPLE_RATE)), (2, audio.SAMPLE_RATE // 10)):
+            with self.subTest(count=count, burst=burst):
+                pcm = self.quiet.copy()
+                at = round(9.5 * audio.SAMPLE_RATE)
+                pcm[at:at + burst] = 4 * ceiling
+                if count == 2:
+                    pcm[at + audio.SAMPLE_RATE:at + audio.SAMPLE_RATE + burst] = -4 * ceiling
+                measured = self.measure(pcm)
+                self.assertEqual((measured["result"], measured["speaker_source"]), ("INCOMPLETE", "unresolved"))
+                if burst == 1:
+                    self.assertEqual(measured["acoustic_result"], "PASS")
+                    self.assertEqual(measured["speaker_peak_guard"]["recording_sample"], at)
+                    self.assertEqual(measured["significant_sound_events"], [])
+                else:
+                    self.assertEqual(measured["acoustic_result"], "FAIL")
+                    self.assertEqual(len(measured["significant_sound_events"]), count)
+                    self.assertTrue(measured["acoustic_failures"])
+                self.assertEqual(measured["failures"], [])
+
+    def test_exact_ka_phrase_requires_matching_words_delivery_and_bracketing_controls(self):
+        def phrase_at(t):
+            pcm = self.quiet.copy()
+            start = round(t * audio.SAMPLE_RATE)
+            pcm[start:start + len(self.phrase)] += self.phrase
+            return pcm
+
+        pcm = phrase_at(9.5)
+        measured = self.measure(pcm)
+        self.assertEqual((measured["result"], measured["speaker_source"]), ("FAIL", "matched_alert_phrase"))
+        witness = measured["speaker_phrase_evidence"]
+        self.assertEqual([word["expected"] for word in witness["word_evidence"]],
+                         ["band_ka", "tens_34", "digit_7", "tens_00", "dir_ahead"])
+        self.assertEqual(witness["timely_onset"]["result"], "PASS")
+        for word, event in zip(witness["word_evidence"], witness["above_limit_word_peaks"], strict=True):
+            a, b = word["recording_sample_range"]
+            lo, hi = event["peak_window_sample_range"]
+            self.assertTrue(a <= lo < hi <= b)
+        late = self.measure(phrase_at(18))
+        self.assertEqual((late["result"], late["speaker_source"]), ("INCOMPLETE", "unresolved"))
+        wrong_band = self.quiet.copy()
+        other, _ = audio.reference_clips(audio.ASSETS, "k")
+        other = .3 * np.concatenate(other).astype(np.float64) / 32768
+        first = round(9.5 * audio.SAMPLE_RATE)
+        wrong_band[first:first + len(other)] += other
+        unrelated = self.measure(wrong_band)
+        self.assertEqual((unrelated["result"], unrelated["speaker_source"]), ("INCOMPLETE", "unresolved"))
+        wrong_peer = deepcopy(self.controls)
+        wrong_peer[0][0][0]["admitted_target"]["address"] = "unrelated"
+        for recording in (self.quiet, pcm):
+            for controls in (list(reversed(self.controls)), wrong_peer):
+                with self.subTest(quiet=recording is self.quiet):
+                    denied = self.measure(recording, controls=controls)
+                    self.assertEqual(denied["result"], "INCOMPLETE")
+                    self.assertNotIn("speaker_source", denied)
+                    self.assertIn("matching positive controls", denied["incomplete"][0])
+
+    def test_enrolled_post_phrase_policy_alone_keeps_original_speaker_zero_grade(self):
+        pcm = self.quiet.copy()
+        at = round(9.5 * audio.SAMPLE_RATE)
+        pcm[at:at + 441] = .04
+        original = dict(self.proof)
+        del original["speaker_zero_source_policy"]
+        self.assertEqual(self.measure(pcm, proof=original)["result"], "FAIL")
+        self.assertNotIn("speaker_source", self.measure(pcm, proof=original))
+
+
 class FirstWordOpticalEvidenceTests(unittest.TestCase):
     registration = {"result": "PASS", "transform": {"kind": "dynamic_similarity",
         "crop_fractions": [.13584776, .18375252, .81380837, .59470611]}}

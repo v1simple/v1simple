@@ -661,6 +661,25 @@ class WriteAndReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(subject.Incomplete, "Post-announcement measurement policy"):
             subject.selected_cases(plan)
 
+    def test_speaker_source_requires_post_phrase_policy_and_exact_speaker_zero_item(self):
+        cases = subject.CASE_SETS["audio"]
+        field = "speaker_zero_source_policy"
+        plan = {"audio_case_set": "audio", "post_phrase_policy": subject.POST_PHRASE_POLICY,
+                field: subject.SPEAKER_ZERO_SOURCE_POLICY,
+                "audio": [{"label": case["label"], "post_phrase_policy": subject.POST_PHRASE_POLICY}
+                          for case in cases]}
+        speaker = next(item for item in plan["audio"] if item["label"] == "speaker_zero")
+        with self.assertRaisesRegex(subject.Incomplete, "Speaker-zero source"):
+            subject.selected_cases(plan)
+        speaker[field] = subject.SPEAKER_ZERO_SOURCE_POLICY
+        self.assertEqual(subject.selected_cases(plan), ("audio", cases))
+        for invalid in ({field: None}, {field: "unknown"}, {"audio_case_set": "k-volume"}):
+            with self.subTest(invalid=invalid), self.assertRaises(subject.Incomplete):
+                subject.selected_cases({**plan, **invalid})
+        plan["audio"][0][field] = subject.SPEAKER_ZERO_SOURCE_POLICY
+        with self.assertRaisesRegex(subject.Incomplete, "Speaker-zero source"):
+            subject.selected_cases(plan)
+
     def test_current_policy_rejects_evidence_at_the_legacy_forced_volume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

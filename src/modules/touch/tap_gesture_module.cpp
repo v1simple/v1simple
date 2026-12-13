@@ -19,6 +19,7 @@ void TapGestureModule::begin(TouchHandler* touchHandler, SettingsManager* settin
     displayMode_ = displayModePtr;
     quiet_ = quietCoordinator;
     callbacks_ = callbacks;
+    observedProxyEpoch_ = ble_ ? ble_->proxyConnectionEpoch() : 0;
     observedMuteLifetime_ = parser_ ? parser_->manualMuteLifetime() : 0;
 }
 
@@ -28,16 +29,19 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
     }
 
     const uint32_t lifetime = parser_->manualMuteLifetime();
-    if (lifetime != observedMuteLifetime_) {
-        // One captured lifetime owns both pending mute and partial idle taps.
-        // Check before poll throttling so even a brief episode cancels them.
+    const uint32_t proxyEpoch = ble_->proxyConnectionEpoch();
+    if (lifetime != observedMuteLifetime_ || proxyEpoch != observedProxyEpoch_) {
+        // Neither a pending mute nor a partial gesture may outlive the alert
+        // or cross a phone takeover, even if it ended between touch polls.
+        observedProxyEpoch_ = proxyEpoch;
         observedMuteLifetime_ = lifetime;
         tapCount_ = 0;
         if (ble_->commandInFlight(V1CommandOwner::TapGesture))
             ble_->cancelCommand(V1CommandOwner::TapGesture);
         pendingMuteCommand_ = false;
     }
-    if (!profileCycleAllowed) {
+    const uint32_t tapAge = static_cast<uint32_t>(nowMs - lastTapTime_);
+    if (!profileCycleAllowed || tapAge > TAP_WINDOW_MS) {
         tapCount_ = 0;
     }
 
@@ -121,12 +125,8 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
             return;
         }
 
-        if (nowMs - lastTapTime_ >= TAP_DEBOUNCE_MS) {
-            if (nowMs - lastTapTime_ <= TAP_WINDOW_MS) {
-                tapCount_++;
-            } else {
-                tapCount_ = 1;
-            }
+        if (tapAge >= TAP_DEBOUNCE_MS) {
+            tapCount_++;
             lastTapTime_ = nowMs;
 
             Serial.printf("Tap detected: count=%d, x=%d, y=%d, hasAlert=%d\n", tapCount_, touchX, touchY, hasActiveAlert);

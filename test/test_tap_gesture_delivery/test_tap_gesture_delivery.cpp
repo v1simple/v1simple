@@ -696,8 +696,50 @@ void test_inflight_tap_is_cancelled_on_alert_end_and_presentation_suspension() {
     }
 }
 
+void test_brief_phone_session_cancels_pending_tap_before_retry() {
+    for (auto result : {SendResult::NOT_YET, SendResult::IN_FLIGHT}) {
+        setUp();
+        ble.nextMuteSendResult = result;
+        pollTouch(1000, true);
+        ++ble.proxyConnectionEpochForTest;
+        processInput(1010); // Ownership changes even before the next poll.
+        TEST_ASSERT_FALSE(ble.commandInFlight(V1CommandOwner::TapGesture));
+        pollTouch(1025, false);
+        TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+        pollTouch(1300, true);
+        TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls);
+    }
+}
+
+void test_profile_gesture_cannot_span_phone_ownership_or_a_full_clock_cycle() {
+    for (bool handoff : {false, true}) {
+        setUp();
+        setV1Alert(false);
+        pollTouch(1000, true);
+        pollTouch(1050, false);
+        pollTouch(1250, true);
+        pollTouch(1300, false);
+        if (handoff) {
+            ++ble.proxyConnectionEpochForTest;
+        } else {
+            pollTouch(2000, false);
+            pollTouch(0x7FFFFFFFU, false);
+            pollTouch(0xFFFFFF00U, false);
+        }
+        pollTouch(1500, true);
+        TEST_ASSERT_EQUAL_UINT8(0, settings.get().activeSlot);
+        pollTouch(1550, false);
+        pollTouch(1750, true);
+        pollTouch(1800, false);
+        pollTouch(2000, true);
+        TEST_ASSERT_EQUAL_UINT8(1, settings.get().activeSlot);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_brief_phone_session_cancels_pending_tap_before_retry);
+    RUN_TEST(test_profile_gesture_cannot_span_phone_ownership_or_a_full_clock_cycle);
     RUN_TEST(test_tap_toggles_lamp_only_k_once_using_detector_audio_state);
     RUN_TEST(test_pending_tap_survives_lamps_to_matching_detail_without_a_clear);
     RUN_TEST(test_lamp_encounter_end_cancels_deferred_and_inflight_taps_before_reappearance);

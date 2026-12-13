@@ -21,6 +21,12 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
     if (!display_ || !touchHandler_ || !settings_)
         return false;
 
+    // Retire expired presses even when the next input is a full clock cycle later.
+    if (lastShortPressReleaseMs_ &&
+        static_cast<uint32_t>(nowMs - *lastShortPressReleaseMs_) >= DOUBLE_PRESS_WINDOW_MS) {
+        lastShortPressReleaseMs_.reset();
+    }
+
     const bool bootInputAllowed = !bootReleaseRequired_;
     if (!bootPressed) {
         bootReleaseRequired_ = false;
@@ -70,9 +76,7 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
                 callbacks_.requestMaintenanceBoot(callbacks_.requestMaintenanceBootCtx);
             }
         } else if (pressDuration >= BOOT_DEBOUNCE_MS) {
-            const bool isDoublePress =
-                lastShortPressReleaseMs_ &&
-                static_cast<uint32_t>(nowMs - *lastShortPressReleaseMs_) < DOUBLE_PRESS_WINDOW_MS;
+            const bool isDoublePress = lastShortPressReleaseMs_.has_value();
             lastShortPressReleaseMs_ = nowMs;
             if (isDoublePress) {
                 lastShortPressReleaseMs_.reset(); // Reset: next press can't triple-trigger
@@ -104,9 +108,10 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
             lastSliderRedrawMs_ = nowMs;
             sliderRedrawPending_ = false;
         }
-        if (!touched && lastVolumeChangeMs_ > 0 && (nowMs - lastVolumeChangeMs_) >= VOLUME_TEST_DEBOUNCE_MS) {
+        if (!touched && lastVolumeChangeMs_ &&
+            static_cast<uint32_t>(nowMs - *lastVolumeChangeMs_) >= VOLUME_TEST_DEBOUNCE_MS) {
             play_test_voice();
-            lastVolumeChangeMs_ = 0;
+            lastVolumeChangeMs_.reset();
         }
         return true; // consume loop while adjusting
     }
@@ -120,7 +125,7 @@ void TouchUiModule::suspendForPresentationOwner() {
     bootReleaseRequired_ = true;
     obdPairGestureArmed_ = false;
     lastShortPressReleaseMs_.reset();
-    lastVolumeChangeMs_ = 0;
+    lastVolumeChangeMs_.reset();
     if (touchHandler_) {
         touchHandler_->requireRelease();
     }
@@ -195,7 +200,7 @@ void TouchUiModule::enterAdjustMode() {
     brightnessEdited_ = false;
     volumeEdited_ = false;
     activeSlider_ = 0;
-    lastVolumeChangeMs_ = 0;
+    lastVolumeChangeMs_.reset();
     sliderRedrawPending_ = false;
     {
         const auto inputs = presentation_->captureForPaint();

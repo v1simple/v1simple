@@ -623,8 +623,34 @@ void test_up_unlocks_reopened_settings_without_carrying_a_held_touch() {
     TEST_ASSERT_EQUAL_INT(2, gSettings.saveDeferredBackupCalls);
 }
 
+void test_volume_preview_at_clock_zero_waits_full_debounce() {
+    enterAdjustMode(UINT32_MAX - 900u);
+    gDisplay.activeSliderFromTouch = 1;
+    queueTouch(320, 120);
+    processInput(0, false);
+    TEST_ASSERT_EQUAL_INT(50, gLastAudioVolume);
+    queueTouch(0, 0, 0);
+    processInput(999, false);
+    TEST_ASSERT_EQUAL_INT(0, gPlayTestVoiceCalls);
+    processInput(1000, false);
+    processInput(2000, false);
+    TEST_ASSERT_EQUAL_INT(1, gPlayTestVoiceCalls);
+}
+
+void test_old_boot_press_cannot_toggle_stealth_after_full_clock_cycle() {
+    enterAdjustMode(1000);
+    processInput(2000, false);
+    processInput(UINT32_MAX, false);
+    processInput(1500, true);
+    processInput(1800, false);
+    TEST_ASSERT_FALSE(gSettings.get().stealthEnabled);
+    TEST_ASSERT_EQUAL_INT(1, gDisplay.hideBrightnessSliderCalls);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_volume_preview_at_clock_zero_waits_full_debounce);
+    RUN_TEST(test_old_boot_press_cannot_toggle_stealth_after_full_clock_cycle);
     RUN_TEST(test_preempt_is_noop_when_menu_closed);
     RUN_TEST(test_preempt_closes_active_adjust_session);
     RUN_TEST(test_preempt_is_single_shot);

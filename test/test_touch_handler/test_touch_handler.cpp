@@ -369,8 +369,24 @@ void test_owner_transition_still_requires_release_after_a_preceding_up() {
     TEST_ASSERT_TRUE(poll(2100, 120, 80));
 }
 
+void test_recovery_backoff_honors_zero_deadline() {
+    for (uint32_t now : {UINT32_MAX - 99u, UINT32_MAX - 74u, UINT32_MAX - 49u}) {
+        mockMillis = now;
+        Wire.queueEndTransmission(2);
+        TEST_ASSERT_FALSE(touch.getTouchPoint(readX, readY));
+    }
+    TEST_ASSERT_EQUAL_INT(1, Wire.endCalls);
+    const int attempts = Wire.endTransmissionCalls;
+    mockMillis = UINT32_MAX;
+    TEST_ASSERT_FALSE(touch.getTouchPoint(readX, readY));
+    TEST_ASSERT_EQUAL_INT(attempts, Wire.endTransmissionCalls);
+    TEST_ASSERT_FALSE(poll(0, 0, 0, 0));
+    TEST_ASSERT_EQUAL_INT(attempts + 1, Wire.endTransmissionCalls);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_recovery_backoff_honors_zero_deadline);
     RUN_TEST(test_failed_startup_retries_slowly_then_requires_release_before_contact);
     RUN_TEST(test_startup_discovery_rejects_short_or_invalid_frames_until_valid_release);
     RUN_TEST(test_recovered_touch_keeps_runtime_fault_recovery_without_duplicate_taps);

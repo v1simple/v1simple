@@ -69,12 +69,11 @@ class TouchHandler {
     void recordI2cSuccess();
     void maybeRecoverI2cBus(uint32_t now);
     void recoverI2cBus(uint32_t now);
-    bool isI2cPollBackoffActive(uint32_t now) const;
     uint8_t readRegister(uint8_t reg);
 
     uint32_t lastRecoveryMs_ = 0;
     uint32_t lastDiscoveryAttemptMs_ = 0;
-    uint32_t nextI2cPollAllowedMs_ = 0;
+    bool recoveryBackoff_ = false;
     uint8_t consecutiveI2cFailures_ = 0;
     uint32_t i2cRecoveryCount_ = 0;
 };

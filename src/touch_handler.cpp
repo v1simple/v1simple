@@ -12,10 +12,6 @@ inline bool hasElapsedMs(uint32_t now, uint32_t start, uint32_t intervalMs) {
     return static_cast<uint32_t>(now - start) >= intervalMs;
 }
 
-inline bool isBeforeDeadlineMs(uint32_t now, uint32_t deadline) {
-    return static_cast<int32_t>(now - deadline) < 0;
-}
-
 } // namespace
 
 static const uint8_t AXS_TOUCH_READ_CMD[] = {0xb5, 0xab, 0xa5, 0x5a, 0x0, 0x0, 0x0, 0x0e, 0x0, 0x0, 0x0};
@@ -36,7 +32,7 @@ bool TouchHandler::begin(int sda, int scl, uint8_t addr, int rst) {
     releaseRequired_ = false;
     lastTouchTime_ = 0;
     lastReleaseTime_ = 0;
-    nextI2cPollAllowedMs_ = 0;
+    recoveryBackoff_ = false;
     lastRecoveryMs_ = 0;
     consecutiveI2cFailures_ = 0;
     i2cRecoveryCount_ = 0;
@@ -111,10 +107,6 @@ void TouchHandler::recordI2cSuccess() {
     consecutiveI2cFailures_ = 0;
 }
 
-bool TouchHandler::isI2cPollBackoffActive(uint32_t now) const {
-    return nextI2cPollAllowedMs_ != 0 && isBeforeDeadlineMs(now, nextI2cPollAllowedMs_);
-}
-
 void TouchHandler::maybeRecoverI2cBus(uint32_t now) {
     if (consecutiveI2cFailures_ < I2C_RECOVERY_THRESHOLD) {
         return;
@@ -131,7 +123,7 @@ void TouchHandler::recoverI2cBus(uint32_t now) {
     const uint8_t failuresBeforeRecovery = consecutiveI2cFailures_;
     ++i2cRecoveryCount_;
     lastRecoveryMs_ = now;
-    nextI2cPollAllowedMs_ = now + I2C_RECOVERY_BACKOFF_MS;
+    recoveryBackoff_ = true;
     consecutiveI2cFailures_ = 0;
 
     Wire.end();
@@ -186,11 +178,9 @@ bool TouchHandler::getTouchPoint(int16_t& x, int16_t& y) {
         }
         lastDiscoveryAttemptMs_ = now;
     }
-    if (nextI2cPollAllowedMs_ != 0 && !isBeforeDeadlineMs(now, nextI2cPollAllowedMs_)) {
-        nextI2cPollAllowedMs_ = 0;
-    }
-    if (isI2cPollBackoffActive(now)) {
-        return false;
+    if (recoveryBackoff_) {
+        if (!hasElapsedMs(now, lastRecoveryMs_, I2C_RECOVERY_BACKOFF_MS)) return false;
+        recoveryBackoff_ = false;
     }
 
     Wire.beginTransmission(i2cAddr_);

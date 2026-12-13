@@ -12,13 +12,19 @@ WifiAutoTimeoutResult WifiAutoTimeoutModule::evaluate(const WifiAutoTimeoutInput
     }
 
     result.timeoutMs = static_cast<unsigned long>(input.timeoutMins) * 60UL * 1000UL;
-    result.lastActivityMs =
-        (input.lastClientSeenMs > input.lastUiActivityMs) ? input.lastClientSeenMs : input.lastUiActivityMs;
-
-    result.timeoutElapsed = (input.nowMs - input.setupModeStartMs) >= result.timeoutMs;
-    result.inactiveEnough = (result.lastActivityMs == 0)
-                                ? ((input.nowMs - input.setupModeStartMs) >= input.inactivityGraceMs)
-                                : ((input.nowMs - result.lastActivityMs) >= input.inactivityGraceMs);
+    // Compare elapsed ages on the device's 32-bit clock. A small stamp
+    // after wrap is newer than a large one before it. Zero means unseen.
+    const auto age = [&input](unsigned long stamp) {
+        return static_cast<uint32_t>(input.nowMs - stamp);
+    };
+    result.lastActivityMs = input.lastClientSeenMs;
+    if (input.lastUiActivityMs != 0 &&
+        (result.lastActivityMs == 0 || age(input.lastUiActivityMs) < age(result.lastActivityMs))) {
+        result.lastActivityMs = input.lastUiActivityMs;
+    }
+    result.timeoutElapsed = age(input.setupModeStartMs) >= result.timeoutMs;
+    const auto anchor = result.lastActivityMs == 0 ? input.setupModeStartMs : result.lastActivityMs;
+    result.inactiveEnough = age(anchor) >= input.inactivityGraceMs;
     result.shouldStop = result.timeoutElapsed && result.inactiveEnough && (input.staCount == 0);
     return result;
 }
@@ -39,6 +45,7 @@ WifiNoClientTimeoutResult WifiAutoTimeoutModule::evaluateNoClient(const WifiNoCl
     }
 
     result.timeoutMs = input.autoStarted ? input.autoTimeoutMs : input.manualTimeoutMs;
-    result.shouldStop = result.timeoutMs > 0 && (input.nowMs - input.lastAnyClientSeenMs) >= result.timeoutMs;
+    result.shouldStop = result.timeoutMs > 0 &&
+                        static_cast<uint32_t>(input.nowMs - input.lastAnyClientSeenMs) >= result.timeoutMs;
     return result;
 }

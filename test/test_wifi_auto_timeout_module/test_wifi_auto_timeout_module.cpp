@@ -157,8 +157,45 @@ void test_client_or_pending_sta_connect_refreshes_no_client_baseline() {
     TEST_ASSERT_FALSE(connecting.shouldStop);
 }
 
+void test_recent_activity_survives_millis_rollover_in_both_orders() {
+    WifiAutoTimeoutModule module;
+    auto input = baseInput();
+    input.nowMs = 5000;
+    input.setupModeStartMs = UINT32_MAX - 120000;
+    for (int uiNewest = 0; uiNewest < 2; ++uiNewest) {
+        input.lastClientSeenMs = uiNewest ? UINT32_MAX - 70000 : 4000;
+        input.lastUiActivityMs = uiNewest ? 4000 : UINT32_MAX - 70000;
+        const auto result = module.evaluate(input);
+        TEST_ASSERT_EQUAL_UINT32(4000, result.lastActivityMs);
+        TEST_ASSERT_TRUE(result.timeoutElapsed);
+        TEST_ASSERT_FALSE(result.shouldStop);
+    }
+}
+
+void test_elapsed_windows_use_the_device_clock_across_wrap() {
+    WifiAutoTimeoutModule module;
+    auto input = baseInput();
+    input.nowMs = 5000;
+    input.setupModeStartMs = UINT32_MAX - 10000;
+    TEST_ASSERT_FALSE(module.evaluate(input).timeoutElapsed);
+    input.setupModeStartMs = UINT32_MAX - 120000;
+    input.lastClientSeenMs = UINT32_MAX - 54998;
+    TEST_ASSERT_FALSE(module.evaluate(input).shouldStop);
+    ++input.nowMs;
+    TEST_ASSERT_TRUE(module.evaluate(input).shouldStop);
+
+    auto noClient = baseNoClientInput();
+    noClient.lastAnyClientSeenMs = UINT32_MAX - 54998;
+    noClient.nowMs = 5000;
+    TEST_ASSERT_FALSE(module.evaluateNoClient(noClient).shouldStop);
+    ++noClient.nowMs;
+    TEST_ASSERT_TRUE(module.evaluateNoClient(noClient).shouldStop);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_recent_activity_survives_millis_rollover_in_both_orders);
+    RUN_TEST(test_elapsed_windows_use_the_device_clock_across_wrap);
     RUN_TEST(test_disabled_timeout_never_stops);
     RUN_TEST(test_inactive_elapsed_no_clients_stops);
     RUN_TEST(test_recent_ui_activity_blocks_stop);

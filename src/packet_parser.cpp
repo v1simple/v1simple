@@ -252,7 +252,7 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         const bool hadAlerts = hasAlerts();
         const bool hadManualMuteTarget = hasManualMuteTarget();
         const uint32_t alertNowMs = hasNowMs ? nowMs : static_cast<uint32_t>(millis());
-        const bool parsed = parseAlertData(payload, payloadLen, alertNowMs);
+        const bool parsed = parseAlertData(payload, payloadLen, alertNowMs, ingressSequence);
         if (parsed) retainAlertPresentation(hasNowMs ? nowMs : static_cast<uint32_t>(millis()));
         if (hadAlerts != hasAlerts()) {
             ++alertLifetime_;

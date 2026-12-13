@@ -217,6 +217,29 @@ void test_alert_stream_out_of_order_rows_completes_table() {
     assertContainsFrequencies(parser, 24150, 34700);
 }
 
+void test_same_tick_table_uses_newest_contributing_ingress_until_session_reset() {
+    PacketParser parser;
+    const auto first = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 2, 24152, 0x92, 0x81, 0x84, 0x00));
+    const auto old = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 2, 24150, 0x90, 0x80, 0x84, 0x00));
+    const auto second = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(2, 2, 34700, 0xB0, 0x00, 0x22, 0x80));
+    const auto clear = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(0, 0, 0, 0, 0, 0, 0));
+    const auto receive = [&](const auto& frame, uint32_t sequence) {
+        TEST_ASSERT_TRUE(parser.parse(frame.data(), frame.size(), 100, sequence));
+    };
+    receive(first, 12);
+    receive(old, 9);
+    receive(second, 10);
+    assertContainsFrequencies(parser, 24152, 34700);
+    receive(clear, 11);
+    TEST_ASSERT_EQUAL_UINT32(2, parser.getAlertCount());
+    receive(clear, 12); // Same notification can contain multiple frames.
+    TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+    parser.resetAlertState();
+    receive(first, 1);
+    receive(second, 2);
+    TEST_ASSERT_EQUAL_UINT32(2, parser.getAlertCount());
+}
+
 void test_alert_stream_duplicate_index_replaces_prior_row() {
     PacketParser parser;
 
@@ -911,6 +934,7 @@ int main() {
     RUN_TEST(test_display_stream_decodes_junk_counter_char);
     RUN_TEST(test_display_stream_decodes_both_bogey_image_planes);
     RUN_TEST(test_alert_stream_out_of_order_rows_completes_table);
+    RUN_TEST(test_same_tick_table_uses_newest_contributing_ingress_until_session_reset);
     RUN_TEST(test_alert_stream_duplicate_index_replaces_prior_row);
     RUN_TEST(test_alert_stream_zero_based_index_is_supported);
     RUN_TEST(test_alert_stream_ambiguous_first_row_does_not_lock_wrong_mode);

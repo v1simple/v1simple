@@ -43,6 +43,7 @@ void PacketParser::resetAlertState() {
     displayState_.signalBars = 0;
     displayState_.flashBits = 0;
     displayState_.bandFlashBits = 0;
+    publishedAlertIngress_ = 0;
     alertIndexMode_ = AlertIndexMode::Unknown;
     alertResyncRequired_ = false;
     positiveAlertObserved_ = false;
@@ -331,9 +332,16 @@ uint8_t PacketParser::mapStrengthToBars(Band band, uint8_t raw) const {
     return vrBars;
 }
 
-bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_t nowMs) {
+bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_t nowMs, uint32_t ingress) {
     if (!payload || length < 1) {
         return false;
+    }
+
+    // A split B4E0 frame can finish after a later B2CE publication. Its
+    // first chunk owns its order, even within one millisecond. Equal stamps
+    // are allowed because one short notification can contain several frames.
+    if (ingress && publishedAlertIngress_ && static_cast<int32_t>(ingress - publishedAlertIngress_) < 0) {
+        return true;
     }
 
     // Byte0: high nibble = alert index, low nibble = alert count.
@@ -351,6 +359,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
             displayState_.arrows = DIR_NONE;
         }
         displayRadarActive_ = false;
+        publishedAlertIngress_ = ingress;
         resetAlertStateAt(nowMs);
         positiveAlertObserved_ = false;
         recordAlertTableReceipt(nowMs);
@@ -432,7 +441,8 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     }
     const size_t rawSlot = static_cast<size_t>(alertIndex);
     if (alertChunkPresent_[rawSlot] && alertChunkCountTag_[rawSlot] == receivedAlertCount &&
-        static_cast<int32_t>(nowMs - alertChunkRxMs_[rawSlot]) < 0) {
+        (static_cast<int32_t>(nowMs - alertChunkRxMs_[rawSlot]) < 0 ||
+         (ingress && alertChunkIngress_[rawSlot] && static_cast<int32_t>(ingress - alertChunkIngress_[rawSlot]) < 0))) {
         return true; // A delayed row must not replace a newer copy of the same row.
     }
 
@@ -447,6 +457,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     alertChunkPresent_[rawSlot] = true;
     alertChunkCountTag_[rawSlot] = receivedAlertCount;
     alertChunkRxMs_[rawSlot] = nowMs;
+    alertChunkIngress_[rawSlot] = ingress;
     if (!hadRowsForCount || alertTableFirstSeenMs_[receivedAlertCount] == 0) {
         alertTableFirstSeenMs_[receivedAlertCount] = nowMs;
     }
@@ -496,6 +507,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     bool anyPhoto = false;
     bool anyKu = false;
     uint32_t tableTimestampMs = nowMs;
+    uint32_t tableIngress = ingress;
 
     // Validate and decode the complete candidate before publishing.
     for (size_t i = 0; i < receivedAlertCount && i < MAX_ALERTS; ++i) {
@@ -508,6 +520,11 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         }
         if (static_cast<int32_t>(alertChunkRxMs_[expectedRawIndex] - tableTimestampMs) > 0) {
             tableTimestampMs = alertChunkRxMs_[expectedRawIndex];
+        }
+
+        const uint32_t rowIngress = alertChunkIngress_[expectedRawIndex];
+        if (rowIngress && (!tableIngress || static_cast<int32_t>(rowIngress - tableIngress) > 0)) {
+            tableIngress = rowIngress;
         }
 
         const auto& a = alertChunks_[expectedRawIndex];
@@ -609,6 +626,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     // after a newer conflicting display still carries its original receipt time.
     radarTableContradicted_ = displayExcludesPriorityBand() &&
                               static_cast<int32_t>(radarDisplayAtMs_ - tableTimestampMs) > 0;
+    publishedAlertIngress_ = tableIngress;
     notifyAlertTableObserver(tableTimestampMs);
 
     // A complete table supersedes every earlier partial candidate, including

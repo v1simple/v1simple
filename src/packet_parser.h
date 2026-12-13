@@ -164,6 +164,7 @@ class PacketParser {
     uint32_t alertTableObservedAtMs_ = 0;
     uint64_t alertTablePublishedUptimeMs_ = 0;
     uint32_t alertTableRevision_ = 0;
+    uint32_t publishedAlertIngress_ = 0;
     bool positiveAlertObserved_ = false;
     uint32_t lastPositiveAlertAtMs_ = 0;
     V1DisplayOnObservation displayOnObservation_;
@@ -182,6 +183,7 @@ class PacketParser {
     std::array<bool, RAW_ALERT_INDEX_SLOTS> alertChunkPresent_;
     std::array<uint8_t, RAW_ALERT_INDEX_SLOTS> alertChunkCountTag_;
     std::array<uint32_t, RAW_ALERT_INDEX_SLOTS> alertChunkRxMs_;
+    std::array<uint32_t, RAW_ALERT_INDEX_SLOTS> alertChunkIngress_{};
     std::array<uint32_t, MAX_ALERTS + 1> alertTableFirstSeenMs_;
     AlertIndexMode alertIndexMode_ = AlertIndexMode::Unknown;
     bool alertResyncRequired_ = false;
@@ -196,7 +198,7 @@ class PacketParser {
     bool displayExcludesPriorityBand() const;
     void retireStoppedAllBogeysAlerts(const uint8_t* payload, uint32_t nowMs);
     bool parseDisplayData(const uint8_t* payload, size_t length);
-    bool parseAlertData(const uint8_t* payload, size_t length, uint32_t nowMs);
+    bool parseAlertData(const uint8_t* payload, size_t length, uint32_t nowMs, uint32_t ingress);
     bool validatePacket(const uint8_t* data, size_t length);
     void clearAlertCache();
     void clearAlertCacheForCount(uint8_t count);

@@ -528,6 +528,45 @@ void test_malformed_complete_response_is_rejected_without_speed_update() {
     TEST_ASSERT_FALSE(status.speedValid);
 }
 
+void test_coalesced_speed_frames_cannot_supply_a_false_stop() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    fixture.sendResponse("410D00");
+    fixture.sendResponse("410D67\r>");
+
+    SpeedSourceSelector selector;
+    selector.begin(&fixture.runtime, true, nullptr, false);
+    selector.update(fixture.nowMs);
+    TEST_ASSERT_FALSE(selector.selectedSpeed().valid);
+    TEST_ASSERT_EQUAL(ObdFailureReason::COMMAND_RESPONSE, fixture.runtime.snapshot(fixture.nowMs).lastFailure);
+    fixture.sendNextSpeedResponse("410D67\r>");
+    selector.update(fixture.nowMs);
+    TEST_ASSERT_TRUE(selector.selectedSpeed().valid);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, kmhToMph(103.0f), fixture.runtime.snapshot(fixture.nowMs).speedMph);
+}
+
+void test_binary_separator_cannot_hide_a_conflicting_speed() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    const char reply[] = "410D00\0" "410D67\r>";
+    fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(reply), sizeof(reply) - 1);
+    fixture.advance();
+    TEST_ASSERT_FALSE(fixture.runtime.snapshot(fixture.nowMs).speedValid);
+}
+
+void test_mixed_case_searching_gets_the_same_bounded_wait_as_uppercase() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    const uint32_t issuedMs = fixture.startSpeedCommand();
+    fixture.sendResponse("Searching...\r", 100);
+    fixture.update(issuedMs + obd::POLL_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(ObdCommandKind::SPEED, fixture.runtime.snapshot(fixture.nowMs).commandInFlight);
+    fixture.update(issuedMs + obd::SEARCH_EXTENDED_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(ObdFailureReason::COMMAND_TIMEOUT, fixture.runtime.snapshot(fixture.nowMs).lastFailure);
+}
+
 void test_partial_response_completed_before_timeout_is_accepted() {
     Fixture fixture;
     fixture.bootToPolling();
@@ -970,6 +1009,29 @@ void test_initial_no_data_recovers_after_ecu_idle_under_cycle_retry_policy() {
     TEST_ASSERT_GREATER_THAN_UINT32(1, fixture.runtime.getConnectCallCountForTest());
 }
 
+void test_obd_link_loss_during_backoff_immediately_retires_speed_and_allows_retry() {
+    CycleFixture fixture;
+    fixture.validSpeed = true;
+    fixture.runTo(10000);
+    fixture.validSpeed = false;
+    while (fixture.now < 20000 && fixture.runtime.getState() != ObdConnectionState::ERROR_BACKOFF) {
+        fixture.step();
+    }
+    TEST_ASSERT_EQUAL(ObdConnectionState::ERROR_BACKOFF, fixture.runtime.getState());
+    TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.now).speedValid);
+    fixture.runtime.setTestBleConnected(false);
+    fixture.runtime.onBleDisconnect(520);
+    fixture.step();
+    const auto lost = fixture.runtime.snapshot(fixture.now);
+    TEST_ASSERT_FALSE(lost.speedValid);
+    TEST_ASSERT_FALSE(lost.connected);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, lost.state);
+    fixture.validSpeed = true;
+    fixture.runTo(150000);
+    TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.now).speedValid);
+    TEST_ASSERT_GREATER_THAN_UINT32(1, fixture.runtime.getConnectCallCountForTest());
+}
+
 void test_v1_drop_disconnects_obd_in_error_backoff_but_allows_later_recovery() {
     CycleFixture fixture;
     fixture.validSpeed = true;
@@ -1031,6 +1093,7 @@ int main() {
     RUN_TEST(test_cancelled_pair_candidate_cannot_reconnect_or_qualify_after_late_completion);
     RUN_TEST(test_initial_no_data_recovers_without_cancelling_established_obd);
     RUN_TEST(test_initial_no_data_recovers_after_ecu_idle_under_cycle_retry_policy);
+    RUN_TEST(test_obd_link_loss_during_backoff_immediately_retires_speed_and_allows_retry);
     RUN_TEST(test_v1_drop_disconnects_obd_in_error_backoff_but_allows_later_recovery);
     RUN_TEST(test_v1_drop_does_not_retain_a_lost_or_disconnecting_obd_link);
     RUN_TEST(test_cycle_valid_speed_and_later_no_data_recovery_controls);
@@ -1055,6 +1118,9 @@ int main() {
     RUN_TEST(test_proxy_and_v1_contention_block_manual_scan_until_transport_is_available);
     RUN_TEST(test_shutdown_disable_and_restart_clear_session_before_reconnect);
     RUN_TEST(test_malformed_complete_response_is_rejected_without_speed_update);
+    RUN_TEST(test_coalesced_speed_frames_cannot_supply_a_false_stop);
+    RUN_TEST(test_binary_separator_cannot_hide_a_conflicting_speed);
+    RUN_TEST(test_mixed_case_searching_gets_the_same_bounded_wait_as_uppercase);
     RUN_TEST(test_partial_response_completed_before_timeout_is_accepted);
     RUN_TEST(test_searching_response_extends_wait_and_accepts_delayed_elm_reply);
     RUN_TEST(test_first_prompt_ends_poll_response_even_with_more_queued_data);

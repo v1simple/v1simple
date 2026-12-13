@@ -5,6 +5,12 @@
 #include <cstring>
 
 namespace {
+// strtof and strtod also accept hexadecimal and exponent notation. Keep
+// decimal precision flexible, but don't let an exponent underflow to a stop.
+bool isNmeaDecimal(const char* text) {
+    return text && *text && text[std::strspn(text, "+-0123456789.")] == '\0';
+}
+
 bool elapsedExceeded(uint32_t nowMs, uint32_t startMs, uint32_t thresholdMs) {
     return static_cast<uint32_t>(nowMs - startMs) > thresholdMs;
 }
@@ -384,6 +390,9 @@ bool GpsRuntimeModule::parseRmc(char* fields[], size_t fieldCount, uint32_t nowM
         return true;
     }
 
+    if (fields[2][1] != '\0') {
+        return false;
+    }
     if (!fields[3] || fields[3][0] == '\0' || !fields[4] || fields[4][0] == '\0' || !fields[5] ||
         fields[5][0] == '\0' || !fields[6] || fields[6][0] == '\0') {
         return false;
@@ -424,7 +433,7 @@ bool GpsRuntimeModule::parseRmc(char* fields[], size_t fieldCount, uint32_t nowM
 }
 
 bool GpsRuntimeModule::validateNmeaCoordinate(const char* coordText, const char* hemisphereText, bool isLatitude) {
-    if (!coordText || coordText[0] == '\0' || !hemisphereText || hemisphereText[0] == '\0') {
+    if (!isNmeaDecimal(coordText) || !hemisphereText || !hemisphereText[0] || hemisphereText[1]) {
         return false;
     }
 
@@ -464,7 +473,7 @@ bool GpsRuntimeModule::validateNmeaCoordinate(const char* coordText, const char*
 }
 
 bool GpsRuntimeModule::parseFloatStrict(const char* text, float& out) {
-    if (!text || text[0] == '\0') {
+    if (!isNmeaDecimal(text)) {
         return false;
     }
 

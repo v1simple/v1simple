@@ -351,7 +351,9 @@ bool collectNormalizedHexPayload(const char* trimmed, size_t trimmedLen, uint8_t
 Elm327ParseResult parseElm327Response(const char* response, size_t len) {
     Elm327ParseResult result;
 
-    if (response == nullptr || len == 0) {
+    // BLE supplies an explicit length. Never let a NUL hide the rest of a
+    // reply from the line parser, including a conflicting speed measurement.
+    if (response == nullptr || len == 0 || memchr(response, '\0', len)) {
         result.error = true;
         return result;
     }
@@ -423,7 +425,9 @@ Elm327ParseResult parseElm327Response(const char* response, size_t len) {
 }
 
 float decodeSpeedKmh(const Elm327ParseResult& result) {
-    if (!result.valid || result.service != 0x41 || result.pid != 0x0D || result.dataLen < 1) {
+    // Headerless PID 0D has exactly one data byte. Extra bytes can be a
+    // second ECU response whose line separator was lost.
+    if (!result.valid || result.service != 0x41 || result.pid != 0x0D || result.dataLen != 1) {
         return -1.0f;
     }
     return static_cast<float>(result.dataBytes[0]);

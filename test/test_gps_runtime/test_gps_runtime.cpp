@@ -554,6 +554,46 @@ static void injectStoppedSpeed(uint32_t nowMs) {
         "$GPRMC,123519,A,4807.038,N,01131.000,E,000.0,084.4,230394,003.1,W*6E", nowMs));
 }
 
+static void assertMalformedRmcCannotMute(const char* sentence) {
+    resetRuntime();
+    injectGoodQuality(9900);
+    const bool accepted = gpsRuntimeModule.injectNmeaSentenceForTest(sentence, 10000);
+    SpeedSourceSelector selector;
+    selector.begin(nullptr, false, &gpsRuntimeModule, true);
+    selector.update(10000);
+    const auto selected = selector.selectedSpeed();
+    SpeedMuteModule mute;
+    mute.begin(true, 25, 3, 0);
+    TEST_ASSERT_FALSE_MESSAGE(mute.update(selected.speedMph, selected.valid, 10000).shouldMute, sentence);
+    TEST_ASSERT_FALSE(selected.valid);
+    TEST_ASSERT_FALSE(accepted);
+    const auto status = gpsRuntimeModule.snapshot(10000);
+    TEST_ASSERT_EQUAL_UINT32(0, status.checksumFailures);
+    TEST_ASSERT_EQUAL_UINT32(0, status.hardwareSamples);
+    TEST_ASSERT_TRUE(status.qualityFresh);
+}
+
+void test_repeated_rmc_status_cannot_authorize_speed_mute() {
+    // Inserting a pair of identical characters leaves the XOR checksum intact.
+    assertMalformedRmcCannotMute("$GPRMC,123519,AAA,4807.038,N,01131.000,E,000.0,084.4,230394,003.1,W*6E");
+}
+
+void test_repeated_hemisphere_cannot_authorize_speed_mute() {
+    assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,NNN,01131.000,E,000.0,084.4,230394,003.1,W*6E");
+}
+
+void test_non_decimal_nmea_fields_cannot_authorize_speed_mute() {
+    assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,N,01131.000,E,1e-99,084.4,230394,003.1,W*39");
+    assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,N,01131.000,E,0x0,084.4,230394,003.1,W*38");
+    assertMalformedRmcCannotMute("$GPRMC,123519,A,0x0,N,01131.000,E,000.0,084.4,230394,003.1,W*08");
+    TEST_ASSERT_FALSE(gpsRuntimeModule.injectNmeaSentenceForTest(
+        "$GPGGA,123520,4807.038,N,01131.000,E,1,08,9e-1,545.4,M,46.9,M,,*2A", 10100));
+    TEST_ASSERT_EQUAL_UINT32(200, gpsRuntimeModule.snapshot(10100).qualityAgeMs);
+    TEST_ASSERT_TRUE(gpsRuntimeModule.injectNmeaSentenceForTest(
+        "$GNRMC,123519.00,a,4807.038,n,01131.000,e,0,084.4,230394,,,A*76", 10200));
+    TEST_ASSERT_TRUE(gpsRuntimeModule.snapshot(10200).sampleValid);
+}
+
 void test_fresh_rmc_does_not_keep_old_gga_quality_eligible_for_speed_mute() {
     injectGoodQuality(1000);
     SpeedSourceSelector selector;
@@ -711,6 +751,9 @@ int main() {
     RUN_TEST(test_new_gps_speed_can_be_selected_in_the_same_loop);
     RUN_TEST(test_missing_rmc_speed_preserves_fix_without_authorizing_speed_mute);
     RUN_TEST(test_missing_rmc_speed_releases_measured_zero_mute_and_allows_reacquisition);
+    RUN_TEST(test_repeated_rmc_status_cannot_authorize_speed_mute);
+    RUN_TEST(test_repeated_hemisphere_cannot_authorize_speed_mute);
+    RUN_TEST(test_non_decimal_nmea_fields_cannot_authorize_speed_mute);
     RUN_TEST(test_fresh_rmc_does_not_keep_old_gga_quality_eligible_for_speed_mute);
     RUN_TEST(test_quality_expiry_handles_zero_rollover_and_exact_boundary);
     RUN_TEST(test_invalid_gga_cannot_refresh_quality_and_no_fix_gga_cannot_authorize_mute);

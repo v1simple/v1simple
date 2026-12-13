@@ -592,10 +592,13 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
         break;
 
     case ObdConnectionState::POLLING:
-        updatePolling(nowMs);
-        break;
-
     case ObdConnectionState::ERROR_BACKOFF:
+        // Even during backoff, retire the last speed and
+        // hand retries back to the coordinator as soon as the callback drains.
+        if (state_ == ObdConnectionState::POLLING || bleDisconnected_) {
+            updatePolling(nowMs);
+            break;
+        }
         if ((nowMs - stateEnteredMs_) >= obd::ERROR_PAUSE_MS) {
             if (shouldDisconnectAfterPollingError(lastFailure_) &&
                 consecutiveErrors_ >= obd::ERRORS_BEFORE_DISCONNECT) {

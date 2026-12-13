@@ -1059,8 +1059,50 @@ void test_fallback_shorter_text_clears_previous_text_extent() {
     TEST_ASSERT_EQUAL_UINT16_ARRAY(pixels->getFramebuffer(), after.data(), after.size());
 }
 
+void test_live_card_at_millis_zero_keeps_its_grace_window() {
+    settings.slotAlertPersistSec[0] = 2;
+    mockMillis = 0;
+    const auto p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
+    const auto b = AlertData::create(BAND_K, DIR_REAR, 0, 3, 24150, true, false);
+    AlertData both[] = {p, b};
+    display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), both, 2, p, false);
+    const auto& cards = display.ut_elementCaches().cards;
+    TEST_ASSERT_EQUAL_INT(1, cards.lastDrawnCount);
+    mockMillis = 1;
+    display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), both, 1, p, false);
+    TEST_ASSERT_TRUE(cards.lastDrawnPositions[0].isGraced);
+    TEST_ASSERT_FALSE(display.secondaryCardRefreshDue(2000));
+    TEST_ASSERT_TRUE(display.secondaryCardRefreshDue(2001));
+    settings.slotAlertPersistSec[0] = 0;
+}
+
+void test_exact_card_assignment_wins_over_neighboring_frequency_fallback() {
+    settings.slotAlertPersistSec[0] = 2;
+    auto a = AlertData::create(BAND_K, DIR_FRONT, 4, 0, 24124, true, false);
+    auto b = AlertData::create(BAND_K, DIR_REAR, 0, 3, 24126, true, false);
+    auto p = AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700, true, true);
+    a.v1Index = 1;
+    b.v1Index = 2;
+    p.v1Index = 3;
+    AlertData before[] = {a, b, p};
+    display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), before, 3, p, false);
+    ++mockMillis;
+    p.v1Index = 1;
+    AlertData after[] = {p, b};
+    display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), after, 2, p, false);
+    const auto& cards = display.ut_elementCaches().cards;
+    TEST_ASSERT_EQUAL_INT(2, cards.lastDrawnCount);
+    TEST_ASSERT_EQUAL_UINT32(24124, cards.slots[0].alert.frequency);
+    TEST_ASSERT_EQUAL_UINT32(24126, cards.slots[1].alert.frequency);
+    TEST_ASSERT_TRUE(cards.lastDrawnPositions[0].isGraced);
+    TEST_ASSERT_FALSE(cards.lastDrawnPositions[1].isGraced);
+    settings.slotAlertPersistSec[0] = 0;
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_exact_card_assignment_wins_over_neighboring_frequency_fallback);
+    RUN_TEST(test_live_card_at_millis_zero_keeps_its_grace_window);
     RUN_TEST(test_empty_card_clear_is_noop_when_no_cards_were_drawn);
     RUN_TEST(test_card_clear_repaints_and_resets_previous_drawn_card_state);
     RUN_TEST(test_same_k_card_repaints_when_v1_reclassifies_it_as_photo);

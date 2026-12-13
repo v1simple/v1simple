@@ -80,10 +80,20 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
             restoreSent_ = false;
             pendingRestoreMuteVolume_ = 0;
             fadeActive_ = false;
-            // A delayed restoration must still let the new threat sound before
-            // fading again; do not immediately consume an already elapsed delay.
-            const unsigned long delay = static_cast<unsigned long>(s.alertVolumeFadeDelaySec) * 1000UL;
-            if (ctx.hasAlert && (ctx.now - alertStartMs_) >= delay) alertStartMs_ = ctx.now;
+            if (clearedDuringRestore_) {
+                // The clear already reached policy, so a returning alert
+                // needs a fresh encounter even at the same frequency.
+                resetSessionState();
+            } else {
+                // Time spent waiting at reduced volume is not part of the
+                // configured full-volume interval for a new threat.
+                const unsigned long delay = static_cast<unsigned long>(s.alertVolumeFadeDelaySec) * 1000UL;
+                if (ctx.hasAlert && (stillReducedDuringRestore_ || static_cast<uint32_t>(ctx.now - alertStartMs_) >= delay))
+                    alertStartMs_ = ctx.now;
+            }
+            stillReducedDuringRestore_ = false;
+        } else if (ctx.currentVolume < pendingRestoreVolume_) {
+            stillReducedDuringRestore_ = true;
         }
     }
 
@@ -110,8 +120,9 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
         const bool retryRestore = restoreInFlight;
         const bool shouldRestore = (originalVolume_ != 0xFF) && (firstRestoreAttempt || retryRestore);
         if (shouldRestore) {
+            clearedDuringRestore_ = true;
             const bool retryWindowOpen =
-                (lastRestoreAttemptMs_ == 0) || ((ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS);
+                firstRestoreAttempt || static_cast<uint32_t>(ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS;
             if (!retryWindowOpen) {
                 return action;
             }
@@ -151,7 +162,7 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
         const bool retryRestore = restoreInFlight;
         if (originalVolume_ != 0xFF && (firstRestoreAttempt || retryRestore)) {
             const bool retryWindowOpen =
-                (lastRestoreAttemptMs_ == 0) || ((ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS);
+                firstRestoreAttempt || static_cast<uint32_t>(ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS;
             if (!retryWindowOpen) {
                 return action;
             }
@@ -212,6 +223,8 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
             pendingRestoreMuteVolume_ = originalMuteVolume_;
             lastRestoreAttemptMs_ = ctx.now;
         }
+        // Only a wait observed during this threat can postpone its delay.
+        stillReducedDuringRestore_ = false;
         alertStartMs_ = now;
         fadeActive_ = false;
         commandSent_ = false;
@@ -225,7 +238,7 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
     // A new threat can remain live while its accepted restore is rejected or
     // deferred by the detector. Service that obligation before any later fade.
     if (pendingRestoreVolume_ != 0xFF) {
-        if ((ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS) {
+        if (static_cast<uint32_t>(ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS) {
             lastRestoreAttemptMs_ = ctx.now;
             action.type = VolumeFadeAction::Type::RESTORE;
             action.restoreVolume = pendingRestoreVolume_;
@@ -235,7 +248,8 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
     }
 
     // First alert in session - capture baseline volumes and start timer
-    if (alertStartMs_ == 0) {
+    // Zero is a valid clock reading. The captured baseline owns the session.
+    if (originalVolume_ == 0xFF) {
         alertStartMs_ = now;
         if (hintBaselineVolume_ != 0xFF && ctx.currentVolume < hintBaselineVolume_) {
             // Pre-quiet just restored but V1 hasn't echoed back yet.
@@ -258,7 +272,7 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
 
     // Check if it's time to fade down
     unsigned long fadeDelayMs = static_cast<unsigned long>(s.alertVolumeFadeDelaySec) * 1000UL;
-    if (!commandSent_ && (now - alertStartMs_) >= fadeDelayMs) {
+    if (!commandSent_ && static_cast<uint32_t>(now - alertStartMs_) >= fadeDelayMs) {
         // Clamp fade to at least 1, including configured 0. At zero, V1
         // image1 mute feedback would trigger a restore/reset/re-fade cycle.
         uint8_t fadeVol = std::max<uint8_t>(1, s.alertVolumeFadeVolume);
@@ -302,6 +316,8 @@ void VolumeFadeModule::resetSessionState() {
     fadeActive_ = false;
     commandSent_ = false;
     restoreLogEmitted_ = false;
+    clearedDuringRestore_ = false;
+    stillReducedDuringRestore_ = false;
     lastRestoreAttemptMs_ = 0;
     seenCount_ = 0;
     nextSeenFrequency_ = 0;

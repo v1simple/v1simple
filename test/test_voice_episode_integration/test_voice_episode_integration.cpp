@@ -255,6 +255,30 @@ void test_coalesced_clear_discards_old_pending_secondary_before_new_priority() {
     TEST_ASSERT_EQUAL_UINT(3, attemptedFrequencies.size());
 }
 
+void test_short_laser_during_unavailable_radar_retry_gets_its_own_attempt() {
+    VoiceRuntime runtime;
+    playbackResult = AudioPlaybackResult::Unavailable;
+    runtime.alert(10000);
+    runtime.present(10000);
+    const auto episode = runtime.parser.alertLifetime();
+    TEST_ASSERT_EQUAL_UINT(1, attemptedBands.size());
+
+    playbackResult = AudioPlaybackResult::Accepted;
+    runtime.alert(10100);
+    runtime.present(10100);
+    TEST_ASSERT_EQUAL_UINT(1, attemptedBands.size()); // Same radar retains retry backoff.
+    runtime.laser(10200);
+    runtime.present(10200);
+    TEST_ASSERT_EQUAL_UINT32(episode, runtime.parser.alertLifetime());
+    TEST_ASSERT_EQUAL_UINT(2, attemptedBands.size());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(AlertBand::LASER), static_cast<int>(attemptedBands.back()));
+    runtime.laser(10300);
+    runtime.present(10300);
+    runtime.laser(10400, false);
+    runtime.present(10400);
+    TEST_ASSERT_EQUAL_UINT(2, attemptedBands.size());
+}
+
 void test_new_encounter_does_not_inherit_unavailable_audio_retry_delay() {
     VoiceRuntime runtime;
     playbackResult = AudioPlaybackResult::Unavailable;
@@ -504,6 +528,7 @@ int main() {
     RUN_TEST(test_continuing_encounter_preserves_dedup_and_frequency_change_cooldown);
     RUN_TEST(test_pending_busy_retry_keeps_its_deadline_within_one_encounter);
     RUN_TEST(test_coalesced_clear_discards_old_pending_secondary_before_new_priority);
+    RUN_TEST(test_short_laser_during_unavailable_radar_retry_gets_its_own_attempt);
     RUN_TEST(test_new_encounter_does_not_inherit_unavailable_audio_retry_delay);
     RUN_TEST(test_busy_secondary_yields_to_short_laser_before_its_retry_deadline);
     RUN_TEST(test_failed_secondary_start_yields_to_current_priority_without_dedup);

@@ -1032,6 +1032,42 @@ void test_new_profile_supersedes_long_pending_speed_restore_including_zero() {
     }
 }
 
+void test_reappearing_same_frequency_rearms_while_clear_restore_is_pending() {
+    startActiveFade();
+    clearAlert(13000);
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(13000, &fade));
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+
+    // A separate policy pass has already consumed the clear. The same
+    // frequency returns before the restored volume reaches the parser.
+    alert(13020);
+    quiet.executeVolumeFade(13020, &fade);
+    volume(6, 2, 13100);
+    alert(13100);
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(13100, &fade));
+    alert(15099);
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(15099, &fade));
+    alert(15100);
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(15100, &fade));
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+}
+
+void test_restoring_late_in_delay_does_not_immediately_refade_a_new_threat() {
+    startActiveFade();
+    feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0x00, 0x22, 0x80}, 13000);
+    ble.nextVolumeSendResult = SendResult::NOT_YET;
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(13000, &fade));
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(14800, &fade));
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    volume(6, 2, 14900);
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(14900, &fade));
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(15000, &fade));
+    TEST_ASSERT_FALSE(quiet.executeVolumeFade(16899, &fade));
+    TEST_ASSERT_TRUE(quiet.executeVolumeFade(16900, &fade));
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+}
+
 void test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile() {
     startActiveFade();
     feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0x00, 0x22, 0x80}, 13000);
@@ -1892,6 +1928,8 @@ int main() {
     RUN_TEST(test_live_new_threat_restore_retries_until_complete_pair_after_long_holdoff);
     RUN_TEST(test_invalid_speed_restore_survives_same_detector_reconnect_without_default_confirmation);
     RUN_TEST(test_new_profile_supersedes_long_pending_speed_restore_including_zero);
+    RUN_TEST(test_reappearing_same_frequency_rearms_while_clear_restore_is_pending);
+    RUN_TEST(test_restoring_late_in_delay_does_not_immediately_refade_a_new_threat);
     RUN_TEST(test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile);
     RUN_TEST(test_pending_new_threat_restore_yields_to_proxy_and_changed_detector);
     RUN_TEST(test_coalesced_clear_and_same_frequency_rearms_fade);

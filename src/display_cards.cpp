@@ -76,34 +76,36 @@ SecondaryCardFrame evolveSecondaryCardState(CardsRenderCache& cache, const Alert
     std::array<bool, 15> alertClaimed{};
     const int trackedAlertCount = std::min(alertCount, static_cast<int>(alertClaimed.size()));
     bool slotIsLive[2]{};
-    for (int c = 0; c < 2; ++c) {
-        CardSlot& slot = cache.slots[c];
-        if (slot.lastSeen == 0) continue;
-        int matchedAlert = -1;
-        for (int pass = 0; alerts && pass < 2 && matchedAlert < 0; ++pass) {
+    // Reserve all exact matches before allowing either slot to claim a
+    // nearby row. Otherwise the first slot can steal the second slot's row
+    // and leave a dim duplicate of that same alert.
+    for (int pass = 0; alerts && pass < 2; ++pass) {
+        for (int c = 0; c < 2; ++c) {
+            CardSlot& slot = cache.slots[c];
+            if (!slot.alert.isValid || slotIsLive[c]) continue;
             for (int i = 0; i < trackedAlertCount; ++i) {
-                if (alertClaimed[static_cast<size_t>(i)]) continue;
+                if (alertClaimed[static_cast<size_t>(i)] || !alerts[i].isValid) continue;
                 const bool matches = pass == 0 ? alertsIdentityMatch(slot.alert, alerts[i])
                                                : alertsContinuityMatch(slot.alert, alerts[i]);
-                if (matches) {
-                    matchedAlert = i;
-                    break;
-                }
+                if (!matches) continue;
+                alertClaimed[static_cast<size_t>(i)] = true;
+                slot.alert = alerts[i];
+                slot.lastSeen = now;
+                slotIsLive[c] = true;
+                break;
             }
         }
-        const bool stillExists = matchedAlert >= 0;
-        if (stillExists) {
-            alertClaimed[static_cast<size_t>(matchedAlert)] = true;
-            slot.alert = alerts[matchedAlert];
-            slot.lastSeen = now;
-        }
+    }
+    for (int c = 0; c < 2; ++c) {
+        CardSlot& slot = cache.slots[c];
+        if (!slot.alert.isValid) continue;
         // Refresh first: continuity jitter can move this slot onto the new priority.
         if (alertMatchesPriority(slot.alert, priority) ||
-            (!stillExists && (expireForVisualPreview || gracePeriodMs == 0 ||
+            (!slotIsLive[c] && (expireForVisualPreview || gracePeriodMs == 0 ||
                              static_cast<uint32_t>(now - slot.lastSeen) > gracePeriodMs))) {
             slot = CardSlot();
+            slotIsLive[c] = false;
         }
-        slotIsLive[c] = stillExists && slot.lastSeen > 0;
     }
 
     for (int i = 0; alerts && i < alertCount; ++i) {
@@ -112,7 +114,7 @@ SecondaryCardFrame evolveSecondaryCardState(CardsRenderCache& cache, const Alert
         if (!alreadyClaimed) {
             int target = -1;
             for (int c = 0; c < 2; ++c) {
-                if (cache.slots[c].lastSeen == 0) {
+                if (!cache.slots[c].alert.isValid) {
                     target = c;
                     break;
                 }
@@ -154,14 +156,14 @@ SecondaryCardFrame evolveSecondaryCardState(CardsRenderCache& cache, const Alert
         if (priorityChanged && oldPriorityGone && !sameBogeyJitter && cache.lastPriority.band != BAND_LASER) {
             bool found = false;
             for (const CardSlot& slot : cache.slots) {
-                if (slot.lastSeen > 0 && alertsContinuityMatch(slot.alert, cache.lastPriority)) {
+                if (slot.alert.isValid && alertsContinuityMatch(slot.alert, cache.lastPriority)) {
                     found = true;
                     break;
                 }
             }
             if (!found) {
                 for (CardSlot& slot : cache.slots) {
-                    if (slot.lastSeen == 0) {
+                    if (!slot.alert.isValid) {
                         slot.alert = cache.lastPriority;
                         slot.lastSeen = now;
                         break;
@@ -176,7 +178,7 @@ SecondaryCardFrame evolveSecondaryCardState(CardsRenderCache& cache, const Alert
     cache.expiryPending = false;
     cache.nextExpiryMs = 0;
     for (int c = 0; c < 2 && frame.count < 2; ++c) {
-        if (cache.slots[c].lastSeen == 0 || alertMatchesPriority(cache.slots[c].alert, priority)) continue;
+        if (!cache.slots[c].alert.isValid || alertMatchesPriority(cache.slots[c].alert, priority)) continue;
         SecondaryCardFrameEntry& entry = frame.cards[frame.count++];
         entry.slot = c;
         entry.bars = DisplayVisualContract::alertMeterBars(cache.slots[c].alert);

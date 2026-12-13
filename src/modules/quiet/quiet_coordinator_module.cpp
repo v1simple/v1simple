@@ -185,7 +185,7 @@ SendResult QuietCoordinatorModule::sendMuteResult(QuietOwner owner, bool muted) 
             // Never release a later manual mute as though it were our own.
             inTheBoxOwnsMute_ = false;
             inTheBoxMuteConfirmed_ = false;
-            recordInTheBoxManualOverride();
+            recordInTheBoxManualOverride(static_cast<uint32_t>(millis()));
             inTheBoxInsidePending_ = false;
             inTheBoxCommandPending_ = false;
             inTheBoxAttempted_ = false;
@@ -195,11 +195,29 @@ SendResult QuietCoordinatorModule::sendMuteResult(QuietOwner owner, bool muted) 
     return result;
 }
 
-void QuietCoordinatorModule::recordInTheBoxManualOverride() {
+InTheBoxDecision QuietCoordinatorModule::observeInTheBoxTable(uint32_t nowMs) {
+    // A newer lamp image can contradict an otherwise recent complete table.
+    if (!ble_->hasContinuousV1AlertInput() || !parser_->hasFreshAlertTable(nowMs) ||
+        !parser_->canPresentRadarTable()) return {};
+    const auto& alerts = parser_->getAllAlerts();
+    return inTheBox_.process(inTheBoxSettings_, alerts.data(), static_cast<size_t>(parser_->getAlertCount()),
+                             (parser_->getDisplayState().activeBands & BAND_LASER) != 0);
+}
+
+void QuietCoordinatorModule::recordInTheBoxManualOverride(uint32_t nowMs) {
     // Capture the target at the decision, even if both the tap and a clear
     // arrive between policy ticks. Matching detail may follow a lamp-only tap.
     inTheBoxManualOverride_ = parser_ && parser_->hasManualMuteTarget();
-    if (inTheBoxManualOverride_) inTheBoxManualOverrideLifetime_ = parser_->manualMuteLifetime();
+    if (!inTheBoxManualOverride_) return;
+    inTheBoxManualOverrideLifetime_ = parser_->manualMuteLifetime();
+    // This table may have arrived after the last policy tick. Remember its
+    // encounters without acting on them so the next tick cannot undo a tap
+    // or a phone's mute merely because local control resumed.
+    const uint32_t lifetime = parser_->alertLifetime();
+    if (inTheBoxLifetimeKnown_ && lifetime != inTheBoxLifetime_) inTheBox_.reset();
+    inTheBoxLifetime_ = lifetime;
+    inTheBoxLifetimeKnown_ = true;
+    (void)observeInTheBoxTable(nowMs);
 }
 
 void QuietCoordinatorModule::cancelInTheBoxCommand() {
@@ -258,7 +276,7 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
         inTheBoxOwnsMute_ = false;
         inTheBoxInsidePending_ = false;
         inTheBoxCommandPending_ = false;
-        recordInTheBoxManualOverride();
+        recordInTheBoxManualOverride(nowMs);
         inTheBoxAttempted_ = false;
         if (presentation_.activeMuteOwner == QuietOwner::InTheBox)
             presentation_.activeMuteOwner = QuietOwner::None;
@@ -314,27 +332,15 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
         // either would override newly observed detector behavior.
         inTheBoxOwnsMute_ = false;
         inTheBoxMuteConfirmed_ = false;
-        recordInTheBoxManualOverride();
+        recordInTheBoxManualOverride(nowMs);
         if (presentation_.activeMuteOwner == QuietOwner::InTheBox)
             presentation_.activeMuteOwner = QuietOwner::None;
     }
 
-    InTheBoxDecision decision;
-    // A newer lamp image can contradict an otherwise recent complete table.
-    const bool fresh = !inTheBoxSuspended_ && ble_->hasContinuousV1AlertInput() &&
-                       parser_->hasFreshAlertTable(nowMs) && parser_->canPresentRadarTable();
-    if (fresh) {
-        const auto& alerts = parser_->getAllAlerts();
-        decision = inTheBox_.process(inTheBoxSettings_, alerts.data(),
-                                     static_cast<size_t>(parser_->getAlertCount()),
-                                     (state.activeBands & BAND_LASER) != 0);
-        inTheBoxInsidePending_ = decision.anyInsideUnmuteEligible &&
-                                (inTheBoxInsidePending_ || decision.newInsideUnmute);
-    } else {
-        // Missing/stale data may release our mute, never create a new mute or
-        // an explicit inside-unmute. Keep encounter history through gaps.
-        inTheBoxInsidePending_ = false;
-    }
+    // Missing/stale data may release our mute, but cannot trigger inside-unmute.
+    const auto decision = inTheBoxSuspended_ ? InTheBoxDecision{} : observeInTheBoxTable(nowMs);
+    inTheBoxInsidePending_ = decision.anyInsideUnmuteEligible &&
+                            (inTheBoxInsidePending_ || decision.newInsideUnmute);
 
     bool haveTarget = false;
     bool targetMute = false;

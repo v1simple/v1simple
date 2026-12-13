@@ -77,7 +77,7 @@ class DisplayPipelineModule {
     bool lastPresentedAlpEventActive_ = false;
     uint32_t alpHoldRefreshDeadlineMs_ = 0;
     uint32_t alpPersistRefreshDeadlineMs_ = 0;
-    uint32_t v1PersistRefreshDeadlineMs_ = 0;
+    bool v1HoldPresented_ = false;
     uint32_t lastV1ClearRevision_ = 0;
     bool radarDetailPaused_ = false;
     bool shouldPauseRadarDetail(uint32_t nowMs) const;

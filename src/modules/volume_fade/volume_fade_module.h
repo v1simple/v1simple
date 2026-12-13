@@ -125,6 +125,8 @@ class VolumeFadeModule {
     uint8_t pendingRestoreMuteVolume_ = 0;
     unsigned long lastRestoreAttemptMs_ = 0;
     bool restoreSent_ = false;
+    bool clearedDuringRestore_ = false;
+    bool stillReducedDuringRestore_ = false;
     uint32_t restoreSentSession_ = 0;
     uint32_t restoreSentIngress_ = 0;
     static constexpr unsigned long RESTORE_RETRY_MIN_INTERVAL_MS = 75;

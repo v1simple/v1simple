@@ -118,7 +118,8 @@ class QuietCoordinatorModule {
     void refreshPendingState();
     void resetInTheBoxSession();
     void cancelInTheBoxCommand();
-    void recordInTheBoxManualOverride();
+    void recordInTheBoxManualOverride(uint32_t nowMs);
+    InTheBoxDecision observeInTheBoxTable(uint32_t nowMs);
     bool consumeFadeAlertEnd();
     void setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume);
     void noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary);

@@ -165,12 +165,10 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
                                   v1Alerts.priority.band, static_cast<uint16_t>(v1Alerts.priority.frequency),
                                   v1Alerts.priority.band == BAND_K && v1Alerts.priority.photoType != 0)
                             : 0;
-    // An unheard secondary/escalation was selected under the old priority.
-    // Re-evaluate it before its retry deadline when priority changes; otherwise
-    // accepting it could restart the cooldown and silence a short new threat.
-    if (hasPendingVoiceAction_ &&
-        (pendingVoicePriorityId_ != priorityId ||
-         !pendingVoiceActionStillCurrent(pendingVoiceAction_, v1Alerts))) {
+    // Retry delays belong to the priority that triggered the attempt. A brief
+    // new priority (such as laser over radar) can end before that delay expires.
+    if ((voiceRetryScheduled_ && pendingVoicePriorityId_ != priorityId) ||
+        (hasPendingVoiceAction_ && !pendingVoiceActionStillCurrent(pendingVoiceAction_, v1Alerts))) {
         hasPendingVoiceAction_ = false;
         voiceRetryScheduled_ = false;
         nextVoiceAttemptMs_ = 0;
@@ -198,16 +196,15 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
 
     const AudioPlaybackResult playbackResult = playback_.submit(voiceAction, settingsRef, voicePlaybackReceipt_);
 
+    pendingVoicePriorityId_ = priorityId;
     if (playbackResult == AudioPlaybackResult::Accepted) {
         pendingVoiceAction_ = voiceAction;
-        pendingVoicePriorityId_ = priorityId;
         hasPendingVoiceAction_ = true;
         awaitingVoicePlayback_ = true;
         voiceAcceptedAtMs_ = nowMs;
         (void)settleVoicePlayback(nowMs); // Also handles a worker that already finished.
     } else if (playbackResult == AudioPlaybackResult::Busy) {
         pendingVoiceAction_ = voiceAction;
-        pendingVoicePriorityId_ = priorityId;
         hasPendingVoiceAction_ = true;
         voiceRetryScheduled_ = true;
         nextVoiceAttemptMs_ = nowMs + VOICE_RETRY_INTERVAL_MS;

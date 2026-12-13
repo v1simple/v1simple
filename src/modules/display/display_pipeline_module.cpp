@@ -83,7 +83,7 @@ void DisplayPipelineModule::begin(const DisplayPipelineDependencies& dependencie
     lastPresentedAlpEventActive_ = false;
     alpHoldRefreshDeadlineMs_ = 0;
     alpPersistRefreshDeadlineMs_ = 0;
-    v1PersistRefreshDeadlineMs_ = 0;
+    v1HoldPresented_ = false;
     lastV1ClearRevision_ = 0;
     radarDetailPaused_ = false;
     lastAlpEndRevision_ = 0;
@@ -195,13 +195,21 @@ bool DisplayPipelineModule::shouldPauseRadarDetail(uint32_t nowMs) const {
 }
 
 bool DisplayPipelineModule::v1PresentationRefreshDue(uint32_t nowMs) const {
-    return (v1PersistRefreshDeadlineMs_ != 0 &&
-            static_cast<int32_t>(nowMs - v1PersistRefreshDeadlineMs_) >= 0) ||
-           shouldPauseRadarDetail(nowMs) != radarDetailPaused_;
+    // The latch owns the original clear time. Apply the current hold window
+    // even after a same-slot edit, including when expiry lands on tick zero.
+    if (v1HoldPresented_) {
+        const int slot = settings_->get().activeSlot;
+        if (slot != lastPersistenceSlot_ ||
+            !alertPersistence_->shouldShowPersisted(nowMs, settings_->getSlotAlertPersistSec(slot) * 1000UL)) {
+            return true;
+        }
+    }
+    return shouldPauseRadarDetail(nowMs) != radarDetailPaused_;
 }
 
 RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Settings& settingsRef) {
     V1Snapshot v1;
+    v1HoldPresented_ = false;
     if (ble_->isConnected()) {
         v1.state = parser_->getDisplayState();
         radarDetailPaused_ = shouldPauseRadarDetail(nowMs);
@@ -217,7 +225,6 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
             }
             lastPersistenceSlot_ = settingsRef.activeSlot;
             alertPersistence_->clearPersistence();
-            v1PersistRefreshDeadlineMs_ = 0;
         }
 
         const uint8_t persistSec = settings_->getSlotAlertPersistSec(settingsRef.activeSlot);
@@ -226,12 +233,9 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
             lastV1ClearRevision_ = cleared.revision;
             if (!hasAlerts) {
                 alertPersistence_->clearPersistence();
-                v1PersistRefreshDeadlineMs_ = 0;
                 if (cleared.alert.isValid && persistSec > 0) {
                     alertPersistence_->setPersistedAlert(cleared.alert);
                     alertPersistence_->startPersistence(cleared.clearedAtMs);
-                    v1PersistRefreshDeadlineMs_ = std::max<uint32_t>(
-                        1, cleared.clearedAtMs + static_cast<uint32_t>(persistSec) * 1000UL);
                 }
             }
         }
@@ -242,31 +246,22 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
             alertPersistence_->setPersistedAlert(v1.priority);
         } else if (displayRadar) {
             alertPersistence_->clearPersistence();
-            v1PersistRefreshDeadlineMs_ = 0;
         }
         AlertData persistedAlert = alertPersistence_->getPersistedAlert();
-        bool showPersistedAlert = false;
         if (!hasAlerts) {
             if (persistSec > 0 && persistedAlert.isValid) {
                 alertPersistence_->startPersistence(nowMs);
                 const unsigned long persistWindowMs = static_cast<unsigned long>(persistSec) * 1000UL;
                 if (alertPersistence_->shouldShowPersisted(nowMs, persistWindowMs)) {
-                    showPersistedAlert = true;
-                    if (v1PersistRefreshDeadlineMs_ == 0) {
-                        v1PersistRefreshDeadlineMs_ = std::max<uint32_t>(1, nowMs + persistWindowMs);
-                    }
+                    v1HoldPresented_ = true;
                 } else {
                     alertPersistence_->clearPersistence();
                     persistedAlert = AlertData{};
-                    v1PersistRefreshDeadlineMs_ = 0;
                 }
             } else {
                 alertPersistence_->clearPersistence();
                 persistedAlert = AlertData{};
-                v1PersistRefreshDeadlineMs_ = 0;
             }
-        } else {
-            v1PersistRefreshDeadlineMs_ = 0;
         }
 
         const bool presentRows = showTable && hasAlerts && !radarDetailPaused_;
@@ -275,8 +270,8 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
         v1.hasRenderablePriority = hasRenderablePriority && (!radarDetailPaused_ || (v1.state.activeBands & BAND_LASER));
         v1.radarDetailPaused = radarDetailPaused_;
         v1.hasDisplayRadar = displayRadar;
-        v1.hasPersistedAlert = showPersistedAlert;
-        v1.persistedAlert = showPersistedAlert ? persistedAlert : AlertData{};
+        v1.hasPersistedAlert = v1HoldPresented_;
+        v1.persistedAlert = v1HoldPresented_ ? persistedAlert : AlertData{};
     } else {
         radarDetailPaused_ = false;
         v1.state = sanitizeDisconnectedState(parser_->getDisplayState());

@@ -63,6 +63,25 @@ void setUp() {
 
 void tearDown() {}
 
+void test_alert_at_clock_zero_keeps_its_original_fade_deadline() {
+    TEST_ASSERT_FALSE(gModule.process(makeCtx(0, 24150, false)).hasAction());
+    TEST_ASSERT_FALSE(gModule.process(makeCtx(1999, 24150, false)).hasAction());
+    TEST_ASSERT_EQUAL(VolumeFadeAction::Type::FADE_DOWN, gModule.process(makeCtx(2000, 24150, false)).type);
+}
+
+void test_restore_at_clock_zero_observes_retry_spacing() {
+    TEST_ASSERT_FALSE(gModule.process(makeCtx(UINT32_MAX - 3000u, 24150, false)).hasAction());
+    TEST_ASSERT_EQUAL(VolumeFadeAction::Type::FADE_DOWN,
+                      gModule.process(makeCtx(UINT32_MAX - 1000u, 24150, false)).type);
+    auto clear = makeCtx(0, 0, false, 1);
+    clear.hasAlert = false;
+    TEST_ASSERT_EQUAL(VolumeFadeAction::Type::RESTORE, gModule.process(clear).type);
+    clear.now = 74;
+    TEST_ASSERT_FALSE(gModule.process(clear).hasAction());
+    clear.now = 75;
+    TEST_ASSERT_EQUAL(VolumeFadeAction::Type::RESTORE, gModule.process(clear).type);
+}
+
 void test_new_laser_releases_active_fade() {
     startFadedKbandSession();
 
@@ -133,6 +152,8 @@ void test_priority_changed_during_delay_does_not_undo_its_own_fade() {
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_priority_changed_during_delay_does_not_undo_its_own_fade);
+    RUN_TEST(test_alert_at_clock_zero_keeps_its_original_fade_deadline);
+    RUN_TEST(test_restore_at_clock_zero_observes_retry_spacing);
     RUN_TEST(test_new_laser_releases_active_fade);
     RUN_TEST(test_new_frequency_still_releases_active_fade);
     RUN_TEST(test_laser_at_session_start_is_not_a_release);

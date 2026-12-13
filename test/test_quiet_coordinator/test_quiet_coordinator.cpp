@@ -279,8 +279,42 @@ void test_speed_restore_uses_wire_boundary_when_feedback_precedes_ack() {
     TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
 }
 
+void test_inside_alert_already_present_at_manual_mute_or_phone_handoff_cannot_undo_it() {
+    for (bool phone : {true, false}) {
+        setUp();
+        ble.setConnected(true);
+        V1InTheBoxSettings settings;
+        settings.bands[2].unmuteInside = true;
+        module.setInTheBoxSettings(settings, ble.sessionGeneration());
+        parser.displayOnObservationValue.available = true;
+        module.processInTheBox(90);
+        const auto report = [](uint32_t mhz) {
+            parser.setAlerts({AlertData::create(BAND_K, DIR_FRONT, 4, 0, mhz, true, true)});
+        };
+        report(24150);
+        if (phone) {
+            ble.setProxyConnected(true);
+            module.processInTheBox(100);
+            ble.setProxyConnected(false);
+        } else {
+            TEST_ASSERT_TRUE(module.sendMute(QuietOwner::TapGesture, true));
+        }
+        const int manualCalls = phone ? 0 : 1;
+        parser.state.softMuted = true;
+        report(24152); // Same encounter, with receiver jitter.
+        module.processInTheBox(110);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(manualCalls, ble.setMuteCalls, phone ? "phone" : "tap");
+
+        report(24200); // A distinct inside encounter can still request unmute.
+        module.processInTheBox(120);
+        TEST_ASSERT_EQUAL_INT(manualCalls + 1, ble.setMuteCalls);
+        TEST_ASSERT_FALSE(ble.lastMuteValue);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_inside_alert_already_present_at_manual_mute_or_phone_handoff_cannot_undo_it);
     RUN_TEST(test_speed_restore_uses_wire_boundary_when_feedback_precedes_ack);
     RUN_TEST(test_speed_drop_harvests_ack_even_when_volume_feedback_arrives_first);
     RUN_TEST(test_speed_reversal_cancels_pending_drop_before_restoring_baseline);

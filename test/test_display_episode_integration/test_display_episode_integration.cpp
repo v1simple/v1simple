@@ -236,8 +236,27 @@ void test_coalesced_disjoint_display_and_table_clear_discard_old_hold() {
     TEST_ASSERT_FALSE(runtime.persistence.getPersistedAlert().isValid);
 }
 
+void test_same_slot_hold_duration_change_reschedules_from_original_clear() {
+    for (uint8_t seconds : {1, 5}) {
+        DisplayRuntime runtime;
+        runtime.settings.slotAlertPersistSec[0] = 3;
+        runtime.alert(10000);
+        runtime.clear(10100);
+        runtime.present(10100);
+        runtime.settings.slotAlertPersistSec[0] = seconds;
+        runtime.admit(10500);
+        const uint32_t expiry = 10100u + seconds * 1000u;
+        TEST_ASSERT_FALSE(runtime.pipeline.v1PresentationRefreshDue(expiry - 1));
+        TEST_ASSERT_TRUE(runtime.pipeline.v1PresentationRefreshDue(expiry));
+        runtime.pipeline.refreshBlinkTick(expiry);
+        TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, runtime.display.lastRenderFrame.primaryKind);
+        TEST_ASSERT_FALSE(runtime.pipeline.v1PresentationRefreshDue(expiry + 1));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_same_slot_hold_duration_change_reschedules_from_original_clear);
     RUN_TEST(test_conflicting_display_clears_both_rows_and_hold_but_later_laser_can_persist);
     RUN_TEST(test_coalesced_disjoint_display_and_table_clear_discard_old_hold);
     RUN_TEST(test_batched_completed_encounter_retains_priority_until_original_expiry);

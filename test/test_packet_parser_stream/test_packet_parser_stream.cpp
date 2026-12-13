@@ -727,6 +727,27 @@ void test_alert_stream_stale_row_not_reused_for_completion() {
     assertContainsFrequencies(parser, 24150, 33800);
 }
 
+void test_alert_assembly_deadline_includes_final_row_and_zero_timestamp() {
+    const auto first = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 3, 24150, 0x90, 0, 0x24, 0x80));
+    const auto second = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(2, 3, 33800, 0xA0, 0, 0x22, 0));
+    const auto last = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(3, 3, 34700, 0xB0, 0, 0x22, 0));
+    for (uint32_t start : {0u, 100u, UINT32_MAX - 900u}) {
+        for (uint32_t elapsed : {1800u, 1801u}) {
+            PacketParser parser;
+            TEST_ASSERT_TRUE(parsePacket(parser, first, start));
+            TEST_ASSERT_TRUE(parsePacket(parser, first, start + 600));
+            TEST_ASSERT_TRUE(parsePacket(parser, second, start + 1200));
+            TEST_ASSERT_TRUE(parsePacket(parser, last, start + elapsed));
+            // All individual rows remain fresh, but the total assembly has a separate deadline.
+            TEST_ASSERT_EQUAL_UINT32(elapsed == 1800 ? 3 : 0, parser.getAlertCount());
+            TEST_ASSERT_TRUE(parsePacket(parser, first, start + 2000));
+            TEST_ASSERT_TRUE(parsePacket(parser, second, start + 2001));
+            TEST_ASSERT_TRUE(parsePacket(parser, last, start + 2002));
+            assertContainsThreeFrequencies(parser, 24150, 33800, 34700);
+        }
+    }
+}
+
 void test_alert_stream_partial_timeout_restarts_assembly() {
     PacketParser parser;
 
@@ -955,6 +976,7 @@ int main() {
     RUN_TEST(test_alert_stream_count_zero_clears_alerts);
     RUN_TEST(test_reset_alert_state_clears_published_and_partial_tables);
     RUN_TEST(test_alert_stream_stale_row_not_reused_for_completion);
+    RUN_TEST(test_alert_assembly_deadline_includes_final_row_and_zero_timestamp);
     RUN_TEST(test_alert_stream_partial_timeout_restarts_assembly);
     RUN_TEST(test_alert_stream_three_bogey_publishes_only_when_complete);
     RUN_TEST(test_alert_stream_two_bogey_same_frequency_keeps_both_rows);

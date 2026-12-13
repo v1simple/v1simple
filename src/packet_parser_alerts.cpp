@@ -458,7 +458,8 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     alertChunkCountTag_[rawSlot] = receivedAlertCount;
     alertChunkRxMs_[rawSlot] = nowMs;
     alertChunkIngress_[rawSlot] = ingress;
-    if (!hadRowsForCount || alertTableFirstSeenMs_[receivedAlertCount] == 0) {
+    // Row presence owns the anchor. Zero is a valid receipt time at rollover.
+    if (!hadRowsForCount) {
         alertTableFirstSeenMs_[receivedAlertCount] = nowMs;
     }
     std::array<uint8_t, 8>& chunk = alertChunks_[rawSlot];
@@ -489,13 +490,13 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     const bool completeZeroBased = (rowsZeroBased == receivedAlertCount);
     const bool completeOneBased = (rowsOneBased == receivedAlertCount);
 
-    // Rolling raw-index cache: only publish when at least one full scheme is ready.
+    // Refreshing rows cannot extend the assembly window. Check the deadline
+    // even when this packet supplies the last missing row.
+    if (freshnessNowMs - alertTableFirstSeenMs_[receivedAlertCount] > kAlertAssemblyTimeoutMs) {
+        clearAlertCacheForCount(receivedAlertCount);
+        return true;
+    }
     if (!completeZeroBased && !completeOneBased) {
-        if ((alertTableFirstSeenMs_[receivedAlertCount] != 0) &&
-            ((freshnessNowMs - alertTableFirstSeenMs_[receivedAlertCount]) > kAlertAssemblyTimeoutMs)) {
-            clearAlertCacheForCount(receivedAlertCount);
-            return true;
-        }
         return true;
     }
 

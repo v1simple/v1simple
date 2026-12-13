@@ -48,8 +48,7 @@ ConnectionRuntimeSnapshot ConnectionRuntimeModule::process(unsigned long nowMs, 
     snapshot.skipNonCore = (sinceTickUs > config_.tickGapMaxUs) || snapshot.backpressured;
     snapshot.overloaded = (lastLoopUs >= config_.overloadLoopUs) || snapshot.skipNonCore;
 
-    const unsigned long lastRxMs = queue_ ? queue_->getLastRxMillis() : 0;
-    snapshot.receiving = lastRxMs != 0 && (nowMs - lastRxMs) < config_.receivingHeartbeatMs;
+    snapshot.receiving = queue_ && queue_->receivedRecently(nowMs, config_.receivingHeartbeatMs);
 
     if (!runStartLogged_) {
         const bool bleReady = snapshot.connected;

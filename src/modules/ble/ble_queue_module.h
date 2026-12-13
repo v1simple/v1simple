@@ -63,6 +63,9 @@ class BleQueueModule {
 
 
     unsigned long getLastRxMillis() const { return lastRxMillis_; }
+    bool receivedRecently(uint32_t nowMs, uint32_t windowMs) const {
+        return receivedInSession_ && static_cast<uint32_t>(nowMs - lastRxMillis_) < windowMs;
+    }
     bool isBackpressured() const { return backpressureActive_; }
 
 #ifdef UNIT_TEST
@@ -123,7 +126,7 @@ class BleQueueModule {
     bool rxBufferReady_ = false;
     size_t rxReadPos_ = 0; // Logical read pointer into rxBuffer (avoids front erases)
     unsigned long lastRxMillis_ = 0;
-    uint32_t lastNotifyTsMs_ = 0;
+    bool receivedInSession_ = false;
     bool hadSuccessfulParse_ = false; // Flag: at least one packet parsed since last check
     bool backpressureActive_ = false;
     uint32_t lastDequeuedIngressSequence_ = 0;

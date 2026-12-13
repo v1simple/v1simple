@@ -40,7 +40,7 @@ bool BleQueueModule::begin(V1BLEClient* bleClient, PacketParser* parserPtr,
     longRxNeedsStart_ = false;
     rxReadPos_ = 0;
     lastRxMillis_ = 0;
-    lastNotifyTsMs_ = 0;
+    receivedInSession_ = false;
     hadSuccessfulParse_ = false;
     backpressureActive_ = false;
     lastDequeuedIngressSequence_ = 0;
@@ -114,7 +114,7 @@ void BleQueueModule::closeSession() {
     clearLongRxState();
     longRxNeedsStart_ = false;
     lastRxMillis_ = 0;
-    lastNotifyTsMs_ = 0;
+    receivedInSession_ = false;
     hadSuccessfulParse_ = false;
     backpressureActive_ = false;
     lastDequeuedIngressSequence_ = 0;
@@ -416,7 +416,11 @@ void BleQueueModule::process() {
     UBaseType_t queueDepthBeforeDrain = 0;
 
     BLEDataPacket pkt;
-    uint32_t latestPktTs = 0;
+    // A valid notification can arrive exactly at millis rollover.
+    const auto noteReceipt = [this](uint32_t timestamp) {
+        receivedInSession_ = true;
+        lastRxMillis_ = timestamp;
+    };
     bool blockedOnCompleteLong = false;
     const uint32_t activeSessionGeneration = sessionGeneration_.load(std::memory_order_acquire);
     const bool sessionOpen = acceptNotifications_.load(std::memory_order_acquire);
@@ -456,7 +460,7 @@ void BleQueueModule::process() {
             const bool acceptedChunk = appendLongRxChunk(pkt, beginsAfterDiscontinuity);
             pendingStreamDiscontinuity_ = !acceptedChunk;
             (void)xQueueReceive(queueHandle_, &pkt, 0);
-            latestPktTs = pkt.tsMs;
+            noteReceipt(pkt.tsMs);
 
             if (acceptedChunk && longRxComplete() && !longRxHasCompleteFrame()) {
                 clearLongRxState();
@@ -481,18 +485,14 @@ void BleQueueModule::process() {
         acceptIngressSequence(pkt.ingressSequence);
         pendingStreamDiscontinuity_ = false;
         (void)xQueueReceive(queueHandle_, &pkt, 0);
-        latestPktTs = pkt.tsMs;
+        noteReceipt(pkt.tsMs);
     }
 
     if (ble_) {
         ble_->processProxyQueue();
     }
 
-    if (latestPktTs != 0) {
-        lastRxMillis_ = latestPktTs;
-        lastNotifyTsMs_ = latestPktTs;
-    }
-    const uint32_t parseTimestampMs = lastNotifyTsMs_;
+    const uint32_t parseTimestampMs = lastRxMillis_;
 
     if (rxReadPos_ >= rxBuffer_.size()) {
         clearRxState();

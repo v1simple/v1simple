@@ -206,6 +206,30 @@ void test_multiple_frames_in_one_notification_are_all_parsed_in_order() {
     TEST_ASSERT_EQUAL_UINT32(300, parser.parseTimestamps[1]);
 }
 
+void test_notification_at_millis_zero_replaces_previous_heartbeat() {
+    beginQueue();
+    TEST_ASSERT_FALSE(queue.receivedRecently(0, 1000));
+    const auto frame = makeFrame(PACKET_ID_RESP_SWEEP_SECTIONS, 16, 0x61);
+    TEST_ASSERT_TRUE(deliverRawNotify(frame.data(), frame.size(), kCharacteristic, kSession, UINT32_MAX - 5000u));
+    queue.process();
+    const auto chunks = makeLongChunks(frame);
+    TEST_ASSERT_TRUE(deliverRawNotify(chunks[0].data(), chunks[0].size(), kLongCharacteristic, kSession, UINT32_MAX));
+    TEST_ASSERT_TRUE(deliverRawNotify(chunks[1].data(), chunks[1].size(), kLongCharacteristic, kSession, 0));
+    queue.process();
+    TEST_ASSERT_EQUAL_UINT32(0, queue.getLastRxMillis());
+    queue.process();
+    TEST_ASSERT_TRUE(queue.receivedRecently(999, 1000));
+    TEST_ASSERT_FALSE(queue.receivedRecently(1000, 1000));
+    queue.closeSession();
+    TEST_ASSERT_FALSE(queue.receivedRecently(0, 1000));
+    queue.openSession(kSession + 1);
+    TEST_ASSERT_FALSE(queue.receivedRecently(0, 1000));
+    TEST_ASSERT_TRUE(deliverRawNotify(frame.data(), frame.size(), kCharacteristic, kSession + 1, 0));
+    queue.process();
+    TEST_ASSERT_TRUE(queue.receivedRecently(0, 1000));
+    TEST_ASSERT_EQUAL_UINT32(0, queue.getLastRxMillis());
+}
+
 void test_long_characteristic_reassembles_out_of_order_chunks_once() {
     beginQueue();
     const std::vector<uint8_t> frame = makeFrame(PACKET_ID_RESP_SWEEP_SECTIONS, 16, 0x61);
@@ -1002,6 +1026,7 @@ int main(int, char**) {
     RUN_TEST(test_five_accepted_full_notifications_survive_staging_capacity);
     RUN_TEST(test_partial_frame_across_notifications_is_reassembled_once);
     RUN_TEST(test_multiple_frames_in_one_notification_are_all_parsed_in_order);
+    RUN_TEST(test_notification_at_millis_zero_replaces_previous_heartbeat);
     RUN_TEST(test_long_characteristic_reassembles_out_of_order_chunks_once);
     RUN_TEST(test_long_characteristic_never_splices_into_partial_short_frame);
     RUN_TEST(test_blocked_long_packets_recover_only_the_incomplete_short_frame);

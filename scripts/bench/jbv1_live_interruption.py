@@ -64,7 +64,7 @@ def startup_launch(runner, device, info, directory, *, startup_file=STARTUP):
         record["request_after_ns"] = time.monotonic_ns()
         atomic_json(path, record)
     try:
-        initial = device.snapshot()
+        initial = j.startup_snapshot(device, info.boot_id, runner.directory)
         raw_path = directory / "startup-observed.xml"
         raw_path.write_text(initial.raw_xml)
         record["observed"] = {"xml_path": str(raw_path.relative_to(runner.directory)),

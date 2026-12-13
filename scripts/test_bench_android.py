@@ -2280,6 +2280,42 @@ class AndroidTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "insufficient_observer_budget")
         self.assertFalse(any("instrument" in command or "input" in command for command, _kwargs in fake.calls))
 
+    def test_startup_retries_only_one_read_on_the_admitted_boot(self):
+        import jbv1
+        from android import AndroidReadTimeout
+        for mode, expected in (("recover", 2), ("persistent", 2), ("reboot", 1), ("spawn", 1)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                fake = FakeAdb()
+                fake.uptimes = ["20.00 0", "20.00 0", "20.25 0"]
+                attempts = []
+
+                def run(command, **kwargs):
+                    if "instrument" in command:
+                        attempts.append(1)
+                        if mode == "spawn":
+                            raise OSError("private-serial")
+                        fake.observer_timeout = mode == "persistent" or len(attempts) == 1
+                    if mode == "reboot" and attempts and command[-1].endswith("/boot_id"):
+                        return subprocess.CompletedProcess(command, 0, b"00000000-0000-0000-0000-000000000001", b"")
+                    return fake(command, **kwargs)
+
+                device = AndroidDevice("test-device", runner=run, observation_backend="observer",
+                                       clock_ns=lambda: 10_000_000_000)
+                if mode == "recover":
+                    self.assertEqual(jbv1.startup_snapshot(device, BOOT, root).boot_id, BOOT)
+                else:
+                    error = {"persistent": AndroidReadTimeout, "reboot": jbv1.Incomplete, "spawn": AndroidError}
+                    with self.assertRaises(error[mode]) as caught:
+                        jbv1.startup_snapshot(device, BOOT, root)
+                    self.assertNotIn("private-serial", str(caught.exception))
+                self.assertEqual(len(attempts), expected)
+                receipt = Path(root) / "jbv1-startup-timeout.json"
+                self.assertEqual(receipt.exists(), mode != "spawn")
+                if receipt.exists():
+                    self.assertIn("observer snapshot timed out", receipt.read_text())
+                    self.assertNotIn("test-device", receipt.read_text())
+                self.assertFalse(any("start" in cmd or "input" in cmd for cmd, _ in fake.calls))
+
     def test_identity_protocol_and_adb_failures_are_not_observation_budget_results(self):
         fake = FakeAdb()
         device = AndroidDevice("test-device", runner=fake, observation_backend="observer",

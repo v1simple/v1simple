@@ -18,7 +18,7 @@ import re
 import time
 
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
-from android import AndroidControlError, AndroidControlTargetMissing, OBSERVER_VERSION
+from android import AndroidReadTimeout, AndroidControlError, AndroidControlTargetMissing, OBSERVER_VERSION
 
 CHECKS = ("jbv1_connection", "jbv1_alert", "jbv1_mute_on", "jbv1_mute_off", "jbv1_clear",
           "jbv1_reconnect", "jbv1_setting_readback", "jbv1_voltage", "jbv1_visual", "jbv1_topology", "jbv1_android_restoration")
@@ -52,6 +52,21 @@ def _disconnected_main(snapshot):
     """Admit the actual app's explicit disconnected control, not its absence."""
     return (snapshot.foreground_activity == PACKAGE + "/.MainActivity"
             and len([node for node in snapshot.nodes if _selector("btConnect", text="Connect").matches(node)]) == 1)
+
+
+def startup_snapshot(device, boot_id, directory):
+    """Allow one fresh startup observation only. Never replay launch or timed actions."""
+    try:
+        return device.snapshot()
+    except AndroidReadTimeout as exc:
+        atomic_json(Path(directory) / "jbv1-startup-timeout.json",
+                    {"schema": 1, "error": str(exc), "host_ns": time.monotonic_ns()})
+    if device._boot_id() != boot_id:
+        raise Incomplete("Android restarted before startup observation retry")
+    observed = device.snapshot()
+    if observed.boot_id != boot_id:
+        raise Incomplete("Android restarted during startup observation retry")
+    return observed
 
 
 def _identity(value):
@@ -1514,7 +1529,7 @@ def run_round_trip(runner):
         raise Incomplete("this JBV1 app version requires a qualified adapter for this suite")
     _prepare_awake(runner, device, info, backend=backend, observer_sha256=observer_sha256)
     device.launch(PACKAGE)
-    initial = device.snapshot()
+    initial = startup_snapshot(device, info.boot_id, runner.directory)
     if not _disconnected_main(initial):
         raise Incomplete("first JBV1 slice requires the observed original disconnected Main screen")
     directory = Path(runner.directory)/"jbv1"
@@ -1806,7 +1821,7 @@ def run_timing_train(runner):
     atomic_json(proof_path,proof)
     _prepare_awake(runner,device,info,backend=backend,observer_sha256=apk_hash)
     device.launch(PACKAGE)
-    initial = device.snapshot()
+    initial = startup_snapshot(device, info.boot_id, runner.directory)
     if not _disconnected_main(initial):
         raise Incomplete("JBV1 timing requires the observed original disconnected Main screen")
     atomic_json(Path(runner.directory)/RECOVERY_FILE, {"schema":1,"identity":_identity(runner.expected),

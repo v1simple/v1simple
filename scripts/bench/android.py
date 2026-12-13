@@ -38,6 +38,10 @@ class AndroidError(RuntimeError):
     """ADB admission, observation or semantic selection failed."""
 
 
+class AndroidReadTimeout(AndroidError):
+    """Timeout in a known observation command, never a UI control."""
+
+
 class AndroidControlTargetMissing(AndroidError):
     """The pre-dispatch snapshot contained no matching control."""
 
@@ -501,8 +505,20 @@ class AndroidDevice:
         command = [self.adb, *(["-s", self.serial] if selected else []), *args]
         try:
             result = self._runner(command, capture_output=True, check=False, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise AndroidError("ADB command failed to start or exceeded its deadline") from exc
+        except subprocess.TimeoutExpired:
+            # Never include the command, serial or device output in the error.
+            reads = {("cat", "/proc/sys/kernel/random/boot_id"): "boot identity",
+                     ("cat", "/proc/uptime"): "uptime",
+                     ("dumpsys", "activity", "activities"): "foreground activity",
+                     ("pm", "path", OBSERVER_PACKAGE): "observer path"}
+            stage = reads.get(tuple(args[1:])) if args[:1] == ["shell"] else None
+            if args[:3] == ["shell", "am", "instrument"] and args[-1] == OBSERVER_COMPONENT:
+                stage = "observer snapshot"
+            if stage:
+                raise AndroidReadTimeout(f"ADB {stage} timed out after {timeout:.3f}s") from None
+            raise AndroidError(f"ADB command exceeded its deadline after {timeout:.3f}s") from None
+        except OSError:
+            raise AndroidError("ADB command failed to start") from None
         if result.returncode != 0:
             # Device output can contain private UI or identifiers; caller owns raw evidence.
             raise AndroidError(f"ADB command failed with exit status {result.returncode}")

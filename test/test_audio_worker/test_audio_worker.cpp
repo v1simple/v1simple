@@ -1843,6 +1843,117 @@ static void assertCancellationFinished(const AudioPlaybackReceipt& receipt) {
     TEST_ASSERT_EQUAL_UINT(0, g_mock_i2s_state.writeCalls);
 }
 
+void test_cold_muted_job_keeps_receipt_without_amp_cycle_then_recovers() {
+    ampRegisters = AmpRegisterModel{};
+    ampRegisters.output = 0x40; // Adjacent power latch.
+    ampRegisters.install();
+    audio_set_volume(0);
+    AudioPlaybackReceipt receipt;
+    acceptCancellableBandJob(receipt);
+    runAcceptedJob();
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Started, receipt.state.load());
+    TEST_ASSERT_GREATER_THAN_UINT(0, g_mock_i2s_state.writeCalls);
+    TEST_ASSERT_FALSE(amp_is_warm.load());
+    mockMillis += AMP_WARM_TIMEOUT_MS + 100;
+    audio_process_amp_timeout();
+    TEST_ASSERT_EQUAL_UINT(0, countAmpOutputWrites());
+
+    // Audible control on the same worker and expander.
+    audio_set_volume(50);
+    g_mock_i2s_state.onWrite = [] { TEST_ASSERT_TRUE(ampRegisters.enabled()); };
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_TRUE(ampRegisters.enabled());
+    TEST_ASSERT_EQUAL_UINT(1, countAmpOutputWrites());
+    audio_set_volume(0);
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_TRUE(amp_is_warm.load());
+    mockMillis += AMP_WARM_TIMEOUT_MS + 100;
+    audio_process_amp_timeout();
+    TEST_ASSERT_FALSE(ampRegisters.enabled());
+    TEST_ASSERT_EQUAL_UINT8(0x40, ampRegisters.output);
+}
+
+void test_cold_unmute_mid_clip_starts_amp_without_replaying_pcm() {
+    ampRegisters = AmpRegisterModel{};
+    ampRegisters.install();
+    audio_set_volume(0);
+    g_mock_i2s_state.capturePcm = true;
+    g_mock_i2s_state.onWrite = [] {
+        if (g_mock_i2s_state.writeCalls == 1) {
+            TEST_ASSERT_FALSE(ampRegisters.enabled());
+            audio_set_volume(75);
+            mock_queue_semaphore_take_result(pdFALSE); // First enable is busy.
+        } else {
+            TEST_ASSERT_TRUE(ampRegisters.enabled());
+            TEST_ASSERT_EQUAL_INT(75, applied_volume_percent.load());
+        }
+    };
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_EQUAL_UINT(1, countAmpOutputWrites());
+    assertPhrase(referencePhrase({"band_ka.mul"}));
+}
+
+void test_mute_during_codec_lock_delay_keeps_cold_amp_off() {
+    audioWorkerDelayHook = [](TickType_t ticks) {
+        if (ticks == 20) audio_set_volume(0);
+    };
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_GREATER_THAN_UINT(0, g_mock_i2s_state.writeCalls);
+    TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister());
+    TEST_ASSERT_EQUAL_UINT(0, countAmpOutputWrites());
+}
+
+void test_cold_muted_pcm_failure_does_not_arm_shutdown() {
+    audio_set_volume(0);
+    g_mock_i2s_state.writeResults.push_back(ESP_ERR_TIMEOUT);
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_i2s_state.writeCalls);
+    TEST_ASSERT_FALSE(amp_is_warm.load());
+    TEST_ASSERT_EQUAL_UINT(0, countAmpOutputWrites());
+}
+
+void test_partial_enable_then_mute_releases_amp_before_pcm() {
+    ampRegisters = AmpRegisterModel{};
+    ampRegisters.config = 0x7f;
+    ampRegisters.enableFailures = 1;
+    ampRegisters.install();
+    audioWorkerDelayHook = [](TickType_t ticks) {
+        if (ticks == 25) {
+            TEST_ASSERT_TRUE(ampRegisters.enabled());
+            audio_set_volume(0);
+        }
+    };
+    g_mock_i2s_state.onWrite = [] {
+        TEST_ASSERT_FALSE(ampRegisters.enabled());
+        TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister());
+    };
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_GREATER_THAN_UINT(0, g_mock_i2s_state.writeCalls);
+    TEST_ASSERT_EQUAL_UINT(2, countAmpOutputWrites());
+    TEST_ASSERT_FALSE(amp_is_warm.load());
+}
+
+void test_unmute_startup_exhaustion_stops_without_replaying_muted_prefix() {
+    audio_set_volume(0);
+    g_mock_i2s_state.onWrite = [] {
+        audio_set_volume(75);
+        for (unsigned i = 0; i < 3; ++i) mock_queue_semaphore_take_result(pdFALSE);
+    };
+    AudioPlaybackReceipt receipt;
+    acceptCancellableBandJob(receipt);
+    runAcceptedJob();
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_i2s_state.writeCalls);
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Started, receipt.state.load());
+    TEST_ASSERT_FALSE(amp_is_warm.load());
+    TEST_ASSERT_EQUAL_UINT(0, countAmpOutputWrites());
+}
+
 void test_cancel_before_worker_dispatch_never_prepares_or_writes_pcm() {
     AudioPlaybackReceipt receipt;
     acceptCancellableBandJob(receipt);
@@ -2087,6 +2198,12 @@ int main() {
     RUN_TEST(test_preserving_upgrade_plays_exact_stock_pcm_for_missing_ku_and_photo);
     RUN_TEST(test_preserving_upgrade_prefers_installed_clip_and_preserves_io_failures);
     RUN_TEST(test_failed_pcm_write_preserves_exact_submitted_prefix_without_retry);
+    RUN_TEST(test_cold_muted_job_keeps_receipt_without_amp_cycle_then_recovers);
+    RUN_TEST(test_cold_unmute_mid_clip_starts_amp_without_replaying_pcm);
+    RUN_TEST(test_mute_during_codec_lock_delay_keeps_cold_amp_off);
+    RUN_TEST(test_cold_muted_pcm_failure_does_not_arm_shutdown);
+    RUN_TEST(test_partial_enable_then_mute_releases_amp_before_pcm);
+    RUN_TEST(test_unmute_startup_exhaustion_stops_without_replaying_muted_prefix);
     RUN_TEST(test_cancel_before_worker_dispatch_never_prepares_or_writes_pcm);
     RUN_TEST(test_cancel_during_each_startup_yield_prevents_pcm_and_finishes_cleanup);
     RUN_TEST(test_cancel_at_either_startup_retry_stops_remaining_attempts);

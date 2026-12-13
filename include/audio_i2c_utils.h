@@ -38,4 +38,4 @@ AudioI2cResult audioI2cWriteRegister(TwoWire& wire, uint8_t deviceAddr, uint8_t 
 AudioI2cResult audioI2cReadRegister(TwoWire& wire, uint8_t deviceAddr, uint8_t reg, uint8_t& value);
 AudioI2cResult audioI2cSetTca9554Pin(TwoWire& wire, uint8_t deviceAddr, uint8_t configReg, uint8_t outputReg,
                                      uint8_t pinIndex, bool high, uint8_t* nextConfig = nullptr,
-                                     uint8_t* nextOutput = nullptr);
+                                     uint8_t* nextOutput = nullptr, bool* wasHigh = nullptr);

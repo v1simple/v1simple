@@ -46,6 +46,7 @@ extern StackType_t g_sdAudioTaskStack[SD_AUDIO_TASK_STACK_SIZE];
 extern StaticTask_t g_sdAudioTaskTCB;
 
 bool es8311_init();
+bool audio_codec_muted();
 AudioI2cResult audio_apply_pending_volume(TickType_t timeoutTicks = pdMS_TO_TICKS(50));
 void i2s_init();
 AudioI2cResult set_speaker_amp(bool enable, TickType_t timeoutTicks = pdMS_TO_TICKS(50));

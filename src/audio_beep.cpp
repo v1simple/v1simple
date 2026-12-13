@@ -66,18 +66,23 @@ static AudioI2cResult es8311_write_reg(uint8_t reg, uint8_t val, TickType_t time
 // TCA9554 pin 7 drives the active-high speaker amplifier enable; pin 6 is the
 // battery power latch.
 AudioI2cResult set_speaker_amp(bool enable, TickType_t timeoutTicks) {
-    AudioI2cLockGuard lock(tca9554WireMutex, timeoutTicks);
-    if (!lock.ok()) {
-        return lock.result();
-    }
+    bool wasEnabled = false;
+    unsigned long appliedAt = 0;
+    AudioI2cResult result;
+    {
+        AudioI2cLockGuard lock(tca9554WireMutex, timeoutTicks);
+        if (!lock.ok()) return lock.result();
 
-    // A worker waiting for this bus must not re-enable an amp that Maintenance stopped.
-    if (enable && maintenanceAudioStopped.load()) return AudioI2cResult::Busy;
-    uint8_t nextConfig = 0;
-    uint8_t nextOutput = 0;
-    const AudioI2cResult result =
-        audioI2cSetTca9554Pin(audioWire, TCA9554_ADDR, TCA9554_CONFIG_PORT, TCA9554_OUTPUT_PORT, TCA9554_SPK_AMP_PIN,
-                              enable, &nextConfig, &nextOutput);
+        // A worker waiting for this bus must not re-enable an amp that Maintenance stopped.
+        if (enable && maintenanceAudioStopped.load()) return AudioI2cResult::Busy;
+        result = audioI2cSetTca9554Pin(audioWire, TCA9554_ADDR, TCA9554_CONFIG_PORT, TCA9554_OUTPUT_PORT,
+                                       TCA9554_SPK_AMP_PIN, enable, nullptr, nullptr, &wasEnabled);
+        appliedAt = millis();
+    }
+    // Report only acknowledged changes, outside the shared battery/codec lock.
+    if (result == AudioI2cResult::Ok && wasEnabled != enable) {
+        Serial.printf("[AUDIO] amp enable=%d ms=%lu\n", enable, appliedAt);
+    }
     return result;
 }
 
@@ -316,6 +321,10 @@ AudioI2cResult audio_apply_pending_volume(TickType_t timeoutTicks) {
     // Keep a request made during the write pending; callers must not start PCM
     // at the old level when a newer mute/volume request is waiting.
     return current_volume_percent.load() == requested ? AudioI2cResult::Ok : AudioI2cResult::Busy;
+}
+
+bool audio_codec_muted() {
+    return current_volume_percent.load() == 0 && applied_volume_percent.load() == 0;
 }
 
 void audio_set_volume(uint8_t volumePercent) {

@@ -227,10 +227,22 @@ static bool prepare_sd_audio_output() {
             continue;
         }
         const bool cold = !amp_is_warm.load();
+        // Keep the PCM and receipt lifecycle even at zero. A partial enable
+        // still owns cleanup, so never treat it as an untouched cold start.
         if (cold) {
             vTaskDelay(pdMS_TO_TICKS(20)); // ES8311 lock time
         }
         if (sd_audio_cancel_requested()) break;
+        if (cold && audio_codec_muted()) {
+            if (ampEnableMayHaveChanged) {
+                const unsigned long now = millis();
+                amp_last_used_ms = now - AMP_WARM_TIMEOUT_MS;
+                disable_speaker_amp(pdMS_TO_TICKS(50), now, "Muted after partial amp startup");
+                if (amp_is_warm.load()) return false;
+            }
+            Serial.printf("[AUDIO] amp cold muted ms=%lu\n", millis());
+            return true;
+        }
         const AudioI2cResult ampEnableResult = set_speaker_amp(true);
         // Once the bus was acquired, a failed register sequence can already
         // have asserted the enable output. Busy never touched the hardware.
@@ -285,6 +297,12 @@ static bool play_sd_audio_samples(const uint8_t* samples, size_t length, AudioPl
             g_stereoChunkBuffer[j * 2 + 1] = sample;
         }
 
+        // A phrase started muted can become audible between chunks. Prepare
+        // only the output, without rewinding or resubmitting the job.
+        if (!amp_is_warm.load() && !audio_codec_muted() && !prepare_sd_audio_output()) {
+            result = AudioPlaybackReceipt::State::FailedBeforeStart;
+            return false;
+        }
         // Volume can change during playback. Stop if we cannot apply it.
         const AudioI2cResult volumeResult = audio_apply_pending_volume();
         if (volumeResult != AudioI2cResult::Ok) {
@@ -430,7 +448,7 @@ static void sd_audio_playback_task(void* pvParameters) {
         // cancellation can win until the first PCM submission.
         if (bufferedBytes && !playBuffered()) writeAborted = true;
 
-        if (writeAborted && !sd_audio_cancel_requested()) {
+        if (writeAborted && amp_is_warm.load() && !sd_audio_cancel_requested()) {
             const unsigned long now = millis();
             // An aborted job has no reason to keep the amplifier warm. If
             // disabling fails, idle service retries without another warm delay.
@@ -441,7 +459,7 @@ static void sd_audio_playback_task(void* pvParameters) {
             vTaskDelay(pdMS_TO_TICKS(30)); // Reduced from 50ms
 
             // Keep the amplifier warm for subsequent clips; the timeout owns shutdown.
-            amp_last_used_ms = millis();
+            if (amp_is_warm.load()) amp_last_used_ms = millis();
         }
 
         // Only verified missing/empty clips are terminal without PCM. Started

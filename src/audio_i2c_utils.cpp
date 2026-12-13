@@ -58,7 +58,8 @@ AudioI2cResult audioI2cReadRegister(TwoWire& wire, uint8_t deviceAddr, uint8_t r
 }
 
 AudioI2cResult audioI2cSetTca9554Pin(TwoWire& wire, uint8_t deviceAddr, uint8_t configReg, uint8_t outputReg,
-                                     uint8_t pinIndex, bool high, uint8_t* nextConfig, uint8_t* nextOutput) {
+                                     uint8_t pinIndex, bool high, uint8_t* nextConfig, uint8_t* nextOutput,
+                                     bool* wasHigh) {
     uint8_t config = 0;
     AudioI2cResult result = audioI2cReadRegister(wire, deviceAddr, configReg, config);
     if (result != AudioI2cResult::Ok) {
@@ -72,6 +73,7 @@ AudioI2cResult audioI2cSetTca9554Pin(TwoWire& wire, uint8_t deviceAddr, uint8_t 
     }
 
     const uint8_t pinMask = static_cast<uint8_t>(1u << pinIndex);
+    if (wasHigh) *wasHigh = !(config & pinMask) && (output & pinMask);
     if (high) {
         output |= pinMask;
     } else {

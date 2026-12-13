@@ -33,6 +33,7 @@ size_t g_mulawBufferBytes = 0;
 SDAudioTaskParams g_sdAudioTaskParams{};
 StackType_t g_sdAudioTaskStack[SD_AUDIO_TASK_STACK_SIZE]{};
 StaticTask_t g_sdAudioTaskTCB{};
+bool audio_codec_muted() { return false; }
 bool es8311_init() { return true; }
 AudioI2cResult audio_apply_pending_volume(TickType_t) { return AudioI2cResult::Ok; }
 void i2s_init() {}

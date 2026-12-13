@@ -222,7 +222,42 @@ static void checkBurstAcrossDriveServiceGap() {
     }
 }
 
+static void checkSplitSentenceFreshness() {
+    const std::string gga = "$GPGGA,123520,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*4D\r\n";
+    const std::string stopped = "$GPRMC,123519,A,4807.038,N,01131.000,E,000.0,084.4,230394,003.1,W*6E\r\n";
+    for (bool splitSpeed : {true, false}) {
+        const auto &split = splitSpeed ? stopped : gga;
+        for (uint32_t gap : {3001u, 3000u, 150u}) {
+            Serial1.reset();
+            const uint32_t start = UINT32_MAX - 100u;
+            mockMillis = start;
+            GpsRuntimeModule gps;
+            gps.begin(true);
+            SpeedSourceSelector selector;
+            selector.begin(nullptr, false, &gps, true);
+            SpeedMuteModule mute;
+            mute.begin(true, 25, 3, 0);
+            SensorDriveRuntime drive{gps, selector, mute};
+            Serial1.receive(split.substr(0, split.size() - 1));
+            DriveLoopCoordinator::tick(drive);
+            mockMillis = start + gap;
+            Serial1.receive("\n" + (splitSpeed ? gga : stopped));
+            DriveLoopCoordinator::tick(drive);
+            // A delayed newline cannot give stale speed or quality a new lifetime.
+            assert(mute.getState().muteActive == (gap <= 3000u));
+            mockMillis = start + 3002u;
+            DriveLoopCoordinator::tick(drive);
+            assert(!mute.getState().muteActive);
+            mockMillis += 1500u; // Allow the unmute debounce to elapse before reacquisition.
+            Serial1.receive(gga + stopped);
+            DriveLoopCoordinator::tick(drive);
+            assert(mute.getState().muteActive);
+        }
+    }
+}
+
 int main() {
+    checkSplitSentenceFreshness();
     checkBurstAcrossDriveServiceGap();
     checkDetectionStartBoundaries();
     checkIndependentQualityFreshness();

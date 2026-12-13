@@ -195,7 +195,8 @@ bool ObdRuntimeModule::isSpeedFresh(uint32_t nowMs) const {
 }
 
 bool ObdRuntimeModule::speedDue(uint32_t nowMs) const {
-    return nextSpeedDueMs_ == 0 || static_cast<int32_t>(nowMs - nextSpeedDueMs_) >= 0;
+    // Polling entry schedules the first request. Zero is a real deadline at rollover.
+    return static_cast<int32_t>(nowMs - nextSpeedDueMs_) >= 0;
 }
 
 bool ObdRuntimeModule::startSpeedCommand(uint32_t nowMs) {

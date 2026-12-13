@@ -34,7 +34,7 @@ SpeedSelectorStatus SpeedSourceSelector::buildStatus(uint32_t nowMs) const {
     // --- OBD (primary) ---
     float obdSpeed = 0.0f;
     uint32_t obdTs = 0;
-    if (obdEnabled_ && obd_ && obd_->getFreshSpeed(nowMs, obdSpeed, obdTs) && obdSpeed <= MAX_VALID_SPEED_MPH) {
+    if (obdEnabled_ && obd_ && obd_->getFreshSpeed(nowMs, obdSpeed, obdTs) && SpeedValidity::isValidMph(obdSpeed)) {
         status.obdFresh = true;
         status.obdSpeedMph = obdSpeed;
         status.obdAgeMs = nowMs - obdTs;
@@ -45,7 +45,7 @@ SpeedSelectorStatus SpeedSourceSelector::buildStatus(uint32_t nowMs) const {
         float gpsSpeed = 0.0f;
         uint32_t gpsTs = 0;
         const bool freshSpeed = gps_->getFreshSpeed(nowMs, gpsSpeed, gpsTs);
-        if (freshSpeed && gpsSpeed <= MAX_VALID_SPEED_MPH) {
+        if (freshSpeed && SpeedValidity::isValidMph(gpsSpeed)) {
             status.gpsFresh = true;
             status.gpsSpeedMph = gpsSpeed;
             status.gpsAgeMs = nowMs - gpsTs;

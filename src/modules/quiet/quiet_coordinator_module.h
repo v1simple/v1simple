@@ -113,6 +113,7 @@ class QuietCoordinatorModule {
 
   private:
     void reset();
+    bool phoneTookControl(uint32_t& observedEpoch) const;
     void resetVolumeState();
     void syncCommittedState();
     void refreshPendingState();
@@ -134,6 +135,9 @@ class QuietCoordinatorModule {
     QuietCommittedState committed_{};
     QuietPresentationState presentation_{};
     char volumeDetectorAddress_[18] = {};
+    // Volume and mute policy run independently and must each observe a takeover.
+    uint32_t volumeProxyEpoch_ = 0;
+    uint32_t muteProxyEpoch_ = 0;
 
     bool speedVolActive_ = false;
     uint8_t speedVolSavedOriginal_ = 0xFF;

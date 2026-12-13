@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "speed_validity.h"
 
 class ObdRuntimeModule;
 class GpsRuntimeModule;
@@ -41,7 +42,7 @@ struct SpeedSelectorStatus {
 
 class SpeedSourceSelector {
   public:
-    static constexpr float MAX_VALID_SPEED_MPH = 250.0f;
+    static constexpr float MAX_VALID_SPEED_MPH = SpeedValidity::MAX_VALID_SPEED_MPH;
     // GPS "good signal" thresholds — secondary source quality gate.
     static constexpr uint8_t GPS_MIN_SATELLITES = 4;
     static constexpr float GPS_MAX_HDOP = 5.0f;

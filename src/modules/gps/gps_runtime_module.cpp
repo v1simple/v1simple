@@ -1,4 +1,5 @@
 #include "gps_runtime_module.h"
+#include "../speed/speed_validity.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -200,6 +201,12 @@ void GpsRuntimeModule::update(uint32_t nowMs) {
 
 #if !defined(UNIT_TEST)
     if (parserActive_) {
+        // Age a split sentence from its first byte. A late newline must not
+        // renew stale speed or quality, even after a full clock cycle.
+        if (sentenceActive_ && elapsedExceeded(nowMs, sentenceStartMs_, SAMPLE_MAX_AGE_MS)) {
+            sentenceActive_ = false;
+            parseFailures_++;
+        }
         uint16_t processed = 0;
         while (processed < MAX_BYTES_PER_UPDATE && Serial1.available() > 0) {
             const int raw = Serial1.read();
@@ -232,6 +239,7 @@ void GpsRuntimeModule::ingestByte(char c, uint32_t nowMs) {
 
     if (c == '$') {
         sentenceActive_ = true;
+        sentenceStartMs_ = nowMs;
         sentenceLen_ = 0;
         sentenceBuf_[sentenceLen_++] = c;
         return;
@@ -247,7 +255,7 @@ void GpsRuntimeModule::ingestByte(char c, uint32_t nowMs) {
     if (c == '\n') {
         sentenceBuf_[sentenceLen_] = '\0';
         if (sentenceLen_ > 0) {
-            (void)processSentence(sentenceBuf_, nowMs);
+            (void)processSentence(sentenceBuf_, sentenceStartMs_);
         }
         sentenceActive_ = false;
         sentenceLen_ = 0;
@@ -406,20 +414,22 @@ bool GpsRuntimeModule::parseRmc(char* fields[], size_t fieldCount, uint32_t nowM
     float speedKnots = 0.0f;
     const bool hasSpeed = fields[7] && fields[7][0] != '\0';
     if (hasSpeed) {
-        if (!parseFloatStrict(fields[7], speedKnots) || speedKnots < 0.0f) {
+        if (!parseFloatStrict(fields[7], speedKnots)) {
+            invalidateSpeedSample();
             return false;
         }
     }
 
     const float speedMph = speedKnots * KNOTS_TO_MPH;
-    if (!std::isfinite(speedMph) || speedMph < 0.0f) {
+    if (!SpeedValidity::isValidMph(speedMph)) {
+        invalidateSpeedSample();
         return false;
     }
 
     rmcFix_ = true;
     if (hasSpeed) {
         sampleValid_ = true;
-        speedMph_ = std::clamp(speedMph, 0.0f, MAX_VALID_SPEED_MPH);
+        speedMph_ = speedMph;
         sampleTsMs_ = nowMs;
         hardwareSamples_++;
     } else {
@@ -437,6 +447,8 @@ bool GpsRuntimeModule::validateNmeaCoordinate(const char* coordText, const char*
         return false;
     }
 
+    // Latitude is ddmm and longitude dddmm before the optional fraction.
+    if (std::strspn(coordText, "0123456789") != (isLatitude ? 4u : 5u)) return false;
     const char hemi = hemisphereText[0];
     if (isLatitude) {
         if (hemi != 'N' && hemi != 'n' && hemi != 'S' && hemi != 's') {
@@ -572,14 +584,15 @@ void GpsRuntimeModule::setScaffoldSample(float speedMph, bool hasFix, uint8_t sa
     if (!enabled_) {
         return;
     }
-    if (!std::isfinite(speedMph)) {
+    if (!SpeedValidity::isValidMph(speedMph)) {
+        invalidateSpeedSample();
         return;
     }
 
-    sampleValid_ = true;
+    sampleValid_ = hasFix;
     rmcFix_ = hasFix;
     ggaFix_ = hasFix;
-    speedMph_ = std::clamp(speedMph, 0.0f, MAX_VALID_SPEED_MPH);
+    speedMph_ = speedMph;
     satellites_ = satellites;
     hdop_ = std::isfinite(hdop) ? std::max(0.0f, hdop) : NAN;
     sampleTsMs_ = timestampMs;

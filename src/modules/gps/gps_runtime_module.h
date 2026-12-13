@@ -45,7 +45,6 @@ class GpsRuntimeModule {
     static constexpr size_t NMEA_LINE_MAX = 128;
     static constexpr uint16_t MAX_BYTES_PER_UPDATE = 1024;
     static constexpr float KNOTS_TO_MPH = 1.150779f;
-    static constexpr float MAX_VALID_SPEED_MPH = 250.0f;
 
     void resetRuntimeState();
     void invalidateSpeedSample();
@@ -100,6 +99,7 @@ class GpsRuntimeModule {
     uint32_t enableTransitions_ = 0; // Incremented on each setEnabled() call that changes state
     uint32_t sentencesUnknown_ = 0;  // NMEA sentences with valid checksum but unrecognized type
     bool sentenceActive_ = false;
+    uint32_t sentenceStartMs_ = 0;
     size_t sentenceLen_ = 0;
     char sentenceBuf_[NMEA_LINE_MAX] = {};
 };

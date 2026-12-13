@@ -21,13 +21,22 @@
 #include "../../src/modules/obd/obd_runtime_transport.cpp"
 #include "../../src/modules/system/connection_cycle_coordinator_module.cpp"
 
-// SpeedSourceSelector deliberately accepts fixture-provided runtime types in
-// UNIT_TEST builds. OBD is the real runtime above; GPS is disabled in this
-// suite and only needs its compile-time surface.
+// Exercise the real OBD runtime against a fresh GPS fallback.
 class GpsRuntimeModule {
   public:
-    bool getFreshSpeed(uint32_t, float&, uint32_t&) const { return false; }
-    GpsRuntimeStatus snapshot(uint32_t) const { return {}; }
+    float mph = 55.0f;
+    bool getFreshSpeed(uint32_t now, float& speed, uint32_t& timestamp) const {
+        speed = mph;
+        timestamp = now - 20u;
+        return true;
+    }
+    GpsRuntimeStatus snapshot(uint32_t) const {
+        GpsRuntimeStatus status;
+        status.qualityFresh = status.stableHasFix = true;
+        status.satellites = 8;
+        status.hdop = 1.0f;
+        return status;
+    }
 };
 
 #include "../../src/modules/speed/speed_source_selector.cpp"
@@ -425,6 +434,49 @@ void test_old_session_response_queued_with_disconnect_cannot_seed_reconnect() {
     fixture.advance();
     TEST_ASSERT_EQUAL(ObdConnectionState::DISCOVERING, fixture.runtime.getState());
     TEST_ASSERT_EQUAL_UINT32(0, fixture.runtime.snapshot(fixture.nowMs).pollCount);
+}
+
+void test_poll_due_at_millis_zero_waits_for_full_interval() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    const uint32_t completed = 0u - obd::POLL_INTERVAL_MS;
+    mockMillis = completed - 1u;
+    fixture.sendResponse("41 0D 00\r>", completed - fixture.nowMs);
+    TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.nowMs).speedValid);
+    TEST_ASSERT_EQUAL(ObdCommandKind::NONE, fixture.runtime.snapshot(fixture.nowMs).commandInFlight);
+    fixture.update(UINT32_MAX);
+    TEST_ASSERT_EQUAL(ObdCommandKind::NONE, fixture.runtime.snapshot(fixture.nowMs).commandInFlight);
+    fixture.update(0);
+    TEST_ASSERT_EQUAL(ObdCommandKind::SPEED, fixture.runtime.snapshot(0).commandInFlight);
+}
+
+void test_obd_expiry_hands_off_to_valid_gps_only_and_reacquires_obd() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.startSpeedCommand();
+    fixture.sendResponse("41 0D 00\r>");
+    GpsRuntimeModule gps;
+    SpeedSourceSelector selector;
+    selector.begin(&fixture.runtime, true, &gps, true);
+    selector.update(fixture.nowMs);
+    TEST_ASSERT_EQUAL(SpeedSource::OBD, selector.selectedSpeed().source);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, selector.selectedSpeed().speedMph);
+    fixture.advance(obd::SPEED_MAX_AGE_MS + 1);
+    selector.update(fixture.nowMs);
+    TEST_ASSERT_EQUAL(SpeedSource::GPS, selector.selectedSpeed().source);
+    TEST_ASSERT_EQUAL_UINT32(20, selector.selectedSpeed().ageMs);
+    for (float bad : {-1.0f, -INFINITY, INFINITY, NAN, 251.0f}) {
+        gps.mph = bad;
+        selector.update(fixture.nowMs);
+        TEST_ASSERT_FALSE(selector.selectedSpeed().valid);
+        TEST_ASSERT_FALSE(selector.snapshotAt(fixture.nowMs).gpsFresh);
+    }
+    gps.mph = 55.0f;
+    fixture.advance();
+    fixture.sendResponse("41 0D 50\r>");
+    selector.update(fixture.nowMs);
+    TEST_ASSERT_EQUAL(SpeedSource::OBD, selector.selectedSpeed().source);
 }
 
 void test_real_speed_sample_is_primary_then_expires_and_invalidates_selection() {
@@ -1113,6 +1165,8 @@ int main() {
     RUN_TEST(test_partial_response_has_no_separate_parse_deadline_and_uses_response_timeout);
     RUN_TEST(test_disconnect_clears_speed_and_next_admitted_update_reconnects);
     RUN_TEST(test_old_session_response_queued_with_disconnect_cannot_seed_reconnect);
+    RUN_TEST(test_poll_due_at_millis_zero_waits_for_full_interval);
+    RUN_TEST(test_obd_expiry_hands_off_to_valid_gps_only_and_reacquires_obd);
     RUN_TEST(test_real_speed_sample_is_primary_then_expires_and_invalidates_selection);
     RUN_TEST(test_disable_or_reset_retires_a_manual_pairing_gesture_waiting_for_phone);
     RUN_TEST(test_proxy_and_v1_contention_block_manual_scan_until_transport_is_available);

@@ -27,7 +27,7 @@ void QuietCoordinatorModule::beginDetectorVolumeSession(const char* canonicalAdd
 
 template <typename VolumeFadeLike>
 bool QuietCoordinatorModule::syncProxyVolumeOwnership(VolumeFadeLike* volumeFade) {
-    if (!ble_ || !ble_->isProxyClientConnected()) return false;
+    if (!phoneTookControl(volumeProxyEpoch_)) return false;
     // The phone owns volume, including any later restoration. Do not retain a
     // rejected local drop or an older override to replay after it disconnects.
     resetVolumeState();

@@ -582,6 +582,32 @@ void test_repeated_hemisphere_cannot_authorize_speed_mute() {
     assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,NNN,01131.000,E,000.0,084.4,230394,003.1,W*6E");
 }
 
+void test_invalid_speed_cannot_become_a_stop_or_refresh_an_old_stop() {
+    injectGoodQuality(9900);
+    injectStoppedSpeed(10000);
+    TEST_ASSERT_FALSE(gpsRuntimeModule.injectNmeaSentenceForTest(
+        "$GPRMC,123519,A,4807.038,N,01131.000,E,300.0,084.4,230394,003.1,W*6D", 10100));
+    TEST_ASSERT_FALSE(gpsRuntimeModule.snapshot(10100).sampleValid);
+    TEST_ASSERT_EQUAL_UINT32(1, gpsRuntimeModule.snapshot(10100).hardwareSamples);
+    for (float speed : {-1.0f, 251.0f}) {
+        gpsRuntimeModule.setScaffoldSample(speed, true, 8, 0.9f, 10200);
+        TEST_ASSERT_FALSE(gpsRuntimeModule.snapshot(10200).sampleValid);
+    }
+    gpsRuntimeModule.setScaffoldSample(0, false, 0, 99.0f, 10300);
+    injectGoodQuality(10400);
+    TEST_ASSERT_FALSE(gpsRuntimeModule.snapshot(10400).sampleValid);
+    gpsRuntimeModule.setScaffoldSample(250, true, 8, 0.9f, 10500);
+    TEST_ASSERT_TRUE(gpsRuntimeModule.snapshot(10500).sampleValid);
+}
+
+void test_truncated_coordinates_cannot_authorize_speed_mute() {
+    // Losing both '1' digits in longitude leaves the checksum unchanged.
+    assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,N,031.000,E,000.0,084.4,230394,003.1,W*6E");
+    TEST_ASSERT_FALSE(gpsRuntimeModule.injectNmeaSentenceForTest(
+        "$GPGGA,123520,4807.038,N,031.000,E,1,08,0.9,545.4,M,46.9,M,,*4D", 10100));
+    TEST_ASSERT_EQUAL_UINT32(200, gpsRuntimeModule.snapshot(10100).qualityAgeMs);
+}
+
 void test_non_decimal_nmea_fields_cannot_authorize_speed_mute() {
     assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,N,01131.000,E,1e-99,084.4,230394,003.1,W*39");
     assertMalformedRmcCannotMute("$GPRMC,123519,A,4807.038,N,01131.000,E,0x0,084.4,230394,003.1,W*38");
@@ -753,6 +779,8 @@ int main() {
     RUN_TEST(test_missing_rmc_speed_releases_measured_zero_mute_and_allows_reacquisition);
     RUN_TEST(test_repeated_rmc_status_cannot_authorize_speed_mute);
     RUN_TEST(test_repeated_hemisphere_cannot_authorize_speed_mute);
+    RUN_TEST(test_invalid_speed_cannot_become_a_stop_or_refresh_an_old_stop);
+    RUN_TEST(test_truncated_coordinates_cannot_authorize_speed_mute);
     RUN_TEST(test_non_decimal_nmea_fields_cannot_authorize_speed_mute);
     RUN_TEST(test_fresh_rmc_does_not_keep_old_gga_quality_eligible_for_speed_mute);
     RUN_TEST(test_quality_expiry_handles_zero_rollover_and_exact_boundary);

@@ -312,8 +312,55 @@ void test_inside_alert_already_present_at_manual_mute_or_phone_handoff_cannot_un
     }
 }
 
+void test_transient_phone_takeover_retires_speed_baseline_before_restore() {
+    parser.setMainVolume(6);
+    parser.setMuteVolume(2);
+    enableSpeedVol(0);
+    TEST_ASSERT_TRUE(module.processSpeedVolume(1000, speedMute, &volumeFade));
+    // The phone connected, selected another pair and disconnected between ticks.
+    ++ble.proxyConnectionEpochForTest;
+    parser.setMainVolume(3);
+    parser.setMuteVolume(1);
+    speedMute.state_.muteActive = false;
+    module.processSpeedVolume(1100, speedMute, &volumeFade);
+    module.processSpeedVolume(1200, speedMute, &volumeFade);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_TRUE(module.canApplyAutoPushVolumeExactly());
+
+    enableSpeedVol(0);
+    module.processSpeedVolume(1300, speedMute, &volumeFade);
+    speedMute.state_.muteActive = false;
+    module.processSpeedVolume(1400, speedMute, &volumeFade);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(3, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
+}
+
+void test_transient_phone_takeover_does_not_release_phone_mute() {
+    ble.setConnected(true);
+    V1InTheBoxSettings settings;
+    settings.bands[2].muteOutside = true;
+    module.setInTheBoxSettings(settings, ble.sessionGeneration());
+    parser.displayOnObservationValue.available = true;
+    parser.setAlerts({AlertData::create(BAND_K, DIR_FRONT, 4, 0, 24040, true, true)});
+    module.processInTheBox(100);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    TEST_ASSERT_TRUE(ble.lastMuteValue);
+    ++ble.proxyConnectionEpochForTest;
+    // The BLE loop observes takeover before the display runs mute policy.
+    module.syncProxyVolumeOwnership(&volumeFade);
+    parser.state.softMuted = true;
+    parser.setAlerts({});
+    module.processInTheBox(200);
+    module.processInTheBox(300);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    TEST_ASSERT_FALSE(module.inTheBoxMuteActive());
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_transient_phone_takeover_retires_speed_baseline_before_restore);
+    RUN_TEST(test_transient_phone_takeover_does_not_release_phone_mute);
     RUN_TEST(test_inside_alert_already_present_at_manual_mute_or_phone_handoff_cannot_undo_it);
     RUN_TEST(test_speed_restore_uses_wire_boundary_when_feedback_precedes_ack);
     RUN_TEST(test_speed_drop_harvests_ack_even_when_volume_feedback_arrives_first);

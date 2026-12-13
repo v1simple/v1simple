@@ -46,6 +46,7 @@ const char* quietOwnerName(const QuietOwner owner) {
 void QuietCoordinatorModule::begin(V1BLEClient* bleClient, PacketParser* parser) {
     ble_ = bleClient;
     parser_ = parser;
+    volumeProxyEpoch_ = muteProxyEpoch_ = ble_ ? ble_->proxyConnectionEpoch() : 0;
     volumeDetectorAddress_[0] = '\0';
     reset();
 }
@@ -61,6 +62,15 @@ void QuietCoordinatorModule::reset() {
     resetInTheBoxSession();
 
     syncCommittedState();
+}
+
+bool QuietCoordinatorModule::phoneTookControl(uint32_t& observedEpoch) const {
+    if (!ble_) return false;
+    // A complete phone session can fall between two local policy ticks.
+    const uint32_t epoch = ble_->proxyConnectionEpoch();
+    const bool changed = epoch != observedEpoch;
+    observedEpoch = epoch;
+    return changed || ble_->isProxyClientConnected() || ble_->hasActiveProxyPhoneSession();
 }
 
 void QuietCoordinatorModule::resetVolumeState() {
@@ -268,7 +278,7 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
         resetInTheBoxSession();
         return;
     }
-    if (ble_->isProxyClientConnected()) {
+    if (phoneTookControl(muteProxyEpoch_)) {
         cancelInTheBoxCommand();
         inTheBoxRecoveryPending_ = false;
         // The connected phone owns the detector. Do not queue a command that

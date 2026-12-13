@@ -1,6 +1,7 @@
 // Speed-Aware Muting Module — implementation
 
 #include "speed_mute_module.h"
+#include "../speed/speed_validity.h"
 
 #ifndef UNIT_TEST
 #include <Arduino.h>
@@ -17,27 +18,24 @@ SpeedMuteDecision evaluateSpeedMute(const SpeedMuteSettings& settings, const Spe
 
     SpeedMuteDecision decision;
 
-    // Feature disabled → never mute
-    if (!settings.enabled) {
-        if (state.muteActive) {
-            state.muteActive = false;
-            state.lastTransitionMs = ctx.nowMs;
-        }
-        return decision;
+    // Retire the debounce once so a full millis() cycle cannot re-arm it.
+    if (state.debouncing && ctx.nowMs - state.lastTransitionMs >= TRANSITION_DEBOUNCE_MS) {
+        state.debouncing = false;
     }
 
-    // Fail-open: no valid speed → never mute (safety first)
-    if (!ctx.speedValid) {
+    // Lost or malformed speed always releases a mute immediately.
+    if (!settings.enabled || !ctx.speedValid || !SpeedValidity::isValidMph(ctx.speedMph)) {
         if (state.muteActive) {
             state.muteActive = false;
             state.lastTransitionMs = ctx.nowMs;
+            state.debouncing = true;
         }
         return decision;
     }
 
     // Hysteresis logic:
     //   mute   when speed drops BELOW threshold
-    //   unmute when speed rises ABOVE (threshold + hysteresis)
+    //   unmute when speed reaches (threshold + hysteresis)
     const float muteBelow = static_cast<float>(settings.thresholdMph);
     const float unmuteAbove = static_cast<float>(settings.thresholdMph + settings.hysteresisMph);
 
@@ -48,14 +46,10 @@ SpeedMuteDecision evaluateSpeedMute(const SpeedMuteSettings& settings, const Spe
         wantMute = false;
     }
 
-    // Debounce rapid transitions
-    if (wantMute != state.muteActive) {
-        const uint32_t elapsed = ctx.nowMs - state.lastTransitionMs;
-        if (elapsed >= TRANSITION_DEBOUNCE_MS) {
-            state.muteActive = wantMute;
-            state.lastTransitionMs = ctx.nowMs;
-        }
-        // else: keep current state until debounce passes
+    if (wantMute != state.muteActive && !state.debouncing) {
+        state.muteActive = wantMute;
+        state.lastTransitionMs = ctx.nowMs;
+        state.debouncing = true;
     }
 
     decision.shouldMute = state.muteActive;

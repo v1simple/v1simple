@@ -34,6 +34,7 @@ struct SpeedMuteDecision {
 
 struct SpeedMuteState {
     bool muteActive = false;       // Current muted state (with hysteresis applied)
+    bool debouncing = true;        // Preserve the initial startup delay
     uint32_t lastTransitionMs = 0; // Timestamp of last mute/unmute transition
 };
 

@@ -348,7 +348,8 @@ void test_boot_long_press_and_timeout_exits_cannot_be_vetoed_by_logging() {
     const std::string restartBody = extractFunctionBody(source, "void MaintenanceRuntime::restartNormal(");
 
     TEST_ASSERT_NOT_EQUAL(std::string::npos, loopBody.find("restartNormal(\"BOOT long-press exit\")"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, loopBody.find("if (session.shouldReboot)"));
+    const auto timeout = extractFunctionBody(loopBody, "if (session.shouldReboot && !powerPresentationOwned)");
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, timeout.find("restartNormal(\"timeout\")"));
     TEST_ASSERT_EQUAL(std::string::npos, restartBody.find("restart cancelled"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, restartBody.find("stopEventWriterForRestart("));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, restartBody.find("ESP.restart();"));

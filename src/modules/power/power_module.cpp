@@ -1,4 +1,5 @@
 #include "power_module.h"
+#include "battery_math.h"
 
 void PowerModule::performShutdownRequest() {
     performShutdown();
@@ -89,6 +90,11 @@ void PowerModule::begin(BatteryManager* batteryMgr, V1Display* disp, SettingsMan
     displayBrightnessRestorePending_ = false;
     criticalBatteryTime_ = 0;
     warningAwaitingNewSample_ = false;
+    autoPowerOffTimerStart_ = 0;
+    autoPowerOffTimerRunning_ = false;
+    autoPowerOffArmed_ = false;
+    v1SignalPresent_ = false;
+    alpSignalPresent_ = false;
 }
 
 bool PowerModule::consumeDisplayRestoreRequest() {
@@ -224,6 +230,9 @@ void PowerModule::process() {
     if (!battery_ || !display_ || !settings_)
         return;
 
+#ifndef CAR_MODE_PWR_SHORT
+    const uint32_t sampleBeforeUpdate = battery_->voltageSampleSequence();
+#endif
     battery_->update();
     if (pollPowerButton()) {
         performShutdown();
@@ -237,6 +246,7 @@ void PowerModule::process() {
     // the trigger reading must not count as a later warning-window sample.
     const uint32_t nowMs = static_cast<uint32_t>(millis());
     const uint32_t sample = battery_->voltageSampleSequence();
+    const uint32_t warningAgeMs = nowMs - criticalBatteryTime_;
     // A failed confirmation leaves the cached low value unchanged. It may
     // start another warning only after a successful new acquisition.
     if (battery_->criticalProtectionRequired() && (!warningAwaitingNewSample_ || sample != warningVoltageSample_)) {
@@ -248,15 +258,15 @@ void PowerModule::process() {
             criticalBatteryTime_ = nowMs;
             warningVoltageSample_ = sample;
             warningAwaitingNewSample_ = false;
-        } else if (static_cast<uint32_t>(nowMs - criticalBatteryTime_) > 5000) {
-            // Any successful sample from the warning window is fresh enough to
-            // confirm the cached decision. Only force one immediate acquisition
-            // when periodic polling supplied none; never wait for a battery or
-            // a nonzero reading to appear.
-            const bool hasFreshReading =
-                sample != warningVoltageSample_ || battery_->refreshVoltage();
+        } else if (warningAgeMs > 5000u) {
+            // A delayed loop can miss an entire ten-second ADC polling period.
+            // In that case only this update or a new read can confirm shutdown.
+            const bool hasFreshReading = sample != sampleBeforeUpdate ||
+                (warningAgeMs < battery_math::kVoltagePollIntervalMs && sample != warningVoltageSample_) ||
+                battery_->refreshVoltage();
             if (!hasFreshReading || !battery_->criticalProtectionRequired()) {
                 Serial.println("[Battery] CRITICAL - fresh reading did not confirm shutdown");
+                warningVoltageSample_ = sample;
                 warningAwaitingNewSample_ = !hasFreshReading;
                 releaseCriticalBatteryPresentation();
             } else {

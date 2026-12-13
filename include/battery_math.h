@@ -4,6 +4,7 @@
 
 namespace battery_math {
 
+inline constexpr uint32_t kVoltagePollIntervalMs = 10000;
 inline constexpr uint16_t kFullMv = 4095;
 inline constexpr uint16_t kEmptyMv = 3200;
 inline constexpr uint16_t kCriticalMv = 3250;

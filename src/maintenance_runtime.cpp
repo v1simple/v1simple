@@ -435,7 +435,9 @@ void MaintenanceRuntime::tick(uint32_t nowMs) {
         MainRuntimePolicy::evaluateMaintenanceSession(sessionInput);
     state_.maintenanceBootStartedMs = session.deadlineAnchorMs;
 
-    if (session.shouldReboot) {
+    // Let the pending voltage check decide shutdown first. The original
+    // timeout is still due if the battery recovers.
+    if (session.shouldReboot && !powerPresentationOwned) {
         Serial.printf("[MaintBoot] timeout reason=%s sessionMs=%lu idleMs=%lu\n",
                       session.maxSessionReached ? "max_session" : "idle",
                       static_cast<unsigned long>(session.elapsedSinceStartMs),

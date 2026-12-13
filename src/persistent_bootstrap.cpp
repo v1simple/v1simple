@@ -1,6 +1,8 @@
 #include "persistent_bootstrap.h"
 
 #include "settings.h"
+#include "settings_keys.h"
+#include "settings_nvs_reader.h"
 #include "storage_manager.h"
 #include "v1_devices.h"
 #include "v1_profiles.h"
@@ -47,6 +49,14 @@ void PersistentBootstrap::run(StorageManager& storage, SettingsManager& settings
         if (!currentReferencesValidated) settings.validateProfileReferences(profiles);
     } else {
         Serial.println("[Setup] Storage unavailable - profiles will be disabled");
+        // Without a catalog we cannot finish an interrupted deletion. Only
+        // restore a fallback if the durable delete marker is known absent.
+        SettingsNvsReader runtime(kSettingsV1RuntimeNamespace);
+        const bool pendingDelete = runtime.good() && runtime.isKey(kNvsV1DeleteReady);
+        if (!runtime.good() || pendingDelete) {
+            Serial.println("[Setup] WARN: unresolved V1 deletion state blocks fallback bootstrap");
+            return;
+        }
         const String storedFallback = settings.loadLastV1AddressFallback();
         const String degradedFallback = normalizeV1DeviceAddress(storedFallback);
         if (degradedFallback.length() > 0) {

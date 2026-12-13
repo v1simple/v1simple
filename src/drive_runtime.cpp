@@ -155,6 +155,8 @@ void DriveRuntime::initializeBle(uint32_t setupStartMs, uint32_t& stageStartedMs
 }
 
 bool DriveRuntime::requestMaintenanceBootRestart() {
+    // Keep a detector job's durable return pending during low-battery confirmation.
+    if (power_.ownsDisplayPresentation()) return false;
     if (!maintenanceRestartPending_) {
         maintenanceRestartPending_ = true;
         audio_stop_for_maintenance();

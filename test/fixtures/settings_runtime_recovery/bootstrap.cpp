@@ -178,6 +178,56 @@ void test_failed_bootstrap_save_retains_original_fallback_for_retry() {
     }
 }
 
+void test_unmounted_boot_cannot_assume_delete_marker_absent_after_read_failure() {
+    resetBoot();
+    seedRuntimeFallback("AA:BB:CC:DD:EE:FF");
+    mock_nvs::set_read_result(kSettingsV1RuntimeNamespace, kNvsV1DeleteReady, ESP_FAIL,
+                              mock_nvs::ReadStage::Presence);
+    DriveRuntime drive;
+    MaintenanceRuntime maint;
+    startBoot(false, drive, maint);
+    mock_nvs::reset();
+    TEST_ASSERT_EQUAL_STRING("", settings.get().lastV1Address.c_str());
+    TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", settings.loadLastV1AddressFallback().c_str());
+    assertHardwareEffects(false, false, false);
+}
+
+void test_unmounted_boot_defers_fallback_until_interrupted_delete_can_finish() {
+    for (bool maintenance : {false, true}) {
+        resetBoot();
+        fs::FS filesystem(g_tempRoot / std::to_string(maintenance));
+        V1DeviceStore existing;
+        TEST_ASSERT_TRUE(existing.begin(&filesystem));
+        const char* address = "AA:BB:CC:DD:EE:FF";
+        TEST_ASSERT_TRUE(existing.upsertDevice(address));
+        TEST_ASSERT_TRUE(settings.save());
+        seedRuntimeFallback(address);
+        // Power loss after delete intent commits, before fallback removal.
+        mock_preferences::set_fail_writes_for_key(kNvsLastConnectedV1Address);
+        const auto result = settings.deleteV1DeviceTransactional(address, existing);
+        mock_preferences::set_fail_writes_for_key(nullptr);
+        TEST_ASSERT_EQUAL_INT(V1DeviceMutationStatus::DurablePending, result.status);
+
+        DriveRuntime drive;
+        MaintenanceRuntime maint;
+        startBoot(maintenance, drive, maint);
+        TEST_ASSERT_EQUAL_STRING("", settings.get().lastV1Address.c_str());
+        TEST_ASSERT_EQUAL_STRING(address, settings.loadLastV1AddressFallback().c_str());
+        TEST_ASSERT_TRUE(mock_preferences::namespaceHasKey(kSettingsV1RuntimeNamespace, kNvsV1DeleteReady));
+        assertHardwareEffects(maintenance, false, false);
+
+        bootEffects.clear();
+        storage.setFilesystem(&filesystem, false);
+        DriveRuntime retryDrive;
+        MaintenanceRuntime retryMaint;
+        startBoot(maintenance, retryDrive, retryMaint);
+        TEST_ASSERT_TRUE(bootDevices->listDevices().empty());
+        TEST_ASSERT_EQUAL_STRING("", settings.loadLastV1AddressFallback().c_str());
+        TEST_ASSERT_FALSE(mock_preferences::namespaceHasKey(kSettingsV1RuntimeNamespace, kNvsV1DeleteReady));
+        assertHardwareEffects(maintenance, true, false);
+    }
+}
+
 void test_invalid_delete_intent_blocks_fallback_resurrection() {
     for (bool maintenance : {false, true}) {
         resetBoot();
@@ -725,6 +775,8 @@ int main() {
     RUN_TEST(test_unavailable_storage_clears_invalid_fallback_only);
     RUN_TEST(test_mounted_boot_uses_degraded_precedence_and_consumes_after_durable_save);
     RUN_TEST(test_failed_bootstrap_save_retains_original_fallback_for_retry);
+    RUN_TEST(test_unmounted_boot_cannot_assume_delete_marker_absent_after_read_failure);
+    RUN_TEST(test_unmounted_boot_defers_fallback_until_interrupted_delete_can_finish);
     RUN_TEST(test_invalid_delete_intent_blocks_fallback_resurrection);
     RUN_TEST(test_unreadable_fallback_is_not_cleared);
     RUN_TEST(test_post_mount_restore_applies_display_before_drive_gps);

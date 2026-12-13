@@ -286,8 +286,23 @@ void test_explicit_usb_can_leave_live_drive_while_implicit_usb_preserves_warning
     TEST_ASSERT_EQUAL_UINT(1, restartCalls);
 }
 
+void test_detector_return_waits_for_critical_power_decision() {
+    RestartFixture fixture;
+    fixture.terminal();
+    fixture.runtime.power_.owns = true;
+    fixture.coordinator.process(100);
+    TEST_ASSERT_TRUE(restartEvents.empty());
+    TEST_ASSERT_FALSE(bootFlag);
+    TEST_ASSERT_TRUE(fixture.store.snapshot().returnToMaintenance);
+    fixture.runtime.power_.owns = false;
+    fixture.coordinator.process(6100);
+    TEST_ASSERT_EQUAL_UINT(1, restartCalls);
+    TEST_ASSERT_FALSE(fixture.store.snapshot().returnToMaintenance);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_detector_return_waits_for_critical_power_decision);
     RUN_TEST(test_parked_job_services_detector_and_power_then_waits_for_deliberate_retry_after_failed_restart);
     RUN_TEST(test_optional_mirror_failure_allows_restart_after_primary_commit);
     RUN_TEST(test_explicit_usb_can_leave_live_drive_while_implicit_usb_preserves_warnings_and_parked_job);

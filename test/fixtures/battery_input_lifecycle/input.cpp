@@ -159,7 +159,23 @@ static void oneShutdownRequestPerPhysicalHold() {
     mockMillis = 7000;
     assert(battery.processPowerButton());
 }
+static void failedBootVerificationRetriesUntilHigh() {
+    resetBatteryIo();
+    mockMillis = UINT32_MAX - 500;
+    bootLatchVerified = false;
+    BatteryManager battery;
+    assert(battery.begin());
+    const auto boot = static_cast<uint32_t>(mockMillis);
+    tick(battery, boot + 999);
+    assert(latchRearms == 0);
+    tick(battery, boot + 1000);
+    assert(!latchIsLow && latchRearms == 1 && rearmReadbacks == 1);
+    tick(battery, boot + 2000);
+    assert(latchRearms == 1);
+}
+
 int main() {
+    failedBootVerificationRetriesUntilHigh();
     periodicVoltageAttemptsHaveTheirOwnCadence(); puts("PASS zero and failed ADC attempts are paced; explicit confirmation remains immediate");
     abortedSleepRestoresLatchAndStaysDark(); puts("PASS aborted sleep re-arms battery power and leaves dim or dark panels dark");
     failedRearmIsReportedAsUnverified(); puts("PASS failed latch write, readback or stuck output cannot report recovered battery power");

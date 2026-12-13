@@ -65,6 +65,14 @@ def build_and_run(build: Path, source_root: Path = ROOT) -> None:
     subprocess.run(compiler + flags + [str(FIXTURE / "input.cpp"), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
 
+    source = (source_root / "src/battery_manager.cpp").read_text()
+    latch = ["BatteryManager::BatteryManager()", "bool BatteryManager::initTCA9554()",
+             "bool BatteryManager::latchPowerOn()"]
+    (build / "latch_owners.inc").write_text("\n\n".join(method(source, s) for s in latch))
+    executable = build / "battery-latch"
+    subprocess.run(compiler + flags + [str(FIXTURE / "latch.cpp"), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="battery-input-lifecycle-") as directory:

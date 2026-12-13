@@ -73,7 +73,11 @@ struct MaintenanceRuntime : RuntimePower {
     String shownIp_;
     void servicePowerDisplayOwnership(uint32_t) {}
     void logHeapSnapshot(const char*) {}
-    void restartNormal(const char*) { TEST_FAIL_MESSAGE("unexpected maintenance exit"); }
+    unsigned restarts = 0;
+    void restartNormal(const char*) {
+        TEST_ASSERT_TRUE_MESSAGE(state_.maintenanceBootSessionStartedMs != 0, "unexpected maintenance exit");
+        ++restarts;
+    }
     bool pollExitButton(uint32_t, bool);
     void tick(uint32_t);
 };
@@ -237,6 +241,43 @@ void test_maintenance_boot_duplicate_zero_poll_and_rollover() {
     }
 }
 
+#ifndef CAR_MODE_PWR_SHORT
+void test_stalled_drive_loop_cannot_cut_power_after_adc_loss() {
+    voltageMv = 3100;
+    DriveRuntime runtime;
+    TEST_ASSERT_FALSE(tick(runtime, 100));
+    TEST_ASSERT_TRUE(runtime.power_.ownsDisplayPresentation());
+    mockMillis = 1100;
+    TEST_ASSERT_TRUE(runtime.battery_.refreshVoltage());
+    adcReadOk = false;
+    TEST_ASSERT_FALSE(tick(runtime, 12100));
+    TEST_ASSERT_FALSE(runtime.power_.ownsDisplayPresentation());
+    TEST_ASSERT_FALSE(tick(runtime, 12101));
+    TEST_ASSERT_FALSE(runtime.power_.ownsDisplayPresentation());
+    TEST_ASSERT_EQUAL_UINT(0, latchWrites);
+    adcReadOk = true;
+    TEST_ASSERT_FALSE(tick(runtime, 22101));
+    TEST_ASSERT_TRUE(runtime.power_.ownsDisplayPresentation());
+    TEST_ASSERT_TRUE(tick(runtime, 27102));
+}
+
+void test_maintenance_timeout_yields_to_low_battery_confirmation() {
+    for (bool recover : {false, true}) {
+        setUp();
+        MaintenanceRuntime runtime;
+        runtime.state_.maintenanceBootSessionStartedMs = 100;
+        const uint32_t deadline = 100 + MainRuntimePolicy::MaintenanceBootTimeoutMs;
+        voltageMv = 3100;
+        TEST_ASSERT_FALSE(tick(runtime, deadline));
+        TEST_ASSERT_TRUE(runtime.power_.ownsDisplayPresentation());
+        TEST_ASSERT_EQUAL_UINT(0, runtime.restarts);
+        if (recover) voltageMv = 3800;
+        TEST_ASSERT_EQUAL(!recover, tick(runtime, deadline + 5001));
+        TEST_ASSERT_EQUAL_UINT(recover ? 1 : 0, runtime.restarts);
+    }
+}
+#endif
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_drive_rejected_warning_waits_for_new_low_measurement);
@@ -250,6 +291,8 @@ int main() {
     RUN_TEST(test_drive_trigger_crossing_rollover_recovers);
     RUN_TEST(test_maintenance_warning_crossing_rollover_confirms);
 #else
+    RUN_TEST(test_stalled_drive_loop_cannot_cut_power_after_adc_loss);
+    RUN_TEST(test_maintenance_timeout_yields_to_low_battery_confirmation);
     RUN_TEST(test_drive_delayed_trigger_recovers);
     RUN_TEST(test_maintenance_delayed_trigger_recovers);
     RUN_TEST(test_drive_distinct_low_confirms);

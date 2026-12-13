@@ -36,7 +36,7 @@ TwoWire tca9554Wire;
 SemaphoreHandle_t tca9554WireMutex = nullptr;
 static void* adc1_handle = nullptr;
 static bool adcAvailable = true, adcReadOk = true, externallyPowered = true;
-static bool latchWriteOk = true, latchIsLow = false, pwrLow = false, bootLow = false;
+static bool bootLatchVerified = true, latchWriteOk = true, latchIsLow = false, pwrLow = false, bootLow = false;
 static bool rearmWriteOk = true, rearmReadOk = true, rearmStuckLow = false;
 static bool ext1SetupOk = true, sleepHold = false;
 static unsigned latchRearms = 0, rearmReadbacks = 0;
@@ -69,7 +69,7 @@ constexpr uint8_t kBootClassificationRounds = 2;
 #endif
 bool BatteryManager::initADC() { adc1_handle = adcAvailable ? reinterpret_cast<void*>(1) : nullptr; return adcAvailable; }
 bool BatteryManager::initTCA9554() { return true; }
-bool BatteryManager::latchPowerOn() { latchIsLow = false; return true; }
+bool BatteryManager::latchPowerOn() { latchIsLow = !bootLatchVerified; return bootLatchVerified; }
 bool BatteryManager::readADCMillivolts(uint16_t& value) {
     ++adcReads;
     delay(adcElapsedMs);
@@ -122,7 +122,7 @@ void esp_deep_sleep_start() { assert(armedWakeMask && sleepHold); throw Slept{ar
 #include "battery_owners.inc"
 
 static void resetBatteryIo() {
-    mockMillis = 0; adcAvailable = adcReadOk = externallyPowered = latchWriteOk = true;
+    mockMillis = 0; bootLatchVerified = adcAvailable = adcReadOk = externallyPowered = latchWriteOk = true;
     rearmWriteOk = rearmReadOk = ext1SetupOk = true;
     rearmStuckLow = sleepHold = false;
     latchRearms = rearmReadbacks = 0;

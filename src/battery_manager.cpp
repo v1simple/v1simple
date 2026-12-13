@@ -128,6 +128,11 @@ bool BatteryManager::begin() {
     } else {
         if (!latchPowerOn()) {
             Serial.println("[Battery] WARN: Power latch verification failed!");
+#ifndef CAR_MODE_PWR_SHORT
+            // Direction is configured. Retry only the latch output while power remains available.
+            latchRearmPending_ = true;
+            lastLatchRearmMs_ = static_cast<uint32_t>(millis());
+#endif
         }
         if (!waveshare_349::hardware().detectAndConfigure()) {
             Serial.println("[Battery] WARN: display hardware revision unresolved; display will remain dark");
@@ -221,15 +226,11 @@ bool BatteryManager::initTCA9554() {
 
     // CRITICAL: Set output HIGH FIRST before configuring as output
     // Preserve other output states by read-modify-write
-    tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
-    tca9554Wire.write(TCA9554_OUTPUT_PORT);
-    tca9554Wire.endTransmission(false);
-    tca9554Wire.requestFrom((uint8_t)TCA9554_I2C_ADDR, (uint8_t)1);
-    if (tca9554Wire.available() < 1) {
+    uint8_t current = 0;
+    if (audioI2cReadRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_OUTPUT_PORT, current) != AudioI2cResult::Ok) {
         Serial.println("[Battery] TCA9554 output read failed during initialization");
         return false;
     }
-    uint8_t current = tca9554Wire.read();
     current |= (1 << TCA9554_PWR_LATCH_PIN); // Ensure latch pin HIGH
     tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
     tca9554Wire.write(TCA9554_OUTPUT_PORT);
@@ -244,18 +245,11 @@ bool BatteryManager::initTCA9554() {
     // Configure pin 6 as output (remains HIGH) without changing ownership of
     // unrelated expander pins. Keep P5 as an input until revision detection
     // decides whether it is V1 TE or V2 reset.
-    tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
-    tca9554Wire.write(TCA9554_CONFIG_PORT);
-    if (tca9554Wire.endTransmission(false) != 0) {
-        Serial.println("[Battery] TCA9554 config read start failed");
-        return false;
-    }
-    tca9554Wire.requestFrom((uint8_t)TCA9554_I2C_ADDR, (uint8_t)1);
-    if (tca9554Wire.available() < 1) {
+    uint8_t config = 0;
+    if (audioI2cReadRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_CONFIG_PORT, config) != AudioI2cResult::Ok) {
         Serial.println("[Battery] TCA9554 config read failed during initialization");
         return false;
     }
-    uint8_t config = tca9554Wire.read();
     config &= static_cast<uint8_t>(~(1u << TCA9554_PWR_LATCH_PIN));
     config |= static_cast<uint8_t>(1u << waveshare_349::Hardware::kExioResetOrTe);
     tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
@@ -348,10 +342,10 @@ void BatteryManager::update() {
     // Keep ownership of a failed re-arm while USB keeps the board awake.
     // The normal loop never waits for a contended expander mutex.
     if (latchRearmPending_ && now - lastLatchRearmMs_ >= 1000 && restoreLatchAfterAbort(0, 1)) {
-        Serial.println("[Battery] Recovered battery latch after aborted shutdown");
+        Serial.println("[Battery] Recovered battery latch");
     }
 #endif
-    if (now - lastVoltageAttemptMs_ >= 10000) {
+    if (now - lastVoltageAttemptMs_ >= battery_math::kVoltagePollIntervalMs) {
         (void)refreshVoltage();
     }
 }
@@ -404,24 +398,19 @@ bool BatteryManager::criticalProtectionRequired() const {
 }
 
 bool BatteryManager::latchPowerOn() {
-    // Verify the latch is HIGH (should already be set by initTCA9554)
-    // Read current output state
-    tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
-    tca9554Wire.write(TCA9554_OUTPUT_PORT);
-    tca9554Wire.endTransmission(false);
-    tca9554Wire.requestFrom((uint8_t)TCA9554_I2C_ADDR, (uint8_t)1);
-
-    if (tca9554Wire.available() < 1) {
+    uint8_t current = 0;
+    if (audioI2cReadRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_OUTPUT_PORT, current) != AudioI2cResult::Ok) {
         Serial.println("[Battery] Failed to read power latch state");
         return false;
     }
-
-    uint8_t current = tca9554Wire.read();
-    bool latchHigh = (current & (1 << TCA9554_PWR_LATCH_PIN)) != 0;
+    const bool latchHigh = (current & (1u << TCA9554_PWR_LATCH_PIN)) != 0;
 
     if (!latchHigh) {
         Serial.println("[Battery] WARN: Latch is LOW - forcing HIGH!");
-        return setTCA9554Pin(TCA9554_PWR_LATCH_PIN, true);
+        // A successful write alone does not confirm that the output latched.
+        return setTCA9554Pin(TCA9554_PWR_LATCH_PIN, true) &&
+               audioI2cReadRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_OUTPUT_PORT, current) == AudioI2cResult::Ok &&
+               (current & (1u << TCA9554_PWR_LATCH_PIN)) != 0;
     }
 
     return true;

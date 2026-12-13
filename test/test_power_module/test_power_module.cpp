@@ -291,8 +291,52 @@ void test_disabling_auto_power_cancels_without_shutdown_and_reenable_starts_fres
     TEST_ASSERT_EQUAL_INT(1, battery.powerOffCalls);
 }
 
+void test_delayed_confirmation_rejects_stale_low_after_sensor_loss() {
+    const uint32_t start = UINT32_MAX - 2000u;
+    battery.setCritical(true);
+    processAt(start);
+    battery.recordVoltageSample();
+    processAt(start + 1000u);
+    battery.setRefreshVoltageResult(false);
+
+    // Simulate a blocked loop. The second low predates a full ADC polling period.
+    processAt(start + 12000u);
+    TEST_ASSERT_EQUAL(0, battery.powerOffCalls);
+    TEST_ASSERT_EQUAL(1, battery.refreshVoltageCalls);
+    TEST_ASSERT_FALSE(power.ownsDisplayPresentation());
+    processAt(start + 12001u);
+    TEST_ASSERT_FALSE(power.ownsDisplayPresentation());
+
+    battery.recordVoltageSample();
+    processAt(start + 13000u);
+    TEST_ASSERT_TRUE(power.ownsDisplayPresentation());
+    battery.setRefreshVoltageResult(true);
+    processAt(start + 18001u);
+    TEST_ASSERT_EQUAL(1, battery.powerOffCalls);
+}
+
+void test_begin_clears_previous_inactivity_timer_and_presence() {
+    setTime(100);
+    power.onAlpSignalChange(true);
+    power.onAlpSignalChange(false);
+    TEST_ASSERT_TRUE(power.autoPowerOffTimerRunningForTest());
+    power.begin(&battery, &display, &settings, presentation);
+    processAt(60100);
+    TEST_ASSERT_EQUAL(0, battery.powerOffCalls);
+    TEST_ASSERT_FALSE(power.autoPowerOffArmedForTest());
+    TEST_ASSERT_FALSE(power.autoPowerOffTimerRunningForTest());
+
+    power.onV1ConnectionChange(true);
+    power.begin(&battery, &display, &settings, presentation);
+    power.onAlpSignalChange(true);
+    power.onAlpSignalChange(false);
+    TEST_ASSERT_TRUE(power.autoPowerOffTimerRunningForTest());
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_delayed_confirmation_rejects_stale_low_after_sensor_loss);
+    RUN_TEST(test_begin_clears_previous_inactivity_timer_and_presence);
     RUN_TEST(test_auto_power_reconciliation_does_not_arm_without_real_presence);
     RUN_TEST(test_disabling_auto_power_cancels_without_shutdown_and_reenable_starts_fresh);
     RUN_TEST(test_critical_protection_keeps_zero_invalid_but_accepts_deep_discharge);

@@ -192,7 +192,7 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
     lastMaintenanceFastMs_ = 0;
     lastStatusCheckMs_ = 0;
     lastTimeoutCheckMs_ = 0;
-    lowDmaSinceMs_ = 0;
+    lowDmaSinceMs_.reset();
     lowDmaCooldownUntilUs_ = 0;
     station_.beginSession();
 
@@ -299,7 +299,7 @@ void WiFiManager::finalizeStopSetupMode() {
     lastStatusCheckMs_ = 0;
     lastTimeoutCheckMs_ = 0;
     wasAutoStarted_ = false;
-    lowDmaSinceMs_ = 0;
+    lowDmaSinceMs_.reset();
     wifiStopPhase_ = WifiStopPhase::IDLE;
     wifiStopPhaseStartMs_ = 0;
     wifiStopStartMs_ = 0;
@@ -413,7 +413,7 @@ bool WiFiManager::stopSetupMode(bool manual, const char* reason) {
         return true;
     }
 
-    lowDmaSinceMs_ = 0;
+    lowDmaSinceMs_.reset();
     wifiStopReason_ = stopReason;
     wifiStopManual_ = manual;
     wifiStopStartMs_ = stopStartMs;
@@ -542,7 +542,7 @@ void WiFiManager::process() {
         return;
     }
     if (setupModeState_ != SETUP_MODE_AP_ON && setupModeState_ != SETUP_MODE_STOPPING) {
-        lowDmaSinceMs_ = 0;
+        lowDmaSinceMs_.reset();
         return; // No WiFi processing when Setup Mode is off
     }
 
@@ -557,7 +557,7 @@ void WiFiManager::process() {
         return;
     }
     if (setupModeState_ == SETUP_MODE_STOPPING) {
-        lowDmaSinceMs_ = 0;
+        lowDmaSinceMs_.reset();
         return;
     }
 
@@ -587,16 +587,16 @@ void WiFiManager::process() {
     const bool lowHeap = heapGuard.lowHeap;
 
     if (lowHeap) {
-        const unsigned long now = millis();
-        if (lowDmaSinceMs_ == 0) {
+        const uint32_t now = millis();
+        if (!lowDmaSinceMs_) {
             lowDmaSinceMs_ = now;
             Serial.printf("[WiFi] WARN: Internal SRAM low (mode=%s free=%lu block=%lu need>=%lu/%lu) - grace %lu ms\n",
                           heapGuard.modeLabel, (unsigned long)freeInternal, (unsigned long)largestInternal,
                           (unsigned long)criticalFree, (unsigned long)criticalBlock,
                           (unsigned long)WIFI_LOW_DMA_PERSIST_MS);
-        } else if ((now - lowDmaSinceMs_) >= WIFI_LOW_DMA_PERSIST_MS) {
+        } else if ((now - *lowDmaSinceMs_) >= WIFI_LOW_DMA_PERSIST_MS) {
             Serial.printf("[WiFi] CRITICAL: Internal SRAM low for %lu ms (free=%lu block=%lu) - stopping WiFi\n",
-                          (unsigned long)(now - lowDmaSinceMs_), (unsigned long)freeInternal,
+                          (unsigned long)(now - *lowDmaSinceMs_), (unsigned long)freeInternal,
                           (unsigned long)largestInternal);
 
             // Outside maintenance, drop AP first to preserve STA utility under pressure.
@@ -607,13 +607,17 @@ void WiFiManager::process() {
                 if (!WiFi.enableAP(false)) {
                     Serial.println("[WiFi] WARN: enableAP(false) failed during low-SRAM AP drop; falling back to "
                                    "softAPdisconnect");
-                    WiFi.softAPdisconnect(true);
+                    if (!WiFi.softAPdisconnect(true)) {
+                        // The AP still consumes memory. Escalate to the full low-memory stop.
+                        stopSetupMode(false, "low_dma");
+                        return;
+                    }
                 }
                 apInterfaceEnabled_ = false;
 
                 station_.apRetiredForLowDma();
                 startLowDmaCooldown();
-                lowDmaSinceMs_ = 0;
+                lowDmaSinceMs_.reset();
                 Serial.printf("[WiFi] AP dropped; STA status=%s\n", wifiClientStateApiName(station_.clientState()));
                 return;
             }
@@ -621,11 +625,11 @@ void WiFiManager::process() {
             stopSetupMode(false, "low_dma"); // Graceful shutdown to free memory
             return;
         }
-    } else if (lowDmaSinceMs_ != 0) {
-        const unsigned long lowDuration = millis() - lowDmaSinceMs_;
+    } else if (lowDmaSinceMs_) {
+        const uint32_t lowDuration = static_cast<uint32_t>(millis()) - *lowDmaSinceMs_;
         Serial.printf("[WiFi] RECOVERED: Internal SRAM back above threshold after %lu ms\n",
                       (unsigned long)lowDuration);
-        lowDmaSinceMs_ = 0;
+        lowDmaSinceMs_.reset();
     }
 
     const unsigned long now = millis();

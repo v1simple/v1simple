@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include "Arduino.h"
 #include "WiFi.h"
 #include <freertos/FreeRTOS.h>
@@ -63,7 +64,8 @@ class WiFiManager {
     uint32_t apRecoveryRevision_ = 0;
     bool activeApSettingsCurrent();
     bool setupAP();
-    bool stopSetupMode(bool, const char*) {
+    bool stopSetupMode(bool, const char* reason) {
+        if (reason && std::string(reason) == "low_dma") return stopSetupModeImmediate(true);
         server_.listening = false;
         WiFi.mode(WIFI_OFF);
         setupModeState_ = SETUP_MODE_OFF;
@@ -79,14 +81,15 @@ class WiFiManager {
     unsigned long wifiStopPhaseStartMs_ = 0, wifiStopStartMs_ = 0;
     String wifiStopReason_;
     bool wifiStopManual_ = false, wifiStopHadSta_ = false, wifiStopHadAp_ = false;
-    unsigned long lowDmaSinceMs_ = 0, lastAnyClientSeenMs_ = 0;
+    std::optional<uint32_t> lowDmaSinceMs_;
+    unsigned long lastAnyClientSeenMs_ = 0;
     int64_t lowDmaCooldownUntilUs_ = 0;
     void resetReconnectFailures() { station_.resetReconnectFailures(); }
     bool isReconnectGaveUp() const { return station_.isReconnectGaveUp(); }
     void runOwnerPass();
     void runHeapGuard();
     bool stopSetupModeImmediate(bool emergencyLowDma);
-    void finalizeStopSetupMode() { setupModeState_ = SETUP_MODE_OFF; }
+    void finalizeStopSetupMode() { setupModeState_ = SETUP_MODE_OFF; apInterfaceEnabled_ = false; }
     static const char* wifiClientStateApiName(WifiClientState) { return "fixture"; }
 #include "wifi_heap_timing.inc"
     WifiClientApiService::SlotActionStatus testSavedNetwork(const WifiClientApiService::SavedNetworkSlotRequest&);

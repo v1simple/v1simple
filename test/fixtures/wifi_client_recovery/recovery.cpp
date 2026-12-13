@@ -549,6 +549,39 @@ void lowDmaCooldownExpiresAcrossDormantUptime() {
     manager.fixtureUptimeUs = 0;
 }
 
+void sustainedFragmentation(uint32_t start, bool rejectDrop) {
+    WiFi = WiFiClass{};
+    WiFi.rejectApDrop = rejectDrop;
+    WiFiManager manager{};
+    manager.maintenanceBootMode_ = false;
+    manager.apInterfaceEnabled_ = true;
+    manager.setupModeState_ = WiFiManager::SETUP_MODE_AP_ON;
+    manager.server_.listening = true;
+    const auto healthy = g_mock_heap_caps_largest_block;
+    // Recovered pressure must not count toward the next grace period.
+    mockMillis = start - 2000u;
+    g_mock_heap_caps_largest_block = 4000;
+    manager.runHeapGuard();
+    mockMillis = start - 1000u;
+    g_mock_heap_caps_largest_block = healthy;
+    manager.runHeapGuard();
+    g_mock_heap_caps_largest_block = 4000;
+    bool premature = false;
+    for (uint32_t elapsed : {0u, 1u, 1499u, 1500u}) {
+        mockMillis = static_cast<uint32_t>(start + elapsed);
+        manager.runHeapGuard();
+        if (elapsed < 1500 && WiFi.getMode() != WIFI_AP_STA) premature = true;
+    }
+    g_mock_heap_caps_largest_block = healthy;
+    require(!premature, "premature low-memory stop");
+    require(WiFi.getMode() == (rejectDrop ? WIFI_OFF : WIFI_STA),
+            "sustained fragmentation left the AP powered after its deadline");
+    require(!manager.apInterfaceEnabled_, "AP still advertised");
+    require(manager.server_.listening == !rejectDrop, "listener does not match surviving radio");
+    require(manager.lowDmaCooldownRemainingMs() == 30000, "missing low-memory cooldown");
+    WiFi = WiFiClass{};
+}
+
 int main() {
     int failures = 0;
     const auto run = [&failures](const char* name, void (*test)()) {
@@ -565,6 +598,9 @@ int main() {
     run("active_station_survives_priority_only_edit", []{ metadataEditKeepsStation(false, true); });
     run("active_station_survives_unchanged_save", []{ metadataEditKeepsStation(false, false); });
     run("unavailable_saved_credential_defers_manual_and_auto_connect", unavailableSavedCredentialNeverStartsAssociation);
+    run("heap_pressure_start_zero", [] { sustainedFragmentation(0, false); });
+    run("heap_pressure_wrap", [] { sustainedFragmentation(UINT32_MAX - 500, false); });
+    run("heap_pressure_radio_refusal", [] { sustainedFragmentation(100, true); });
     run("low_dma_cooldown_expires_across_dormant_uptime", lowDmaCooldownExpiresAcrossDormantUptime);
     run("sole_scan_consumer", []() { reconnectAtScanBoundary(false, false); });
     run("sole_scan_delayed_framework_status", []() { reconnectAtScanBoundary(false, true); });

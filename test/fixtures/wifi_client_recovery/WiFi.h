@@ -102,7 +102,9 @@ class WiFiClass {
         radioMode = mode;
         return true;
     }
+    bool rejectApDrop = false;
     bool enableAP(bool enabled) {
+        if (!enabled && rejectApDrop) return false;
         radioMode = static_cast<wifi_mode_t>(enabled ? radioMode | WIFI_AP : radioMode & ~WIFI_AP);
         return true;
     }

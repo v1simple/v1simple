@@ -6,6 +6,7 @@
  */
 
 #pragma once
+#include <optional>
 #ifndef WIFI_MANAGER_H
 #define WIFI_MANAGER_H
 
@@ -252,7 +253,7 @@ class WiFiManager {
     // Low-DMA protection state (prevents rapid restart loops under heap pressure)
     void startLowDmaCooldown();
     int64_t lowDmaCooldownUntilUs_ = 0;
-    unsigned long lowDmaSinceMs_ = 0;
+    std::optional<uint32_t> lowDmaSinceMs_;
     // If neither STA nor AP has any connected client for long enough, shut WiFi
     // down until manual restart to preserve core runtime headroom.
     static constexpr unsigned long WIFI_NO_CLIENT_SHUTDOWN_MS = 60000;

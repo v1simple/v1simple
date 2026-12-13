@@ -440,7 +440,9 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         alertResyncRequired_ = false;
     }
     const size_t rawSlot = static_cast<size_t>(alertIndex);
-    if (alertChunkPresent_[rawSlot] && alertChunkCountTag_[rawSlot] == receivedAlertCount &&
+    // Counts share raw slots. An older frame with a different count must
+    // not evict a newer row from a table still being assembled.
+    if (alertChunkPresent_[rawSlot] &&
         (static_cast<int32_t>(nowMs - alertChunkRxMs_[rawSlot]) < 0 ||
          (ingress && alertChunkIngress_[rawSlot] && static_cast<int32_t>(ingress - alertChunkIngress_[rawSlot]) < 0))) {
         return true; // A delayed row must not replace a newer copy of the same row.

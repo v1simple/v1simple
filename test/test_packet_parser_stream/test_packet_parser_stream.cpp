@@ -217,6 +217,19 @@ void test_alert_stream_out_of_order_rows_completes_table() {
     assertContainsFrequencies(parser, 24150, 34700);
 }
 
+void test_delayed_different_count_cannot_overwrite_newer_partial_row() {
+    const auto first = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 2, 24150, 0x90, 0, 0x24, 0x80));
+    const auto older = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 3, 10525, 0x88, 0, 0xA8, 0x80));
+    const auto last = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(2, 2, 34700, 0xA0, 0, 0x22, 0));
+    for (uint32_t delay : {0u, 1u, 1501u}) {
+        PacketParser parser;
+        TEST_ASSERT_TRUE(parser.parse(first.data(), first.size(), 100u, 11u));
+        TEST_ASSERT_TRUE(parser.parse(older.data(), older.size(), 100u - delay, 10u));
+        TEST_ASSERT_TRUE(parser.parse(last.data(), last.size(), 101u, 12u));
+        assertContainsFrequencies(parser, 24150, 34700);
+    }
+}
+
 void test_same_tick_table_uses_newest_contributing_ingress_until_session_reset() {
     PacketParser parser;
     const auto first = makePacket(PACKET_ID_ALERT_DATA, makeAlertPayload(1, 2, 24152, 0x92, 0x81, 0x84, 0x00));
@@ -955,6 +968,7 @@ int main() {
     RUN_TEST(test_display_stream_decodes_junk_counter_char);
     RUN_TEST(test_display_stream_decodes_both_bogey_image_planes);
     RUN_TEST(test_alert_stream_out_of_order_rows_completes_table);
+    RUN_TEST(test_delayed_different_count_cannot_overwrite_newer_partial_row);
     RUN_TEST(test_same_tick_table_uses_newest_contributing_ingress_until_session_reset);
     RUN_TEST(test_alert_stream_duplicate_index_replaces_prior_row);
     RUN_TEST(test_alert_stream_zero_based_index_is_supported);

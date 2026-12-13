@@ -164,6 +164,13 @@ class V1DeviceStore {
         bool needsRewrite = false;
         bool loadedFromRollback = false;
         std::vector<V1DeviceRecord> devices;
+
+        // Keep advancing past damaged writes, but never let an untrusted
+        // header consume the upper half of the non-wrapping counter space.
+        // Only a valid catalog can establish a generation in that range.
+        uint32_t generationFloor() const {
+            return status == StoreReadStatus::Invalid && generation > UINT32_MAX / 2u ? 0u : generation;
+        }
     };
 
     fs::FS* fs_ = nullptr;

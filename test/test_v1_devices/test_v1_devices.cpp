@@ -1188,6 +1188,71 @@ void test_current_store_rejects_more_than_supported_device_count_before_copying(
     TEST_ASSERT_TRUE(records.empty());
 }
 
+void test_stale_valid_stage_cannot_acknowledge_a_different_catalog() {
+    fs::FS filesystem(g_tempRoot);
+    V1DeviceStore devices;
+    const char* address = "AA:BB:CC:DD:EE:FF";
+    TEST_ASSERT_TRUE(devices.begin(&filesystem));
+    TEST_ASSERT_TRUE(devices.setDeviceName(address, "Original"));
+    const auto original = readFileToString(filesystem, "/v1devices.json");
+
+    // A retry can stage different bytes with the same generation after a failed rename.
+    fs::mock_fail_next_rename();
+    std::string stale;
+    bool replaced = false;
+    mock_fs_detail::g_after_file_operation = [&](const char* op, const std::string& path) {
+        if (std::strcmp(op, "close") || std::filesystem::path(path).filename() != "v1devices.tmp") return;
+        if (stale.empty()) {
+            stale = readFileToString(filesystem, "/v1devices.tmp");
+        } else {
+            // Model a device returning the previous, internally consistent write.
+            TEST_ASSERT_EQUAL_UINT(stale.size(), std::filesystem::file_size(path));
+            std::ofstream(path, std::ios::binary) << stale;
+            replaced = true;
+        }
+    };
+    TEST_ASSERT_FALSE(devices.setDeviceName(address, "StaleOne").committed());
+    const auto result = devices.setDeviceName(address, "Expected");
+    mock_fs_detail::g_after_file_operation = {};
+    TEST_ASSERT_TRUE(replaced);
+    TEST_ASSERT_FALSE(result.committed());
+    TEST_ASSERT_TRUE(original == readFileToString(filesystem, "/v1devices.json"));
+    TEST_ASSERT_EQUAL_STRING("Original", devices.listDevices()[0].name.c_str());
+    TEST_ASSERT_TRUE(devices.setDeviceName(address, "Expected"));
+    V1DeviceStore rebooted;
+    TEST_ASSERT_TRUE(rebooted.begin(&filesystem));
+    TEST_ASSERT_EQUAL_STRING("Expected", rebooted.listDevices()[0].name.c_str());
+}
+
+void test_corrupt_generation_cannot_exhaust_a_valid_mirror() {
+    for (uint32_t damaged : {UINT32_MAX - 2u, UINT32_MAX - 1u, UINT32_MAX}) {
+        fs::FS primary(g_tempRoot / std::to_string(damaged) / "primary");
+        fs::FS mirror(g_tempRoot / std::to_string(damaged) / "mirror");
+        V1DeviceStore initial;
+        TEST_ASSERT_TRUE(initial.begin(&primary, &mirror));
+        TEST_ASSERT_TRUE(initial.setDeviceName("AA:BB:CC:DD:EE:FF", "Intact"));
+        JsonDocument corrupt;
+        TEST_ASSERT_FALSE(deserializeJson(corrupt, readFileToString(primary, "/v1devices.json")));
+        corrupt["generation"] = damaged; // Checksum no longer matches the generation.
+        String serialized;
+        serializeJson(corrupt, serialized);
+        writeFileFromString(primary, "/v1devices.json", serialized.c_str());
+
+        // Also exercise the later retry when a failed repair leaves the bad header in place.
+        if (damaged == UINT32_MAX) fs::mock_set_fs_write_budget(0);
+        V1DeviceStore recovered;
+        TEST_ASSERT_TRUE(recovered.begin(&primary, &mirror));
+        fs::mock_reset_fs_write_budget();
+        TEST_ASSERT_TRUE(recovered.catalogReadable());
+        TEST_ASSERT_EQUAL_STRING("Intact", recovered.listDevices()[0].name.c_str());
+        TEST_ASSERT_TRUE(recovered.setDeviceName("AA:BB:CC:DD:EE:FF", "Repaired").fullyMirrored());
+        V1DeviceStore rebooted;
+        TEST_ASSERT_TRUE(rebooted.begin(&primary, &mirror));
+        TEST_ASSERT_EQUAL_STRING("Repaired", rebooted.listDevices()[0].name.c_str());
+        TEST_ASSERT_TRUE(rebooted.setDeviceName("AA:BB:CC:DD:EE:FF", "Second edit").fullyMirrored());
+    }
+}
+
 void test_generation_exhaustion_never_promotes_zero_or_overwrites_valid_copies() {
     fs::FS fs(g_tempRoot);
     JsonDocument maximum;
@@ -2378,6 +2443,8 @@ void test_checked_empty_or_oversized_rollback_remains_invalid() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_stale_valid_stage_cannot_acknowledge_a_different_catalog);
+    RUN_TEST(test_corrupt_generation_cannot_exhaust_a_valid_mirror);
     RUN_TEST(test_cached_live_size_keeps_current_primary_secondary_and_rollback_authority);
     RUN_TEST(test_cached_rollback_size_recovers_missing_empty_syntax_crc_and_semantic_live);
     RUN_TEST(test_unknown_catalog_metadata_blocks_mirror_promotion_until_retry);

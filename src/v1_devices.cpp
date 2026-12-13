@@ -732,6 +732,8 @@ bool V1DeviceStore::writeStore(fs::FS& filesystem, uint32_t generation, bool pre
                                 verified["generation"].as<uint32_t>() == generation &&
                                 verified["crc32"].is<uint32_t>() &&
                                 deviceStoreContentCrc(verified, verifiedContentCrc) &&
+                                // A retry can reuse a generation. Bind readback to this edit.
+                                verifiedContentCrc == contentCrc &&
                                 verified["crc32"].as<uint32_t>() == verifiedContentCrc;
     if (verifyFile) verifyFile.close();
     if (!validCandidate) {
@@ -1061,11 +1063,11 @@ bool V1DeviceStore::reconcileStores() {
     generation_ = secondaryWins ? secondary.generation : primary.generation;
     devices_ = secondaryWins ? std::move(secondary.devices) : std::move(primary.devices);
     catalogStatus_ = StoreReadStatus::Valid;
-    if (loser.status == StoreReadStatus::Invalid && loser.generation >= generation_) {
+    if (loser.status == StoreReadStatus::Invalid && loser.generationFloor() >= generation_) {
         generationMustAdvance = true;
     }
     if (generationMustAdvance) {
-        const uint32_t maximumGeneration = std::max(primary.generation, secondary.generation);
+        const uint32_t maximumGeneration = std::max(primary.generationFloor(), secondary.generationFloor());
         if (maximumGeneration == std::numeric_limits<uint32_t>::max()) {
             mirrorDirty_ = true;
             storeReadUnavailable_ = true;
@@ -1120,7 +1122,7 @@ V1DeviceMutationResult V1DeviceStore::saveToStoreResult(StorageManager* driveSto
         // before promotion. Boot/reconciliation OOM still sets Unavailable.
         return {V1DeviceMutationStatus::Unavailable};
     }
-    const uint32_t maximumGeneration = std::max({generation_, primary.generation, secondary.generation});
+    const uint32_t maximumGeneration = std::max({generation_, primary.generationFloor(), secondary.generationFloor()});
     if (maximumGeneration == std::numeric_limits<uint32_t>::max()) {
         return {V1DeviceMutationStatus::NotCommitted};
     }

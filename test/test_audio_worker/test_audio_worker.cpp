@@ -1907,6 +1907,23 @@ void test_mute_during_codec_lock_delay_keeps_cold_amp_off() {
     TEST_ASSERT_EQUAL_UINT(0, countAmpOutputWrites());
 }
 
+void test_pending_mute_during_lock_delay_retries_before_enabling_amp() {
+    bool requested = false;
+    audioWorkerDelayHook = [&](TickType_t ticks) {
+        if (ticks == 20 && !requested) {
+            requested = true;
+            mock_queue_semaphore_take_result(pdFALSE);
+            audio_set_volume(0);
+        }
+    };
+    g_mock_i2s_state.onWrite = [] { TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister()); };
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_TRUE(requested);
+    TEST_ASSERT_GREATER_THAN_UINT(0, g_mock_i2s_state.writeCalls);
+    TEST_ASSERT_EQUAL_UINT(0, countAmpOutputWrites());
+}
+
 void test_cold_muted_pcm_failure_does_not_arm_shutdown() {
     audio_set_volume(0);
     g_mock_i2s_state.writeResults.push_back(ESP_ERR_TIMEOUT);
@@ -2201,6 +2218,7 @@ int main() {
     RUN_TEST(test_cold_muted_job_keeps_receipt_without_amp_cycle_then_recovers);
     RUN_TEST(test_cold_unmute_mid_clip_starts_amp_without_replaying_pcm);
     RUN_TEST(test_mute_during_codec_lock_delay_keeps_cold_amp_off);
+    RUN_TEST(test_pending_mute_during_lock_delay_retries_before_enabling_amp);
     RUN_TEST(test_cold_muted_pcm_failure_does_not_arm_shutdown);
     RUN_TEST(test_partial_enable_then_mute_releases_amp_before_pcm);
     RUN_TEST(test_unmute_startup_exhaustion_stops_without_replaying_muted_prefix);

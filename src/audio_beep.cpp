@@ -75,6 +75,9 @@ AudioI2cResult set_speaker_amp(bool enable, TickType_t timeoutTicks) {
 
         // A worker waiting for this bus must not re-enable an amp that Maintenance stopped.
         if (enable && maintenanceAudioStopped.load()) return AudioI2cResult::Busy;
+        // A mute requested while waiting for the bus may still need its codec
+        // write. Retry preparation before driving a cold amplifier high.
+        if (enable && !amp_is_warm.load() && current_volume_percent.load() == 0) return AudioI2cResult::Busy;
         result = audioI2cSetTca9554Pin(audioWire, TCA9554_ADDR, TCA9554_CONFIG_PORT, TCA9554_OUTPUT_PORT,
                                        TCA9554_SPK_AMP_PIN, enable, nullptr, nullptr, &wasEnabled);
         appliedAt = millis();

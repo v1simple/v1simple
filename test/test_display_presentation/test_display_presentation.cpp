@@ -436,6 +436,34 @@ class LowBatteryCanvas : public Arduino_Canvas {
     uint8_t size_ = 0;
 };
 
+void test_maintenance_waits_for_a_usable_address_before_inviting_connections() {
+    Fixture f;
+    auto* canvas = new LowBatteryCanvas;
+    f.display.setTestCanvas(canvas);
+    const auto inputs = f.source.captureForPaint();
+    const auto shows = [&](const char* text) {
+        for (const auto& item : canvas->text) {
+            if (item.value == text) return true;
+        }
+        return false;
+    };
+
+    f.display.showMaintenanceMode(inputs.context());
+    TEST_ASSERT_TRUE(shows("Waiting for WiFi"));
+    canvas->resetPaint();
+    f.display.showMaintenanceMode(inputs.context(), "0.0.0.0", true);
+    TEST_ASSERT_TRUE(shows("Waiting for WiFi"));
+    TEST_ASSERT_FALSE(shows("0.0.0.0"));
+    canvas->resetPaint();
+    f.display.showMaintenanceMode(inputs.context(), "192.168.4.1", false);
+    TEST_ASSERT_TRUE(shows("Join WiFi, then browse to:"));
+    TEST_ASSERT_TRUE(shows("192.168.4.1"));
+    canvas->resetPaint();
+    f.display.showMaintenanceMode(inputs.context(), "192.168.1.42", true);
+    TEST_ASSERT_TRUE(shows("Browse to:"));
+    TEST_ASSERT_TRUE(shows("192.168.1.42"));
+}
+
 void test_obd_pair_result_visible_on_repaint_of_sliders_stealth_and_live_alert() {
     Fixture f;
     auto* canvas = new LowBatteryCanvas;
@@ -709,6 +737,7 @@ void test_paused_detail_replaces_old_digits_and_preserves_live_lamps() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_maintenance_waits_for_a_usable_address_before_inviting_connections);
     RUN_TEST(test_obd_pair_result_visible_on_repaint_of_sliders_stealth_and_live_alert);
     RUN_TEST(test_proxy_labels_keep_large_centered_text_and_slot_color_in_resting_screen);
     RUN_TEST(test_paused_detail_replaces_old_digits_and_preserves_live_lamps);

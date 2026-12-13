@@ -11,6 +11,7 @@
 #include "display_flush.h"
 #include "display_font_manager.h"
 #include "v1simple_logo.h"
+#include <cstring>
 #include <esp_heap_caps.h>
 
 using namespace DisplaySegments;
@@ -46,11 +47,11 @@ void V1Display::showMaintenanceMode(const ResolvedPaintStatus& paint, const char
     TFT_CALL(setTextColor)(0x07FF, PALETTE_BG); // Cyan
     GFX_drawString(tft_, "MAINTENANCE MODE", SCREEN_WIDTH / 2, 48);
 
-    const bool hasIp = (ipAddress != nullptr && ipAddress[0] != '\0');
+    const bool hasIp = ipAddress && ipAddress[0] != '\0' && std::strcmp(ipAddress, "0.0.0.0") != 0;
 
     TFT_CALL(setTextSize)(2);
     TFT_CALL(setTextColor)(PALETTE_TEXT, PALETTE_BG);
-    const char* label = !hasIp ? "WiFi setup active" : (stationMode ? "Browse to:" : "Join WiFi, then browse to:");
+    const char* label = !hasIp ? "Waiting for WiFi" : (stationMode ? "Browse to:" : "Join WiFi, then browse to:");
     GFX_drawString(tft_, label, SCREEN_WIDTH / 2, 84);
 
     if (hasIp) {

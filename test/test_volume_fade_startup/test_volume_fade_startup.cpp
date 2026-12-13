@@ -1169,13 +1169,16 @@ void test_restore_acknowledgement_survives_retry_and_ingress_rollover() {
     for (bool speedOwner : {false, true}) {
         setUp();
         SpeedFadeRuntime runtime;
+        // Start before the first notification so that the alert clear is
+        // newer than its alert even when the ingress counter wraps.
+        ble.v1NotificationIngressSequenceValue = UINT32_MAX - (speedOwner ? 4u : 5u);
         volume(6, 2, 10000);
         if (speedOwner) runtime.step(11000, 0, false);
         else {
             runtime.step(10000, 50, true);
             runtime.step(12500, 50, true);
         }
-        ble.v1NotificationIngressSequenceValue = UINT32_MAX - 1;
+        TEST_ASSERT_EQUAL_UINT32(UINT32_MAX - 1, ble.latestV1NotificationIngressSequence());
         if (speedOwner) runtime.speed.update(0, false, 12600);
         clearAlert(12600);
         runtime.orchestration.processParsedFrame({12600, true, false});

@@ -80,11 +80,16 @@ bool DisplayOrchestrationModule::processParsedFrame(const DisplayOrchestrationPa
     // hold an automatic mute indefinitely.
     if (quiet_ && !ctx.bootSplashHoldActive) quiet_->processInTheBox(ctx.nowMs);
 
-    if (!ctx.parsedReady) {
+    if (ctx.bootSplashHoldActive) {
         return false;
     }
 
-    if (ctx.bootSplashHoldActive) {
+    if (!ctx.parsedReady) {
+        // Speed can expire independently of detector traffic. Service only
+        // an existing restore, never start a drop from stale volume data.
+        if (quiet_ && speedMute_ && quiet_->speedRestoreDueWithoutPacket(ctx.nowMs, speedMute_->getState().muteActive)) {
+            processSpeedVolume(ctx.nowMs);
+        }
         return false;
     }
 

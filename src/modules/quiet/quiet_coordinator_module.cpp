@@ -94,6 +94,7 @@ void QuietCoordinatorModule::resetVolumeState() {
     pendingSpeedVolRestoreLastRetryMs_ = 0;
     speedRestoreSent_ = false;
     speedRestoreHintInvalidated_ = false;
+    speedReleaseWaitMs_.reset();
     speedVolLastRetryMs_ = 0;
     pendingFadeAction_ = false;
     pendingFadeVolume_ = 0;
@@ -508,6 +509,17 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
         !committed_.hasDisplayState || committed_.mainVolume != temporaryVolume || committed_.muteVolume != muteVolume;
     presentation_.activeVolumeOwner = QuietOwner::SpeedVolume;
     return SendResult::SENT;
+}
+
+bool QuietCoordinatorModule::speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute) {
+    if (wantsMute || !speedVolActive_) {
+        speedReleaseWaitMs_.reset();
+        return !wantsMute && pendingSpeedVolRestoreVol_ != 0xFF;
+    }
+    // Give the next parsed pair one normal retry interval to arrive before
+    // releasing a speed override during a gap in detector traffic.
+    if (!speedReleaseWaitMs_) speedReleaseWaitMs_ = nowMs;
+    return nowMs - *speedReleaseWaitMs_ >= SPEED_VOL_RETRY_INTERVAL_MS;
 }
 
 bool QuietCoordinatorModule::retryPendingSpeedVolRestore(const uint32_t nowMs) {

@@ -895,6 +895,32 @@ void test_proxy_takeover_discards_active_fade_without_replaying_after_disconnect
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 
+void test_speed_loss_during_packet_gap_restores_without_starting_new_drops() {
+    SpeedFadeRuntime runtime;
+    volume(6, 2, 10000);
+    for (uint32_t cycle = 0; cycle < 1000; ++cycle) {
+        const uint32_t now = UINT32_MAX - 4040u + cycle * 4000u;
+        const int before = ble.setVolumeCalls;
+        runtime.speed.update(0, true, now);
+        TEST_ASSERT_FALSE(runtime.orchestration.processParsedFrame({now, false, false}));
+        TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+        runtime.step(now, 0, false);
+        TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+        runtime.speed.update(0, false, now + 1);
+        ble.nextVolumeSendResult = SendResult::NOT_YET;
+        for (uint32_t age : {1u, 75u, 76u, 150u, 151u}) {
+            mockMillis = now + age;
+            TEST_ASSERT_FALSE(runtime.orchestration.processParsedFrame({now + age, false, false}));
+            TEST_ASSERT_EQUAL_INT(before + (age < 76 ? 1 : age < 151 ? 2 : 3), ble.setVolumeCalls);
+        }
+        TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+        volume(6, 2, now + 175);
+        runtime.step(now + 175, 50, false);
+        TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+    }
+}
+
 void test_speed_drop_not_yet_retries_and_restores_original_pair() {
     SpeedFadeRuntime runtime;
     volume(6, 2, 10000);
@@ -1974,6 +2000,7 @@ int main() {
     RUN_TEST(test_proxy_rejected_speed_drop_cannot_restore_over_phone_choice);
     RUN_TEST(test_proxy_takeover_cancels_pending_restore_without_a_parsed_frame);
     RUN_TEST(test_proxy_takeover_discards_active_fade_without_replaying_after_disconnect);
+    RUN_TEST(test_speed_loss_during_packet_gap_restores_without_starting_new_drops);
     RUN_TEST(test_speed_drop_not_yet_retries_and_restores_original_pair);
     return UNITY_END();
 }

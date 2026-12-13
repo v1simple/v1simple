@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <stdint.h>
+#include <optional>
 #include "modules/in_the_box/in_the_box_module.h"
 
 class V1BLEClient;
@@ -96,6 +97,7 @@ class QuietCoordinatorModule {
     bool beginAutoPushVolumeTransaction();
     void endAutoPushVolumeTransaction() { autoPushVolumeTransactionActive_ = false; }
 
+    bool speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute);
     bool retryPendingSpeedVolRestore(uint32_t nowMs);
 
     template <typename SpeedMuteLike, typename VolumeFadeLike>
@@ -157,6 +159,7 @@ class QuietCoordinatorModule {
     uint8_t speedRestorePreviousVolume_ = 0xFF;
     uint8_t speedRestorePreviousMuteVolume_ = 0;
     bool speedRestoreHintInvalidated_ = false;
+    std::optional<uint32_t> speedReleaseWaitMs_;
     uint32_t speedVolLastRetryMs_ = 0;
     bool pendingFadeAction_ = false;
     uint8_t pendingFadeVolume_ = 0;

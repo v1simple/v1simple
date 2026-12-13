@@ -92,6 +92,10 @@ class DriveLoopCoordinator {
         const auto displayEdges = runtime.consumeDisplayEdges();
         if (!powerPresentationOwned || liveAlertPresentation || restoreWarningAfterAlert) {
             runtime.presentDisplay(displayEdges, overloadLate);
+        } else {
+            // Power owns the pixels, but mute releases and volume restores
+            // still need the parsed edge that this tick just consumed.
+            runtime.processParsedPolicies(displayEdges);
         }
         if (powerPresentationOwned && !liveAlertPresentation) {
             runtime.servicePowerAlertPresentation(timing.nowMs, false);

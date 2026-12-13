@@ -70,6 +70,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     const auto& smSettings = speedMute.getSettings();
     const auto& smState = speedMute.getState();
 
+    speedReleaseWaitMs_.reset();
     const bool wantsActive = smState.muteActive;
     bool startingSpeedVolume = false;
 

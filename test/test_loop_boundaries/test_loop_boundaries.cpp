@@ -289,6 +289,17 @@ void test_maintenance_during_touch_ends_the_drive_pass_before_any_further_output
     TEST_ASSERT_TRUE(runtime.finishCalls.empty());
 }
 
+void test_power_warning_keeps_audio_policy_live_under_queue_pressure() {
+    FakeDriveRuntime runtime;
+    runtime.presentationOwned = true;
+    runtime.queueBackpressured = true;
+    runtime.connection.overloaded = true;
+    DriveLoopCoordinator::tick(runtime);
+    TEST_ASSERT_TRUE(called(runtime, Call::PARSED_POLICIES));
+    TEST_ASSERT_FALSE(called(runtime, Call::DISPLAY_PRESENTATION));
+    TEST_ASSERT_TRUE(called(runtime, Call::FINISH));
+}
+
 void test_power_owner_suppresses_touch_and_presentations_but_keeps_runtime_live() {
     FakeDriveRuntime runtime;
     runtime.presentationOwned = true;
@@ -548,6 +559,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_drive_coordinator_executes_production_phase_order);
     RUN_TEST(test_maintenance_during_touch_ends_the_drive_pass_before_any_further_output);
+    RUN_TEST(test_power_warning_keeps_audio_policy_live_under_queue_pressure);
     RUN_TEST(test_power_owner_suppresses_touch_and_presentations_but_keeps_runtime_live);
     RUN_TEST(test_warning_acquired_during_power_phase_suppresses_same_tick_touch_and_display);
     RUN_TEST(test_live_alert_preempts_power_warning_then_warning_returns_after_clear);

@@ -156,8 +156,11 @@ AlpLaserEvent DisplayPipelineModule::buildPresentedAlpEvent(const AlpLaserEvent&
     const AlpState alpState = alp_ ? alp_->getState() : AlpState::OFF;
     const uint8_t heartbeatByte1 = alp_ ? alp_->lastHeartbeatByte1() : 0xFF;
     const bool normalHeartbeat = isNormalAlpListeningHeartbeat(alpState, heartbeatByte1);
-    const bool recentInactiveClose =
-        rawAlpEvent.closedAtMs != 0 && (nowMs - rawAlpEvent.closedAtMs) < kAlpListeningHoldDwellMs;
+    // A close at tick zero is valid. Only hold the session we actually
+    // presented, never a prior identity across a missed open/close pair.
+    const bool recentInactiveClose = rawAlpEvent.sessionGeneration != 0 &&
+        rawAlpEvent.sessionGeneration == alpAlertPresentation_.sessionGeneration &&
+        (nowMs - rawAlpEvent.closedAtMs) < kAlpListeningHoldDwellMs;
 
     const bool holdAcrossListeningGap = alpState == AlpState::LISTENING && !normalHeartbeat && recentInactiveClose;
 

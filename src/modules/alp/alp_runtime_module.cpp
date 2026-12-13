@@ -738,6 +738,10 @@ void AlpRuntimeModule::handleHeartbeatTimeout(uint32_t nowMs) {
     if (!heartbeatTimeoutArmed_)
         return;
     if (nowMs - lastHeartbeatMs_ > HEARTBEAT_TIMEOUT_MS) {
+        // Noise can keep raw RX alive after valid traffic expires. Do not
+        // let the previous link's mode confirm a new detection.
+        lastHbByte1_ = 0xFF;
+        alertDetectedViaHb_ = false;
         transitionTo(AlpState::IDLE, nowMs);
         lastHeartbeatMs_ = 0;
         heartbeatTimeoutArmed_ = false;

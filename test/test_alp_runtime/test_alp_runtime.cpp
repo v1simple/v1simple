@@ -556,6 +556,36 @@ void test_discovery_poll_transitions_to_listening() {
     TEST_ASSERT_EQUAL(AlpState::LISTENING, alpRuntimeModule.getState());
 }
 
+void test_expired_heartbeat_cannot_confirm_detection_through_uart_noise() {
+    const uint8_t lid[] = {0xB0, 4, 0, 0x34};
+    const uint8_t noise[] = {0, 0, 0, 0};
+    const uint8_t detect[] = {0x98, 2, 0, 0x1A};
+    for (uint32_t start : {100u, UINT32_MAX - 1000u}) {
+        resetModule();
+        beginEnabled();
+        inject(lid, sizeof(lid));
+        alpRuntimeModule.testSetLastUartByteMs(start);
+        processAt(start);
+        TEST_ASSERT_TRUE(alpRuntimeModule.currentEvent().lidActive);
+        // Noise keeps raw RX alive, but cannot renew the confirmed mode.
+        inject(noise, sizeof(noise));
+        alpRuntimeModule.testSetLastUartByteMs(start + 2000);
+        processAt(start + 3000);
+        TEST_ASSERT_TRUE(alpRuntimeModule.hasRecentValidFrame(start + 3000));
+        processAt(start + 3001);
+        TEST_ASSERT_EQUAL(AlpState::IDLE, alpRuntimeModule.getState());
+        inject(detect, sizeof(detect));
+        processAt(start + 3002);
+        TEST_ASSERT_FALSE(alpRuntimeModule.hasLaserEvent());
+        TEST_ASSERT_FALSE(alpRuntimeModule.currentEvent().lidActive);
+        TEST_ASSERT_TRUE(alpRuntimeModule.currentSession().isWarmUp);
+        inject(BURST_PL3, sizeof(BURST_PL3));
+        processAt(start + 3003);
+        TEST_ASSERT_TRUE(alpRuntimeModule.hasLaserEvent());
+        TEST_ASSERT_EQUAL(AlpGunType::PL3_PROLITE, alpRuntimeModule.currentEvent().gun);
+    }
+}
+
 void test_heartbeat_timeout_returns_to_idle() {
     beginEnabled();
     inject(HEARTBEAT_SINGLE, sizeof(HEARTBEAT_SINGLE));
@@ -2268,6 +2298,10 @@ void test_warm_up_preamble_after_window_ignored() {
     inject(hb_dli, sizeof(hb_dli));
     processAt(1000);
 
+    // Keep the link alive so this isolates preamble timing from link expiry.
+    inject(hb_dli, sizeof(hb_dli));
+    processAt(4000);
+
     // F0 at +6s — outside the 5s window.
     const uint8_t f0_preamble[] = { 0xF0, 0x03, 0x00, 0x73 };
     inject(f0_preamble, sizeof(f0_preamble));
@@ -3323,6 +3357,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_paired_heartbeats_keep_listener_active);
     RUN_TEST(test_discovery_poll_transitions_to_listening);
 
+    RUN_TEST(test_expired_heartbeat_cannot_confirm_detection_through_uart_noise);
     RUN_TEST(test_heartbeat_timeout_returns_to_idle);
     RUN_TEST(test_heartbeat_keeps_listening_if_within_timeout);
     RUN_TEST(test_heartbeat_timeout_treats_zero_as_a_real_timestamp);

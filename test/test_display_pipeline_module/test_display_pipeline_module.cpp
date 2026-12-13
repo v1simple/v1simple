@@ -930,6 +930,42 @@ void test_handle_parsed_clears_stale_alp_presentation_after_listening_hold_dwell
     TEST_ASSERT_NOT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, display.lastRenderFrame.primaryKind);
 }
 
+void test_abnormal_listening_close_at_zero_keeps_one_second_hold() {
+    settings.alpAlertPersistSec = 0;
+    configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::FRONT);
+    presentParsedFrame(module, UINT32_MAX - 1u);
+    alpModule.testSetLastHbByte1(0x06);
+    alpModule.testSetState(AlpState::LISTENING, 0);
+    alpModule.testCloseSession(0);
+    presentParsedFrame(module, 0);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_LIVE, display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_FALSE(module.consumeAlpPresentationRefreshDue(999));
+    TEST_ASSERT_TRUE(module.consumeAlpPresentationRefreshDue(1000));
+    presentParsedFrame(module, 1000);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, display.lastRenderFrame.primaryKind);
+}
+
+void test_previous_alp_hold_cannot_hide_live_v1_after_an_unpainted_session() {
+    settings.alpAlertPersistSec = 2;
+    configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::FRONT);
+    presentParsedFrame(module, 100);
+    alpModule.testSetState(AlpState::LISTENING, 200);
+    alpModule.testCloseSession(200);
+    // The next session opens and closes before the display is serviced.
+    alpModule.testSetState(AlpState::ALERT_ACTIVE, 300);
+    alpModule.testOpenSession(AlpGunType::MARKSMAN_ULTRALYTE, false, AlpLaserDirection::REAR, 300);
+    alpModule.testSetLastHbByte1(0x06);
+    alpModule.testSetState(AlpState::LISTENING, 5400);
+    alpModule.testCloseSession(5400);
+    parser.setAlerts({makeKAlert()});
+    presentParsedFrame(module, 5401);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, display.lastRenderFrame.primaryKind);
+    parser.setAlerts({});
+    presentParsedFrame(module, 5402);
+    TEST_ASSERT_EQUAL(RenderFramePrimaryKind::ALP_PERSISTED, display.lastRenderFrame.primaryKind);
+    TEST_ASSERT_EQUAL(AlpGunType::MARKSMAN_ULTRALYTE, display.lastRenderFrame.alpPrimary.gun);
+}
+
 void test_alp_hold_and_persistence_deadlines_each_request_one_refresh() {
     settings.alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::MARKSMAN_ULTRALYTE,
@@ -1353,6 +1389,8 @@ int main() {
     RUN_TEST(test_handle_parsed_clears_alp_projection_during_teardown_gap);
     RUN_TEST(test_handle_parsed_keeps_alp_alert_live_until_normal_listening_heartbeat_returns);
     RUN_TEST(test_handle_parsed_clears_stale_alp_presentation_after_listening_hold_dwell);
+    RUN_TEST(test_abnormal_listening_close_at_zero_keeps_one_second_hold);
+    RUN_TEST(test_previous_alp_hold_cannot_hide_live_v1_after_an_unpainted_session);
     RUN_TEST(test_alp_hold_and_persistence_deadlines_each_request_one_refresh);
     RUN_TEST(test_handle_parsed_preserves_best_known_alp_context_during_live_unknown_updates);
     RUN_TEST(test_new_alp_session_does_not_inherit_identity_even_at_same_millis_tick);

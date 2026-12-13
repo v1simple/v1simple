@@ -312,7 +312,7 @@ void test_failed_volume_raise_is_applied_before_playback() {
     audio_set_volume(0);
     tca9554Wire.queueEndTransmission(4); // A write failure, not just mutex contention.
     audio_set_volume(100);
-    TEST_ASSERT_EQUAL_INT(0, applied_volume_percent.load());
+    TEST_ASSERT_EQUAL_INT(-1, applied_volume_percent.load());
     g_mock_i2s_state.onWrite = [] { TEST_ASSERT_EQUAL_UINT8(0xBF, lastVolumeRegister()); };
     acceptBandJob();
     runAcceptedJob();
@@ -327,6 +327,38 @@ void test_periodic_service_retries_failed_volume_without_an_alert() {
     TEST_ASSERT_EQUAL_INT(0, applied_volume_percent.load());
     TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister());
     TEST_ASSERT_EQUAL_UINT(0, g_mock_i2s_state.writeCalls);
+}
+
+void test_uncertain_raise_and_failed_remute_block_all_pcm() {
+    audio_set_volume(0);
+    tca9554Wire.queueEndTransmission(5);
+    audio_set_volume(100);
+    // Re-mute plus all three worker attempts fail to acquire the bus.
+    for (unsigned i = 0; i < 4; ++i) {
+        mock_queue_semaphore_take_result(pdFALSE);
+    }
+    audio_set_volume(0);
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_EQUAL_UINT(0, g_mock_i2s_state.writeCalls);
+    audio_process_amp_timeout();
+    TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister());
+}
+
+void test_timeout_after_unmute_requires_fresh_mute_before_pcm() {
+    audio_set_volume(0);
+    TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister());
+
+    // Model an unmute reaching the DAC but the bus timing out before confirmation.
+    // A timeout cannot tell us whether the device latched the register.
+    tca9554Wire.queueEndTransmission(5);
+    audio_set_volume(100);
+    TEST_ASSERT_EQUAL_UINT8(0xBF, lastVolumeRegister());
+    audio_set_volume(0);
+    g_mock_i2s_state.onWrite = [] { TEST_ASSERT_EQUAL_UINT8(0, lastVolumeRegister()); };
+    acceptBandJob();
+    runAcceptedJob();
+    TEST_ASSERT_GREATER_THAN_UINT(0, g_mock_i2s_state.writeCalls);
 }
 
 void test_newer_mute_during_an_older_write_remains_pending() {
@@ -2122,6 +2154,8 @@ int main() {
     RUN_TEST(test_failed_mute_is_applied_before_first_pcm_without_another_user_request);
     RUN_TEST(test_failed_volume_raise_is_applied_before_playback);
     RUN_TEST(test_periodic_service_retries_failed_volume_without_an_alert);
+    RUN_TEST(test_uncertain_raise_and_failed_remute_block_all_pcm);
+    RUN_TEST(test_timeout_after_unmute_requires_fresh_mute_before_pcm);
     RUN_TEST(test_newer_mute_during_an_older_write_remains_pending);
     RUN_TEST(test_failed_mid_clip_mute_is_retried_before_next_pcm_chunk);
     RUN_TEST(test_failed_mid_clip_volume_retry_stops_pcm_without_replaying_clip);

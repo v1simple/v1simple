@@ -291,7 +291,8 @@ bool es8311_init() {
 //   0% = 0x00 (mute)
 //   1-100% = 0x90-0xBF (usable range: ~-24dB to 0dB)
 AudioI2cResult audio_apply_pending_volume(TickType_t timeoutTicks) {
-    if (applied_volume_percent.load() == current_volume_percent.load()) {
+    const uint8_t target = current_volume_percent.load();
+    if (applied_volume_percent.load() == target && current_volume_percent.load() == target) {
         return AudioI2cResult::Ok;
     }
     AudioI2cLockGuard lock(tca9554WireMutex, timeoutTicks);
@@ -303,6 +304,9 @@ AudioI2cResult audio_apply_pending_volume(TickType_t timeoutTicks) {
     const uint8_t requested = current_volume_percent.load();
     if (applied_volume_percent.load() != requested) {
         const uint8_t regVal = requested == 0 ? 0x00 : 0x90 + ((requested - 1) * (0xBF - 0x90)) / 99;
+        // A timeout can mean the DAC changed level but the acknowledgement was lost.
+        // Invalidate before sending so even a return to the old level requires a write.
+        applied_volume_percent.store(-1);
         const AudioI2cResult result = audioI2cWriteRegister(audioWire, ES8311_ADDR, ES8311_DAC_REG32, regVal);
         if (result != AudioI2cResult::Ok) {
             return result;

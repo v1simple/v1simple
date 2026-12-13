@@ -1109,6 +1109,28 @@ DirectoryProfileNameStatus recoveryProfileName(const char* entry, String& name) 
     return DirectoryProfileNameStatus::Ignore;
 }
 
+// Check physical recovery owners even when a tombstone hides a leftover
+// payload from the live catalog. FatFS can resolve an alias to that file
+// while LittleFS treats it as a different profile.
+ProfileStorageStatus checkRecoveryName(fs::FS& primary, fs::FS* secondary, const String& directory,
+                                       const String& name) {
+    for (fs::FS* peer : {&primary, secondary}) {
+        if (!peer) continue;
+        StorageDirectory peers(*peer, directory);
+        if (!peers) return ProfileStorageStatus::IoError;
+        const char* other;
+        while ((other = peers.next())) {
+            String peerName;
+            const auto peerStatus = recoveryProfileName(other, peerName);
+            if (peerStatus == DirectoryProfileNameStatus::Unavailable) return ProfileStorageStatus::IoError;
+            if (peerStatus == DirectoryProfileNameStatus::Profile && name != peerName &&
+                profileCanonicalNamesCollide(name, peerName)) return ProfileStorageStatus::InvalidName;
+        }
+        if (!peers.complete()) return ProfileStorageStatus::IoError;
+    }
+    return ProfileStorageStatus::Success;
+}
+
 bool profileRecoveryNamesCompatible(fs::FS& primary, fs::FS* secondary, const String& directory) {
     for (fs::FS* source : {&primary, secondary}) {
         if (!source) continue;
@@ -1120,19 +1142,8 @@ bool profileRecoveryNamesCompatible(fs::FS& primary, fs::FS* secondary, const St
             const auto status = recoveryProfileName(entry, name);
             if (status == DirectoryProfileNameStatus::Unavailable) return false;
             if (status != DirectoryProfileNameStatus::Profile) continue;
-            for (fs::FS* peer : {&primary, secondary}) {
-                if (!peer) continue;
-                StorageDirectory peers(*peer, directory);
-                if (!peers) return false;
-                const char* other;
-                while ((other = peers.next())) {
-                    String peerName;
-                    const auto peerStatus = recoveryProfileName(other, peerName);
-                    if (peerStatus == DirectoryProfileNameStatus::Unavailable) return false;
-                    if (peerStatus == DirectoryProfileNameStatus::Profile && name != peerName &&
-                        profileCanonicalNamesCollide(name, peerName)) return false;
-                }
-                if (!peers.complete()) return false;
+            if (checkRecoveryName(primary, secondary, directory, name) != ProfileStorageStatus::Success) {
+                return false;
             }
         }
         if (!entries.complete()) return false;
@@ -2473,6 +2484,15 @@ ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile
                                  ProfileFailureReason::CatalogFull);
     }
 
+    const auto identity = checkRecoveryName(*fs_, secondaryFs_, profileDir_, canonicalName);
+    if (identity == ProfileStorageStatus::InvalidName) {
+        return ProfileSaveResult(identity, "Profile name collides with recovery files",
+                                 ProfileFailureReason::CanonicalCollision);
+    }
+    if (identity != ProfileStorageStatus::Success) {
+        return ProfileSaveResult(identity, "Profile recovery catalog unavailable");
+    }
+
     String path;
     String tmpPath;
     String bakPath;
@@ -2816,6 +2836,14 @@ ProfileSaveResult V1ProfileManager::saveProfile(const V1Profile& profile, bool c
 ProfileOperationResult V1ProfileManager::deleteProfileUnlocked(const String& name) {
     if (!ready_ || !fs_) {
         return profileResult(ProfileStorageStatus::IoError, "Profile filesystem not ready");
+    }
+
+    const auto identity = checkRecoveryName(*fs_, secondaryFs_, profileDir_, name);
+    if (identity == ProfileStorageStatus::InvalidName) {
+        return profileResult(identity, "Profile name collides with existing canonical name");
+    }
+    if (identity != ProfileStorageStatus::Success) {
+        return profileResult(identity, "Profile recovery catalog unavailable");
     }
 
     String path;

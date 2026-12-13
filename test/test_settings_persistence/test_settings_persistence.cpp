@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <random>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -136,8 +137,10 @@ private:
 };
 
 std::filesystem::path nextTempRoot() {
+    // Concurrent native and sanitizer runs must never clean each other's files.
+    static const auto runId = std::to_string(std::random_device{}());
     return std::filesystem::temp_directory_path() /
-           ("settings_persistence_" + std::to_string(++g_tempRootIndex));
+           ("settings_persistence_" + runId + "_" + std::to_string(++g_tempRootIndex));
 }
 
 void resetRuntimeState() {

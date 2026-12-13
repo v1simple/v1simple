@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <random>
 #include <functional>
 #include <fstream>
 #include <map>
@@ -50,8 +51,10 @@ std::filesystem::path g_tempRoot;
 int g_tempRootIndex = 0;
 
 std::filesystem::path nextTempRoot() {
+    // Concurrent native and sanitizer runs must never clean each other's files.
+    static const auto runId = std::to_string(std::random_device{}());
     return std::filesystem::temp_directory_path() /
-           ("v1_profiles_" + std::to_string(++g_tempRootIndex));
+           ("v1_profiles_" + runId + "_" + std::to_string(++g_tempRootIndex));
 }
 
 std::string readFileToString(fs::FS& fs, const char* path) {
@@ -1749,6 +1752,40 @@ void test_profile_name_contract_rejects_hidden_long_blank_and_canonical_collisio
     V1Profile quiet;
     TEST_ASSERT_TRUE(manager.loadProfile("Quiet", quiet));
     TEST_ASSERT_EQUAL_STRING("Quiet", quiet.name.c_str());
+}
+
+void test_alias_delete_cannot_split_sd_and_littlefs_profile_identity() {
+    fs::FS sd(g_tempRoot / "sd", fs::MockNameSemantics::FatFs);
+    fs::FS little(g_tempRoot / "little", fs::MockNameSemantics::ByteSensitive);
+    V1ProfileManager manager;
+    TEST_ASSERT_TRUE(manager.begin(&sd, &little));
+    TEST_ASSERT_TRUE(manager.saveProfile(makeProfile(u8"École", 10)).success);
+    const auto before = filesSnapshot();
+    TEST_ASSERT_FALSE(manager.deleteProfileResult(u8"école").success());
+    TEST_ASSERT_TRUE(before == filesSnapshot());
+    V1ProfileManager reopened;
+    TEST_ASSERT_TRUE(reopened.begin(&sd, &little));
+    V1Profile loaded;
+    TEST_ASSERT_TRUE(reopened.loadProfile(u8"École", loaded));
+    TEST_ASSERT_TRUE(reopened.deleteProfileResult(u8"École").success());
+}
+
+void test_incomplete_delete_does_not_allow_an_alias_that_blocks_reboot() {
+    fs::FS little(g_tempRoot / "little", fs::MockNameSemantics::ByteSensitive);
+    V1ProfileManager manager;
+    TEST_ASSERT_TRUE(manager.begin(&little));
+    TEST_ASSERT_TRUE(manager.saveProfile(makeProfile("Road", 10)).success);
+    const std::string stale = readFileToString(little, "/v1profiles/Road.json");
+    TEST_ASSERT_TRUE(manager.deleteProfileResult("Road").success());
+    writeFileFromString(little, "/v1profiles/Road.json", stale.c_str());
+    const auto before = filesSnapshot();
+    const auto saved = manager.saveProfile(makeProfile("road", 20), true);
+    TEST_ASSERT_EQUAL(ProfileFailureReason::CanonicalCollision, saved.reason);
+    TEST_ASSERT_TRUE(before == filesSnapshot());
+    V1ProfileManager reopened;
+    TEST_ASSERT_TRUE(reopened.begin(&little));
+    TEST_ASSERT_TRUE(reopened.listProfilesResult().genuinelyEmpty);
+    TEST_ASSERT_TRUE(reopened.saveProfile(makeProfile("Road", 20), true).success);
 }
 
 void test_unicode_sd_alias_is_rejected_without_mutation_on_every_store() {
@@ -3482,6 +3519,8 @@ int main() {
     RUN_TEST(test_v41039_photo_settings_round_trip_through_json);
     RUN_TEST(test_path_like_name_is_rejected_without_creating_a_profile);
     RUN_TEST(test_profile_name_contract_rejects_hidden_long_blank_and_canonical_collisions);
+    RUN_TEST(test_alias_delete_cannot_split_sd_and_littlefs_profile_identity);
+    RUN_TEST(test_incomplete_delete_does_not_allow_an_alias_that_blocks_reboot);
     RUN_TEST(test_unicode_sd_alias_is_rejected_without_mutation_on_every_store);
     RUN_TEST(test_existing_unicode_aliases_defer_recovery_without_changing_payloads_or_sidecars);
     RUN_TEST(test_profile_collisions_follow_fatfs_unicode_codepoints);

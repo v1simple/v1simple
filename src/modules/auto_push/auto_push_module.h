@@ -179,12 +179,17 @@ class AutoPushModule {
         bool beforeBluetoothIndicatorActive = false;
     };
 
+    using SendComponent = ComponentStatus OperationStatus::*;
+
     struct State {
         Step step = Step::Idle;
         uint32_t nextStepAtMs = 0;
         uint32_t verifyDeadlineMs = 0;
         uint32_t sendDeadlineMs = 0;
+        SendComponent pendingSend = nullptr;
+        FailureReason sendTimeout = FailureReason::NONE;
         bool sendInFlight = false;
+        uint32_t proxyEpoch = 0;
         uint32_t sessionGeneration = 0;
         uint32_t observationRevision = 0;
         uint32_t observationIngressBoundary = 0;
@@ -245,12 +250,13 @@ class AutoPushModule {
     void advanceAfterDisplay(uint32_t nowMs);
     void advanceAfterMode(uint32_t nowMs);
     void advanceAfterVolume(uint32_t nowMs);
-    bool acceptSendResult(SendResult result, ComponentStatus& component, DetectorComponentOutcome failureOutcome,
+    bool acceptSendResult(SendResult result, SendComponent component, DetectorComponentOutcome failureOutcome,
                           FailureReason failureReason, FailureReason timeoutReason, uint32_t nowMs);
     void failComponent(ComponentStatus& component, DetectorComponentOutcome outcome, FailureReason reason);
     void failWholePlan(ComponentStatus* component, DetectorComponentOutcome outcome, FailureReason reason);
     void finishOperation();
     bool liveSessionMatches() const;
+    bool phoneTookControl() const;
     static uint8_t modeValueFromObservation(char mode);
     static bool ingressAfter(uint32_t observed, uint32_t boundary) {
         return observed != 0 && static_cast<int32_t>(observed - boundary) > 0;
@@ -269,6 +275,7 @@ class AutoPushModule {
     InTheBoxApplyCallback inTheBoxApply_ = nullptr;
     void* inTheBoxApplyContext_ = nullptr;
     V1DetectorSnapshot preApplySnapshot_;
+    uint32_t preApplyProxyEpoch_ = 0;
     State state_;
     OperationStatus status_;
 };

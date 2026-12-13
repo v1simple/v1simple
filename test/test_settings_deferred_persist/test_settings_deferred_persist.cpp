@@ -341,6 +341,78 @@ void test_failed_slider_exit_preserves_earlier_deferred_retry_and_values() {
     TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", reloaded.get().obdSavedAddress.c_str());
 }
 
+void test_failed_obd_address_construction_does_not_forget_saved_adapter() {
+    SettingsManager manager(storage, profiles);
+    manager.mutableSettings().obdSavedAddress = "11:22:33:44:55:66";
+    manager.mutableSettings().obdSavedName = "Road";
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+
+    ObdSettingsUpdate update;
+    update.hasSavedAddress = true;
+    update.resetSavedNameOnAddressChange = true;
+    update.hasSavedAddrType = true;
+    update.savedAddrType = 1;
+    mockStringConstructorFailureValue = "AA:BB:CC:DD:EE:FF";
+    update.savedAddress = "AA:BB:CC:DD:EE:FF";
+    mockStringConstructorFailureValue = nullptr;
+    TEST_ASSERT_NULL(update.savedAddress.c_str());
+    const auto result = manager.applyObdSettingsUpdate(update, SettingsPersistMode::Deferred);
+    TEST_ASSERT_EQUAL_STRING("Road", manager.get().obdSavedName.c_str());
+    manager.serviceDeferredPersist(2000u);
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    TEST_ASSERT_EQUAL_STRING("11:22:33:44:55:66", reloaded.get().obdSavedAddress.c_str());
+    TEST_ASSERT_EQUAL_STRING("Road", reloaded.get().obdSavedName.c_str());
+    TEST_ASSERT_EQUAL_UINT8(0, reloaded.get().obdSavedAddrType);
+    TEST_ASSERT_FALSE(result.success);
+
+    update.savedAddress = "invalid";
+    TEST_ASSERT_FALSE(manager.applyObdSettingsUpdate(update, SettingsPersistMode::Deferred).success);
+    TEST_ASSERT_EQUAL_STRING("Road", manager.get().obdSavedName.c_str());
+    TEST_ASSERT_FALSE(manager.deferredPersistPending());
+
+    update.savedAddress = "";
+    update.savedAddrType = 0;
+    TEST_ASSERT_TRUE(manager.applyObdSettingsUpdate(update, SettingsPersistMode::Deferred).success);
+    TEST_ASSERT_EQUAL_STRING("", manager.get().obdSavedAddress.c_str());
+    TEST_ASSERT_EQUAL_STRING("", manager.get().obdSavedName.c_str());
+}
+
+void test_failed_obd_address_copy_rejects_entire_update_and_allows_retry() {
+    SettingsManager manager(storage, profiles);
+    ObdSettingsUpdate update;
+    update.hasSavedAddress = true;
+    update.savedAddress = "AA:BB:CC:DD:EE:FF";
+    update.hasSavedAddrType = true;
+    update.savedAddrType = 1;
+    mockStringCopyAssignmentFailureSource = &update.savedAddress;
+    mockStringCopyAssignmentFailuresRemaining = 1;
+    const auto result = manager.applyObdSettingsUpdate(update, SettingsPersistMode::Deferred);
+    mockStringCopyAssignmentFailureSource = nullptr;
+    TEST_ASSERT_EQUAL_UINT(0, mockStringCopyAssignmentFailuresRemaining);
+    TEST_ASSERT_FALSE(result.success);
+    TEST_ASSERT_FALSE(manager.deferredPersistPending());
+    TEST_ASSERT_EQUAL_UINT8(0, manager.get().obdSavedAddrType);
+    TEST_ASSERT_TRUE(manager.applyObdSettingsUpdate(update, SettingsPersistMode::Deferred).success);
+    manager.serviceDeferredPersist(2000u);
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", reloaded.get().obdSavedAddress.c_str());
+    TEST_ASSERT_EQUAL_UINT8(1, reloaded.get().obdSavedAddrType);
+}
+
+void test_deferred_persist_honors_zero_deadline_across_millis_wrap() {
+    SettingsManager manager(storage, profiles);
+    mockMillis = UINT32_MAX - 749u;
+    manager.requestDeferredPersist();
+    TEST_ASSERT_EQUAL_UINT32(0, manager.deferredPersistNextAttemptAtMs());
+    manager.serviceDeferredPersist(UINT32_MAX);
+    TEST_ASSERT_TRUE(manager.deferredPersistPending());
+    TEST_ASSERT_EQUAL_STRING("", activeNamespaceOrEmpty().c_str());
+    manager.serviceDeferredPersist(0);
+    TEST_ASSERT_FALSE(manager.deferredPersistPending());
+}
+
 void test_deferred_batch_updates_coalesce_to_single_persist_and_request_backup() {
     SettingsManager manager(storage, profiles);
 
@@ -1296,6 +1368,9 @@ int main() {
     RUN_TEST(test_filtered_fallback_cleanup_cancels_pending_only_address);
     RUN_TEST(test_failed_filtered_fallback_cleanup_preserves_durable_and_pending_intent);
     RUN_TEST(test_filtered_cleanup_rejects_present_unreadable_key_and_preserves_pending_intent);
+    RUN_TEST(test_failed_obd_address_construction_does_not_forget_saved_adapter);
+    RUN_TEST(test_failed_obd_address_copy_rejects_entire_update_and_allows_retry);
+    RUN_TEST(test_deferred_persist_honors_zero_deadline_across_millis_wrap);
     RUN_TEST(test_deferred_batch_updates_coalesce_to_single_persist_and_request_backup);
     RUN_TEST(test_deferred_persist_retries_after_failed_nvs_write);
     RUN_TEST(test_save_flushes_immediately_and_clears_deferred_persist);

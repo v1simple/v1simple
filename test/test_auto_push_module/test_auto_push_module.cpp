@@ -458,6 +458,7 @@ void setUp() {
     protocolQueue.end();
     replyDuringSend.clear();
     ble.reset();
+    ble.activeProxyPhoneSession = false;
     profilePresentationCalls = 0;
     parser = PacketParser{};
     settings = SettingsManager{};
@@ -1310,6 +1311,7 @@ void test_custom_write_not_yet_has_bounded_send_deadline() {
     at(100);
     TEST_ASSERT_TRUE(module.isActive());
     TEST_ASSERT_EQUAL_INT(1, ble.writeSweepDefinitionCalls);
+    at(1595); // Last paced retry before expiry.
     at(1600);
 
     TEST_ASSERT_FALSE(module.isActive());
@@ -2314,6 +2316,7 @@ void test_region_refresh_not_yet_has_bounded_send_deadline() {
     ble.nextRequestSweepSectionsResult = SendResult::NOT_YET;
     at(160);
     TEST_ASSERT_TRUE(module.isActive());
+    at(1655); // Last paced retry before expiry.
     at(1660);
 
     TEST_ASSERT_FALSE(module.isActive());
@@ -3275,6 +3278,53 @@ void finishBasicSendPhase(BasicSendPhase phase, unsigned long sentAt) {
 }
 } // namespace
 
+void test_phone_handoff_between_snapshot_and_queue_invalidates_capture() {
+    configureProfile();
+    stageSnapshot(makeSnapshot());
+    ++ble.proxyConnectionEpochForTest;
+    queueAndPreflight();
+    at(100);
+    TEST_ASSERT_TRUE(ble.commandHistory.empty());
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_TRUE(hasComponentReason(ApplyReason::ProxyOwnsDetector));
+}
+
+void test_phone_handoff_after_preflight_blocks_stale_plan_even_after_detach() {
+    prepareBasicSendPhase(BasicSendPhase::Display);
+    ++ble.proxyConnectionEpochForTest;
+    at(100);
+    TEST_ASSERT_EQUAL_INT(0, ble.setDisplayOnCalls);
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_TRUE(hasComponentReason(ApplyReason::ProxyOwnsDetector));
+}
+
+void test_phone_handoff_during_readback_cannot_verify_matching_display() {
+    prepareBasicSendPhase(BasicSendPhase::Display);
+    at(100);
+    TEST_ASSERT_EQUAL_INT(1, ble.setDisplayOnCalls);
+    ble.activeProxyPhoneSession = true;
+    observeDisplay(false, 1);
+    at(100);
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Failed);
+    TEST_ASSERT_TRUE(hasComponentReason(ApplyReason::ProxyOwnsDetector));
+    TEST_ASSERT_FALSE(ble.consumeVerifyPushMatchEdge());
+}
+
+void test_expired_deferred_commands_are_never_dispatched_when_transport_recovers() {
+    for (const auto phase : kBasicSendPhases) {
+        setUp();
+        const unsigned long firstAttempt = prepareBasicSendPhase(phase);
+        setBasicSendResult(phase, SendResult::NOT_YET);
+        at(firstAttempt);
+        const auto attempts = ble.commandHistory.size();
+        at(firstAttempt + 1501);
+        TEST_ASSERT_EQUAL_UINT32(attempts, ble.commandHistory.size());
+        TEST_ASSERT_FALSE(module.isActive());
+        TEST_ASSERT_TRUE(hasComponentOutcome(ApplyOutcome::Timeout));
+    }
+}
+
 void test_basic_apply_phases_retry_temporary_deferral_and_complete() {
     for (const auto phase : kBasicSendPhases) {
         setUp();
@@ -3306,7 +3356,6 @@ void test_basic_apply_phases_bound_persistent_deferral_and_release_ownership() {
         setBasicSendResult(phase, SendResult::NOT_YET);
         at(firstAttempt + 1495);
         TEST_ASSERT_TRUE(module.isActive());
-        setBasicSendResult(phase, SendResult::NOT_YET);
         at(firstAttempt + 1500);
         TEST_ASSERT_FALSE(module.isActive());
         TEST_ASSERT_TRUE(hasComponentOutcome(ApplyOutcome::Timeout));
@@ -3564,7 +3613,6 @@ void test_unsent_apply_volume_never_becomes_later_speed_restore_baseline() {
         ble.nextVolumeSendResult = result;
         at(100);
         if (result == SendResult::NOT_YET) {
-            ble.nextVolumeSendResult = SendResult::NOT_YET;
             at(1600);
             TEST_ASSERT_TRUE(hasComponentReason(ApplyReason::VolumeTimeout));
         } else {
@@ -3607,7 +3655,6 @@ void test_speed_activation_waits_for_deferred_apply_and_uses_its_final_baseline(
             at(135);
             TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
         } else {
-            ble.nextVolumeSendResult = SendResult::NOT_YET;
             at(1600);
             TEST_ASSERT_TRUE(hasComponentReason(ApplyReason::VolumeTimeout));
         }
@@ -4159,6 +4206,10 @@ int main() {
     RUN_TEST(test_user_reply_ingressed_during_send_verifies_after_queued_parsing);
     RUN_TEST(test_volume_reply_ingressed_during_send_verifies_after_queued_parsing);
     RUN_TEST(test_unsolicited_display_and_mode_ingressed_during_write_cannot_verify_the_operation);
+    RUN_TEST(test_phone_handoff_between_snapshot_and_queue_invalidates_capture);
+    RUN_TEST(test_phone_handoff_after_preflight_blocks_stale_plan_even_after_detach);
+    RUN_TEST(test_phone_handoff_during_readback_cannot_verify_matching_display);
+    RUN_TEST(test_expired_deferred_commands_are_never_dispatched_when_transport_recovers);
     RUN_TEST(test_basic_apply_phases_retry_temporary_deferral_and_complete);
     RUN_TEST(test_basic_apply_phases_bound_persistent_deferral_and_release_ownership);
     RUN_TEST(test_basic_apply_phases_do_not_retry_hard_failures);

@@ -121,6 +121,8 @@ void AutoPushModule::setPreApplySnapshot(const V1DetectorSnapshot& snapshot) {
         snapshot.sessionGeneration != state_.sessionGeneration) {
         failWholePlan(nullptr, DetectorComponentOutcome::SessionChanged, FailureReason::SESSION_CHANGED);
     }
+    // A phone handoff invalidates the snapshot even before a slot is queued.
+    preApplyProxyEpoch_ = bleClient_ ? bleClient_->proxyConnectionEpoch() : 0;
     preApplySnapshot_ = snapshot;
 }
 
@@ -164,6 +166,7 @@ bool AutoPushModule::prepareState(int slotIndex, const AutoPushSlot& slot, bool 
     // A connect-time observation can authorize only one operation. Later
     // gestures in the same long-lived session must acquire a fresh capture in
     // Phase 5 rather than silently reusing stale before-state.
+    preparedState.proxyEpoch = preApplyProxyEpoch_;
     preparedState.sessionGeneration = bleClient_->sessionGeneration();
     preparedState.step = Step::WaitReady;
     preparedState.nextStepAtMs = static_cast<uint32_t>(millis()) + 100u;
@@ -595,7 +598,7 @@ bool AutoPushModule::preflight() {
         failWholePlan(nullptr, DetectorComponentOutcome::Unsupported, FailureReason::UNSUPPORTED_FIRMWARE);
         return false;
     }
-    if (bleClient_->isProxyClientConnected()) {
+    if (phoneTookControl()) {
         failWholePlan(nullptr, DetectorComponentOutcome::Blocked, FailureReason::PROXY_OWNS_DETECTOR);
         return false;
     }
@@ -904,10 +907,16 @@ bool AutoPushModule::liveSessionMatches() const {
     return bleClient_ && bleClient_->isConnected() && bleClient_->sessionGeneration() == state_.sessionGeneration;
 }
 
-bool AutoPushModule::acceptSendResult(SendResult result, ComponentStatus& component, DetectorComponentOutcome failureOutcome,
+bool AutoPushModule::phoneTookControl() const {
+    // A phone can attach, change the detector and detach between process calls.
+    return bleClient_->isProxyClientConnected() || bleClient_->hasActiveProxyPhoneSession() ||
+           bleClient_->proxyConnectionEpoch() != state_.proxyEpoch;
+}
+
+bool AutoPushModule::acceptSendResult(SendResult result, SendComponent component, DetectorComponentOutcome failureOutcome,
                                       FailureReason failureReason, FailureReason timeoutReason, uint32_t nowMs) {
     if (result == SendResult::SENT) {
-        state_.sendDeadlineMs = 0;
+        state_.pendingSend = nullptr;
         state_.sendInFlight = false;
         return true;
     }
@@ -915,15 +924,19 @@ bool AutoPushModule::acceptSendResult(SendResult result, ComponentStatus& compon
         // A paced request has not started; an admitted acknowledged write
         // keeps its original observation baseline until completion.
         state_.sendInFlight = result == SendResult::IN_FLIGHT;
-        if (state_.sendDeadlineMs == 0) state_.sendDeadlineMs = nowMs + kVerificationTimeoutMs;
+        if (!state_.pendingSend) {
+            state_.pendingSend = component;
+            state_.sendTimeout = timeoutReason;
+            state_.sendDeadlineMs = nowMs + kVerificationTimeoutMs;
+        }
         if (deadlineReached(nowMs, state_.sendDeadlineMs)) {
-            failWholePlan(&component, DetectorComponentOutcome::Timeout, timeoutReason);
+            failWholePlan(&(status_.*component), DetectorComponentOutcome::Timeout, timeoutReason);
         } else {
             state_.nextStepAtMs = nowMs + 5;
         }
         return false;
     }
-    failWholePlan(&component, failureOutcome, failureReason);
+    failWholePlan(&(status_.*component), failureOutcome, failureReason);
     return false;
 }
 
@@ -973,6 +986,9 @@ void AutoPushModule::finishOperation() {
     if (candidateSuccess && !liveSessionMatches()) {
         status_.reason = bleClient_ && bleClient_->isConnected() ? FailureReason::SESSION_CHANGED
                                                                  : FailureReason::DISCONNECTED;
+    }
+    if (candidateSuccess && status_.reason == FailureReason::NONE && phoneTookControl()) {
+        status_.reason = FailureReason::PROXY_OWNS_DETECTOR;
     }
     if (candidateSuccess && status_.reason == FailureReason::NONE && state_.profileLoaded) {
         // App policy activates only after detector application succeeded, and
@@ -1054,6 +1070,10 @@ void AutoPushModule::process() {
         failWholePlan(nullptr, DetectorComponentOutcome::SessionChanged, FailureReason::SESSION_CHANGED);
         return;
     }
+    if (state_.step > Step::Preflight && phoneTookControl()) {
+        failWholePlan(nullptr, DetectorComponentOutcome::Blocked, FailureReason::PROXY_OWNS_DETECTOR);
+        return;
+    }
     V1BLEClient::CommandScope commandScope(*bleClient_, V1CommandOwner::AutoPush);
 
     if (state_.volumeWriteRevision != 0) {
@@ -1071,6 +1091,12 @@ void AutoPushModule::process() {
     }
 
     const uint32_t now = static_cast<uint32_t>(millis());
+    // Never issue an expired request when pacing clears. An admitted write
+    // still needs polling because its acknowledgement may already be ready.
+    if (state_.pendingSend && !state_.sendInFlight && deadlineReached(now, state_.sendDeadlineMs)) {
+        failWholePlan(&(status_.*state_.pendingSend), DetectorComponentOutcome::Timeout, state_.sendTimeout);
+        return;
+    }
     if (!deadlineReached(now, state_.nextStepAtMs)) return;
     if (status_.result == Result::QUEUED) status_.result = Result::IN_PROGRESS;
 
@@ -1095,7 +1121,7 @@ void AutoPushModule::process() {
 
     case Step::UserWrite:
         if (!acceptSendResult(bleClient_->writeUserBytesExactResult(state_.userWriteBytes.data()),
-                              status_.userSettings, DetectorComponentOutcome::WriteFailed, FailureReason::USER_BYTES_WRITE_FAILED,
+                              &OperationStatus::userSettings, DetectorComponentOutcome::WriteFailed, FailureReason::USER_BYTES_WRITE_FAILED,
                               FailureReason::USER_BYTES_TIMEOUT, now)) {
             return;
         }
@@ -1114,7 +1140,7 @@ void AutoPushModule::process() {
         const SendResult sent = bleClient_->requestUserBytesResult();
         if (sent == SendResult::SENT && wasInFlight)
             state_.observationIngressBoundary = bleClient_->commandIngressBoundary(V1CommandOwner::AutoPush);
-        if (!acceptSendResult(sent, status_.userSettings, DetectorComponentOutcome::ReadFailed,
+        if (!acceptSendResult(sent, &OperationStatus::userSettings, DetectorComponentOutcome::ReadFailed,
                               FailureReason::USER_BYTES_READ_FAILED, FailureReason::USER_BYTES_TIMEOUT, now)) {
             return;
         }
@@ -1158,7 +1184,7 @@ void AutoPushModule::process() {
             state_.sawFreshMismatch = false;
         }
         if (!acceptSendResult(bleClient_->setDisplayOnResult(state_.displayOn, state_.bluetoothIndicatorActive),
-                              status_.display, DetectorComponentOutcome::WriteFailed, FailureReason::DISPLAY_WRITE_FAILED,
+                              &OperationStatus::display, DetectorComponentOutcome::WriteFailed, FailureReason::DISPLAY_WRITE_FAILED,
                               FailureReason::DISPLAY_TIMEOUT, now)) {
             return;
         }
@@ -1203,7 +1229,7 @@ void AutoPushModule::process() {
             state_.observationRevision = parser_->modeObservationRevision();
             state_.sawFreshMismatch = false;
         }
-        if (!acceptSendResult(bleClient_->setModeResult(state_.desiredMode), status_.mode, DetectorComponentOutcome::WriteFailed,
+        if (!acceptSendResult(bleClient_->setModeResult(state_.desiredMode), &OperationStatus::mode, DetectorComponentOutcome::WriteFailed,
                               FailureReason::MODE_WRITE_FAILED, FailureReason::MODE_TIMEOUT, now)) {
             return;
         }
@@ -1245,7 +1271,7 @@ void AutoPushModule::process() {
         }
         state_.volumeTransactionActive = true;
         if (!acceptSendResult(quiet_->sendAutoPushVolumeResult(state_.volume, state_.muteVolume, state_.volumeAux),
-                              status_.volume, DetectorComponentOutcome::WriteFailed, FailureReason::VOLUME_WRITE_FAILED,
+                              &OperationStatus::volume, DetectorComponentOutcome::WriteFailed, FailureReason::VOLUME_WRITE_FAILED,
                               FailureReason::VOLUME_TIMEOUT, now)) {
             return;
         }
@@ -1265,7 +1291,7 @@ void AutoPushModule::process() {
         const SendResult sent = bleClient_->requestAllVolumeResult();
         if (sent == SendResult::SENT && wasInFlight)
             state_.observationIngressBoundary = bleClient_->commandIngressBoundary(V1CommandOwner::AutoPush);
-        if (!acceptSendResult(sent, status_.volume, DetectorComponentOutcome::ReadFailed,
+        if (!acceptSendResult(sent, &OperationStatus::volume, DetectorComponentOutcome::ReadFailed,
                               FailureReason::VOLUME_READ_FAILED, FailureReason::VOLUME_TIMEOUT, now)) {
             return;
         }
@@ -1311,7 +1337,7 @@ void AutoPushModule::process() {
             bleClient_->beginSessionSweepSectionsCapture(ingressBoundary);
         // An early response may already be parsed while waiting for the ACK.
         // Keep that capture intact when this same command completes.
-        if (!acceptSendResult(sent, status_.customFrequencies, DetectorComponentOutcome::ReadFailed,
+        if (!acceptSendResult(sent, &OperationStatus::customFrequencies, DetectorComponentOutcome::ReadFailed,
                               FailureReason::CUSTOM_READ_FAILED, FailureReason::CUSTOM_READBACK_TIMEOUT, now)) {
             return;
         }
@@ -1328,7 +1354,7 @@ void AutoPushModule::process() {
             bleClient_->beginSessionSweepMaxCapture(ingressBoundary);
         // An early response may already be parsed while waiting for the ACK.
         // Keep that capture intact when this same command completes.
-        if (!acceptSendResult(sent, status_.customFrequencies, DetectorComponentOutcome::ReadFailed,
+        if (!acceptSendResult(sent, &OperationStatus::customFrequencies, DetectorComponentOutcome::ReadFailed,
                               FailureReason::CUSTOM_READ_FAILED, FailureReason::CUSTOM_READBACK_TIMEOUT, now)) {
             return;
         }
@@ -1345,7 +1371,7 @@ void AutoPushModule::process() {
             bleClient_->beginSessionSweepDefinitionsCapture(ingressBoundary);
         // An early response may already be parsed while waiting for the ACK.
         // Keep that capture intact when this same command completes.
-        if (!acceptSendResult(sent, status_.customFrequencies, DetectorComponentOutcome::ReadFailed,
+        if (!acceptSendResult(sent, &OperationStatus::customFrequencies, DetectorComponentOutcome::ReadFailed,
                               FailureReason::CUSTOM_READ_FAILED, FailureReason::CUSTOM_READBACK_TIMEOUT, now)) {
             return;
         }
@@ -1417,9 +1443,6 @@ void AutoPushModule::process() {
     }
 
     case Step::CustomWrite: {
-        if (state_.sendDeadlineMs == 0) {
-            state_.sendDeadlineMs = now + kVerificationTimeoutMs;
-        }
         while (state_.customWriteIndex < state_.customDefinitions.size() &&
                state_.customDefinitions[state_.customWriteIndex].lowerMHz == 0) {
             ++state_.customWriteIndex;
@@ -1444,7 +1467,7 @@ void AutoPushModule::process() {
             definition.index, definition.lowerMHz, definition.upperMHz, commit);
         if (sent == SendResult::SENT && wasInFlight && commit)
             state_.observationIngressBoundary = bleClient_->commandIngressBoundary(V1CommandOwner::AutoPush);
-        if (!acceptSendResult(sent, status_.customFrequencies, DetectorComponentOutcome::WriteFailed,
+        if (!acceptSendResult(sent, &OperationStatus::customFrequencies, DetectorComponentOutcome::WriteFailed,
                               FailureReason::CUSTOM_WRITE_FAILED, FailureReason::CUSTOM_WRITE_FAILED, now)) {
             return;
         }
@@ -1494,7 +1517,7 @@ void AutoPushModule::process() {
             bleClient_->beginSessionSweepDefinitionsCapture(state_.observationIngressBoundary);
         if (sent == SendResult::SENT && wasInFlight)
             state_.observationIngressBoundary = bleClient_->commandIngressBoundary(V1CommandOwner::AutoPush);
-        if (!acceptSendResult(sent, status_.customFrequencies, DetectorComponentOutcome::ReadFailed,
+        if (!acceptSendResult(sent, &OperationStatus::customFrequencies, DetectorComponentOutcome::ReadFailed,
                               FailureReason::CUSTOM_READ_FAILED, FailureReason::CUSTOM_READBACK_TIMEOUT, now)) {
             return;
         }

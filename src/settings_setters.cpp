@@ -524,11 +524,16 @@ SettingsPersistResult SettingsManager::applyObdSettingsUpdate(const ObdSettingsU
     if (!settings_.hasSameOwnedStrings(before)) return {};
     bool changed = false;
 
+    // A failed String allocation also reports zero length. Only a valid
+    // empty string requests that we forget the adapter.
+    String preparedAddress;
+    if (update.hasSavedAddress && (!update.savedAddress.c_str() || !isValidBleAddress(update.savedAddress))) return {};
+    const bool addressChanged = update.hasSavedAddress && settings_.obdSavedAddress != update.savedAddress;
+    if (addressChanged && !exactSettingsStringCopy(update.savedAddress, preparedAddress)) return {};
     String preparedName;
     if (update.hasSavedName && !prepareObdSavedName(update.savedName, preparedName)) return {};
 
-    if (update.resetSavedNameOnAddressChange && update.hasSavedAddress &&
-        settings_.obdSavedAddress != update.savedAddress && !update.hasSavedName) {
+    if (update.resetSavedNameOnAddressChange && addressChanged && !update.hasSavedName) {
         changed |= assignIfChanged(settings_.obdSavedName, String(""));
     }
 
@@ -572,12 +577,9 @@ SettingsPersistResult SettingsManager::applyObdSettingsUpdate(const ObdSettingsU
             settings_.cycleTeardownAckTimeoutMs,
             clampConnectionCycleTeardownAckTimeoutMsValue(static_cast<int64_t>(update.cycleTeardownAckTimeoutMs)));
     }
-    if (update.hasSavedAddress) {
-        if (update.savedAddress.length() == 0 || isValidBleAddress(update.savedAddress)) {
-            changed |= assignIfChanged(settings_.obdSavedAddress, update.savedAddress);
-        } else {
-            Serial.println("[Settings] WARN: Rejecting invalid OBD address update");
-        }
+    if (addressChanged) {
+        settings_.obdSavedAddress = std::move(preparedAddress);
+        changed = true;
     }
     if (update.hasSavedName && settings_.obdSavedName != preparedName) {
         settings_.obdSavedName = std::move(preparedName);

@@ -689,7 +689,8 @@ void SettingsManager::serviceDeferredPersist(uint32_t nowMs) {
         return;
     }
 
-    if (deferredPersistNextAttemptAtMs_ != 0 && !isDeferredPersistDue(nowMs, deferredPersistNextAttemptAtMs_)) {
+    // A pending debounce or retry can land exactly on millis() rollover.
+    if (!isDeferredPersistDue(nowMs, deferredPersistNextAttemptAtMs_)) {
         return;
     }
 

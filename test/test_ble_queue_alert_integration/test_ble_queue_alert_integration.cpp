@@ -151,6 +151,34 @@ void test_split_alert_cannot_reopen_a_newer_clear_or_erase_a_newer_alert() {
     }
 }
 
+void test_delayed_clear_retires_only_rows_before_its_first_fragment() {
+    for (const uint32_t start : {100u, UINT32_MAX}) {
+        setUp();
+        const auto clear = makeAlertFrame(0, 0, 0, 0, 0);
+        const auto first = makeAlertFrame(1, 3, 24150, 0x24, 0x80);
+        const auto second = makeAlertFrame(2, 3, 34700, 0x22, 0);
+        deliver(makeAlertFrame(3, 3, 10525, 0xA8, 0), start - 1, 100);
+        std::vector<uint8_t> head{0x12}, tail{0x22};
+        head.insert(head.end(), clear.begin(), clear.begin() + 7);
+        tail.insert(tail.end(), clear.begin() + 7, clear.end());
+        TEST_ASSERT_TRUE(queue.tryOnNotify(head.data(), head.size(), 0xB4E0, kSession, 101, start));
+        queue.process();
+        const uint32_t next = start == UINT32_MAX ? 1u : start + 1u;
+        deliver(first, next, 101);
+        TEST_ASSERT_TRUE(queue.tryOnNotify(tail.data(), tail.size(), 0xB4E0, kSession, 102, next + 1));
+        queue.process();
+        TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+        deliver(second, next + 2, 103);
+        TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount()); // The pre-clear third row expired.
+        deliver(makeAlertFrame(3, 3, 33800, 0x22, 0), next + 3, 104);
+        TEST_ASSERT_EQUAL_UINT32(3, parser.getAlertCount());
+        TEST_ASSERT_EQUAL_UINT16(24150, parser.getAllAlerts()[0].frequency);
+        TEST_ASSERT_EQUAL_UINT16(34700, parser.getAllAlerts()[1].frequency);
+        TEST_ASSERT_EQUAL_UINT16(33800, parser.getAllAlerts()[2].frequency);
+        tearDown();
+    }
+}
+
 void test_completed_long_clear_cannot_overtake_newer_short_alert() {
     for (const uint32_t firstMs : {uint32_t{100}, UINT32_MAX - 1u}) {
         for (const uint32_t stepMs : {uint32_t{0}, uint32_t{1}}) {
@@ -1057,6 +1085,7 @@ int main(int, char**) {
     RUN_TEST(test_short_gap_preserves_complete_frames_and_resyncs_split_headers);
     RUN_TEST(test_short_frame_split_without_gap_remains_valid_for_both_origins);
     RUN_TEST(test_split_alert_cannot_reopen_a_newer_clear_or_erase_a_newer_alert);
+    RUN_TEST(test_delayed_clear_retires_only_rows_before_its_first_fragment);
     RUN_TEST(test_completed_long_clear_cannot_overtake_newer_short_alert);
     RUN_TEST(test_completed_long_row_cannot_overtake_newer_short_alert);
     RUN_TEST(test_publication_order_controls_all_short_and_drain_between);

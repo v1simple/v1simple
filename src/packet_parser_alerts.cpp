@@ -46,7 +46,6 @@ void PacketParser::resetAlertState() {
     publishedAlertIngress_ = 0;
     alertIndexMode_ = AlertIndexMode::Unknown;
     alertResyncRequired_ = false;
-    positiveAlertObserved_ = false;
     resetAlertStateAt(static_cast<uint32_t>(millis()));
     alertTableObserved_ = false;
 }
@@ -129,9 +128,31 @@ void PacketParser::resetSweepCaptureState() {
     resetSweepWriteResultObservation();
 }
 
-void PacketParser::resetAlertStateAt(uint32_t nowMs) {
+void PacketParser::resetAlertStateAt(uint32_t nowMs, uint32_t ingress) {
     const bool hadPublishedAlerts = alertCount_ > 0;
-    clearAlertCache();
+    // A split clear can finish after newer short rows. Retire only rows
+    // up to its first fragment. A session reset has no ingress and retires all.
+    positiveAlertObserved_ = false;
+    if (!ingress) {
+        clearAlertCache();
+    } else {
+        for (size_t i = 0; i < RAW_ALERT_INDEX_SLOTS; ++i) {
+            if (!alertChunkPresent_[i]) continue;
+            if (!alertChunkIngress_[i] || static_cast<int32_t>(alertChunkIngress_[i] - ingress) <= 0) {
+                alertChunkPresent_[i] = false;
+                continue;
+            }
+            const uint32_t timestamp = alertChunkRxMs_[i];
+            if (!positiveAlertObserved_ || static_cast<int32_t>(timestamp - lastPositiveAlertAtMs_) > 0) {
+                lastPositiveAlertAtMs_ = timestamp;
+                positiveAlertObserved_ = true;
+            }
+            auto& first = alertTableFirstSeenMs_[alertChunkCountTag_[i]];
+            if (static_cast<int32_t>(first - nowMs) < 0 || static_cast<int32_t>(timestamp - first) < 0) {
+                first = timestamp;
+            }
+        }
+    }
     clearPublishedAlerts();
     if (hadPublishedAlerts) {
         notifyAlertTableObserver(nowMs);
@@ -360,8 +381,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         }
         displayRadarActive_ = false;
         publishedAlertIngress_ = ingress;
-        resetAlertStateAt(nowMs);
-        positiveAlertObserved_ = false;
+        resetAlertStateAt(nowMs, ingress);
         recordAlertTableReceipt(nowMs);
         alertResyncRequired_ = false;
         // InfDisplayData owns signalBars and debounced muted state. Clearing

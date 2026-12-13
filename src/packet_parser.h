@@ -203,7 +203,7 @@ class PacketParser {
     void clearAlertCache();
     void clearAlertCacheForCount(uint8_t count);
     void clearPublishedAlerts();
-    void resetAlertStateAt(uint32_t nowMs);
+    void resetAlertStateAt(uint32_t nowMs, uint32_t ingress = 0);
     void recordAlertTableReceipt(uint32_t nowMs);
     void notifyAlertTableObserver(uint32_t nowMs);
     void retainAlertPresentation(uint32_t nowMs);

@@ -4,7 +4,8 @@ let settingsFetchPromise = null;
 let settingsInvalidatedDuringFetch = false;
 let settingsConsumerCount = 0;
 let stateVersion = 0;
-const pendingSaves = new Set();
+const pendingSaves = new Map();
+const exitGuards = new Set();
 let activeOperations = 0;
 let writeGeneration = 0;
 
@@ -20,9 +21,9 @@ export async function holdMaintenanceExit(operation) {
 }
 
 // A Dashboard save resolves true after the device reads back the requested value.
-export async function trackDeviceSettingsSave(operation) {
+export async function trackDeviceSettingsSave(operation, resource = null) {
     writeGeneration += 1;
-    pendingSaves.add(operation);
+    pendingSaves.set(operation, resource);
     try {
         return await operation;
     } finally {
@@ -30,13 +31,32 @@ export async function trackDeviceSettingsSave(operation) {
     }
 }
 
+// A returning editor must not read a pre-write snapshot while its previous
+// instance is still saving. Unrelated pages remain independently usable.
+export function pendingSettingsSave(resource) {
+    const writes = [];
+    for (const [operation, owner] of pendingSaves) {
+        if (owner === resource) writes.push(operation);
+    }
+    return writes.length ? Promise.allSettled(writes) : null;
+}
+
+// Ask the mounted editor only after any in-flight readback reconciles its draft.
+export function guardMaintenanceExit(allowExit) {
+    exitGuards.add(allowExit);
+    return () => exitGuards.delete(allowExit);
+}
+
 export async function maintenanceExitBlockReason() {
     if (activeOperations) return 'A device operation is in progress. Wait for its result before exiting.';
     const generation = writeGeneration;
-    const results = await Promise.allSettled([...pendingSaves]);
+    const results = await Promise.allSettled(pendingSaves.keys());
     if (generation !== writeGeneration) return 'Another device update started. Review its result before exiting.';
     if (results.some((result) => result.status !== 'fulfilled' || result.value !== true)) {
         return 'Save could not be confirmed. Review the save result before exiting.';
+    }
+    for (const allowExit of exitGuards) {
+        if (!allowExit()) return 'Exit canceled. Review your unsaved changes.';
     }
     return '';
 }

@@ -11,6 +11,7 @@
         inputClass = 'input input-xs w-16 font-mono text-xs',
         disabled = false,
         placeholder = 'F800',
+        invalidHex = null,
         onPick = null,
         onHexChange = null,
         onHexInput = null,
@@ -59,12 +60,16 @@
         <input
             type="text"
             class={inputClass}
-            value={hexDraft ?? rgb565ToHexStr(value)}
+            value={hexDraft ?? invalidHex ?? rgb565ToHexStr(value)}
+            aria-label={`${ariaLabel} hex`}
+            aria-invalid={invalidHex !== null}
+            aria-describedby={invalidHex !== null ? `${id}-error` : undefined}
             title="RGB565 hex (or RGB888)"
             {placeholder}
             {disabled}
             oninput={handleHexInput}
             onchange={handleHexChange}
+            onblur={() => (hexDraft = null)}
         />
         {#if children}
             <div class="flex items-center gap-1">
@@ -72,4 +77,7 @@
             </div>
         {/if}
     </div>
+    {#if invalidHex !== null}
+        <p id={`${id}-error`} class="text-error text-xs">Invalid color. Enter RGB565 or six-digit RGB hex.</p>
+    {/if}
 </div>

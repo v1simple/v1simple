@@ -25,6 +25,72 @@ describe('slot saved-state and editor authority', () => {
         });
     });
 
+    it('keeps another editor’s saved changes when a stale tab only renames the slot', async () => {
+        const stored = baseline();
+        const posts = [];
+        installDevice([
+            { method: 'GET', match: slotsUrl, respond: () => jsonResponse(stored) },
+            { method: 'POST', match: saveUrl, respond: ({ init }) => {
+                const fields = Object.fromEntries(init.body);
+                posts.push(fields);
+                saveToDevice(stored, fields);
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        const left = within(render(Page).container);
+        const right = within(render(Page).container);
+        for (const tab of [left, right]) {
+            await fireEvent.click((await tab.findAllByRole('button', { name: 'Edit' }))[0]);
+        }
+        await fireEvent.input(left.getByLabelText('Slot name'), { target: { value: 'Renamed' } });
+        await fireEvent.input(right.getByLabelText('Alert persistence value (seconds)'), { target: { value: '5' } });
+        await fireEvent.click(right.getByLabelText('Priority arrow only'));
+        await fireEvent.click(right.getByRole('button', { name: 'Save slot' }));
+        await right.findByText('Slot saved!');
+        expect(stored.slots[0].alertPersist).toBe(5);
+        await fireEvent.click(left.getByRole('button', { name: 'Save slot' }));
+        await left.findByText('Slot saved!');
+        expect(posts[1]).toEqual({
+            slot: '0', profile: 'Road Trip', expectedProfile: 'Road Trip', clearProfile: 'false', name: 'RENAMED'
+        });
+        expect(stored.slots[0]).toMatchObject({ name: 'RENAMED', alertPersist: 5, priorityArrowOnly: true });
+        await fireEvent.click(left.getAllByRole('button', { name: 'Edit' })[0]);
+        expect(left.getByLabelText('Alert persistence value (seconds)')).toHaveValue(5);
+    });
+
+    it('requires an explicit reload and preserves the rename after an assignment conflict', async () => {
+        const stored = baseline();
+        const posts = [];
+        installDevice([
+            { method: 'GET', match: slotsUrl, respond: () => jsonResponse(stored) },
+            { method: 'POST', match: saveUrl, respond: ({ init }) => {
+                const fields = Object.fromEntries(init.body);
+                posts.push(fields);
+                if (fields.expectedProfile !== stored.slots[0].profile) {
+                    return jsonResponse({ code: 'profile_conflict', error: 'Slot profile changed.' }, 409);
+                }
+                saveToDevice(stored, fields);
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        render(Page);
+        await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+        await fireEvent.input(screen.getByLabelText('Slot name'), { target: { value: 'Renamed' } });
+        stored.slots[0].profile = '';
+        await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
+        await screen.findByText('Slot profile changed.');
+        expect(screen.getByRole('button', { name: 'Save slot' })).toBeDisabled();
+        await fireEvent.click(screen.getByRole('button', { name: 'Reload saved slots' }));
+        await screen.findByText('Saved slots reloaded.');
+        expect(posts).toHaveLength(1);
+        expect(screen.getByLabelText('Profile')).toHaveValue('');
+        expect(screen.getByLabelText('Slot name')).toHaveValue('Renamed');
+        await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
+        await screen.findByText('Slot saved!');
+        expect(posts[1]).toMatchObject({ profile: '', expectedProfile: '', clearProfile: 'true' });
+        expect(stored.slots[0]).toMatchObject({ name: 'RENAMED', profile: '' });
+    });
+
     for (const reply of ['accepted', 'lost']) {
         it.each(['healthy', 'http', 'network', 'delayed'])(
             `${reply} reply and %s readback cannot revert persistence on a later name-only save`,
@@ -90,7 +156,8 @@ describe('slot saved-state and editor authority', () => {
                     await fireEvent.input(screen.getByLabelText('Slot name'), { target: { value: 'Renamed' } });
                     await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
                     await waitFor(() => expect(posts).toHaveLength(2));
-                    expect(posts[1]).toMatchObject({ slot: '0', name: 'RENAMED', alertPersist: '5', profile: 'Road Trip' });
+                    expect(posts[1]).toMatchObject({ slot: '0', name: 'RENAMED', profile: 'Road Trip' });
+                    expect(posts[1]).not.toHaveProperty('alertPersist');
                     expect(stored.slots[0].alertPersist).toBe(5);
                     expect(fetchMock.mock.calls.filter(([url, init]) => init?.method === 'POST' && url !== saveUrl)).toHaveLength(0);
                 } finally { unmount(); }
@@ -137,12 +204,14 @@ describe('slot saved-state and editor authority', () => {
             if (nextSlot === 0) await screen.findByText(/assigned profile’s Temporary policy/);
             await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
             await waitFor(() => expect(posts).toHaveLength(2));
-            expect(posts[1]).toMatchObject({ slot: String(nextSlot), name: 'LATER DRAFT', alertPersist: nextSlot === 0 ? '5' : '2' });
-            if (nextSlot === 0) expect(posts[1]).toMatchObject({
-                volumeConfigured: 'true', volume: '6', muteVol: '2',
-                darkModeConfigured: 'true', darkMode: 'true', priorityArrowOnly: 'true', profile: 'Road Trip'
+            const profile = nextSlot === 0 ? 'Road Trip' : 'Quiet Commute';
+            expect(posts[1]).toEqual({
+                slot: String(nextSlot), name: 'LATER DRAFT', profile, expectedProfile: profile, clearProfile: 'false'
             });
-            else expect(posts[1].profile).toBe('Quiet Commute');
+            expect(stored.slots[0]).toMatchObject({
+                volumeConfigured: true, volume: 6, muteVolume: 2,
+                darkModeConfigured: true, darkMode: true, priorityArrowOnly: true, profile: 'Road Trip'
+            });
             expect(stored.slots[0].alertPersist).toBe(5);
         } finally { unmount(); }
     });
@@ -230,7 +299,9 @@ describe('slot saved-state and editor authority', () => {
             await fireEvent.input(screen.getByLabelText('Slot name'), { target: { value: 'Renamed' } });
             await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
             await waitFor(() => expect(posts).toHaveLength(2));
-            expect(posts[1]).toMatchObject({ name: 'RENAMED', alertPersist: '1' });
+            expect(posts[1].name).toBe('RENAMED');
+            expect(posts[1]).not.toHaveProperty('alertPersist');
+            expect(stored.slots[0].alertPersist).toBe(1);
         } finally { unmount(); }
     });
 

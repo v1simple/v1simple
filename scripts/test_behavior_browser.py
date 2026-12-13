@@ -153,8 +153,8 @@ def built_page_server(mode="normal"):
             elif path.startswith("/api/"):
                 self.send_json({})
             else:
-                if path == "/colors":
-                    self.path = "/colors.html"
+                if path in ("/colors", "/audio", "/autopush", "/devices"):
+                    self.path = path + ".html"
                 super().do_GET()
 
         def do_POST(self):
@@ -206,6 +206,150 @@ class BuiltPageBrowserTests(unittest.TestCase):
             self.assertEqual(len(records), 1)
             self.assertEqual(json.loads(records[0].read_text()), result)
             return result, deepcopy(state)
+
+    @contextmanager
+    def editor(self):
+        with tempfile.TemporaryDirectory() as directory, built_page_server() as (url, state):
+            with BrowserDriver(url, directory, timeout_ms=15000,
+                               channel=os.environ.get("BEHAVIOR_BROWSER_CHANNEL", "chrome")) as driver:
+                page = driver._browser.new_context(service_workers="block").new_page()
+                page.set_default_timeout(driver.timeout_ms)
+                yield page, url, state
+
+    def test_display_blur_validation_and_theme_reset_preserve_the_correct_fields(self):
+        from playwright.sync_api import expect
+        with self.editor() as (page, url, state):
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.route("**/api/display/settings/reset", lambda route: route.fulfill(json={"success": True}))
+            page.goto(url + "/colors")
+            page.get_by_role("button", name="Show all settings").click()
+            brightness = page.get_by_role("slider", name="Screen brightness")
+            brightness.fill("100")
+            wifi = page.get_by_role("checkbox", name="Show WiFi status")
+            wifi.uncheck()
+            color = page.get_by_role("textbox", name="Ka Band color hex", exact=True)
+            color.fill("O7E0")
+            color.press("Tab")
+            save = page.get_by_role("button", name="Save display settings")
+            expect(save).to_be_disabled()
+            expect(color).to_have_value("O7E0")
+            color.fill("07E0")
+            color.press("Tab")
+            expect(save).to_be_enabled()
+            page.get_by_role("button", name="Reset Defaults").click()
+            expect(page.get_by_text("Colors reset to defaults!")).to_be_visible()
+            expect(brightness).to_have_value("100")
+            expect(wifi).not_to_be_checked()
+            save.click()
+            expect(page.get_by_text("Colors saved!", exact=False)).to_be_visible()
+            self.assertEqual(state["display"]["brightness"], 100)
+            self.assertTrue(state["display"]["hideWifiIcon"])
+            self.assertEqual(state["display"]["bandKa"], baseline()["bandKa"])
+
+    def test_slot_rename_in_another_tab_preserves_saved_persistence(self):
+        from playwright.sync_api import expect
+        fixtures = json.loads((ROOT / "interface/src/test/fixtures/wifi-api.json").read_text())["scenarios"]
+        slots = fixtures["autopush_routes"]["GET /api/autopush/slots"][0]["body"]
+        slots["schemaVersion"] = 4
+        for slot in slots["slots"]:
+            slot.update(color=0x400a, volumeConfigured=False, volume=0, muteVolume=0,
+                        darkModeConfigured=False, darkMode=False)
+        profiles = fixtures["v1_profile_routes"]["GET /api/v1/profiles"][0]["body"]
+        writes = []
+
+        def update(route):
+            fields = dict(parse_qsl(route.request.post_data, keep_blank_values=True))
+            writes.append(fields)
+            current = slots["slots"][int(fields["slot"])]
+            if "alertPersist" in fields:
+                current["alertPersist"] = int(fields["alertPersist"])
+            if "name" in fields:
+                current["name"] = fields["name"]
+            route.fulfill(json={"success": True})
+
+        with self.editor() as (first, url, state):
+            second = first.context.new_page()
+            first.context.route("**/api/autopush/slots", lambda route: route.fulfill(json=slots))
+            first.context.route("**/api/v1/profiles", lambda route: route.fulfill(json=profiles))
+            first.context.route("**/api/autopush/slot", update)
+            for page in (first, second):
+                page.goto(url + "/autopush")
+                page.get_by_role("button", name="Edit", exact=True).first.click()
+            first.get_by_label("Slot name").fill("Renamed")
+            persistence = second.get_by_label("Alert persistence value (seconds)")
+            persistence.fill("")
+            save = second.get_by_role("button", name="Save slot")
+            expect(save).to_be_disabled()
+            persistence.fill("5")
+            color = second.get_by_title("RGB565 hex (or RGB888)")
+            color.fill("0000")
+            color.press("Tab")
+            expect(save).to_be_disabled()
+            color.fill("400A")
+            color.press("Tab")
+            save.click()
+            expect(second.get_by_text("Slot saved!")).to_be_visible()
+            first.get_by_role("button", name="Save slot").click()
+            expect(first.get_by_text("Slot saved!")).to_be_visible()
+            self.assertEqual(len(writes), 2)
+            self.assertNotIn("alertPersist", writes[1])
+            self.assertEqual(writes[1]["expectedProfile"], "Road Trip")
+            self.assertEqual(slots["slots"][0]["name"], "RENAMED")
+            self.assertEqual(slots["slots"][0]["alertPersist"], 5)
+            self.assertEqual(state["posts"], [])
+
+    def test_devices_recover_and_reject_oversize_utf8_before_post(self):
+        from playwright.sync_api import expect
+        with self.editor() as (page, url, state):
+            endpoint = "**/api/v1/devices"
+            page.route(endpoint, lambda route: route.fulfill(status=503, json={}), times=1)
+            page.goto(url + "/devices")
+            failure = page.get_by_text("Failed to load saved devices.")
+            expect(failure).to_be_visible()
+            devices = [{"address": "AA:BB:CC:DD:EE:01", "name": "Recovered", "defaultProfile": 2}]
+            page.route(endpoint, lambda route: route.fulfill(json={"devices": devices}))
+            page.get_by_role("button", name="Refresh").click()
+            expect(page.get_by_text("Recovered", exact=True)).to_be_visible()
+            expect(failure).not_to_be_visible()
+            page.get_by_role("button", name="Rename").click()
+            name = page.get_by_role("textbox", name="Device name")
+            name.fill("道" * 11)
+            name.press("Enter")
+            expect(page.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+            expect(page.get_by_text("Device names can use at most 32 UTF-8 bytes.")).to_be_visible()
+            self.assertEqual(state["posts"], [])
+
+    def test_audio_edit_during_save_cannot_be_silently_discarded_on_exit(self):
+        from playwright.sync_api import expect
+        fixtures = json.loads((ROOT / "interface/src/test/fixtures/wifi-api.json").read_text())
+        audio = fixtures["scenarios"]["audio_settings_success"]["GET /api/audio/settings"][0]["body"]
+        pending = []
+        def respond(route):
+            if route.request.method == "GET":
+                route.fulfill(json=audio)
+            else:
+                pending.append(route)
+
+        with self.editor() as (page, url, state):
+            page.route("**/api/audio/settings", respond)
+            page.goto(url + "/audio")
+            slider = page.get_by_role("slider", name=re.compile("^Volume Level"))
+            slider.fill("0")
+            save = page.get_by_role("button", name="Save Audio Settings")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/api/audio/settings")):
+                save.click()
+            slider.fill("35")
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(dict(parse_qsl(pending[0].request.post_data)), {"voiceVolume": "0"})
+            audio["voiceVolume"] = 0
+            pending[0].fulfill(json={"success": True})
+            expect(page.get_by_text("Unsaved audio changes.")).to_be_visible()
+            expect(slider).to_have_value("35")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.get_by_role("button", name="Exit maintenance").click()
+            expect(page.get_by_text("Exit canceled.", exact=False)).to_be_visible()
+            expect(save).to_be_enabled()
+            self.assertEqual(state["posts"], [])
 
     def test_actual_page_edits_every_field_and_submits_once(self):
         patch = {key: (index + 100) for index, key in enumerate(COLOR_CONTROLS)}

@@ -2544,6 +2544,32 @@ void test_obd_batch_update_skips_noop_persist_and_defers_one_save_on_change() {
     TEST_ASSERT_TRUE(activeNamespaceOrEmpty().length() > 0);
 }
 
+void test_rename_after_a_separate_slot_edit_preserves_overlays_on_reload() {
+    SettingsManager manager(storage, profiles);
+    AutoPushSlotUpdate overlay;
+    overlay.slot = 0;
+    overlay.hasAlertPersist = true;
+    overlay.alertPersist = 5;
+    overlay.hasPriorityArrowOnly = true;
+    overlay.priorityArrowOnly = true;
+    TEST_ASSERT_TRUE(manager.applyAutoPushSlotUpdatePersisted(overlay).success);
+
+    AutoPushSlotUpdate rename;
+    rename.slot = 0;
+    rename.hasName = true;
+    rename.name = "RENAMED";
+    rename.hasProfileName = true;
+    rename.profileName = manager.get().autoPushSlotView(0).config.profileName;
+    TEST_ASSERT_TRUE(manager.applyAutoPushSlotUpdatePersisted(rename).success);
+
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    const auto slot = reloaded.get().autoPushSlotView(0);
+    TEST_ASSERT_EQUAL_STRING("RENAMED", slot.name.c_str());
+    TEST_ASSERT_EQUAL_UINT8(5, slot.alertPersist);
+    TEST_ASSERT_TRUE(slot.priorityArrow);
+}
+
 void test_autopush_slot_batch_update_skips_noop_persist_and_saves_once_on_change() {
     SettingsManager manager(storage, profiles);
 
@@ -9122,6 +9148,7 @@ int main() {
     RUN_TEST(test_delayed_setter_load_resumes_pending_backup_intent_without_sd);
     RUN_TEST(test_touch_setters_persist_nvs_without_taking_blocking_sd_lock);
     RUN_TEST(test_obd_batch_update_skips_noop_persist_and_defers_one_save_on_change);
+    RUN_TEST(test_rename_after_a_separate_slot_edit_preserves_overlays_on_reload);
     RUN_TEST(test_autopush_slot_batch_update_skips_noop_persist_and_saves_once_on_change);
     RUN_TEST(test_autopush_state_batch_update_skips_noop_persist_and_saves_once_on_change);
     RUN_TEST(test_partial_recovery_restores_both_speed_mute_fields);

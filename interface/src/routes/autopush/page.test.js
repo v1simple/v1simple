@@ -131,8 +131,53 @@ describe('autopush route page', () => {
             ([url, init]) => url === '/api/autopush/slot' && init?.method === 'POST'
         );
         expect(saveCall[1].body.get('color')).toBe('31');
-        expect(saveCall[1].body.get('name')).toBe('DEFAULT');
+        expect(saveCall[1].body.has('name')).toBe(false);
         unmount();
+    });
+
+    it('retains a rejected slot color and blocks Save until a visible color replaces it', async () => {
+        const stored = baseline();
+        const fetchMock = installDefaultFetch([], stored);
+        render(Page);
+        await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+        const field = screen.getByLabelText('Choose Default color hex');
+        const save = screen.getByRole('button', { name: 'Save slot' });
+        await fireEvent.input(field, { target: { value: '0000' } });
+        await fireEvent.change(field);
+        await fireEvent.blur(field);
+        expect(field).toHaveValue('0000');
+        expect(field).toHaveAttribute('aria-invalid', 'true');
+        expect(save).toBeDisabled();
+        await fireEvent.click(save);
+        expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+        await fireEvent.input(field, { target: { value: '07E0' } });
+        await fireEvent.change(field);
+        expect(save).toBeEnabled();
+        await fireEvent.click(save);
+        await screen.findByText('Slot saved!');
+        expect(stored.slots[0].color).toBe(0x07e0);
+    });
+
+    it('requires an explicit integer persistence and accepts zero to turn it off', async () => {
+        const stored = baseline();
+        const fetchMock = installDefaultFetch([], stored);
+        render(Page);
+        await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+        const field = screen.getByLabelText('Alert persistence value (seconds)');
+        const save = screen.getByRole('button', { name: 'Save slot' });
+        for (const value of ['', '-1', '1.5', '6']) {
+            await fireEvent.input(field, { target: { value } });
+            expect(screen.getByText('Enter a whole number from 0 to 5 seconds.')).toBeInTheDocument();
+            expect(save).toBeDisabled();
+            await fireEvent.click(save);
+        }
+        expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+        expect(stored.slots[0].alertPersist).toBe(1);
+        await fireEvent.input(field, { target: { value: '0' } });
+        expect(save).toBeEnabled();
+        await fireEvent.click(save);
+        await screen.findByText('Slot saved!');
+        expect(stored.slots[0].alertPersist).toBe(0);
     });
 
     it('keeps the slot editor open when saving a slot fails', async () => {
@@ -347,7 +392,7 @@ describe('autopush route page', () => {
         unmount();
     });
 
-    it('saves slot modifiers without editing the shared profile', async () => {
+    it('omits unchanged modifiers and guards the profile assignment', async () => {
         const fetchMock = installDefaultFetch();
         const { unmount } = render(Page);
 
@@ -369,15 +414,9 @@ describe('autopush route page', () => {
         const body = saveCall[1].body;
         expect(body.getAll('slot')).toEqual(['0']);
         expect(body.get('profile')).toBe('Road Trip');
-        expect(body.get('alertPersist')).toBe('1');
-        expect(body.get('priorityArrowOnly')).toBe('false');
-        expect(body.has('mode')).toBe(false);
-        expect(body.get('volumeConfigured')).toBe('false');
-        expect(body.has('volume')).toBe(false);
-        expect(body.has('muteVol')).toBe(false);
-        expect(body.get('darkModeConfigured')).toBe('false');
-        expect(body.has('darkMode')).toBe(false);
-        expect(body.has('muteToZero')).toBe(false);
+        expect(Object.fromEntries(body)).toEqual({
+            slot: '0', profile: 'Road Trip', expectedProfile: 'Road Trip', clearProfile: 'false'
+        });
 
         unmount();
     });
@@ -387,15 +426,17 @@ describe('autopush route page', () => {
         ['Display on', 'off', 'true', 'false'],
         ['Use profile', 'profile', 'false', null]
     ])('saves %s with the existing override payload', async (label, value, configured, darkMode) => {
+        const stored = baseline();
+        if (value === 'profile') Object.assign(stored.slots[0], { darkModeConfigured: true, darkMode: true });
         const fetchMock = installDefaultFetch([{
             method: 'GET', match: '/api/v1/profile?name=Road%20Trip',
             respond: jsonResponse({ detector: { volume: { policy: 'temporary' } } })
-        }]);
+        }], stored);
         const { unmount } = render(Page);
 
         await screen.findByText('Highway');
         await fireEvent.click(screen.getAllByRole('button', { name: /^edit$/i })[0]);
-        await fireEvent.click(screen.getByText('Override profile settings'));
+        if (value !== 'profile') await fireEvent.click(screen.getByText('Override profile settings'));
         expect(screen.getByRole('option', { name: label })).toHaveValue(value);
         expect(screen.getByRole('link', { name: 'V1 Profiles' })).toHaveAttribute('href', '/profiles');
         await fireEvent.click(screen.getByLabelText('Override profile volume'));
@@ -453,10 +494,12 @@ describe('autopush route page', () => {
         expect(body.get('volumeConfigured')).toBe('false');
         expect(body.has('volume')).toBe(false);
         expect(body.has('muteVol')).toBe(false);
-        expect(body.get('darkModeConfigured')).toBe('true');
-        expect(body.get('darkMode')).toBe('false');
-        expect(body.get('alertPersist')).toBe('5');
-        expect(body.get('priorityArrowOnly')).toBe('true');
+        for (const key of ['darkModeConfigured', 'darkMode', 'alertPersist', 'priorityArrowOnly']) {
+            expect(body.has(key)).toBe(false);
+        }
+        expect(slots.slots[0]).toMatchObject({
+            darkModeConfigured: true, darkMode: false, alertPersist: 5, priorityArrowOnly: true
+        });
         unmount();
     });
 

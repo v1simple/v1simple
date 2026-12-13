@@ -4,7 +4,7 @@
     import ToggleSetting from '#lib/components/ToggleSetting.svelte';
     import { rgb565ToHex } from '#lib/utils/colors.js';
 
-    let { colors, rows, toggles, onPick, onHexChange, onToggle } = $props();
+    let { colors, invalidHex, rows, toggles, onPick, onHexChange, onToggle } = $props();
 </script>
 
 <div class="surface-card">
@@ -37,6 +37,7 @@
                             id={field.id}
                             label={field.label}
                             value={colors[field.key]}
+                            invalidHex={invalidHex[field.key]}
                             swatchSize="lg"
                             ariaLabel={`${field.label} color`}
                             onPick={() => onPick(field.key, field.pickerLabel)}

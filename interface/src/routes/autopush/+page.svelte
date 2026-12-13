@@ -35,6 +35,9 @@
     let editingSlot = $state(null);
     let editingDraft = $state(null);
     let editingBaseline = null;
+    let invalidHex = $state(null);
+    const validPersistence = $derived(Number.isInteger(editingDraft?.alertPersist) &&
+        editingDraft.alertPersist >= 0 && editingDraft.alertPersist <= 5);
     let pendingSlotSave = null;
     let editGeneration = 0;
     let selectedProfileVolumePolicy = $state(null);
@@ -115,8 +118,7 @@
                 return false;
             }
             const loaded = res.data;
-            // A slot save submits the whole row. Filling a missing field with a UI
-            // default could overwrite an unrelated stored setting on the next edit.
+            // Only complete readbacks provide a trustworthy baseline for later edits.
             if (!Array.isArray(loaded?.slots) || (loaded.schemaVersion === 4 && !isEditableSlotCatalog(loaded))) {
                 message = { type: 'error', text: 'The device returned incomplete slot settings.' };
                 return false;
@@ -272,7 +274,7 @@
 
     async function saveSlot(slot) {
         if (disposed || busy || !slotsLoaded || !profileSchemaReady) return;
-        if (editingSlot !== slot || !editingDraft) return;
+        if (editingSlot !== slot || !editingDraft || invalidHex !== null || !validPersistence) return;
         if (editingDraft.profile && !hasProfileOption(editingDraft.profile)) {
             message = {
                 type: 'error',
@@ -301,29 +303,35 @@
             return;
         }
         message = { type: 'info', text: 'Saving slot...' };
-        const persist = Math.max(0, Math.min(5, Number(s.alertPersist ?? 0)));
-        s.alertPersist = persist;
-        // Compare the exact fields sent to the firmware. Inherited volume and dark
-        // values are omitted because their stored values do not control this slot.
-        const expected = {
-            name: s.name.replace(/[a-z]/g, (letter) => letter.toUpperCase()),
-            color: s.color,
-            profile: s.profile,
-            volumeConfigured: s.volumeConfigured,
-            darkModeConfigured: s.darkModeConfigured,
-            alertPersist: persist,
-            priorityArrowOnly: s.priorityArrowOnly
-        };
-        if (s.volumeConfigured) {
-            expected.volume = Number(s.volume);
-            expected.muteVolume = Number(s.muteVolume);
+        // Send only intentional changes. A stale tab must not roll back unrelated
+        // settings. Firmware requires profile and validates its previous assignment.
+        const base = editingBaseline;
+        const expected = { profile: s.profile };
+        if (s.name !== base.name) expected.name = s.name.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        for (const field of ['color', 'alertPersist', 'priorityArrowOnly']) {
+            if (s[field] !== base[field]) expected[field] = s[field];
         }
-        if (s.darkModeConfigured) expected.darkMode = s.darkMode;
+        // Each override and its values form one unit in the device API.
+        if (s.volumeConfigured !== base.volumeConfigured ||
+            (s.volumeConfigured && (s.volume !== base.volume || s.muteVolume !== base.muteVolume))) {
+            expected.volumeConfigured = s.volumeConfigured;
+            if (s.volumeConfigured) {
+                expected.volume = s.volume;
+                expected.muteVolume = s.muteVolume;
+            }
+        }
+        if (s.darkModeConfigured !== base.darkModeConfigured ||
+            (s.darkModeConfigured && s.darkMode !== base.darkMode)) {
+            expected.darkModeConfigured = s.darkModeConfigured;
+            if (s.darkModeConfigured) expected.darkMode = s.darkMode;
+        }
         const submission = { slot, generation: submittedEditGeneration, draft: { ...s }, expected, accepted: false, matches: false };
         pendingSlotSave = submission;
 
         try {
-            const body = new URLSearchParams({ slot: String(slot), clearProfile: String(!s.profile) });
+            const body = new URLSearchParams({
+                slot: String(slot), clearProfile: String(!s.profile), expectedProfile: base.profile
+            });
             for (const [field, value] of Object.entries(expected)) {
                 body.set(field === 'muteVolume' ? 'muteVol' : field, String(value));
             }
@@ -347,6 +355,7 @@
                 return submission.matches;
             } else {
                 pendingSlotSave = null;
+                if (res.status === 409 && res.error?.code === 'profile_conflict') slotsLoaded = false;
                 message = { type: 'error', text: res.status === 409 && res.error?.error ? res.error.error : 'Failed to save' };
             }
         } catch (e) {
@@ -366,6 +375,7 @@
     function beginEdit(slot) {
         if (disposed || !slotsLoaded || !profileSchemaReady) return;
         editGeneration += 1;
+        invalidHex = null;
         editingSlot = slot;
         editingBaseline = slotDraft(data.slots[slot], slot);
         editingDraft = { ...editingBaseline };
@@ -388,9 +398,10 @@
     function setSlotColor(value) {
         const color = parseColorInput(value);
         if (color === null || color === 0) {
-            message = { type: 'error', text: 'Enter a visible RGB565 or six-digit RGB color' };
+            invalidHex = value;
             return;
         }
+        invalidHex = null;
         editingDraft.color = color;
     }
 
@@ -408,6 +419,7 @@
             message = { type: 'error', text: 'Choose a visible slot color' };
             return;
         }
+        invalidHex = null;
         editingDraft.color = color;
         pickerOpen = false;
     }
@@ -576,6 +588,7 @@
                                         id={`slot-${i}-color`}
                                         label="Slot color"
                                         value={editingDraft.color}
+                                        {invalidHex}
                                         ariaLabel={`Choose ${editingDraft.name || defaultSlotNames[i]} color`}
                                         onPick={openSlotColorPicker}
                                         onHexInput={() => { editGeneration += 1; }}
@@ -667,7 +680,11 @@
                                             />
                                             <span class="copy-caption">s</span>
                                         </div>
-                                        <p class="copy-caption">Keep the last alert visible briefly after it clears.</p>
+                                        {#if !validPersistence}
+                                            <p class="text-error copy-caption" role="alert">Enter a whole number from 0 to 5 seconds.</p>
+                                        {:else}
+                                            <p class="copy-caption">Keep the last alert visible briefly after it clears.</p>
+                                        {/if}
                                     </div>
                                 </section>
                                 <div class="card-actions justify-end">
@@ -675,7 +692,7 @@
                                     <button
                                         class="btn btn-sm btn-success"
                                         onclick={() => trackDeviceSettingsSave(saveSlot(i))}
-                                        disabled={busy || !slotsLoaded ||
+                                        disabled={busy || !slotsLoaded || invalidHex !== null || !validPersistence ||
                                             (editingDraft.profile &&
                                                 !hasProfileOption(editingDraft.profile))}
                                     >

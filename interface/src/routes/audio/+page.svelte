@@ -1,6 +1,6 @@
 <script>
     import { onMount } from 'svelte';
-    import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
+    import { guardMaintenanceExit, pendingSettingsSave, trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
@@ -26,6 +26,8 @@
     const changes = $derived(savedSettings
         ? Object.entries(settings).filter(([key, value]) => value !== savedSettings[key]) : []);
     let message = $state(null);
+    const status = $derived(changes.length && !saving && (!message || message.type === 'success')
+        ? { type: 'warning', text: 'Unsaved audio changes.' } : message);
 
     const voiceModes = [
         { value: 0, label: 'Disabled', desc: 'No voice announcements' },
@@ -35,8 +37,15 @@
     ];
 
     onMount(() => {
-        void fetchSettings();
-        return () => { disposed = true; };
+        const pending = pendingSettingsSave('Audio');
+        if (pending) void pending.then(fetchSettings);
+        else void fetchSettings();
+        const release = guardMaintenanceExit(() =>
+            (!changes.length && !pendingReadback) || window.confirm('Discard unsaved audio changes and exit maintenance?'));
+        return () => {
+            disposed = true;
+            release();
+        };
     });
 
     async function fetchSettings() {
@@ -125,7 +134,7 @@
         subtitle="Voice alerts, speaker, and quiet-driving (fade, speed mute, stealth)"
     />
 
-    <StatusAlert {message} fallbackType="success" />
+    <StatusAlert message={status} fallbackType="success" />
     <p class="copy-caption-soft">
         Save your changes to use them during normal drive mode.
     </p>
@@ -587,7 +596,7 @@
         {/if}
         <button
             class="btn btn-block btn-primary"
-            onclick={() => trackDeviceSettingsSave(saveSettings())}
+            onclick={() => trackDeviceSettingsSave(saveSettings(), 'Audio')}
             disabled={saving || !changes.length}
         >
             {#if saving}

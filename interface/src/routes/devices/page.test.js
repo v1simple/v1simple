@@ -38,6 +38,48 @@ describe('devices route page', () => {
         unmount();
     });
 
+    it('clears the device load error after a successful refresh', async () => {
+        const read = vi.fn()
+            .mockReturnValueOnce(jsonResponse({}, 500))
+            .mockReturnValue(jsonResponse({ devices: [{ address: 'AA:BB:CC:DD:EE:01', name: 'Recovered' }] }));
+        installDefaultFetch([{ method: 'GET', match: '/api/v1/devices', respond: read }]);
+        const { unmount } = render(Page);
+        await screen.findByText('Failed to load saved devices.');
+        expect(screen.queryByText(/No saved V1 devices yet/)).not.toBeInTheDocument();
+        await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await screen.findByText('Recovered');
+        expect(screen.queryByText('Failed to load saved devices.')).not.toBeInTheDocument();
+        unmount();
+    });
+
+    it('checks trimmed device names in UTF-8 bytes for both Enter and Save', async () => {
+        const write = vi.fn(() => jsonResponse({ success: true }));
+        installDefaultFetch([{ method: 'POST', match: '/api/v1/devices/name', respond: write }]);
+        const { unmount } = render(Page);
+        await fireEvent.click(await screen.findByRole('button', { name: 'Rename' }));
+        const input = screen.getByRole('textbox');
+        const save = screen.getByRole('button', { name: 'Save' });
+        const boundary = '車'.repeat(10) + 'AB';
+        await fireEvent.input(input, { target: { value: boundary + 'C' } });
+        await fireEvent.keyDown(input, { key: 'Enter' });
+        await fireEvent.click(save);
+        expect(write).not.toHaveBeenCalled();
+        expect(save).toBeDisabled();
+        expect(input).toHaveAccessibleDescription(/32 UTF-8 bytes/);
+
+        await fireEvent.input(input, { target: { value: 'Track\tCar' } });
+        expect(input).toHaveAccessibleDescription(/control characters/);
+        expect(save).toBeDisabled();
+
+        await fireEvent.input(input, { target: { value: '  ' + boundary + '  ' } });
+        expect(save).toBeEnabled();
+        await fireEvent.click(save);
+        await screen.findByRole('heading', { name: boundary });
+        expect(write).toHaveBeenCalledOnce();
+        expect(write.mock.calls[0][0].init.body.get('name')).toBe(boundary);
+        unmount();
+    });
+
     it('hides live connected badges in maintenance mode', async () => {
         installDefaultFetch([
             {
@@ -556,16 +598,27 @@ describe('devices route page', () => {
         }
     });
 
-    it('keeps the newest refresh when overlapping snapshots arrive in reverse order', async () => {
+    it('keeps the newest devices and slot names when refreshes arrive in reverse order', async () => {
         let getCount = 0;
         let finishOlder;
         let finishNewer;
         const older = new Promise((resolve) => { finishOlder = resolve; });
         const newer = new Promise((resolve) => { finishNewer = resolve; });
+        let slotReads = 0;
         const snapshot = (name, profile) => ({ devices: [
             { address: 'AA:BB:CC:DD:EE:01', name, defaultProfile: profile }
         ] });
         installDefaultFetch([
+            { method: 'GET', match: '/api/autopush/slots', respond: () => {
+                slotReads += 1;
+                if (slotReads === 1) return jsonResponse({ slots: [] });
+                const pending = slotReads === 2 ? older : newer;
+                const name = slotReads === 2 ? 'Old label' : 'New label';
+                return { ok: true, status: 200, json: async () => {
+                    await pending;
+                    return { slots: [{}, { name }] };
+                } };
+            } },
             { method: 'GET', match: '/api/v1/devices', respond: () => {
                 getCount += 1;
                 if (getCount === 1) return jsonResponse(snapshot('Initial', 0));
@@ -583,10 +636,12 @@ describe('devices route page', () => {
             await waitFor(() => expect(getCount).toBe(3));
             finishNewer();
             await screen.findByText('Newest');
+            await screen.findByText('Will auto-push New label (slot 2) on connect.');
             finishOlder();
             await new Promise((resolve) => setTimeout(resolve, 0));
             expect(screen.getByText('Newest')).toBeInTheDocument();
             expect(screen.getByRole('combobox')).toHaveValue('2');
+            expect(screen.getByRole('combobox')).toHaveDisplayValue('New label (slot 2)');
         } finally {
             finishOlder();
             finishNewer();

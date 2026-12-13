@@ -130,6 +130,26 @@ for (const resource of resources) {
             expect(reads).toBe(2);
         });
 
+        it('loads the committed value when returning before an earlier save completes', async () => {
+            const pending = deferred();
+            let enabled = false;
+            const fetchMock = install(resource,
+                () => jsonResponse({ ...resource.data, [resource.enabled]: enabled }),
+                async () => {
+                    await pending.promise;
+                    enabled = true;
+                    return jsonResponse({ success: true });
+                });
+            const first = render(resource.Page);
+            await fireEvent.click(await screen.findByRole('checkbox', { name: resource.label }));
+            first.unmount();
+            render(resource.Page);
+            await act();
+            await settle(pending);
+            expect(await screen.findByRole('checkbox', { name: resource.label })).toBeChecked();
+            expect(writes(fetchMock, resource.url)).toHaveLength(1);
+        });
+
         it('finishes admitted readback after navigation within the existing reader lifetime', async () => {
             const pending = deferred();
             let reads = 0;

@@ -11,12 +11,24 @@
     let devices = $state([]);
     let slots = $state([]);
     let loading = $state(true);
+    let loadFailed = $state(false);
     let message = $state(null);
     let editingAddress = $state('');
     let editName = $state('');
+    let nameError = $derived.by(() => {
+        const name = editName.trim();
+        if (new TextEncoder().encode(name).length > 32) {
+            return 'Device names can use at most 32 UTF-8 bytes.';
+        }
+        if ([...name].some((character) => character.charCodeAt(0) < 32)) {
+            return 'Remove control characters from the device name.';
+        }
+        return '';
+    });
     let busyAddresses = $state([]);
     let renameGeneration = 0;
     let activeDeviceFetch = null;
+    let slotFetchGeneration = 0;
 
     onMount(() => {
         const releaseRuntimeStatus = retainRuntimeStatus();
@@ -40,12 +52,11 @@
         try {
             const res = await fetchJsonWithTimeout('/api/v1/devices');
             if (activeDeviceFetch !== request) return;
-            if (!res.ok) {
-                message = { type: 'error', text: 'Failed to load saved devices.' };
+            if (!res.ok || !Array.isArray(res.data?.devices)) {
+                loadFailed = true;
                 return;
             }
-            const data = res.data;
-            const loaded = (data.devices || []).map((device) => ({
+            const loaded = res.data.devices.map((device) => ({
                 address: device.address || '',
                 name: device.name || '',
                 defaultProfile: Number(device.defaultProfile || 0),
@@ -60,19 +71,19 @@
                 else merged.delete(address);
             }
             devices = [...merged.values()];
+            loadFailed = false;
         } catch (e) {
-            if (activeDeviceFetch === request) {
-                message = { type: 'error', text: 'Failed to load saved devices.' };
-            }
+            if (activeDeviceFetch === request) loadFailed = true;
         } finally {
             if (activeDeviceFetch === request) activeDeviceFetch = null;
         }
     }
 
     async function fetchSlots() {
+        const generation = ++slotFetchGeneration;
         try {
             const res = await fetchJsonWithTimeout('/api/autopush/slots');
-            if (!res.ok) return;
+            if (generation !== slotFetchGeneration || !res.ok) return;
             const data = res.data;
             slots = data.slots || [];
         } catch (e) {
@@ -134,6 +145,7 @@
     }
 
     function saveName(address) {
+        if (nameError) return;
         return trackDeviceSettingsSave(renameDevice(address));
     }
 
@@ -266,6 +278,9 @@
     </PageHeader>
 
     <StatusAlert {message} />
+    {#if loadFailed}
+        <StatusAlert message="Failed to load saved devices." fallbackType="error" />
+    {/if}
 
     <div class="surface-note">
         <p>
@@ -283,7 +298,7 @@
         <div class="state-loading">
             <span class="loading loading-lg loading-spinner"></span>
         </div>
-    {:else if devices.length === 0}
+    {:else if devices.length === 0 && !loadFailed}
         <div class="surface-card">
             <div class="card-body">
                 <p class="state-empty">
@@ -303,7 +318,9 @@
                                         type="text"
                                         class="input w-full max-w-xs input-sm"
                                         bind:value={editName}
-                                        maxlength="32"
+                                        aria-label="Device name"
+                                        aria-invalid={!!nameError}
+                                        aria-describedby={nameError ? 'device-name-error' : undefined}
                                         onkeydown={(e) => {
                                             if (e.key === 'Enter') {
                                                 saveName(device.address);
@@ -313,6 +330,9 @@
                                             }
                                         }}
                                     />
+                                    {#if nameError}
+                                        <p id="device-name-error" class="copy-caption text-error" role="alert">{nameError}</p>
+                                    {/if}
                                 {:else}
                                     <h3 class="text-lg font-semibold">
                                         {device.name || 'Unnamed V1'}
@@ -328,7 +348,7 @@
                                     <button
                                         class="btn btn-sm btn-success"
                                         onclick={() => saveName(device.address)}
-                                        disabled={busyAddresses.includes(device.address)}
+                                        disabled={!!nameError || busyAddresses.includes(device.address)}
                                     >
                                         Save
                                     </button>

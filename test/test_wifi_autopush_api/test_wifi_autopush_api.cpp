@@ -633,6 +633,36 @@ void test_slot_save_and_activation_require_persistence_callbacks() {
     TEST_ASSERT_EQUAL_INT(0, fake.activationCalls);
 }
 
+void test_slot_rename_checks_the_original_assignment_and_omits_unedited_overlays() {
+    struct Case { const char* body; int status; };
+    const Case cases[] = {
+        {"slot=0&profile=ROAD&expectedProfile=ROAD&name=NIGHT", 200},
+        {"slot=2&profile=ROAD&expectedProfile=&name=NIGHT", 200},
+        {"slot=0&profile=OLD&expectedProfile=OLD&name=NIGHT", 409},
+        {"slot=0&profile=&clearProfile=true&expectedProfile=", 409},
+        {"slot=2&profile=ROAD&expectedProfile=ROAD", 409},
+        {"slot=0&profile=ROAD&expectedProfile=OLD&expectedProfile=ROAD", 400},
+    };
+    for (const auto& item : cases) {
+        WebServer server(80);
+        FakeRuntime fake;
+        fake.profileOwned = true;
+        WifiAutoPushApiService::handleApiSlotSaveBody(
+            server, makeRuntime(fake), reinterpret_cast<const uint8_t*>(item.body),
+            std::strlen(item.body), alwaysAllow, nullptr);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(item.status, server.lastStatusCode, item.body);
+        TEST_ASSERT_EQUAL_INT(item.status == 200 ? 1 : 0, fake.updateCalls);
+        if (item.status == 409) TEST_ASSERT_TRUE(contains(server.lastBody, "\"code\":\"profile_conflict\""));
+        if (item.status == 200) {
+            TEST_ASSERT_TRUE(fake.update.hasName);
+            TEST_ASSERT_FALSE(fake.update.hasAlertPersist);
+            TEST_ASSERT_FALSE(fake.update.hasVolumeConfigured);
+            TEST_ASSERT_FALSE(fake.update.hasDarkModeConfigured);
+            TEST_ASSERT_FALSE(fake.update.hasPriorityArrowOnly);
+        }
+    }
+}
+
 void test_exact_body_slot_save_preserves_every_optional_field() {
     WebServer server(80);
     FakeRuntime fake;
@@ -889,6 +919,7 @@ int main() {
     RUN_TEST(test_slot_save_requires_persistence_but_accepts_noop_success);
     RUN_TEST(test_activate_reports_persistence_failure_instead_of_success);
     RUN_TEST(test_slot_save_and_activation_require_persistence_callbacks);
+    RUN_TEST(test_slot_rename_checks_the_original_assignment_and_omits_unedited_overlays);
     RUN_TEST(test_exact_body_slot_save_preserves_every_optional_field);
     RUN_TEST(test_exact_body_rejects_duplicate_or_missing_requested_optional_without_mutation);
     RUN_TEST(test_exact_body_activation_rejects_unknown_field_without_mutation);

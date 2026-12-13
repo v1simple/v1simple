@@ -39,6 +39,9 @@
     } from '#lib/features/colors/colorsPageConfig.js';
 
     let colors = $state(cloneDefaultColors());
+    let savedColors;
+    let invalidHex = $state({});
+    const hasInvalidColor = $derived(Object.keys(invalidHex).length > 0);
     let activeSection = $state('screen');
     const sections = [
         { id: 'screen', title: 'Screen' },
@@ -145,6 +148,7 @@
 
     function applyPickerColor() {
         if (pickerKey) {
+            delete invalidHex[pickerKey];
             const value = rgb888ToRgb565(pickerR, pickerG, pickerB);
             const stopProp = stopPropForKey(pickerKey);
             if (stopProp) {
@@ -173,6 +177,7 @@
             if (disposed) return null;
             const snapshot = res.ok ? normalizeColorPayload(res.data) : null;
             if (snapshot) {
+                savedColors = snapshot;
                 colors = reconcileSettingsDraft(colors, pendingReadback, snapshot);
                 // Auto-detect simple vs advanced only on initial load; refetches
                 // after save/reset must not override an explicit mode choice.
@@ -204,7 +209,12 @@
 
     function handleHexInput(key, value) {
         const parsed = parseColorInput(value);
-        if (parsed === null) return;
+        if (parsed === null) {
+            invalidHex[key] = value;
+            if (message?.type === 'success') message = null;
+            return;
+        }
+        delete invalidHex[key];
         const stopProp = stopPropForKey(key);
         if (stopProp) {
             barEditor[stopProp] = parsed;
@@ -216,6 +226,7 @@
 
     async function saveColors() {
         if (disposed || saving || stealthSaving || loading || !colorsLoaded || pendingReadback) return;
+        if (hasInvalidColor) return;
         const submitted = { ...colors };
         pendingReadback = submitted;
         saving = true;
@@ -267,7 +278,11 @@
     async function resetDefaults() {
         if (disposed || saving || stealthSaving || loading || !colorsLoaded || pendingReadback) return;
         if (!confirm('Reset display colors to defaults?')) return;
-        pendingReadback = { ...colors };
+        // Reset owns the theme only. Compare other fields with their last
+        // saved values so a readback updates clean fields and keeps edits.
+        pendingReadback = { ...colors, brightness: savedColors.brightness };
+        for (const { key } of VISIBILITY_TOGGLES) pendingReadback[key] = savedColors[key];
+        const rejectedAtReset = { ...invalidHex };
         saving = true;
         try {
             const res = await fetchWithTimeout(DISPLAY_SETTINGS_RESET_ENDPOINT, { method: 'POST' });
@@ -279,6 +294,9 @@
             }
             const readback = await fetchColors();
             if (!readback || disposed) return false;
+            for (const [key, value] of Object.entries(rejectedAtReset)) {
+                if (invalidHex[key] === value) delete invalidHex[key];
+            }
             if (message === null) {
                 message = { type: 'success', text: 'Colors reset to defaults!' };
             }
@@ -427,7 +445,7 @@
         </div>
 
         <div class="grid grid-cols-2 gap-3 sm:flex">
-            <button class="btn col-span-2 sm:flex-1 btn-primary" onclick={() => trackDeviceSettingsSave(saveColors())} disabled={saving || stealthSaving || !!pendingReadback}>
+            <button class="btn col-span-2 sm:flex-1 btn-primary" onclick={() => trackDeviceSettingsSave(saveColors())} disabled={saving || stealthSaving || !!pendingReadback || hasInvalidColor}>
                 {#if saving}
                     <span class="loading loading-sm loading-spinner"></span>
                 {:else}
@@ -441,6 +459,9 @@
             >
         </div>
 
+        {#if hasInvalidColor}
+            <p role="alert" class="text-error text-sm">Correct the marked colors before saving. Use Show all settings to find them.</p>
+        {/if}
         <div class="copy-micro text-center">
             Save includes every section. Preview shows the saved settings on V1Simple. Quiet screen saves immediately and is separate from Reset Defaults.
         </div>
@@ -496,6 +517,7 @@
                     rows={STATUS_FIELD_ROWS}
                     toggles={VISIBILITY_TOGGLES}
                     onPick={openPicker}
+                    {invalidHex}
                     onHexChange={handleHexInput}
                     onToggle={updateToggle}
                 />
@@ -511,6 +533,7 @@
                                 swatchSize="sm"
                                 ariaLabel="Main volume color"
                                 onPick={() => openPicker('volumeMain', 'Main Volume')}
+                                invalidHex={invalidHex.volumeMain}
                                 onHexChange={(value) => handleHexInput('volumeMain', value)}
                             >
                                 <span
@@ -526,6 +549,7 @@
                                 swatchSize="sm"
                                 ariaLabel="Mute volume color"
                                 onPick={() => openPicker('volumeMute', 'Mute Volume')}
+                                invalidHex={invalidHex.volumeMute}
                                 onHexChange={(value) => handleHexInput('volumeMute', value)}
                             >
                                 <span
@@ -546,6 +570,7 @@
                                 swatchSize="sm"
                                 ariaLabel="V1 RSSI label color"
                                 onPick={() => openPicker('rssiV1', 'V1 RSSI Label')}
+                                invalidHex={invalidHex.rssiV1}
                                 onHexChange={(value) => handleHexInput('rssiV1', value)}
                             >
                                 <span
@@ -562,6 +587,7 @@
                                 swatchSize="sm"
                                 ariaLabel="Proxy RSSI label color"
                                 onPick={() => openPicker('rssiProxy', 'Proxy RSSI Label')}
+                                invalidHex={invalidHex.rssiProxy}
                                 onHexChange={(value) => handleHexInput('rssiProxy', value)}
                             >
                                 <span
@@ -591,6 +617,7 @@
                                 inputClass="input input-sm w-20 font-mono text-xs"
                                 ariaLabel="Bogey counter color"
                                 onPick={() => openPicker('bogey', 'Bogey Counter')}
+                                invalidHex={invalidHex.bogey}
                                 onHexChange={(value) => handleHexInput('bogey', value)}
                             >
                                 <span
@@ -609,6 +636,7 @@
                                     ariaLabel="Frequency display color"
                                     disabled={colors.freqUseBandColor}
                                     onPick={() => openPicker('freq', 'Frequency Display')}
+                                    invalidHex={invalidHex.freq}
                                     onHexChange={(value) => handleHexInput('freq', value)}
                                 >
                                     <span
@@ -623,6 +651,7 @@
                                     <input
                                         type="checkbox"
                                         class="toggle toggle-primary toggle-sm"
+                                        disabled={invalidHex.freq !== undefined}
                                         bind:checked={colors.freqUseBandColor}
                                     />
                                     <span class="field-label-inline">Use band color for frequency</span>
@@ -642,6 +671,7 @@
                                 inputClass="input input-sm w-20 font-mono text-xs"
                                 ariaLabel="Muted alert color"
                                 onPick={() => openPicker('muted', 'Muted Alert')}
+                                invalidHex={invalidHex.muted}
                                 onHexChange={(value) => handleHexInput('muted', value)}
                             >
                                 <span
@@ -660,6 +690,7 @@
                                 inputClass="input input-sm w-20 font-mono text-xs"
                                 ariaLabel="Persisted alert color"
                                 onPick={() => openPicker('persisted', 'Persisted Alert')}
+                                invalidHex={invalidHex.persisted}
                                 onHexChange={(value) => handleHexInput('persisted', value)}
                             >
                                 <span
@@ -679,6 +710,7 @@
                     gridClass="grid grid-cols-2 md:grid-cols-4 gap-4"
                     {colors}
                     onPick={openPicker}
+                    {invalidHex}
                     onHexChange={handleHexInput}
                 />
 
@@ -689,6 +721,7 @@
                     defaultSwatchSize="md"
                     {colors}
                     onPick={openPicker}
+                    {invalidHex}
                     onHexChange={handleHexInput}
                 />
 
@@ -711,6 +744,7 @@
                                         inputClass="input input-xs w-14 font-mono text-xs text-center"
                                         ariaLabel={`${field.label} gradient stop color`}
                                         onPick={() => openPicker(field.key, field.pickerLabel)}
+                                        invalidHex={invalidHex[field.key]}
                                         onHexChange={(value) => handleHexInput(field.key, value)}
                                     >
                                         <div
@@ -723,6 +757,7 @@
                             <button
                                 type="button"
                                 class="btn self-start btn-ghost btn-xs"
+                                disabled={STOP_FIELDS.some(({ key }) => invalidHex[key] !== undefined)}
                                 onclick={() => switchBarEditorMode('advanced')}
                             >
                                 Edit all 6 colors individually
@@ -739,6 +774,7 @@
                                         inputClass="input input-xs w-14 font-mono text-xs text-center"
                                         ariaLabel={`Signal bar segment ${barNum} color`}
                                         onPick={() => openPicker(barKey, `Signal Bar Segment ${barNum}`)}
+                                        invalidHex={invalidHex[barKey]}
                                         onHexChange={(value) => handleHexInput(barKey, value)}
                                     >
                                         <div
@@ -751,6 +787,7 @@
                             <button
                                 type="button"
                                 class="btn self-start btn-ghost btn-xs"
+                                disabled={SIGNAL_BARS.some((n) => invalidHex[`bar${n}`] !== undefined)}
                                 onclick={() => switchBarEditorMode('simple')}
                             >
                                 Use simple 3-stop gradient (editing a stop blends these colors into a smooth
@@ -785,6 +822,7 @@
                     defaultSwatchSize="md"
                     {colors}
                     onPick={openPicker}
+                    {invalidHex}
                     onHexChange={handleHexInput}
                 />
 
@@ -796,6 +834,7 @@
                     defaultSwatchSize="md"
                     {colors}
                     onPick={openPicker}
+                    {invalidHex}
                     onHexChange={handleHexInput}
                 />
 

@@ -489,6 +489,20 @@ void handleApiSlotSaveImpl(WebServer& server, const Runtime& runtime, const Exac
         server.send(400, "application/json", "{\"error\":\"Invalid slot\"}");
         return;
     }
+    // The slot form always carries an assignment, even for a rename.
+    // Refuse to restore an obsolete assignment from another open editor.
+    if (form.has("expectedProfile")) {
+        String expectedProfile;
+        if (!readPresentArg(form, "expectedProfile", expectedProfile, true)) {
+            server.send(400, "application/json", "{\"error\":\"Invalid expected profile\"}");
+            return;
+        }
+        if (expectedProfile != current.slots[slot].profile) {
+            server.send(409, "application/json",
+                        "{\"code\":\"profile_conflict\",\"error\":\"Slot profile changed. Reload slots before saving.\"}");
+            return;
+        }
+    }
     if ((form.has("color") && (color < 1 || color > 0xFFFF)) ||
         (hasAlertPersist && (alertPersist < 0 || alertPersist > 5))) {
         server.send(400, "application/json", "{\"error\":\"Slot value out of range\"}");
@@ -637,7 +651,7 @@ void handleApiSlotSaveBody(WebServer& server, const Runtime& runtime, const uint
         ? ExactUrlEncodedForm(body, bodySize)
         : ExactUrlEncodedForm(body, bodySize, multipartBoundary, multipartBoundarySize);
     static constexpr const char* ALLOWED[] = {
-        "slot", "profile", "clearProfile", "mode", "name", "color", "volumeConfigured",
+        "slot", "profile", "expectedProfile", "clearProfile", "mode", "name", "color", "volumeConfigured",
         "volume", "muteVol", "darkMode", "darkModeConfigured", "muteToZero", "alertPersist", "priorityArrowOnly",
     };
     if (!parsed.valid() || !parsed.hasOnly(ALLOWED, sizeof(ALLOWED) / sizeof(ALLOWED[0]))) {

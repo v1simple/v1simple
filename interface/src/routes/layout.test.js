@@ -487,6 +487,54 @@ describe('root layout', () => {
         }
     });
 
+    it('keeps a newer audio edit unsaved until its own write and readback, including on Exit', async () => {
+        const baseline = fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body;
+        const gate = Promise.withResolvers();
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+        const reboot = vi.fn(() => jsonResponse({ success: true }));
+        let voiceVolume = baseline.voiceVolume;
+        const writes = [];
+        installFixtureFetchMock('frontend_core_routes', [
+            { method: 'GET', match: '/api/status', respond: jsonResponse({ maintenanceBoot: true, wifi: {} }) },
+            { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse({ ...baseline, voiceVolume }) },
+            { method: 'POST', match: '/api/audio/settings', respond: async ({ init }) => {
+                const value = Number(init.body.get('voiceVolume'));
+                writes.push(value);
+                await gate.promise;
+                voiceVolume = value;
+                return jsonResponse({ success: true });
+            } },
+            { method: 'POST', match: '/api/system/reboot-normal', respond: reboot }
+        ]);
+        renderLayout();
+        render(AudioPage);
+        const slider = await screen.findByRole('slider', { name: /^volume level/i });
+        const save = () => screen.getByRole('button', { name: 'Save Audio Settings' });
+        const exit = () => screen.getByRole('button', { name: 'Exit maintenance' });
+        try {
+            await fireEvent.input(slider, { target: { value: '0' } });
+            await fireEvent.click(save());
+            await fireEvent.input(slider, { target: { value: '35' } });
+            await fireEvent.click(exit());
+        } finally {
+            gate.resolve();
+        }
+        await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/unsaved audio/i)));
+        expect(reboot).not.toHaveBeenCalled();
+        expect(voiceVolume).toBe(0);
+        expect(screen.getByRole('slider', { name: /^volume level/i })).toHaveValue('35');
+        expect(screen.getByText('Unsaved audio changes.')).toBeInTheDocument();
+        expect(screen.queryByText('Audio settings saved!')).not.toBeInTheDocument();
+        await fireEvent.click(save());
+        await screen.findByText('Audio settings saved!');
+        expect(writes).toEqual([0, 35]);
+        expect(voiceVolume).toBe(35);
+        expect(save()).toBeDisabled();
+        await fireEvent.click(exit());
+        await waitFor(() => expect(reboot).toHaveBeenCalledOnce());
+        expect(confirm).toHaveBeenCalledOnce();
+    });
+
     it.each([0, 72])('waits for the saved speaker volume before Exit (device reads back %i)', async (volume) => {
         const baseline = fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body;
         const acknowledgement = Promise.withResolvers();

@@ -1,4 +1,4 @@
-import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
+import { pendingSettingsSave, trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
 
 // Each page owns its values and validation. Each instance owns one immediate
 // write followed by authoritative readback, including ambiguous write results.
@@ -26,6 +26,9 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
         const epoch = publicationEpoch;
         phase = 'loading';
         message = null;
+        const pending = pendingSettingsSave(name);
+        if (pending) await pending;
+        if (epoch !== publicationEpoch) return false;
         const loaded = (await readAndApply(fresh, epoch)) !== null;
         if (epoch !== publicationEpoch) return false;
         phase = loaded ? 'ready' : 'unknown';
@@ -74,7 +77,7 @@ export function createImmediateConfig({ read, write, validateAndApply, name }) {
         get canEdit() { return phase === 'ready'; },
         get message() { return message; },
         load,
-        save: (fields, successText) => trackDeviceSettingsSave(saveAndReadBack(fields, successText)),
+        save: (fields, successText) => trackDeviceSettingsSave(saveAndReadBack(fields, successText), name),
         dispose
     };
 }

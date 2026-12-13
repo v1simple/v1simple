@@ -35,6 +35,28 @@ describe('audio route page', () => {
         unmount();
     });
 
+    it('reads the committed volume when the page reopens during a save', async () => {
+        const gate = Promise.withResolvers();
+        let voiceVolume = audio.voiceVolume;
+        installDefaultFetch([
+            { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse({ ...audio, voiceVolume }) },
+            { method: 'POST', match: '/api/audio/settings', respond: async ({ init }) => {
+                await gate.promise;
+                voiceVolume = Number(init.body.get('voiceVolume'));
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        const first = render(Page);
+        const slider = await screen.findByRole('slider', { name: /^volume level/i });
+        await fireEvent.input(slider, { target: { value: '0' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Save Audio Settings' }));
+        first.unmount();
+        render(Page);
+        gate.resolve();
+        expect(await screen.findByRole('slider', { name: /^volume level/i })).toHaveValue('0');
+        expect(voiceVolume).toBe(0);
+    });
+
     it('shows load error when the settings request fails', async () => {
         installFetchMock(
             [

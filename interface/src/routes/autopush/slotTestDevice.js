@@ -11,11 +11,19 @@ export function baseline() {
 }
 
 export function saveToDevice(stored, fields) {
-    Object.assign(stored.slots[Number(fields.slot)], {
-        name: fields.name, color: Number(fields.color), profile: fields.profile,
-        alertPersist: Number(fields.alertPersist), priorityArrowOnly: fields.priorityArrowOnly === 'true',
-        volumeConfigured: fields.volumeConfigured === 'true',
-        volume: Number(fields.volume ?? 0), muteVolume: Number(fields.muteVol ?? 0),
-        darkModeConfigured: fields.darkModeConfigured === 'true', darkMode: fields.darkMode === 'true'
-    });
+    const slot = stored.slots[Number(fields.slot)];
+    slot.profile = fields.profile;
+    if ('name' in fields) slot.name = fields.name;
+    if ('color' in fields) slot.color = Number(fields.color);
+    if ('alertPersist' in fields) slot.alertPersist = Number(fields.alertPersist);
+    if ('priorityArrowOnly' in fields) slot.priorityArrowOnly = fields.priorityArrowOnly === 'true';
+    if ('volumeConfigured' in fields) {
+        slot.volumeConfigured = fields.volumeConfigured === 'true';
+        slot.volume = Number(fields.volume ?? 0);
+        slot.muteVolume = Number(fields.muteVol ?? 0);
+    }
+    if ('darkModeConfigured' in fields) {
+        slot.darkModeConfigured = fields.darkModeConfigured === 'true';
+        slot.darkMode = fields.darkMode === 'true';
+    }
 }

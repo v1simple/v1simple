@@ -12,6 +12,7 @@
         defaultSwatchSize = 'lg',
         defaultPreviewClass = 'text-2xl font-bold',
         colors,
+        invalidHex,
         onPick,
         onHexChange
     } = $props();
@@ -31,6 +32,7 @@
                             id={field.id}
                             label={field.label}
                             value={colors[field.key]}
+                            invalidHex={invalidHex[field.key]}
                             swatchSize={field.swatchSize ?? defaultSwatchSize}
                             ariaLabel={field.ariaLabel ?? `${field.label} color`}
                             onPick={() => onPick(field.key, field.pickerLabel)}

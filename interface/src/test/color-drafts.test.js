@@ -142,7 +142,8 @@ describe('raw color drafts during canonical readback', () => {
         expect(input).toHaveFocus();
         expect(input).toHaveValue(rawDraft);
         expect(posts).toHaveLength(1);
-        expect(Number(posts[0].get('color'))).toBe(submittedColor);
+        expect(posts[0].has('color')).toBe(false);
+        expect(stored.slots[0].color).toBe(submittedColor);
 
         await fireEvent.input(input, { target: { value: '#0000FF' } });
         expect(input).toHaveValue('#0000FF');

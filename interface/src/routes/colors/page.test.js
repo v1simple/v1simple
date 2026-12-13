@@ -15,6 +15,17 @@ function installDefaultFetch(overrides = []) {
     return installFixtureFetchMock(['display_colors_success', 'quiet_settings_success'], overrides);
 }
 
+function installDisplayEditor() {
+    let stored = { ...cloneDefaultColors(), brightness: 123 };
+    return installDefaultFetch([
+        { method: 'GET', match: DISPLAY_SETTINGS_ENDPOINT, respond: () => jsonResponse(stored) },
+        { method: 'POST', match: (url) => url === DISPLAY_SETTINGS_ENDPOINT, respond: ({ init }) => {
+            stored = Object.fromEntries(init.body);
+            return jsonResponse({ success: true });
+        } }
+    ]);
+}
+
 describe('colors route page', () => {
     beforeEach(() => {
         global.confirm = vi.fn(() => true);
@@ -23,6 +34,80 @@ describe('colors route page', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.restoreAllMocks();
+    });
+
+    it('blocks a full save until rejected hex values are corrected, including hidden fields', async () => {
+        const fetchMock = installDisplayEditor();
+        render(Page);
+        const saves = () => fetchMock.mock.calls.filter(
+            ([url, init]) => url === DISPLAY_SETTINGS_ENDPOINT && init.method === 'POST'
+        );
+        await fireEvent.click(await screen.findByRole('button', { name: 'Alert colors' }));
+        const ka = screen.getByRole('textbox', { name: 'Ka Band color hex' });
+        const bogey = screen.getByRole('textbox', { name: 'Bogey counter color hex' });
+        const save = screen.getByRole('button', { name: 'Save display settings' });
+        await fireEvent.input(ka, { target: { value: 'O7E0' } });
+        await fireEvent.change(ka);
+        await fireEvent.blur(ka);
+        expect(ka).toHaveValue('O7E0');
+        expect(ka).toHaveAttribute('aria-invalid', 'true');
+        await fireEvent.change(bogey, { target: { value: '' } });
+        expect(bogey).toHaveValue('');
+        await fireEvent.click(screen.getByRole('button', { name: 'Status' }));
+        expect(save).toBeDisabled();
+        await fireEvent.click(save);
+        expect(saves()).toHaveLength(0);
+        await fireEvent.click(screen.getByRole('button', { name: 'Alert colors' }));
+        await fireEvent.change(ka, { target: { value: '07E0' } });
+        expect(save).toBeDisabled();
+        await fireEvent.click(screen.getByRole('button', { name: 'Bogey counter color' }));
+        await fireEvent.click(screen.getByRole('button', { name: 'Blue' }));
+        await fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+        expect(bogey).toHaveValue('001F');
+        expect(save).toBeEnabled();
+        await fireEvent.click(save);
+        await screen.findByText(/Colors saved!/);
+        expect(saves()).toHaveLength(1);
+        expect(saves()[0][1].body.get('bandKa')).toBe('2016');
+        expect(saves()[0][1].body.get('bogey')).toBe('31');
+    });
+
+    it('keeps rejected text and blocks saving after a failed theme reset', async () => {
+        installDefaultFetch([{ method: 'POST', match: DISPLAY_SETTINGS_RESET_ENDPOINT,
+            respond: jsonResponse({ success: false }, 503) }]);
+        render(Page);
+        await fireEvent.click(await screen.findByRole('button', { name: 'Alert colors' }));
+        const ka = screen.getByRole('textbox', { name: 'Ka Band color hex' });
+        await fireEvent.change(ka, { target: { value: 'O7E0' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Reset Defaults' }));
+        await screen.findByText('Failed to reset');
+        expect(ka).toHaveValue('O7E0');
+        expect(screen.getByRole('button', { name: 'Save display settings' })).toBeDisabled();
+    });
+
+    it('resets theme edits while preserving unsaved brightness and indicator visibility through Save', async () => {
+        const fetchMock = installDisplayEditor();
+        render(Page);
+        const brightness = await screen.findByRole('slider', { name: 'Screen brightness' });
+        await fireEvent.input(brightness, { target: { value: '100' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Show all settings' }));
+        const wifi = screen.getByRole('checkbox', { name: /^Show WiFi status/ });
+        await fireEvent.click(wifi);
+        const ka = screen.getByRole('textbox', { name: 'Ka Band color hex' });
+        await fireEvent.change(ka, { target: { value: '07E0' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Reset Defaults' }));
+        await screen.findByText('Colors reset to defaults!');
+        expect(wifi).not.toBeChecked();
+        expect(brightness).toHaveValue('100');
+        expect(ka).toHaveValue('F800');
+        await fireEvent.click(screen.getByRole('button', { name: 'Save display settings' }));
+        await screen.findByText(/Colors saved!/);
+        const [, { body }] = fetchMock.mock.calls.find(
+            ([url, init]) => url === DISPLAY_SETTINGS_ENDPOINT && init.method === 'POST'
+        );
+        expect(body.get('brightness')).toBe('100');
+        expect(body.get('hideWifiIcon')).toBe('true');
+        expect(body.get('bandKa')).toBe('63488');
     });
 
     it('surfaces a synthetic rate-limited display preview failure', async () => {

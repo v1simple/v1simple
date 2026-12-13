@@ -134,9 +134,12 @@ bool V1BLEClient::enqueueProxyCallbackEvent(const ProxyCallbackEvent& event) {
     ProxyCallbackEvent queuedEvent = event;
     if (event.type == ProxyCallbackEventType::APP_CONNECTED) {
         if (++proxyPhoneGenerationCounter_ == 0) ++proxyPhoneGenerationCounter_;
-        proxyPhoneAdmissionEpoch_.store(proxyQueueLifetime_.currentEpoch(), std::memory_order_release);
+        // A late connection can still occupy the radio during shutdown. Keep
+        // its handle for teardown, but never grant it a forwarding session.
+        const uint32_t epoch = proxyQueueLifetime_.currentEpoch();
+        proxyPhoneAdmissionEpoch_.store(epoch, std::memory_order_release);
         proxyPhoneConnectionHandle_ = event.connHandle;
-        queuedEvent.phoneSessionGeneration = proxyPhoneGenerationCounter_;
+        queuedEvent.phoneSessionGeneration = epoch ? proxyConnectionEpoch() : 0;
         proxyPhoneSessionGeneration_.store(queuedEvent.phoneSessionGeneration, std::memory_order_release);
     } else if (event.type == ProxyCallbackEventType::APP_DISCONNECTED) {
         if (event.connHandle != proxyPhoneConnectionHandle_) {
@@ -280,8 +283,11 @@ bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
 
     // Linearize runtime disable before advertising or peer teardown so a
     // callback on the other core cannot enter during the main-loop sequence.
+    taskENTER_CRITICAL(&proxyCallbackEventMux_);
     proxyQueueLifetime_.requestRelease();
     proxyPhoneSessionGeneration_.store(0, std::memory_order_release);
+    proxyPhoneAdmissionEpoch_.store(0, std::memory_order_release);
+    taskEXIT_CRITICAL(&proxyCallbackEventMux_);
     clearProxyAdvertisingSchedule();
     stopProxyAdvertisingFromMainLoop();
     disconnectProxyPhones();
@@ -305,7 +311,7 @@ void V1BLEClient::disconnectProxyPhones() {
     serviceProxyDisconnects(proxyUptimeMs());
 }
 
-void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs) {
+void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs, bool retiredOnly) {
     if (!pServer_ || nowMs < nextProxyDisconnectCheckMs_) return;
     nextProxyDisconnectCheckMs_ = nowMs + PROXY_STOP_RETRY_MS;
     // NimBLE accepts a termination before the disconnect callback. Retry a
@@ -314,7 +320,12 @@ void V1BLEClient::serviceProxyDisconnects(uint64_t nowMs) {
     decltype(disconnectingPhones_) accepted{};
     size_t count = 0;
     for (uint16_t handle : pServer_->getPeerDevices()) {
-        const uint32_t generation = phoneSessionForConnection(handle);
+        taskENTER_CRITICAL(&proxyCallbackEventMux_);
+        const bool known = handle == proxyPhoneConnectionHandle_;
+        const uint32_t generation = known ? proxyConnectionEpoch() : 0;
+        const bool retired = known && !proxyPhoneSessionGeneration_.load(std::memory_order_acquire);
+        taskEXIT_CRITICAL(&proxyCallbackEventMux_);
+        if (retiredOnly && !retired) continue;
         const bool submitted = std::any_of(disconnectingPhones_.begin(), disconnectingPhones_.end(),
                                            [handle, generation](const DisconnectingPhone& peer) {
                                                return peer.handle == handle && peer.generation == generation;

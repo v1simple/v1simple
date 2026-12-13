@@ -506,6 +506,32 @@ void test_inflight_old_phone_write_cannot_join_reconnected_phone_session() {
     TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOff, f.remote.lastWriteValue().data(), sizeof(muteOff));
 }
 
+void test_connect_while_disabled_cannot_forward_after_proxy_reopens() {
+    PhoneFixture f;
+    f.client.proxyServerInitialized_ = true;
+    f.lifecycle.onDisconnect(nullptr, f.phone, 0);
+    TEST_ASSERT_TRUE(f.client.setProxyRuntimeEnabled(false));
+    // Delayed connection after advertising stopped, before the next enable.
+    f.lifecycle.onConnect(nullptr, f.phone);
+    TEST_ASSERT_TRUE(f.client.setProxyRuntimeEnabled(true));
+    f.client.drainProxyCallbackEvents();
+    TEST_ASSERT_FALSE(f.client.hasActiveProxyPhoneSession());
+    f.write(muteOn);
+    mockMillis += 100;
+    TEST_ASSERT_EQUAL_INT(0, f.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT32(0, f.remote.writeValueCalls());
+    TEST_ASSERT_FALSE(f.client.proxyClientConnected_.load());
+
+    f.reconnect();
+    f.client.drainProxyCallbackEvents();
+    TEST_ASSERT_TRUE(f.client.hasActiveProxyPhoneSession());
+    f.write(muteOff);
+    mockMillis += 100;
+    TEST_ASSERT_EQUAL_INT(1, f.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT32(1, f.remote.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOff, f.remote.lastWriteValue().data(), sizeof(muteOff));
+}
+
 void test_display_session_requires_connection_in_the_enabled_proxy_lifetime() {
     V1BLEClient client;
     V1BLEClient::ProxyServerCallbacks lifecycle(&client);
@@ -605,6 +631,7 @@ void test_indexed_long_owner_and_pending_tail_retire_with_phone_only_disconnect(
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_connect_while_disabled_cannot_forward_after_proxy_reopens);
     RUN_TEST(test_display_session_requires_connection_in_the_enabled_proxy_lifetime);
     RUN_TEST(test_mutex_mock_distinguishes_resources_and_rejects_owned_mutex);
     RUN_TEST(test_proxy_forwards_programming_bits_and_fresh_six_byte_replies);

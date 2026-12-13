@@ -463,7 +463,7 @@ void V1BLEClient::cleanupConnection() {
     commandActive_ = false;
     commandTaskContext_ = {};
     commandCompletedIngress_.fill(0);
-    commandLastSentMs_ = 0;
+    hasCommandSendTime_ = false;
     pDisplayDataChar_ = nullptr;
     pCommandChar_ = nullptr;
     pCommandCharLong_ = nullptr;

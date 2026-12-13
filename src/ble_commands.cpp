@@ -49,7 +49,10 @@ void V1BLEClient::commandTaskFunc(void* param) {
                                     context.flowKey.hasRequestId) ||
             self->localControlLostToPhone(context.localAccess, context.admittedPhoneEpoch)) {
             deferred = true;
-        } else {
+        } else if (const uint32_t now = static_cast<uint32_t>(millis());
+                   now - context.admittedMs < COMMAND_WRITE_TIMEOUT_MS) {
+            // A delayed worker can wake before the main loop services its deadline.
+            self->commandWorkerWriteMs_ = now;
             self->commandWorkerIngress_.store(self->latestV1NotificationIngressSequence(), std::memory_order_relaxed);
             self->commandWorkerStarted_.store(true, std::memory_order_release);
             result = context.characteristic->writeValue(context.data, context.length, context.response);
@@ -67,8 +70,9 @@ void V1BLEClient::cancelCommand(V1CommandOwner owner) {
     if (commandInFlight(owner) && bleState_ != BLEState::QUIESCING) beginClientQuiesce();
 }
 
-void V1BLEClient::serviceCommandWrite() {
-    if (!commandActive_ || bleState_ == BLEState::QUIESCING) return;
+// Return true only for a completed write whose result this poll validated.
+bool V1BLEClient::serviceCommandWrite() {
+    if (!commandActive_ || bleState_ == BLEState::QUIESCING) return false;
     const auto& context = commandTaskContext_;
     const bool stale = !sessionPublicationGate_.accepts(context.generation) ||
         (context.phoneGeneration != 0 && !acceptsPhoneSession(context.phoneGeneration));
@@ -85,14 +89,16 @@ void V1BLEClient::serviceCommandWrite() {
         }
         commandActive_ = false;
         commandWorkerDeferred_.store(false, std::memory_order_relaxed);
-        return;
+        return false;
     }
-    const bool timedOut = static_cast<uint32_t>(millis() - commandStartedMs_) >= COMMAND_WRITE_TIMEOUT_MS;
+    const bool timedOut = static_cast<uint32_t>(millis() - context.admittedMs) >= COMMAND_WRITE_TIMEOUT_MS;
     if (stale || timedOut || (!running && !commandWorkerResult_.load(std::memory_order_relaxed))) {
         Serial.printf("[BLE] Command %s id=%02X; retiring session\n", timedOut ? "timeout" : "failed",
                       context.length > 3 ? context.data[3] : 0);
         beginClientQuiesce();
+        return false;
     }
+    return !running;
 }
 
 void V1BLEClient::promoteCommandCaptureBoundary(uint8_t requestId, uint32_t boundary) {
@@ -123,7 +129,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     const uint8_t* data, size_t length, bool response, uint32_t phoneGeneration, uint8_t indexedAlertRequestId,
     const CommandFlowKey* indexedFlowKey, LocalAccess access) {
     if (!data || length == 0 || length > sizeof(commandTaskContext_.data)) return SendResult::FAILED;
-    serviceCommandWrite();
+    const bool writeConfirmed = serviceCommandWrite();
     if (!isConnected() || !characteristic || bleState_ == BLEState::QUIESCING) return SendResult::FAILED;
     const CommandFlowKey flowKey = indexedFlowKey ? *indexedFlowKey : CommandFlowKey{
         length > 1 ? data[1] : uint8_t{0}, length > 3 ? data[3] : uint8_t{0}, length > 3};
@@ -159,7 +165,10 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
             cancelCommand(commandOwner_);
             return SendResult::FAILED;
         }
-        if (discoveryTaskRunning_.load(std::memory_order_acquire)) return SendResult::IN_FLIGHT;
+        // A worker that finished during this poll still needs its result checked.
+        if (!writeConfirmed) return SendResult::IN_FLIGHT;
+        // Worker scheduling can consume the entire pacing interval before the write starts.
+        if (characteristic != pCommandCharLong_) commandLastSentMs_ = commandWorkerWriteMs_;
         const uint32_t boundary = commandWorkerIngress_.load(std::memory_order_relaxed);
         publish(context.generation, boundary, commandRejectionIngress_);
         commandActive_ = false;
@@ -181,8 +190,11 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     // Preserve the long-channel queue's existing contiguous chunk delivery.
     // Only the short command channel has the five-millisecond pacing gate.
     const bool paced = characteristic != pCommandCharLong_;
-    if (paced && commandLastSentMs_ != 0 && now - commandLastSentMs_ < 5) return SendResult::NOT_YET;
-    if (paced) commandLastSentMs_ = now;
+    if (paced && hasCommandSendTime_ && now - commandLastSentMs_ < 5) return SendResult::NOT_YET;
+    if (paced) {
+        commandLastSentMs_ = now;
+        hasCommandSendTime_ = true;
+    }
     const uint32_t generation = sessionGeneration();
     // NimBLE promotes oversized no-response writes to acknowledged long writes.
     // Only a single ATT write command is safe on the shared loop.
@@ -220,7 +232,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     commandTaskContext_.length = length;
     commandTaskContext_.response = response;
     memcpy(commandTaskContext_.data, data, length);
-    commandStartedMs_ = now;
+    commandTaskContext_.admittedMs = now;
     commandRejectionIngress_ = 0;
     commandWorkerStarted_.store(false, std::memory_order_relaxed);
     commandWorkerResult_.store(false, std::memory_order_relaxed);

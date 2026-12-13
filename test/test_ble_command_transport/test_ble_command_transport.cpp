@@ -31,6 +31,7 @@ namespace {
 std::function<void(const uint8_t*, size_t, uint16_t, uint32_t, uint32_t, uint32_t)> notificationSink;
 bool bondRecoveryPending;
 unsigned bondBackupRequests;
+bool finishWorkerOnLinkCheck;
 
 void captureNotification(const uint8_t* bytes, size_t length, uint16_t characteristic, uint32_t generation,
                          uint32_t now, uint32_t sequence) {
@@ -135,7 +136,13 @@ void V1BLEClient::setProxyClientConnected(bool connectedState) {
     }
 }
 
-bool V1BLEClient::isConnected() { return connected_.load() && pClient_ && pClient_->isConnected(); }
+bool V1BLEClient::isConnected() {
+    if (finishWorkerOnLinkCheck) {
+        finishWorkerOnLinkCheck = false;
+        completePendingTask();
+    }
+    return connected_.load() && pClient_ && pClient_->isConnected();
+}
 int V1BLEClient::enqueueCurrentBondBackupSnapshot() {
     ++bondBackupRequests;
     return NimBLEDevice::getNumBonds();
@@ -177,6 +184,7 @@ void setUp() {
     notificationSink = nullptr;
     bondRecoveryPending = false;
     bondBackupRequests = 0;
+    finishWorkerOnLinkCheck = false;
 }
 void tearDown() {}
 
@@ -392,6 +400,56 @@ void test_immediate_worker_success_still_requires_one_owner_harvest() {
       TEST_ASSERT_EQUAL(SendResult::NOT_YET, f.client.sendCommandWithResult(muteOff,sizeof(muteOff))); }
     TEST_ASSERT_EQUAL(SendResult::SENT, sendMute(f));
     TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+}
+
+void test_worker_failure_during_link_check_cannot_publish_a_success_receipt() {
+    CommandFixture f;
+    f.command.setWriteValueResult(false);
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f));
+    // Finish between the main loop's worker check and its receipt publication.
+    finishWorkerOnLinkCheck = true;
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f));
+    TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+    TEST_ASSERT_EQUAL(SendResult::FAILED, sendMute(f));
+    TEST_ASSERT_EQUAL(BLEState::QUIESCING, f.client.bleState_);
+    TEST_ASSERT_EQUAL_UINT32(0, f.client.commandCompletedIngress_[static_cast<size_t>(V1CommandOwner::TapGesture)]);
+}
+
+void test_timeout_before_worker_start_never_writes_an_expired_command() {
+    for (const uint32_t start : {100u, UINT32_MAX - 500u}) {
+        CommandFixture f;
+        mockMillis = start;
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f));
+        // The worker wakes before the main loop has serviced the same deadline.
+        mockMillis = start + V1BLEClient::COMMAND_WRITE_TIMEOUT_MS;
+        completePendingTask();
+        TEST_ASSERT_EQUAL_UINT32(0, f.command.writeValueCalls());
+        TEST_ASSERT_EQUAL_UINT32(0, f.client.commandIngressBoundary(V1CommandOwner::TapGesture));
+        f.client.serviceCommandWrite();
+        TEST_ASSERT_EQUAL(BLEState::QUIESCING, f.client.bleState_);
+    }
+}
+
+void test_short_commands_are_paced_from_actual_write_after_worker_delay() {
+    for (const uint32_t start : {100u, UINT32_MAX - 9u}) {
+        CommandFixture f;
+        mockMillis = start;
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, sendMute(f));
+        mockMillis = start + 10u;
+        completePendingTask();
+        TEST_ASSERT_EQUAL(SendResult::SENT, sendMute(f));
+        V1BLEClient::CommandScope scope(f.client, V1CommandOwner::TapGesture);
+        for (uint32_t elapsed : {0u, 4u}) {
+            mockMillis = start + 10u + elapsed;
+            TEST_ASSERT_EQUAL(SendResult::NOT_YET, f.client.sendCommandWithResult(muteOff, sizeof(muteOff)));
+            TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+        }
+        mockMillis = start + 15u;
+        TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.sendCommandWithResult(muteOff, sizeof(muteOff)));
+        completePendingTask();
+        TEST_ASSERT_EQUAL(SendResult::SENT, f.client.sendCommandWithResult(muteOff, sizeof(muteOff)));
+        TEST_ASSERT_EQUAL_UINT32(2, f.command.writeValueCalls());
+    }
 }
 
 void test_timeout_pins_attributes_until_worker_exits_and_rejects_late_success() {
@@ -1938,11 +1996,48 @@ void test_proxy_rename_retries_both_packets_before_advertising_again() {
     TEST_ASSERT_TRUE(client.isConnected());
 }
 
+void test_reopening_proxy_retries_retired_phone_without_terminating_replacement() {
+    CommandFixture fixture;
+    auto& client = fixture.client;
+    NimBLEServer server;
+    client.pServer_ = &server;
+    client.proxyServerInitialized_ = true;
+    client.proxyKeepConnectionAllowed_ = true;
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true));
+    V1BLEClient::ProxyServerCallbacks callbacks(&client);
+    NimBLEConnInfo phone;
+    phone.setConnHandle(12);
+    callbacks.onConnect(&server, phone);
+    client.drainProxyCallbackEvents();
+    server.setPeerDevices({12});
+    unsigned attempts = 0;
+    server.disconnectHandler = [&](uint16_t) { return ++attempts > 1; };
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(false));
+    TEST_ASSERT_EQUAL_UINT(1, attempts);
+    TEST_ASSERT_TRUE(client.setProxyRuntimeEnabled(true));
+    const uint64_t retry = client.proxyUptimeMs() + client.PROXY_STOP_RETRY_MS;
+    client.arbitrateProxyRuntime(retry - 1);
+    TEST_ASSERT_EQUAL_UINT(1, attempts);
+    client.arbitrateProxyRuntime(retry);
+    TEST_ASSERT_EQUAL_UINT(2, attempts);
+    client.arbitrateProxyRuntime(retry + client.PROXY_STOP_RETRY_MS);
+    TEST_ASSERT_EQUAL_UINT(2, attempts);
+    callbacks.onDisconnect(&server, phone, 0);
+    // A replacement may occupy the same radio handle before onConnect.
+    client.arbitrateProxyRuntime(retry + 2 * client.PROXY_STOP_RETRY_MS);
+    callbacks.onConnect(&server, phone);
+    client.drainProxyCallbackEvents();
+    client.arbitrateProxyRuntime(retry + 3 * client.PROXY_STOP_RETRY_MS);
+    TEST_ASSERT_TRUE(client.hasActiveProxyPhoneSession());
+    TEST_ASSERT_EQUAL_UINT(2, attempts);
+}
+
 void test_proxy_disconnect_retries_only_rejected_current_peers() {
     CommandFixture fixture;
     auto& client = fixture.client;
     NimBLEServer server;
     client.pServer_ = &server;
+    TEST_ASSERT_TRUE(client.allocateProxyQueues());
     client.proxyEnabled_ = true;
     client.proxyKeepConnectionAllowed_ = true;
     client.obdBleArbitrationRequest_ = ObdBleArbitrationRequest::PREEMPT_PROXY_FOR_MANUAL_SCAN;
@@ -2112,6 +2207,7 @@ int main() {
     RUN_TEST(test_v1_reapplies_its_scan_settings_on_timed_retry);
     RUN_TEST(test_v1_reclaims_scanner_after_obd_on_timed_retry);
     RUN_TEST(test_v1_reclaims_scanner_after_obd_on_explicit_restart);
+    RUN_TEST(test_reopening_proxy_retries_retired_phone_without_terminating_replacement);
     RUN_TEST(test_proxy_disconnect_retries_only_rejected_current_peers);
     RUN_TEST(test_automatic_proxy_name_follows_the_next_detector_before_advertising);
     RUN_TEST(test_proxy_rename_retries_both_packets_before_advertising_again);
@@ -2165,6 +2261,9 @@ int main() {
     RUN_TEST(test_unsent_volume_from_before_a_brief_phone_session_cannot_resume_after_disconnect);
     RUN_TEST(test_phone_callback_prevents_immediate_local_display_write_before_loop_drain);
     RUN_TEST(test_immediate_worker_success_still_requires_one_owner_harvest);
+    RUN_TEST(test_worker_failure_during_link_check_cannot_publish_a_success_receipt);
+    RUN_TEST(test_timeout_before_worker_start_never_writes_an_expired_command);
+    RUN_TEST(test_short_commands_are_paced_from_actual_write_after_worker_delay);
     RUN_TEST(test_timeout_pins_attributes_until_worker_exits_and_rejects_late_success);
     RUN_TEST(test_cancel_before_worker_start_prevents_wire_write);
     RUN_TEST(test_changed_same_owner_intent_retires_admitted_command);

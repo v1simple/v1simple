@@ -480,6 +480,7 @@ class V1BLEClient {
     struct CommandTaskContext {
         V1BLEClient* owner = nullptr;
         NimBLERemoteCharacteristic* characteristic = nullptr;
+        uint32_t admittedMs = 0;
         uint32_t generation = 0;
         uint32_t phoneGeneration = 0;
         LocalAccess localAccess = LocalAccess::Shared;
@@ -495,8 +496,9 @@ class V1BLEClient {
     } commandTaskContext_;
     bool commandActive_ = false; // Main-loop-owned, including completed-but-unharvested work.
     uint8_t unsentCaptureRequests_ = 0; // Main-loop-owned; no reply authority for deferred, unsent captures.
-    uint32_t commandStartedMs_ = 0;
+    uint32_t commandWorkerWriteMs_ = 0; // Read after the worker releases discoveryTaskRunning_.
     uint32_t commandLastSentMs_ = 0;
+    bool hasCommandSendTime_ = false;
     uint32_t commandRejectionIngress_ = 0;
     uint32_t synchronousAlertIngress_ = 0;
     uint8_t synchronousAlertRequestId_ = 0;
@@ -507,7 +509,7 @@ class V1BLEClient {
     std::array<uint32_t, static_cast<size_t>(V1CommandOwner::Count)> commandCompletedIngress_{};
     static constexpr uint32_t COMMAND_WRITE_TIMEOUT_MS = 1000;
     static void commandTaskFunc(void* param);
-    void serviceCommandWrite();
+    bool serviceCommandWrite();
     SendResult sendCharacteristicCommand(NimBLERemoteCharacteristic* characteristic, const uint8_t* data,
                                          size_t length, bool response, uint32_t phoneGeneration = 0,
                                          uint8_t indexedAlertRequestId = 0,
@@ -912,7 +914,7 @@ class V1BLEClient {
     void drainCommandAndFollowupWork();
     void arbitrateProxyRuntime(uint64_t now);
     static uint64_t proxyUptimeMs();
-    void serviceProxyDisconnects(uint64_t nowMs);
+    void serviceProxyDisconnects(uint64_t nowMs, bool retiredOnly = false);
     void dispatchConnectionState(uint32_t now);
     ScanToken connectGrant_{}, quiescingGrant_{};
     ScanCommands scanCommands_;

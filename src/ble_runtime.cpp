@@ -213,8 +213,11 @@ void V1BLEClient::arbitrateProxyRuntime(uint64_t now) {
     hostAdvertising_.allow(proxyAdvertisingAllowed && !proxyConnected);
     const bool proxyKeepConnectionAllowed = proxyKeepConnectionAllowed_ && !preemptProxyForManualScan;
 
-    if (proxyConnected && (!proxyKeepConnectionAllowed || !proxyEnabled_)) {
-        serviceProxyDisconnects(now);
+    // Re-enabling cannot revive a phone still attached after a refused
+    // termination. Only retry that retired peer when new phones are allowed.
+    const bool allowPhone = proxyKeepConnectionAllowed && proxyEnabled_;
+    if (proxyConnected && (!allowPhone || !hasActiveProxyPhoneSession())) {
+        serviceProxyDisconnects(now, allowPhone);
     } else {
         disconnectingPhones_ = {};
         nextProxyDisconnectCheckMs_ = 0;

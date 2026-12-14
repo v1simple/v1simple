@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,8 @@ CAMERA_NATIVE_PREFLIGHT_FINALIZE_TIMEOUT_S = 15.0
 CAMERA_PREFLIGHT_FINISHED_TIMEOUT_S = CAMERA_NATIVE_PREFLIGHT_FINALIZE_TIMEOUT_S + 5.0
 CAMERA_RECORDER_FINALIZE_TIMEOUT_S = 30.0
 CAMERA_PROCESS_STOP_TIMEOUT_S = CAMERA_RECORDER_FINALIZE_TIMEOUT_S + 10.0
+TIMING_WORKER_MIN_BYTES = 8 * 1024 * 1024
+TIMING_WORKER_JOIN_SECONDS = 120
 
 
 def utc_now() -> str:
@@ -126,6 +129,36 @@ def prepare_camera_recorder() -> None:
                             capture_output=True, text=True, timeout=90)
     if result.returncode:
         raise RuntimeError("Native camera recorder preflight failed: " + compiler_diagnostic(result.stderr))
+
+
+def _sanitize_text_artifact(path: Path) -> None:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        safe = sanitize_artifact_value(raw, run_dir=path.parent)
+        if safe != raw:
+            path.write_text(safe, encoding="utf-8")
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"could not privacy-sanitize camera text artifact {path.name}"
+        ) from exc
+
+
+def _finish_timing_worker(worker: subprocess.Popen) -> None:
+    try:
+        if worker.wait(timeout=TIMING_WORKER_JOIN_SECONDS) != 0:
+            raise RuntimeError("Camera frame timing privacy check failed")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Camera frame timing privacy check timed out") from None
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait()
 
 
 class CameraCapture:
@@ -233,23 +266,6 @@ class CameraCapture:
         self.errors = list(safe_payload.get("errors") or [])
         self.result_path.write_text(json.dumps(safe_payload, indent=2) + "\n", encoding="utf-8")
         return safe_payload
-
-    def _sanitize_text_artifact(self, path: Path) -> None:
-        try:
-            raw = path.read_text(encoding="utf-8", errors="replace")
-            safe = sanitize_artifact_value(raw, run_dir=self.out_dir)
-            if safe != raw:
-                path.write_text(safe, encoding="utf-8")
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise RuntimeError(
-                f"could not privacy-sanitize camera text artifact {path.name}"
-            ) from exc
 
     def _require_tools(self) -> None:
         missing: list[str] = []
@@ -656,6 +672,7 @@ class CameraCapture:
         except Exception as exc:  # noqa: BLE001 - retain evidence and keep the capture run going
             self.errors.append(str(exc))
             self._stop_process()
+            _sanitize_text_artifact(self.frame_timing_path)
             if not self.recorder_session and self.process is not None and self.process.returncode:
                 with self.log_path.open("rb") as log:
                     diagnostic = log.read(4096).decode(errors="replace").strip()
@@ -695,16 +712,18 @@ class CameraCapture:
         if self.log_handle is not None:
             self.log_handle.close()
             self.log_handle = None
+        if process is not None and self.recorder_returncode is None:
+            self._release_error = "camera recorder exit is unconfirmed; hardware cannot be released"
+            raise RuntimeError(self._release_error)
         for path in (
             self.log_path,
             self.failure_marker_path,
             self.stats_marker_path,
             self.session_ready_path,
             self.first_frame_path,
-            self.frame_timing_path,
             self.preflight_frame_timing_path,
         ):
-            self._sanitize_text_artifact(path)
+            _sanitize_text_artifact(path)
         self._ingest_recorder_artifacts()
         if self.recorder_returncode not in {None, 0} and not self.recorder_failure:
             message = f"camera recorder exited with code {self.recorder_returncode}"
@@ -717,6 +736,7 @@ class CameraCapture:
         if message not in self.errors:
             self.errors.append(message)
         self._stop_process()
+        _sanitize_text_artifact(self.frame_timing_path)
         self._verify_video_timing()
         payload = {
             "video": self.video_path.name if self.video_path.is_file() else "",
@@ -845,6 +865,21 @@ class CameraCapture:
                 f"({result['average_frame_rate']:.3f} < {self.framerate - 1.0:.1f})"
             )
 
+    def _sanitize_frame_timing(self, overlap: bool) -> subprocess.Popen | None:
+        # Redaction of long recordings can hold the Python GIL for seconds.
+        # Let USB recovery run on its owner while a child handles this one closed file.
+        path = self.frame_timing_path
+        if overlap and path.is_file() and path.stat().st_size >= TIMING_WORKER_MIN_BYTES:
+            try:
+                return subprocess.Popen(
+                    [sys.executable, "-B", str(Path(__file__).resolve()), "--sanitize-frame-timing", str(self.out_dir)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass  # No child started. The same synchronous check is still available.
+        _sanitize_text_artifact(path)
+        return None
+
     def release(self, *, after_recording: Callable[[], None] | None = None) -> None:
         """Close and reap the recorder and inspect controls on the hardware lane."""
         if getattr(self, "_release_complete", False):
@@ -856,6 +891,8 @@ class CameraCapture:
                 after_recording()
             raise RuntimeError(self._release_error)
         self._recording_was_running = self.process is not None
+        self._release_error = "Camera release and timing privacy check did not complete"
+        worker = None
         try:
             if self._recording_was_running:
                 self._stop_process()
@@ -866,10 +903,16 @@ class CameraCapture:
                     self._validate_live_profile()
                 except Exception as exc:
                     self.errors.append(str(exc))
-            self._release_complete = True
+                worker = self._sanitize_frame_timing(after_recording is not None)
         finally:
-            if after_recording:
-                after_recording()
+            try:
+                if after_recording:
+                    after_recording()
+            finally:
+                if worker is not None:
+                    _finish_timing_worker(worker)
+        self._release_error = None
+        self._release_complete = True
 
     def stop(self, collection_completed: bool, *,
              after_recording: Callable[[], None] | None = None) -> dict[str, Any]:
@@ -971,3 +1014,9 @@ class CameraCapture:
         }
         self._finalized_result = self._write_result(result, **payload)
         return self._finalized_result
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "--sanitize-frame-timing":
+        raise SystemExit(2)
+    _sanitize_text_artifact(Path(sys.argv[2]) / "frame_timing.ndjson")

@@ -23,6 +23,35 @@ class IdleCameraTests(SharedSessionFixture, unittest.TestCase):
             self.assertLess(fixture.events.index("snapshot"), fixture.events.index("camera_start"))
             self.assertLess(fixture.events.index("camera_start"), fixture.events.index("controlled_source_start"))
 
+    def test_shared_acceptance_registers_at_profile_reboot_before_any_preview(self):
+        from test_behavior_bench import Fixture
+        with self.session() as session:
+            first = self.fixture("preceding")
+            first.config["backup"]["profiles"] = []
+            first.initial = deepcopy(first.config)
+            self.assertEqual(first.execute(shared_session=session)["result"], "PASS")
+            folder = self.root / "acceptance"
+            folder.mkdir()
+            fixture = Fixture(folder, suite="acceptance")
+            fixture.status_value = deepcopy(first.status_value)
+            def audio(runner, *, palette_trials):
+                self.assertEqual(palette_trials, runner.colors)
+                fixture.events.append("first_preview")
+                return []
+            with (patch.object(bench.Runner, "clearance"),
+                  patch("behavior_audio_runner.run_audio_cases", side_effect=audio)):
+                result = fixture.execute(shared_session=session, evidence_only=True)
+            self.return_status = deepcopy(fixture.status_value)
+            self.assertEqual(result["result"], "CAPTURED", result)
+            self.assertEqual(fixture.events.count("camera_start"), 1)
+            for earlier, later in (("profile_collision", "mode:normal"), ("mode:normal", "camera_start"),
+                                   ("camera_start", "profile_reload"), ("profile_reload", "first_preview")):
+                self.assertLess(fixture.events.index(earlier), fixture.events.index(later))
+            proof = fixture.runner.plan["camera_admission"]
+            self.assertEqual(proof["policy"], bench.PROFILE_CAMERA_POLICY)
+            self.assertEqual(proof["normal_status"], fixture.camera_started_status)
+            self.assertEqual(proof["normal_status"]["boot"], first.status_value["boot"] + 1)
+
     def test_camera_finalization_reports_measured_failure_after_verified_return(self):
         detail = "camera video frame rate is below the requested profile (187.195 < 199.0)"
         for deferred in (False, True):

@@ -32,8 +32,10 @@ space falls below 1 GB. Original movies are never deleted automatically.
 
 `--suite profiles` exercises the shipping website's New, description Edit,
 duplicate-name rejection from a naturally stale second page, reboot retention,
-and Delete. It saves every complete original profile before creating one uniquely
-named temporary profile. Cleanup deletes only an exact document owned by this run,
+and Delete. It saves every complete original profile before creating a temporary
+profile. The bench reuses the absent name `bench-test` to avoid accumulating
+one deletion record per run. It refuses a name collision or existing slot
+reference and gives each run unique profile descriptions. Cleanup deletes only an exact document owned by this run,
 and refuses deletion if that profile acquired a slot reference or an external edit.
 This suite uses 1 GB of free-space allowance and does not require a camera.
 
@@ -42,6 +44,15 @@ recorded speaker cases: Ka speech, detector-zero announcement suppression, X spe
 speaker-zero silence, and audible recovery. Every speaker case starts on a fresh normal boot;
 the camera independently checks the associated alert and its disappearance. The
 existing default `all` continues to mean colors plus clearance.
+
+In a shared acceptance session, idle camera registration can use the profile
+retention boot. After the alert-clearance trials, the first three speaker
+boots also prove color retention. Each trial still saves through the browser,
+records a full preview, reboots, verifies the exact saved display and records
+another full preview. The last two speaker boots use the first Ka control's
+palette. Background movie hashing yields during capture. The multiple-alert
+case closes the camera after the final app readback and replay shutdown,
+before the return to maintenance.
 
 `--suite audio` records those same five speaker cases. It reuses the continuous camera, original-state journal,
 fresh-boot sequence, and verified restoration as acceptance, without repeating

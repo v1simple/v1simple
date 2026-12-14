@@ -938,6 +938,119 @@ class DeferredCameraTests(unittest.TestCase):
             video.assert_called_once()
         self.assertEqual(events[-1], "file-verification")
 
+    def timing_camera(self):
+        camera = camera_capture.CameraCapture(self.root / "camera", 1)
+        camera.out_dir.mkdir()
+        camera.process = mock.Mock()
+        camera.process.poll.return_value = 0
+        camera._validate_live_profile = mock.Mock()
+        for path in (camera.frame_timing_path, camera.preflight_frame_timing_path):
+            path.write_text('{"address":"test@example.invalid","time":123}\n')
+        return camera
+
+    def test_sidecar_worker_produces_identical_redaction_before_release(self):
+        camera = self.timing_camera()
+        raw = camera.frame_timing_path.read_text()
+        expected = camera_capture.sanitize_artifact_value(raw, run_dir=camera.out_dir)
+        self.assertNotEqual(raw, expected)
+        events = []
+        launch = camera_capture.subprocess.Popen
+        def spawn(*args, **kwargs):
+            self.assertIsNone(camera.process)
+            camera._validate_live_profile.assert_called_once()
+            self.assertEqual(camera.preflight_frame_timing_path.read_text(), expected)
+            events.append("spawn")
+            return launch(*args, **kwargs)
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen", side_effect=spawn):
+            camera.release(after_recording=lambda: events.append("recover"))
+        self.assertEqual(events, ["spawn", "recover"])
+        self.assertEqual(camera.frame_timing_path.read_text(), expected)
+
+    def test_sidecar_worker_joined_even_when_usb_recovery_raises(self):
+        camera = self.timing_camera()
+        worker = mock.Mock()
+        worker.wait.return_value = worker.poll.return_value = 0
+        def recover():
+            worker.wait.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "positively released"):
+                camera.finalize(True)
+            raise RuntimeError("USB return failed")
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen", return_value=worker):
+            with self.assertRaisesRegex(RuntimeError, "USB return failed"):
+                camera.release(after_recording=recover)
+        worker.wait.assert_called_once_with(timeout=camera_capture.TIMING_WORKER_JOIN_SECONDS)
+        with self.assertRaisesRegex(RuntimeError, "positively released"):
+            camera.finalize(True)
+
+    def test_sidecar_worker_timeout_reaped_and_never_published(self):
+        camera = self.timing_camera()
+        worker = mock.Mock()
+        worker.wait.side_effect = [camera_capture.subprocess.TimeoutExpired("scrub", 1), -9]
+        worker.poll.return_value = None
+        recover = mock.Mock()
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen", return_value=worker):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                camera.release(after_recording=recover)
+        worker.kill.assert_called_once()
+        self.assertEqual(worker.wait.call_count, 2)
+        recover.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, "did not complete"):
+            camera.release()
+        with self.assertRaisesRegex(RuntimeError, "positively released"):
+            camera.finalize(True)
+
+    def test_sidecar_worker_failure_blocks_publication_after_recovery(self):
+        camera = self.timing_camera()
+        worker = mock.Mock()
+        worker.wait.return_value = worker.poll.return_value = 1
+        recover = mock.Mock()
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen", return_value=worker):
+            with self.assertRaisesRegex(RuntimeError, "privacy check failed"):
+                camera.release(after_recording=recover)
+        recover.assert_called_once()
+        worker.kill.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "positively released"):
+            camera.finalize(True)
+
+    def test_standalone_release_keeps_sanitization_synchronous(self):
+        camera = self.timing_camera()
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen") as launch:
+            camera.release()
+        launch.assert_not_called()
+        self.assertIn("<redacted-email>", camera.frame_timing_path.read_text())
+
+    def test_sidecar_launch_error_runs_synchronous_redaction(self):
+        camera = self.timing_camera()
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen", side_effect=OSError) as launch:
+            camera.release(after_recording=lambda: self.assertIn("<redacted-email>", camera.frame_timing_path.read_text()))
+        launch.assert_called_once()
+
+    def test_aborted_recorder_keeps_sidecar_sanitization_synchronous(self):
+        camera = self.timing_camera()
+        with mock.patch.object(camera_capture, "TIMING_WORKER_MIN_BYTES", 1), \
+                mock.patch.object(camera_capture.subprocess, "Popen") as launch, \
+                mock.patch.object(camera, "_verify_video_timing"):
+            self.assertEqual(camera.abort("preflight")["result"], "CAPTURE_FAILED")
+        launch.assert_not_called()
+        self.assertIn("<redacted-email>", camera.frame_timing_path.read_text())
+
+    def test_unreaped_recorder_cannot_start_reading_or_redacting_sidecars(self):
+        camera = self.timing_camera()
+        camera.process.poll.return_value = None
+        with mock.patch.object(camera_capture.os, "killpg"), \
+                mock.patch.object(camera_capture, "_sanitize_text_artifact") as sanitize, \
+                mock.patch.object(camera_capture.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(RuntimeError, "exit is unconfirmed"):
+                camera.release(after_recording=mock.Mock())
+        sanitize.assert_not_called()
+        launch.assert_not_called()
+
     def test_unconfirmed_process_exit_blocks_deferred_finalization(self):
         camera = camera_capture.CameraCapture(self.root / "camera", 1)
         camera.process = mock.Mock()

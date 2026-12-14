@@ -29,13 +29,28 @@ class MultipleCollectorFlowTests(unittest.TestCase):
             if index==4:selected=next(row for row in alerts if not row["priority"])
             return helpers.helpers.ui(frequency=f"{selected['frequencyMHz']/1000:.3f}",band="Ka band",
                 status=str(len(alerts)),secondary="L")
+        released = []
+        def run_shared(runner):
+            runner.args.suite = "jbv1-multiple-alerts"
+            runner.args.finalizer = object()
+            def close(completed, *, after_recording):
+                self.assertTrue(completed)
+                self.assertIsNone(runner.replay)
+                self.assertIs(after_recording, runner.observe_replay_target)
+                released.append(True)
+                after_recording()
+            runner.camera.release = close
+            return subject.run_multiple_alerts(runner)
         with tempfile.TemporaryDirectory() as value:
             root=Path(value)
             runner,proof,state,error=flow.CollectorFlowTests().exercise(root,subject.collector,
                 make_resolved=resolved,make_bundle=helpers.bundle,make_snapshot=snapshot,
-                run_case=subject.run_multiple_alerts,proof_file=subject.PROOF_FILE)
+                run_case=run_shared,proof_file=subject.PROOF_FILE)
             self.assertIsNone(error,str(error))
             self.assertTrue(proof["collection_completed"])
+            self.assertEqual(released, [True])
+            self.assertTrue(runner.capture_finished)
+            self.assertEqual(state["calls"].count("target_admission"), 1)
             self.assertEqual([(row["name"],row["phase_index"]) for row in proof["stages"]],list(subject.STAGES))
             self.assertEqual([row["phase"]["phase_index"] for row in proof["phases"]],list(range(1,7)))
             self.assertEqual([item for item in state["calls"] if isinstance(item,tuple)],[("advance",i) for i in range(1,7)])

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -62,10 +63,38 @@ def _valid_digest(value: Any) -> bool:
     )
 
 
+_movie_reads = threading.Condition()
+_recording_owner = None
+
+
+def camera_recording(session: object, active: bool) -> None:
+    """Give the recorder priority over background movie reads in this process."""
+    global _recording_owner
+    with _movie_reads:
+        if active:
+            if _recording_owner is not None:
+                raise CameraArtifactConflict("another camera session is already recording")
+            _recording_owner = session, threading.current_thread()
+        elif _recording_owner is not None and _recording_owner[0] is session:
+            _recording_owner = None
+            _movie_reads.notify_all()
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
+    movie = path.suffix.lower() == ".mov"
+    reader = threading.current_thread()
     with path.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
+        while True:
+            if movie:
+                # Never block admission work on its own recording. Recheck after
+                # every wakeup in case the next capture has already started.
+                with _movie_reads:
+                    while _recording_owner is not None and _recording_owner[1] is not reader:
+                        _movie_reads.wait()
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
             digest.update(chunk)
     return digest.hexdigest()
 

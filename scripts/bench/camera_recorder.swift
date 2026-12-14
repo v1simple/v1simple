@@ -729,6 +729,7 @@ func runTimingSelfTest() -> Never {
     do {
         try testTimingSidecar()
         try FrameRecorder.testFirstFramePublication()
+        try FrameRecorder.testBusyPhaseStop()
     } catch {
         let nsError = error as NSError
         fputs("camera recorder sidecar self-test: FAIL \(nsError.domain) \(nsError.code)\n", stderr)
@@ -1394,6 +1395,16 @@ func acceptCameraFrame(frameRate: Int32, attempt: () throws -> Bool) rethrows ->
 final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let queue = DispatchQueue(label: "v1simple.camera.frames")
 
+    // A busy provider can keep delivering callbacks without yielding to a
+    // queued control block. Close admission from outside the delegate queue
+    // so only the in-flight sample can finish. Writer state stays on queue.
+    private let admissionLock = NSLock()
+    private var admissionOpen = false
+    private(set) var acceptsSamples: Bool {
+        get { admissionLock.withLock { admissionOpen } }
+        set { admissionLock.withLock { admissionOpen = newValue } }
+    }
+
     private struct PreparedSample {
         var record: [String: Any]
         let timing: ResolvedVideoTiming
@@ -1493,6 +1504,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         )
                     }
                 }
+                self.acceptsSamples = true
             } catch {
                 self.recordFailure(
                     code: "timing_sidecar_open_failed",
@@ -1503,16 +1515,12 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    func healthProblem() -> String? {
-        queue.sync { errorMessage }
-    }
-
     func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard outputURL != nil, errorMessage == nil else { return }
+        guard acceptsSamples else { return }
         let callbackTime = CMClockGetTime(hostClock)
         observeCallback(at: callbackTime)
         let frameSequence = nextSourceSequence()
@@ -1741,7 +1749,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         didDrop sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard outputURL != nil, errorMessage == nil else { return }
+        guard acceptsSamples else { return }
         let callbackTime = CMClockGetTime(hostClock)
         observeCallback(at: callbackTime)
         let frameSequence = nextSourceSequence()
@@ -1957,6 +1965,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func recordFailure(code: String, message: String, error: Error? = nil) {
         guard errorMessage == nil else { return }
+        acceptsSamples = false
         firstFramePublication?.cancel()
         var rendered = "\(code): \(message)"
         if let error {
@@ -2065,6 +2074,7 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     func stopRecording(timeout: TimeInterval) -> (frames: Int, dropped: Int, error: String?) {
+        acceptsSamples = false
         let completed = DispatchSemaphore(value: 0)
         queue.async {
 #if compiler(>=6.4)
@@ -2150,6 +2160,41 @@ final class FrameRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 }
 
 extension FrameRecorder {
+    static func testBusyPhaseStop() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recorder = FrameRecorder(width: 1280, height: 720, frameRate: 200)
+        for phase in ["preflight", "recording"] {
+            recorder.startRecording(
+                to: folder.appendingPathComponent("movie"), timingSidecar: folder.appendingPathComponent(phase),
+                readyMarker: folder.appendingPathComponent("ready"), firstFrameMarker: nil,
+                failureMarker: folder.appendingPathComponent("failure"), statsMarker: folder.appendingPathComponent("stats"),
+                phase: phase
+            )
+            // A continuously busy provider can deliver the next sample before
+            // another dispatch block gets a turn. Simulate that burst without a camera.
+            let started = DispatchSemaphore(value: 0)
+            let closed = DispatchSemaphore(value: 0)
+            recorder.queue.async {
+                guard recorder.acceptsSamples else { return }
+                started.signal()
+                let deadline = DispatchTime.now() + 1
+                while recorder.acceptsSamples && DispatchTime.now() < deadline {
+                    Thread.sleep(forTimeInterval: 0.0001)
+                }
+                if !recorder.acceptsSamples { closed.signal() }
+            }
+            guard started.wait(timeout: .now() + 2) == .success else {
+                throw NSError(domain: "v1simple.camera.phase-admission", code: 1)
+            }
+            let result = recorder.stopRecording(timeout: 2)
+            guard closed.wait(timeout: .now()) == .success, result.error?.hasPrefix("no_frames:") == true else {
+                throw NSError(domain: "v1simple.camera.phase-admission", code: 2)
+            }
+        }
+    }
+
     static func testFirstFramePublication() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -2420,7 +2465,7 @@ recorder.startRecording(
 )
 
 while !fileManager.fileExists(atPath: options.preflightStop.path) {
-    if recorder.healthProblem() != nil {
+    if !recorder.acceptsSamples {
         break
     }
     if stopRequested.wait(timeout: .now() + .milliseconds(50)) == .success {
@@ -2459,7 +2504,7 @@ recorder.startRecording(
 )
 
 while stopRequested.wait(timeout: .now() + .milliseconds(50)) != .success {
-    if recorder.healthProblem() != nil {
+    if !recorder.acceptsSamples {
         break
     }
     RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))

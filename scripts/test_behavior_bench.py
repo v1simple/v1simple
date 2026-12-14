@@ -36,7 +36,7 @@ class Fixture:
         self.config = snapshot()
         self.documents = {}
         self.usb_console = bytearray()
-        if suite == "profiles":
+        if suite in ("profiles", "acceptance"):
             self.config["backup"]["profiles"] = []
         self.initial = deepcopy(self.config)
         self.status_value = deepcopy(IDENTITY)
@@ -73,7 +73,7 @@ class Fixture:
                 owner.events.append("snapshot")
                 if "snapshot" in owner.failures:
                     raise bench.Incomplete("fixture partial baseline")
-                if owner.suite == "profiles":
+                if owner.suite in ("profiles", "acceptance"):
                     owner.config["backup"]["profiles"] = [{"name": name} for name in owner.documents]
                 return super().snapshot()
 
@@ -634,6 +634,49 @@ class CoordinatorTests(unittest.TestCase):
                     receipt = json.loads((runner.directory / f"{label}-browser.json").read_text())
                     self.assertEqual({"result": "PASS", "post_count": 1}, receipt)
 
+    def test_shared_acceptance_keeps_six_previews_five_boot_witnesses_and_matched_ka(self):
+        import behavior_audio_runner as audio
+        for drift in (False, True):
+            with self.subTest(drift=drift), tempfile.TemporaryDirectory() as temporary:
+                runner = bench.Runner.__new__(bench.Runner)
+                runner.directory = Path(temporary)
+                runner.journal, runner.browser, runner.http = Mock(), Mock(), Mock()
+                runner.journal.value = {"baseline": {"backup": {"voiceVolume": 50}}}
+                runner.args = SimpleNamespace(suite="acceptance", microphone="fixture", real_v1_off=True)
+                runner.camera, runner.capture_finished, runner.plan = Mock(), False, {}
+                display = snapshot()["display"]
+                runner.http.display.side_effect = lambda: dict(display)
+                events, observed = [], {}
+
+                def save(change, current):
+                    self.assertEqual(display, current)
+                    display.update(change)
+                    return {"result": "PASS"}
+
+                def collect(owner, case, mic, previous):
+                    self.assertEqual(previous, len(observed) or None)
+                    events.append(case["label"])
+                    observed[case["label"]] = dict(display)
+                    if drift:
+                        display["freq"] ^= 1
+                    return len(observed)
+
+                runner.browser.save_display.side_effect = save
+                runner.preview = lambda label, *args: events.append(label)
+                with patch.object(audio, "collect_audio_phase", side_effect=collect):
+                    if drift:
+                        with self.assertRaisesRegex(bench.BehaviorFailure, "did not survive"):
+                            audio.run_audio_cases(runner, palette_trials=runner.colors)
+                        self.assertEqual(events, ["custom_a_saved", "ka"])
+                        continue
+                    audio.run_audio_cases(runner, palette_trials=runner.colors)
+                self.assertEqual(events, ["custom_a_saved", "ka", "custom_a_rebooted",
+                    "custom_b_saved", "detector_zero", "custom_b_rebooted",
+                    "band_colors_saved", "x", "band_colors_rebooted", "speaker_zero", "recovery"])
+                self.assertEqual(observed["ka"], observed["speaker_zero"])
+                self.assertEqual(observed["ka"], observed["recovery"])
+                self.assertEqual(runner.journal.display_intent.call_count, 4)
+
     def test_required_color_save_does_not_admit_concurrent_noop(self):
         runner = bench.Runner.__new__(bench.Runner)
         runner.journal, runner.browser, runner.http = Mock(), Mock(), Mock()
@@ -872,6 +915,38 @@ class CoordinatorTests(unittest.TestCase):
         self.assertLess(fixture.events.index("mode:normal"), fixture.events.index("profile_reload"))
         self.assertEqual(fixture.events.count("profile_delete"), 1)
         self.assertNotIn("recovery_delete", fixture.events)
+
+    def test_profile_name_reuse_cannot_authorize_a_later_runs_document(self):
+        journals = []
+        for suffix in ("first", "second"):
+            folder = self.directory / suffix
+            folder.mkdir()
+            fixture = Fixture(folder, suite="profiles")
+            self.assertEqual(fixture.execute()["result"], "PASS")
+            journals.append(bench.RecoveryJournal.load(folder))
+        first, second = [j.value["profile_intents"][0]["after"] for j in journals]
+        self.assertEqual(first["name"], second["name"])
+        self.assertNotEqual(first["description"], second["description"])
+        with self.assertRaisesRegex(bench.Incomplete, "unowned content"):
+            journals[0].owned_profile({second["name"]: second}, fixture.config["slots"])
+
+    def test_profile_name_aliases_or_slot_references_never_admit_create(self):
+        from behavior_browser import profile_storage_document
+        for source in ("catalog", "slot"):
+            with self.subTest(source=source):
+                folder = self.directory / source
+                folder.mkdir()
+                fixture = Fixture(folder, suite="profiles")
+                alias = bench.TEMPORARY_PROFILE.upper()
+                if source == "catalog":
+                    fixture.documents[alias] = profile_storage_document(alias, "Original")
+                else:
+                    fixture.config["slots"]["slots"][0]["profile"] = alias
+                result = fixture.execute()
+                self.assertEqual(result["result"], "INCOMPLETE")
+                self.assertIn("already occupied", result["error"])
+                self.assertNotIn("profile_create", fixture.events)
+                self.assertNotIn("recovery_delete", fixture.events)
 
     def test_profile_uncertain_edit_recovers_once_after_pages_close(self):
         fixture = Fixture(self.directory, ("profile_edit_lost",), suite="profiles")

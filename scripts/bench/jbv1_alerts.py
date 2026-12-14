@@ -826,7 +826,15 @@ def _run_alert_matrix(runner, mode):
                 current = runner.status()
                 if any(current.get(key) != normal.get(key) for key in ("git","image","boot","mode","slot","persist","enabled")):
                     raise Incomplete("DUT changed before replay-target admission")
-                runner.observe_replay_target()
+                # The last optical window, final phone readback and graceful
+                # source shutdown have all finished. Do not record a blank
+                # maintenance reboot as part of the multiple-alert movie.
+                if (proof["collection_completed"] and getattr(runner.args, "finalizer", None) is not None
+                        and runner.args.suite == "jbv1-multiple-alerts"):
+                    runner.camera.release(True, after_recording=runner.observe_replay_target)
+                    runner.capture_finished = True
+                else:
+                    runner.observe_replay_target()
             except BaseException as exc:  # noqa: BLE001 - retain configuration recovery failure
                 failure = failure or exc
                 proof.update(target_admission_error=str(exc),collection_completed=False)

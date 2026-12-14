@@ -51,9 +51,11 @@ JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-so
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 MAINTENANCE_JOIN_SECONDS = 120
 MAINTENANCE_FAST_PROBE_SECONDS = .5
-IDLE_CAMERA_RECIPE_SUITES = frozenset(("warning", "jbv1", "jbv1-dut-reset",
+IDLE_CAMERA_RECIPE_SUITES = frozenset(("acceptance", "warning", "jbv1", "jbv1-dut-reset",
                                       "jbv1-multiple-alerts", "jbv1-dark-display"))
 RECIPE_CAMERA_POLICY = "on_recipe_normal_boot_v1"
+PROFILE_CAMERA_POLICY = "on_profile_retention_boot_v1"
+TEMPORARY_PROFILE = "bench-test"
 
 
 def camera_failure_detail(receipt):
@@ -384,6 +386,8 @@ class SharedDutSession:
             "source_journal_sha256": self.cache["journal_sha256"] if self.cache else None}
         if self.cache is None and runner.args.suite == "warning":
             runner.plan["shared_session"]["camera_admission_policy"] = RECIPE_CAMERA_POLICY
+        if current["mode"] == "maintenance" and runner.args.suite == "acceptance":
+            runner.plan["shared_session"]["camera_admission_policy"] = PROFILE_CAMERA_POLICY
 
     def baseline(self, runner, maintenance):
         if self.cache is None:
@@ -758,7 +762,8 @@ class Runner:
         after = self.status()
         if any(after.get(key) != actual.get(key) for key in keys):
             raise BehaviorFailure("DUT boot or runtime configuration changed during idle camera registration")
-        self.plan["camera_admission"] = {"policy": RECIPE_CAMERA_POLICY, "suite": self.args.suite,
+        policy = self.plan["shared_session"].get("camera_admission_policy", RECIPE_CAMERA_POLICY)
+        self.plan["camera_admission"] = {"policy": policy, "suite": self.args.suite,
             "normal_status": actual, "started_ns": started, "completed_ns": time.monotonic_ns()}
         atomic_json(self.directory / "observations.json", self.plan)
 
@@ -814,7 +819,7 @@ class Runner:
                                       "expected_frequency_colors": colors, "expected_bars": bars})
         atomic_json(self.directory / "observations.json", self.plan)
 
-    def colors(self):
+    def colors(self, *, exercise_boot=None):
         trials = [(name, trial_patch(color, bars, band_mode=band), bars, band)
                   for name, color, bars, band in (("custom_a", "magenta", BARS_A, False),
                                                   ("custom_b", "cyan", BARS_B, False),
@@ -823,15 +828,27 @@ class Runner:
         if all(current[key] == value for key, value in trials[0][1].items()):
             # Keep the three optical trials, but each must exercise a real Save.
             trials = trials[1:] + trials[:1]
+        first_display = None
         for name, patch, bars, band in trials:
             progress("checking saved colors: " + name)
             target = self.save_display(patch, name, require_change=True)
             self.preview(name + "_saved", target, bars, band)
-            self.mode("normal")
-            self.mode("maintenance")
+            if exercise_boot is None:
+                self.mode("normal")
+                self.mode("maintenance")
+            else:
+                # Each audio phase already proves a fresh drive-ready boot,
+                # the replay peer and a return to the same maintenance site.
+                if first_display is None:
+                    first_display = target
+                exercise_boot()
             if self.http.display() != target:
                 raise BehaviorFailure("Display setting did not survive normal reboot: " + name)
             self.preview(name + "_rebooted", target, bars, band)
+        if exercise_boot is not None:
+            # Match the first audible Ka encounter for both mute and recovery.
+            if self.save_display(trials[0][1], "ka_control_palette", require_change=True) != first_display:
+                raise Incomplete("Ka control display changed before speaker mute")
 
     def run_replay(self, name: str, scenario: str, persist: int):
         before = self.status()
@@ -1000,12 +1017,18 @@ class Runner:
         originals = self.journal.value["profile_documents"]
         if len(originals) >= usb.MAX_PROFILE_COUNT:
             raise Incomplete("No temporary profile slot is available; original profiles are preserved")
-        name = "bench-" + secrets.token_hex(6)
-        if name.lower() in {key.lower() for key in originals}:
+        # Firmware retains a deletion record per name. Keep the filename
+        # stable and make the exact documents unique to this journal.
+        name = TEMPORARY_PROFILE
+        slots = self.journal.value["baseline"]["slots"]["slots"]
+        occupied = [*originals, *(slot["profile"] for slot in slots)]
+        if any(key.lower() == name.lower() or usb.profile_name_key(key) == usb.profile_name_key(name)
+               for key in occupied):
             raise Incomplete("Temporary profile identity is already occupied")
-        initial = profile_storage_document(name, "Automated acceptance create " + name)
-        edited = {**initial, "description": "Automated acceptance edit " + name}
-        rejected = profile_storage_document(name, "Rejected duplicate " + name)
+        owner = secrets.token_hex(12)
+        initial = profile_storage_document(name, "Automated acceptance create " + owner)
+        edited = {**initial, "description": "Automated acceptance edit " + owner}
+        rejected = profile_storage_document(name, "Rejected duplicate " + owner)
         self.device.client.attempts = 1
         token = self.browser.prepare_profile_collision(rejected, list(originals))
 
@@ -1032,7 +1055,12 @@ class Runner:
         finally:
             self.browser.discard_profile_collision(token)
             self.device.client.attempts = 3
-        self.mode("normal")
+        normal = self.mode("normal")
+        # In shared acceptance, this is the first drive-ready idle panel.
+        # Profile operations use browser and USB evidence. Register before
+        # the first optical preview and retain all subsequent camera frames.
+        if isinstance(self.camera, IdleCameraAdmission):
+            self.admit_idle_camera(normal)
         self.mode("maintenance")
         self.profile_checkpoint(edited, "profiles-rebooted")
         accepted("profiles_retention", self.browser.profile_reload(edited))
@@ -1410,7 +1438,8 @@ class Runner:
                     self.browser_open()
                 if self.args.suite in ("profiles", "acceptance"):
                     self.profiles()
-                if self.args.suite in ("all", "colors", "acceptance"):
+                share_boots = shared is not None and self.args.suite == "acceptance"
+                if self.args.suite in ("all", "colors", "acceptance") and not share_boots:
                     self.colors()
                 if self.args.suite in ("all", "clearance", "acceptance"):
                     self.clearance()
@@ -1421,7 +1450,7 @@ class Runner:
                     atomic_json(self.directory / "observations.json", self.plan)
                 if self.args.suite in (*AUDIO_SUITES, "laser-count"):
                     from behavior_audio_runner import run_audio_cases
-                    self.checks.extend(run_audio_cases(self))
+                    self.checks.extend(run_audio_cases(self, palette_trials=self.colors) if share_boots else run_audio_cases(self))
                 if self.args.suite == "warning":
                     self.warning()
                 if self.args.suite in ("jbv1", "jbv1-controls", "jbv1-soft-mute"):
@@ -1486,7 +1515,8 @@ class Runner:
                     browser_shutdown_confirmed = False
             if self.camera:
                 if deferred:
-                    cleanup("camera release", lambda: self.camera.release(completed, after_recording=restore_once))
+                    if not self.capture_finished:
+                        cleanup("camera release", lambda: self.camera.release(completed, after_recording=restore_once))
                 else:
                     capture = cleanup("camera shutdown", lambda: self.camera.finish(
                         completed, after_recording=restore_once)) or {}

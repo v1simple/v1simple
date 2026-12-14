@@ -142,7 +142,7 @@ def configure(runner, case, *, limit_to_current=False):
     return {"audio": actual, "slots": slots}
 
 
-def run_audio_cases(runner):
+def run_audio_cases(runner, *, palette_trials=None):
     """Record each encounter and retain the originals for independent review."""
     device = getattr(runner.args, "microphone", None)
     if not device or getattr(runner.args, "real_v1_off", False) is not True:
@@ -163,6 +163,23 @@ def run_audio_cases(runner):
     if recipe == "k-volume":
         collect_k_volume_session(runner, cases, device)
         return []
+    if palette_trials is not None:
+        if (runner.args.suite != "acceptance" or [case["label"] for case in cases] !=
+                ["ka", "detector_zero", "x", "speaker_zero", "recovery"]):
+            raise Incomplete("Palette trials require the five ordered acceptance cues")
+        remaining = iter(cases[:3])
+
+        def exercise_boot():
+            nonlocal previous_boot
+            case = next(remaining, None)
+            if case is None:
+                raise Incomplete("Extra palette trial in acceptance")
+            previous_boot = collect_audio_phase(runner, case, device, previous_boot)
+
+        palette_trials(exercise_boot=exercise_boot)
+        if next(remaining, None) is not None:
+            raise Incomplete("Missing palette trial in acceptance")
+        cases = cases[3:]
     for case in cases:
         previous_boot = collect_audio_phase(runner, case, device, previous_boot)
     return []

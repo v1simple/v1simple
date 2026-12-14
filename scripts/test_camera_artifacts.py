@@ -3,14 +3,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "bench"))
 
+import camera_artifacts
+from behavior_capture import CaptureError, CaptureSession
 from camera_artifacts import (  # noqa: E402
     CameraArtifactConflict,
     CameraArtifactError,
@@ -185,11 +192,86 @@ def test_manifest_scrubs_private_camera_details() -> None:
         assert_true("<redacted" in encoded, "private camera details were not visibly redacted")
 
 
+def test_recording_pauses_movie_hash_between_chunks_until_recovery() -> None:
+    first, resume, waiting = threading.Event(), threading.Event(), threading.Event()
+    contents = bytes(1024 * 1024) + b"tail"
+    expected = hashlib.sha256(contents).hexdigest()
+
+    class Movie(io.BytesIO):
+        suffix = ".MOV"
+
+        def open(self, mode):
+            return self
+
+        def read(self, size):
+            block = super().read(size)
+            if not first.is_set():
+                first.set()
+                assert_true(resume.wait(3), "admission did not start")
+            return block
+
+    owner = threading.current_thread()
+    wait = camera_artifacts._movie_reads.wait
+
+    def observe_wait():
+        assert_true(threading.current_thread() is not owner, "owner waited on its own recording")
+        waiting.set()
+        return wait(timeout=3)
+
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
+        folder = Path(tmp)
+        still = folder / "still.jpg"
+        still.write_bytes(contents)
+
+        def preflight(_camera):
+            resume.set()
+            assert_true(waiting.wait(2), "background movie read did not yield at admission")
+            assert_true(not task.done(), "movie hash finished during recording")
+            assert_true(camera_artifacts.sha256_file(Movie(contents)) == expected, "owner could not read")
+            assert_true(pool.submit(camera_artifacts.sha256_file, still).result(2) == expected,
+                        "a non-movie read was blocked")
+            return {"result": "PASS"}
+
+        camera = mock.Mock()
+        camera.release.side_effect = lambda after_recording: after_recording()
+        session = CaptureSession(folder / "camera", camera_factory=lambda *_: camera, preflight=preflight)
+        with mock.patch.object(camera_artifacts._movie_reads, "wait", side_effect=observe_wait):
+            task = pool.submit(camera_artifacts.sha256_file, Movie(contents))
+            try:
+                assert_true(first.wait(2), "first movie read never started")
+                session.start()
+                session.release(True, after_recording=lambda: assert_true(
+                    task.result(2) == expected, "recovery could not obtain the complete movie digest"))
+            finally:
+                resume.set()
+                camera_artifacts.camera_recording(session, False)
+
+
+def test_failed_capture_never_leaves_movie_hashes_blocked() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        for failure in ("admission", "release", "finish"):
+            camera = mock.Mock()
+            camera.stop.side_effect = camera.release.side_effect = RuntimeError("recorder failed")
+            session = CaptureSession(Path(tmp) / failure, camera_factory=lambda *_: camera,
+                preflight=lambda _: {"result": "FAIL" if failure == "admission" else "PASS"})
+            try:
+                session.start()
+                if failure == "release":
+                    session.release(False)
+                else:
+                    session.finish(False)
+            except (CaptureError, RuntimeError):
+                pass
+            assert_true(camera_artifacts._recording_owner is None, "movie readers left waiting after " + failure)
+
+
 def main() -> int:
     test_capture_identity_is_stable_and_raw_byte_sensitive()
     test_publication_is_immutable_and_files_remain_verifiable()
     test_incomplete_or_unverified_capture_is_rejected()
     test_manifest_scrubs_private_camera_details()
+    test_recording_pauses_movie_hash_between_chunks_until_recovery()
+    test_failed_capture_never_leaves_movie_hashes_blocked()
     print("camera artifact tests passed")
     return 0
 

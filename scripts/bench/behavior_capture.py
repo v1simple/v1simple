@@ -27,7 +27,7 @@ BENCH_DIR = Path(__file__).resolve().parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
-from camera_artifacts import (build_capture_manifest, load_capture_manifest,
+from camera_artifacts import (build_capture_manifest, camera_recording, load_capture_manifest,
                               publish_capture_manifest, verify_capture_files)
 from camera_capture import CameraCapture
 from camera_preflight import run_camera_preflight
@@ -70,6 +70,7 @@ class CaptureSession:
             raise CaptureError("camera session cannot be started twice")
         self._started = True
         try:
+            camera_recording(self, True)
             self.preflight = self._preflight(self.camera)
             if self.preflight.get("result") != "PASS":
                 diagnostics = self.preflight.get("diagnostics") or []
@@ -110,6 +111,13 @@ class CaptureSession:
                       "preflight": "camera_preflight.json"}
         return {**result, "collection_completed": bool(completed)}
 
+    def _after_recording(self, callback: Callable[[], None]) -> Callable[[], None]:
+        def recovered():
+            # Recovery may itself wait on a previously queued movie hash.
+            camera_recording(self, False)
+            callback()
+        return recovered
+
     def release(self, completed: bool, *, after_recording: Callable[[], None] | None = None) -> None:
         """Return hardware synchronously before scheduling file-only finalization."""
         if self.result is not None:
@@ -118,9 +126,11 @@ class CaptureSession:
             return
         self._released_completed = bool(completed)
         try:
-            self.camera.release(after_recording=after_recording)
+            callback = self._after_recording(after_recording) if after_recording else None
+            self.camera.release(after_recording=callback)
             self._released = True
         finally:
+            camera_recording(self, False)
             self._markers.close()
 
     def finalize(self) -> dict[str, Any]:
@@ -147,8 +157,11 @@ class CaptureSession:
                 after_recording()
             return self.finalize()
         try:
-            result = (self.camera.stop(completed, after_recording=after_recording)
-                      if after_recording else self.camera.stop(completed))
+            try:
+                result = (self.camera.stop(completed, after_recording=self._after_recording(after_recording))
+                          if after_recording else self.camera.stop(completed))
+            finally:
+                camera_recording(self, False)
             self.result = self._publish_result(result, completed)
         except Exception as exc:
             self.result = {"result": "CAPTURE_FAILED", "errors": [str(exc)]}

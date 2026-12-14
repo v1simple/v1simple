@@ -32,8 +32,8 @@ import usb_profiles as usb
 from behavior_browser import BrowserDriver, canonical_display
 from behavior_capture import (CaptureError, CaptureSession, ReplaySession, RecordedFrames, verified_replay_delivery,
                               warning_scenario, accepted_capture_replies, terminal_clear_bundle, is_idle_notification)
-from behavior_state import (BehaviorFailure, DeviceHttpError, HttpDevice, Incomplete, RecoveryJournal,
-                            atomic_json, differences, result_status, semantic_snapshot as semantic_snapshot, verify_identity)
+from behavior_state import (BehaviorFailure, DeviceHttpError, DeviceTransportError, HttpDevice, Incomplete, RecoveryJournal,
+                            atomic_json, differences, digest, result_status, semantic_snapshot as semantic_snapshot, verify_identity)
 from behavior_visual import (observe_frame, evaluate_palette, evaluate_clearance,
                              evaluate_card_clearance, evaluate_takeover)
 from run_window import DutLease as ManagedDutLease, try_join_maintenance_wifi, MaintenanceAssociation
@@ -53,6 +53,14 @@ MAINTENANCE_JOIN_SECONDS = 120
 MAINTENANCE_FAST_PROBE_SECONDS = .5
 IDLE_CAMERA_RECIPE_SUITES = frozenset(("warning", "jbv1", "jbv1-dut-reset",
                                       "jbv1-multiple-alerts", "jbv1-dark-display"))
+
+
+def recoverable_readback(error):
+    if isinstance(error, DeviceTransportError):
+        return (error.receipt["method"] == "GET" and not error.receipt.get("receipt_recording_failed")
+                and error.receipt["outcome"] in {
+                    "stalled", "slow_progress", "short_response", "malformed_json", "transport_error"})
+    return isinstance(error, (TimeoutError, json.JSONDecodeError))
 
 
 def required_checks(suite: str, *, profile_option="laser") -> set[str]:
@@ -301,6 +309,8 @@ class SharedDutSession:
         self.original = self.usb_identity = self.expected = None
         self.cache = None
         self.pending_child = None
+        self.pending_readback = None
+        self.admission_return = None
         self.fault = None
         self.active = False
         self.final_status = None
@@ -338,6 +348,8 @@ class SharedDutSession:
                 return False
             if self.original is None:
                 return status.get("mode") == "normal" and status.get("driveReady") is True
+            if self.admission_return is not None:
+                return status == self.admission_return["final_status"]
             return (self.cache is not None and status.get("mode") == "maintenance"
                     and status.get("boot") == self.cache["status"]["boot"]
                     and all(status.get(key) == self.cache["status"].get(key)
@@ -422,14 +434,40 @@ class SharedDutSession:
             "profiles": deepcopy(profiles), "documents": deepcopy(documents),
             "status": deepcopy(final), "directory": str(runner.directory),
             "journal_sha256": hashlib.sha256(runner.journal.path.read_bytes()).hexdigest()}
+        self.admission_return = None
         self.pending_child = None
         self._save("child_restored")
 
     def fail(self, reason, child=None):
-        self.fault = str(reason)
-        if child is not None:
+        if self.fault is None:
+            self.fault = str(reason)
+        if child is not None and self.pending_child is None:
             self.pending_child = Path(child)
         self._save("recovery_required")
+
+    def recheck_return(self, directory, *, admission_baseline=None):
+        """A live failed child can supply one separate, read-only return proof."""
+        runner = self.pending_readback
+        if runner is None:
+            return None
+        if (not self.active or self.lease.fd is None or not self.fault
+                or self.pending_child != directory or runner.directory != directory):
+            raise Incomplete("Readback recovery does not own this live child")
+        self.pending_readback = None
+        if self.pending_path.is_symlink():
+            raise Incomplete("Refusing a linked shared pending record")
+        record = json.loads(self.pending_path.read_bytes())
+        if (record.get("stage") != "recovery_required"
+                or record.get("pending_child") != str(directory) or record.get("fault") != self.fault
+                or record.get("serial") != self.serial or tuple(record.get("usb_identity", ())) != self.usb_identity):
+            raise Incomplete("Shared pending record does not name this live child")
+        proof = runner.recheck_return(admission_baseline=admission_baseline)
+        if proof["kind"] == "pre_admission":
+            self.admission_return = proof
+            self.pending_child = None
+        self.fault = None
+        self._save("child_restored")
+        return proof
 
     def invalidate(self):
         self.cache = None
@@ -463,7 +501,8 @@ class SharedDutSession:
                 raise Incomplete(f"Shared DUT cleanup needs inspection: {self.pending_path}")
             self._save("returned")
         except BaseException as error:
-            self.fault = str(error)
+            if self.fault is None:
+                self.fault = str(error)
             self._save("recovery_required")
             raise
         finally:
@@ -481,7 +520,10 @@ class Runner:
             "ssid": args.ssid or saved_connection.get("ssid", DEFAULT_SSID),
         }
         self.http = HttpDevice(self.connection["base_url"])
+        self.http.record_transport = self.record_transport
+        self.transport_phase = args.command
         self.http_mutations = []
+        self.return_checkpoint = None
         self._last_normal_status = None
         if getattr(args, "shared_session", None) is not None:
             self._http_request = self.http.request
@@ -514,6 +556,13 @@ class Runner:
         self._last_progress = 0.0
         self.check_cancelled = getattr(args, "check_cancelled", None) if args.command == "run" else None
 
+    def record_transport(self, receipt):
+        path = self.directory / "http-transport.ndjson"
+        if path.is_symlink():
+            raise Incomplete("Refusing a linked HTTP receipt log")
+        with path.open("a") as stream:
+            stream.write(json.dumps({**receipt, "scenario_phase": self.transport_phase}, sort_keys=True) + "\n")
+
     def record_http_request(self, endpoint, fields=None, **kwargs):
         if fields is None or endpoint in ("/api/display/preview", "/api/display/preview/clear"):
             return self._http_request(endpoint, fields, **kwargs)
@@ -525,6 +574,13 @@ class Runner:
             response = self._http_request(endpoint, fields, **kwargs)
             record.update(outcome="responded", response=response)
             return response
+        except DeviceHttpError as error:
+            record.update(outcome="rejected", status=error.status)
+            raise
+        except DeviceTransportError as error:
+            if error.receipt["write_outcome"] == "not_dispatched":
+                record["outcome"] = "not_dispatched"
+            raise
         finally:
             record["finished_ns"] = time.monotonic_ns()
             atomic_json(self.directory / "http-mutations.json", self.http_mutations)
@@ -993,9 +1049,106 @@ class Runner:
         receipt["finished_ns"] = time.monotonic_ns()
         atomic_json(path, receipt)
 
+    def read_restored_configuration(self):
+        after = self.http.snapshot()
+        raw, profiles = self.device.backup()
+        drift, metadata = self.journal.restoration_differences(after)
+        drift.extend(self.journal.usb_differences(raw, profiles))
+        documents = self.full_profiles(after) if "profile_documents" in self.journal.value else None
+        if documents is not None:
+            drift.extend(differences(self.journal.value["profile_documents"], documents, "profile_documents"))
+        atomic_json(self.directory / f"restoration-{time.time_ns()}.json", {"snapshot": after, "differences": drift,
+                                                                      "runtime_metadata": metadata})
+        if drift:
+            raise Incomplete("Final configuration differs from the saved baseline: " + ", ".join(drift[:12]))
+        return after, raw, profiles, documents, metadata
+
+    def record_shared_return(self, restored, baseline, normal, final, *, reused_test_boot=False):
+        after, raw, profiles, documents, metadata = restored
+        durable = {"policy": "unchanged_after_test_boot_v1" if reused_test_boot else "post_restore_reboot_v1",
+                   "baseline_maintenance": baseline,
+                   "normal_observed": normal, "final_status": final,
+                   "usb_profiles_sha256": hashlib.sha256(raw).hexdigest(),
+                   "http_mutations_sha256": hashlib.sha256((self.directory / "http-mutations.json").read_bytes()).hexdigest(),
+                   "persistent_mutations": len(self.http_mutations)}
+        self.journal.save(restoration="verified", stage="restored", final_status=final,
+                          runtime_metadata=metadata, durable_return=deepcopy(durable))
+        self.args.shared_session.record_return(self, after, raw, profiles, final, documents)
+        return durable
+
+    def recheck_return(self, *, admission_baseline):
+        shared = self.args.shared_session
+        original = (self.directory / "result.json").read_bytes()
+        result = json.loads(original)
+        if (result["operation"] != "run" or result["result"] != "INCOMPLETE" or result["cleanup_errors"]
+                or result["restoration"] != "unverified" or result["candidate"] != self.expected
+                or result["error"] != shared.fault or self.args.suite in JBV1_SUITES):
+            raise Incomplete("Original child outcome does not authorize a readback recheck")
+        writes = json.loads((self.directory / "http-mutations.json").read_bytes())
+        if writes != self.http_mutations or any(w.get("outcome") != "responded" for w in writes):
+            raise Incomplete("A child mutation is not resolved; readback cannot authorize another case")
+        name = "restoration-result.json"
+        if (self.directory / name).exists():
+            raise Incomplete("A restoration result already exists for this child")
+        kind, expected, *witnesses = self.return_checkpoint
+        if kind == "pre_admission":
+            if admission_baseline is None:
+                raise Incomplete("Pre-admission return requires the selected campaign's settings and USB profile baseline")
+            if writes or self.journal is not None or (self.directory / "recovery.json").exists():
+                raise Incomplete("Pre-admission recovery cannot accept prior writes or a settings journal")
+            expected_snapshot, expected_raw = admission_baseline()
+        wire = f"usb-{time.time_ns()}.ndjson"
+        self.link = LoggedLink(self.args.port, self.directory / wire, shared.usb_identity)
+        self.link.responsive_reads = True
+        self.device = usb.Device(usb.Client(self.link))
+        self.transport_phase = "return_recheck"
+        try:
+            current = shared.wait_ready(self.device, self.status())
+            if current != expected or tuple(self.link.identity or ()) != shared.usb_identity:
+                raise Incomplete("Live readback recovery did not find the same USB boundary")
+            if kind == "pre_admission":
+                maintenance = shared.wait_ready(self.device, self.mode("maintenance"))
+                observed_snapshot = semantic_snapshot(self.http.snapshot())
+                raw, _profiles = self.device.backup()
+                if observed_snapshot != semantic_snapshot(expected_snapshot) or raw != expected_raw:
+                    raise Incomplete("Pre-admission settings or USB profile bytes differ from the owned baseline")
+                if self.status() != maintenance:
+                    raise Incomplete("USB boundary changed during fresh admission readback")
+                final = shared.wait_ready(self.device, self.mode("normal"))
+                if (final["mode"] != "normal" or final["boot"] == current["boot"]
+                        or any(final[key] != current[key] for key in ("slot", "persist", "enabled"))):
+                    raise Incomplete("Pre-admission readback did not return verified NORMAL")
+            else:
+                if RecoveryJournal.load(self.directory).value != self.journal.value:
+                    raise Incomplete("Child recovery journal changed before its live readback")
+                self.verify_http_peer(time.monotonic() + MAINTENANCE_FAST_PROBE_SECONDS + 3)
+                restored = self.read_restored_configuration()
+                final = shared.wait_ready(self.device, self.status())
+                if final != current:
+                    raise Incomplete("USB boundary changed during restored configuration readback")
+                raw = restored[1]
+        finally:
+            self.link.finish()
+        proof = {"operation": "restore", "result": "PASS", "restoration": "verified",
+                 "kind": kind, "scope": self.args.suite, "candidate": self.expected,
+                 "original_result_sha256": hashlib.sha256(original).hexdigest(),
+                 "usb_identity": shared.usb_identity, "usb_log": wire,
+                 "initial_status": self.plan["shared_session"]["initial_status"],
+                 "readback_start": current, "final_status": final,
+                 "usb_profiles_sha256": hashlib.sha256(raw).hexdigest()}
+        if kind == "post_restore":
+            proof["durable_return"] = self.record_shared_return(restored, *witnesses, final)
+            proof["journal_sha256"] = hashlib.sha256(self.journal.path.read_bytes()).hexdigest()
+        else:
+            proof["maintenance_status"] = maintenance
+            proof["settings_sha256"] = digest(observed_snapshot)
+        atomic_json(self.directory / name, proof)
+        return json.loads((self.directory / name).read_bytes())
+
     def restore(self):
         if self.journal is None:
             return "not_needed"
+        self.transport_phase = "restore"
         progress("restoring and checking the original configuration")
         android_error = None
         if any((self.directory / name).exists() for name in
@@ -1090,36 +1243,26 @@ class Runner:
             witness = self.mode("normal")
             if shared is not None:
                 witness = shared.wait_ready(self.device, witness)
-            self.mode("maintenance")
-        after = self.http.snapshot()
-        raw, profiles = self.device.backup()
-        drift, metadata = self.journal.restoration_differences(after)
-        drift.extend(self.journal.usb_differences(raw, profiles))
-        documents = self.full_profiles(after) if "profile_documents" in self.journal.value else None
-        if documents is not None:
-            drift.extend(differences(self.journal.value["profile_documents"], documents, "profile_documents"))
-        atomic_json(self.directory / f"restoration-{time.time_ns()}.json", {"snapshot": after, "differences": drift,
-                                                                      "runtime_metadata": metadata})
-        if drift:
-            raise Incomplete("Final configuration differs from the saved baseline: " + ", ".join(drift[:12]))
+            maintenance = self.mode("maintenance")
+        self.transport_phase = "return_readback"
+        try:
+            restored = self.read_restored_configuration()
+        except Exception as error:
+            if (shared is not None and not reuse_test_boot and android_error is None
+                    and self.args.suite not in JBV1_SUITES and recoverable_readback(error)):
+                self.return_checkpoint = ("post_restore", maintenance, baseline_status, witness)
+            raise
+        after, raw, profiles, documents, metadata = restored
         final = self.mode("maintenance" if shared is not None else self.journal.value["identity"]["mode"])
         if android_error is not None:
             raise Incomplete("Android restoration could not be verified: " + str(android_error)) from android_error
         if shared is not None:
             final = shared.wait_ready(self.device, final)
-            durable_return = {
-                "policy": "unchanged_after_test_boot_v1" if reuse_test_boot else "post_restore_reboot_v1",
-                "baseline_maintenance": baseline_status, "normal_observed": witness,
-                "final_status": final,
-                "usb_profiles_sha256": hashlib.sha256(raw).hexdigest(),
-                "http_mutations_sha256": hashlib.sha256((self.directory / "http-mutations.json").read_bytes()).hexdigest(),
-                "persistent_mutations": len(self.http_mutations)}
-            self.journal.save(restoration="verified", stage="restored", final_status=final,
-                              runtime_metadata=metadata, durable_return=deepcopy(durable_return))
+            durable_return = self.record_shared_return(restored, baseline_status, witness, final,
+                                                       reused_test_boot=reuse_test_boot)
         else:
             self.journal.save(restoration="verified", stage="restored", final_status=final, runtime_metadata=metadata)
         if shared is not None:
-            shared.record_return(self, after, raw, profiles, final, documents)
             self.plan["durable_return"] = durable_return
             atomic_json(self.directory / "observations.json", self.plan)
         return "verified"
@@ -1177,7 +1320,13 @@ class Runner:
             elif initial_status is not None:
                 # Snapshot admission failed before writes. Still restore the
                 # mode changed while attempting that read-only admission.
-                cleanup("original mode", lambda: self.mode(initial_status["mode"]))
+                returned = cleanup("original mode", lambda: self.mode(initial_status["mode"]))
+                if self.return_checkpoint is not None:
+                    if returned is not None and returned["mode"] == "normal":
+                        self.return_checkpoint = ("pre_admission", returned)
+                        restoration = "unverified"
+                    else:
+                        self.return_checkpoint = None
 
         try:
             current = self.initial_status()
@@ -1194,12 +1343,23 @@ class Runner:
                 completed = True
                 self.checks.append({"result": "PASS", "check": "restoration"})
             else:
+                self.transport_phase = "admission"
                 maintenance = self.mode("maintenance")
                 self.plan["baseline_status"] = deepcopy(maintenance)
                 cached = shared.baseline(self, maintenance) if shared is not None else None
                 if cached is None:
-                    baseline = self.http.snapshot()
+                    try:
+                        baseline = self.http.snapshot()
+                    except Exception as error:
+                        if (shared is not None and initial_status["mode"] == "normal"
+                                and self.args.suite not in JBV1_SUITES and recoverable_readback(error)):
+                            self.return_checkpoint = ("pre_admission", None)
+                        raise
                     raw, profiles = self.device.backup()
+                    admission = shared.admission_return if shared is not None else None
+                    if admission is not None and (digest(semantic_snapshot(baseline)) != admission["settings_sha256"]
+                            or hashlib.sha256(raw).hexdigest() != admission["usb_profiles_sha256"]):
+                        raise Incomplete("Settings or USB profiles changed before the next admitted case")
                     documents = self.full_profiles(baseline) if self.args.suite in ("profiles", "acceptance") else None
                 else:
                     baseline, raw, profiles = cached["snapshot"], cached["raw"], cached["profiles"]
@@ -1224,6 +1384,7 @@ class Runner:
                     # A pre-admission normal boot cannot prove the newly
                     # captured baseline durable. Only later observations count.
                     self._last_normal_status = None
+                self.transport_phase = "capture"
                 if needs_camera and self.camera is None:
                     if shared is not None and self.args.suite in IDLE_CAMERA_RECIPE_SUITES:
                         self.camera = IdleCameraAdmission(self.directory / "camera")
@@ -1334,7 +1495,12 @@ class Runner:
         if (deferred and hardware_safe and completed and error is None
                 and not any(row.get("result") == "FAIL" for row in self.checks)):
             return self.args.finalizer.submit(copy_context().run, self.finish_files, completed, error, restoration, cleanup_errors, True)
-        return self.finish_files(completed, error, restoration, cleanup_errors, deferred)
+        result = self.finish_files(completed, error, restoration, cleanup_errors, deferred)
+        if (shared is not None and error and not cleanup_errors and self.args.evidence_only
+                and self.return_checkpoint is not None and shared.pending_child == self.directory
+                and result["result"] == "INCOMPLETE" and restoration == "unverified"):
+            shared.pending_readback = self
+        return result
 
     def finish_files(self, completed, error, restoration, cleanup_errors, finalize_camera=False):
         """Only retained files and analyses are accessed beyond hardware release."""

@@ -1,15 +1,17 @@
 """Host-only recovery ownership, durable intent and semantic preservation checks."""
 from copy import deepcopy
-import io
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
-import urllib.error
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
@@ -383,6 +385,28 @@ class DeviceTests(unittest.TestCase):
                 device.persistence(0, snapshot()["slots"], 3)
             self.assertEqual(len([1 for _, fields in history if fields is not None]), 1)
 
+    def test_lost_noop_reply_cannot_be_confirmed_by_unchanged_readback(self):
+        device, _, history = self.device("lost")
+        with self.assertRaisesRegex(state.Incomplete, "outcome could not be confirmed"):
+            device.persistence(0, snapshot()["slots"], 0)
+        self.assertEqual(len([1 for _, fields in history if fields is not None]), 1)
+
+    def test_matching_readback_does_not_replace_missing_post_receipt(self):
+        device, current, history = self.device("normal")
+        request = device.request
+
+        def fail_recording(endpoint, fields=None, **kwargs):
+            result = request(endpoint, fields, **kwargs)
+            if fields is not None:
+                raise state.DeviceReceiptError("Fixture lost the transport receipt")
+            return result
+
+        device.request = fail_recording
+        with self.assertRaises(state.DeviceReceiptError):
+            device.persistence(0, snapshot()["slots"], 3)
+        self.assertEqual(current["slots"][0]["alertPersist"], 3)
+        self.assertEqual([fields is not None for _, fields in history], [False, True, False])
+
     def test_busy_rejection_retries_only_after_unchanged_readback(self):
         device, current, history = self.device("normal")
         request = device.request
@@ -468,32 +492,23 @@ class DeviceTests(unittest.TestCase):
                 device.persistence(slot, snapshot()["slots"], value)
         self.assertEqual([fields for _, fields in history if fields is not None], [])
 
-    def test_http_redirect_and_unexpected_url_are_refused(self):
-        with self.assertRaises(state.Incomplete):
-            state._NoRedirect().redirect_request(None, None, 302, "Found", {}, "http://other.invalid/")
+    def test_unexpected_url_is_refused(self):
         device = state.HttpDevice("http://localhost:18765")
         for endpoint in ("https://other.invalid/", "/api/display/settings?reset=1", "/api/../settings"):
             with self.assertRaises(ValueError):
                 device.request(endpoint, {})
 
-    def test_http_incomplete_or_excessive_readback_is_rejected(self):
-        device = state.HttpDevice("http://localhost:18765")
-        for raw in (b"[]", b'{"error":"fixture"}', b'{"success":false}', b" " * 524289):
-            with patch.object(device.opener, "open", return_value=io.BytesIO(raw)):
-                with self.assertRaises(state.Incomplete):
-                    device.request("/api/display/settings")
-
     def test_profile_delete_encodes_the_shipping_json_contract_once(self):
         device = state.HttpDevice("http://localhost:18765")
-        with patch.object(device.opener, "open", return_value=io.BytesIO(b'{"success":true}')) as opened:
+        with patch.object(device, "_exchange", return_value={"success": True}) as opened:
             self.assertEqual(device.request("/api/v1/profile/delete", {"name": "Road + Test"}), {"success": True})
         self.assertEqual(opened.call_count, 1)
-        request = opened.call_args.args[0]
-        self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(request.get_header("Content-type"), "application/json")
-        self.assertEqual(request.get_header("X-v1simple-request"), "maintenance-ui")
-        self.assertEqual(json.loads(request.data), {"name": "Road + Test"})
-        with patch.object(device.opener, "open") as opened:
+        method, endpoint, body, headers, _ = opened.call_args.args
+        self.assertEqual((method, endpoint), ("POST", "/api/v1/profile/delete"))
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(headers["X-V1Simple-Request"], "maintenance-ui")
+        self.assertEqual(json.loads(body), {"name": "Road + Test"})
+        with patch.object(device, "_exchange") as opened:
             for fields in ({}, {"name": ""}, {"name": "../other"}, {"name": "Road", "other": True}):
                 with self.assertRaises(ValueError):
                     device.request("/api/v1/profile/delete", fields)
@@ -502,13 +517,14 @@ class DeviceTests(unittest.TestCase):
     def test_backup_restore_posts_typed_json(self):
         device = state.HttpDevice("http://localhost:18765")
         fields = {"_type": "v1simple_backup", "_version": 20, "obdEnabled": False, "obdSavedAddress": ""}
-        with patch.object(device.opener, "open", return_value=io.BytesIO(b'{"success":true}')) as opened:
+        with patch.object(device, "_exchange", return_value={"success": True}) as opened:
             device.request("/api/settings/restore", fields)
-        request = opened.call_args.args[0]
         self.assertEqual(opened.call_count, 1)
-        self.assertEqual(request.get_header("Content-type"), "application/json")
-        self.assertEqual(request.get_header("X-v1simple-request"), "maintenance-ui")
-        self.assertEqual(json.loads(request.data), fields)
+        method, endpoint, body, headers, _ = opened.call_args.args
+        self.assertEqual((method, endpoint), ("POST", "/api/settings/restore"))
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(headers["X-V1Simple-Request"], "maintenance-ui")
+        self.assertEqual(json.loads(body), fields)
 
     def test_existing_setting_endpoints_keep_exact_form_encoding(self):
         device = state.HttpDevice("http://localhost:18765")
@@ -517,23 +533,243 @@ class DeviceTests(unittest.TestCase):
                 ("/api/audio/settings", {"voiceVolume": 97}, {"voiceVolume": ["97"]}),
                 ("/api/autopush/activate", {"slot": 0, "enable": False}, {"slot": ["0"], "enable": ["false"]}),
                 ("/api/autopush/slot", {"slot": 0, "alertPersist": 3}, {"slot": ["0"], "alertPersist": ["3"]})):
-            with self.subTest(endpoint=endpoint), patch.object(device.opener, "open", return_value=io.BytesIO(b'{"success":true}')) as opened:
+            with self.subTest(endpoint=endpoint), patch.object(device, "_exchange", return_value={"success": True}) as opened:
                 device.request(endpoint, fields)
                 self.assertEqual(opened.call_count, 1)
-                request = opened.call_args.args[0]
-                self.assertEqual(request.get_header("Content-type"), "application/x-www-form-urlencoded")
-                self.assertEqual(parse_qs(request.data.decode()), expected)
+                method, path, data, headers, _ = opened.call_args.args
+                self.assertEqual((method, path), ("POST", endpoint))
+                self.assertEqual(headers["Content-Type"], "application/x-www-form-urlencoded")
+                self.assertEqual(parse_qs(data.decode()), expected)
 
-    def test_delete_http_rejection_retains_actual_status_and_body_without_resend(self):
-        device = state.HttpDevice("http://localhost:18765")
-        error = urllib.error.HTTPError(device.base_url + "/api/v1/profile/delete", 400, "Bad Request", {},
-                                       io.BytesIO(b'{"error":"Invalid JSON"}'))
-        with patch.object(device.opener, "open", side_effect=error) as opened:
-            with self.assertRaises(state.DeviceHttpError) as caught:
-                device.request("/api/v1/profile/delete", {"name": "Road"})
-            self.assertEqual(opened.call_count, 1)
+
+class DeviceWireTests(unittest.TestCase):
+    def setUp(self):
+        self.requests, self.receipts = [], []
+        self.stop = threading.Event()
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                fixture.requests.append((self.command, self.path, data))
+                try:
+                    fixture.respond(self)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            do_POST = do_GET
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": .01})
+        self.thread.start()
+        self.addCleanup(self.close_server)
+        self.device = state.HttpDevice(f"http://127.0.0.1:{self.server.server_port}")
+        self.device.record_transport = self.receipts.append
+
+    def close_server(self):
+        self.stop.set()
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+    @staticmethod
+    def header(status=200, extra=b""):
+        return f"HTTP/1.1 {status} Fixture\r\nConnection: close\r\n".encode() + extra + b"\r\n"
+
+    def response(self, body, *, status=200, length=None, extra=b""):
+        length = len(body) if length is None else length
+        wire = self.header(status, f"Content-Length: {length}\r\n".encode() + extra) + body
+        self.respond = lambda request: request.wfile.write(wire)
+
+    def test_short_framed_json_is_not_admitted_even_when_parseable(self):
+        body = b'{"complete":true}'
+        self.response(body, length=len(body) + 8)
+        with self.assertRaises(state.DeviceTransportError) as caught:
+            self.device.request("/api/autopush/slots")
+        row, = self.receipts
+        self.assertEqual(caught.exception.receipt, row)
+        self.assertEqual((row["method"], row["route"], row["phase"], row["outcome"], row["status"]),
+                         ("GET", "/api/autopush/slots", "response_body", "short_response", 200))
+        self.assertEqual((row["framing"], row["expected_bytes"], row["received_bytes"]),
+                         ("content_length", len(body) + 8, len(body)))
+
+    def test_malformed_complete_json_diagnostics_exclude_query_headers_and_body(self):
+        body = b'{"invalid":"BodyCredential"'
+        self.response(body, extra=b"Set-Cookie: HeaderCredential\r\n")
+        with self.assertRaises(state.DeviceTransportError) as caught:
+            self.device.request("/api/v1/profile?name=PrivateProfile")
+        row, = self.receipts
+        self.assertEqual((row["route"], row["phase"], row["outcome"]),
+                         ("/api/v1/profile", "decode", "malformed_json"))
+        self.assertEqual(row["received_bytes"], row["expected_bytes"])
+        diagnostics = str(caught.exception) + json.dumps(row)
+        for forbidden in ("PrivateProfile", "HeaderCredential", "BodyCredential", "127.0.0.1"):
+            self.assertNotIn(forbidden, diagnostics)
+
+    def test_non_object_rejections_and_response_size_bound(self):
+        for raw in (b"[]", b'{"error":"fixture"}', b'{"success":false}', b" " * 524289):
+            with self.subTest(size=len(raw)):
+                self.response(raw)
+                with self.assertRaises(state.Incomplete):
+                    self.device.request("/api/display/settings")
+        self.assertEqual(self.receipts[-1]["outcome"], "response_too_large")
+        self.assertEqual(self.receipts[-1]["expected_bytes"], 524289)
+
+    def test_delete_http_rejection_retains_allowed_reason_without_resend(self):
+        self.response(b'{"error":"Invalid JSON","message":"PrivateProfile"}', status=400)
+        with self.assertRaises(state.DeviceHttpError) as caught:
+            self.device.request("/api/v1/profile/delete", {"name": "PrivateProfile"})
+        self.assertEqual(len(self.requests), 1)
         self.assertEqual(caught.exception.status, 400)
         self.assertEqual(caught.exception.payload, {"error": "Invalid JSON"})
+        self.assertNotIn("PrivateProfile", str(caught.exception))
+        self.assertEqual(self.receipts[0]["write_outcome"], "response_received")
+
+    def test_receiver_error_and_unexpected_json_record_reply_without_confirming_write(self):
+        for status, body in ((500, b'{"error":"server error"}'), (200, b"42")):
+            self.response(body, status=status)
+            with self.assertRaises(state.DeviceHttpError):
+                self.device.request("/api/display/settings", {"freq": 42})
+            self.assertEqual(self.receipts[-1]["write_outcome"], "response_received")
+        self.assertEqual(len(self.requests), 2)
+
+    def test_receipt_failure_keeps_primary_and_fails_closed_for_success(self):
+        def fail_recording(_):
+            raise OSError("fixture path with private details")
+
+        self.device.record_transport = fail_recording
+        self.response(b'{"success":true}', length=22)
+        with self.assertRaises(state.DeviceTransportError) as caught:
+            self.device.request("/api/display/settings")
+        self.assertEqual(caught.exception.receipt["outcome"], "short_response")
+        self.assertTrue(caught.exception.receipt["receipt_recording_failed"])
+        self.assertIn("could not be recorded", str(caught.exception))
+        self.assertNotIn("private details", str(caught.exception))
+
+        # A new successful exchange must not mistake its caller's saved
+        # transport exception for a failure of the new exchange.
+        try:
+            raise caught.exception
+        except state.DeviceTransportError:
+            self.response(b'{"success":true}')
+            with self.assertRaises(state.DeviceReceiptError):
+                self.device.request("/api/display/settings", {"freq": 42})
+        self.assertEqual([request[0] for request in self.requests], ["GET", "POST"])
+
+    def test_redirect_does_not_follow_or_expose_location(self):
+        self.response(b"", status=307, extra=b"Location: /api/private?name=PrivateProfile\r\n")
+        with self.assertRaises(state.DeviceTransportError) as caught:
+            self.device.request("/api/display/settings", {"freq": 42})
+        self.assertEqual(len(self.requests), 1)
+        row, = self.receipts
+        self.assertEqual((row["outcome"], row["status"], row["write_outcome"]), ("redirect_refused", 307, "ambiguous"))
+        self.assertNotIn("PrivateProfile", str(caught.exception))
+
+    def test_close_delimited_and_chunked_frames_are_distinguished(self):
+        for extra, raw, framing in ((b"", b'{"x":1}', "connection_close"),
+                (b"Transfer-Encoding: chunked\r\n", b'7\r\n{"x":1}\r\n0\r\n\r\n', "chunked")):
+            wire = self.header(extra=extra) + raw
+            self.respond = lambda request: request.wfile.write(wire)
+            self.assertEqual(self.device.request("/api/display/settings"), {"x": 1})
+            row = self.receipts[-1]
+            self.assertEqual((row["framing"], row["expected_bytes"], row["received_bytes"]), (framing, None, 7))
+        self.respond = lambda request: request.wfile.write(self.header(extra=b"Transfer-Encoding: chunked\r\n")
+                                                          + b'7\r\n{"x":1}\r\n0\r\n')
+        with self.assertRaises(state.DeviceTransportError) as caught:
+            self.device.request("/api/display/settings")
+        self.assertEqual(caught.exception.receipt["outcome"], "short_response")
+
+    def test_conflicting_framing_never_reaches_json(self):
+        for extra in (b"Content-Length: 7\r\nContent-Length: 8\r\n", b"Content-Length: 7\r\nTransfer-Encoding: chunked\r\n",
+                      b"Content-Length: -1\r\n"):
+            wire = self.header(extra=extra) + b'{"x":1}'
+            self.respond = lambda request: request.wfile.write(wire)
+            with self.assertRaises(state.DeviceTransportError) as caught:
+                self.device.request("/api/display/settings")
+            self.assertEqual(caught.exception.receipt["outcome"], "framing_error")
+
+    def test_header_and_body_progress_share_the_absolute_deadline(self):
+        for stage in ("response_headers", "response_body"):
+            with self.subTest(stage=stage):
+                def drip(request):
+                    if stage == "response_headers":
+                        request.wfile.write(b"HTTP/1.1 200 Fixture\r\nX-Test: ")
+                    else:
+                        request.wfile.write(self.header(extra=b"Content-Length: 24\r\n"))
+                    for _ in range(24):
+                        request.wfile.write(b" ")
+                        if self.stop.wait(.035):
+                            return
+                self.respond = drip
+                with self.assertRaises(state.DeviceTransportError) as caught:
+                    self.device.request("/api/audio/settings", timeout_s=.2)
+                row = caught.exception.receipt
+                self.assertEqual((row["phase"], row["outcome"]), (stage, "slow_progress"))
+                self.assertLess(row["elapsed_ms"], 550)
+                self.assertGreater(row["wire_received_bytes"], 0)
+
+    def test_no_body_progress_is_a_stall(self):
+        def stall(request):
+            request.wfile.write(self.header(extra=b"Content-Length: 24\r\n"))
+            self.stop.wait(1)
+        self.respond = stall
+        with self.assertRaises(state.DeviceTransportError) as caught:
+            self.device.request("/api/settings/backup", timeout_s=.2)
+        row = caught.exception.receipt
+        self.assertEqual((row["phase"], row["outcome"], row["received_bytes"]), ("response_body", "stalled", 0))
+        self.assertLess(row["elapsed_ms"], 550)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_dns_deadline_stops_before_post_dispatch(self):
+        device = state.HttpDevice("http://localhost:18765")
+        device.record_transport = self.receipts.append
+
+        def resolve(*_, flags=0):
+            if flags == socket.AI_NUMERICHOST:
+                raise socket.gaierror(socket.EAI_NONAME, "not numeric")
+            self.stop.wait(1)
+            return []
+
+        with patch.object(state.socket, "getaddrinfo", side_effect=resolve), patch.object(device, "_connect") as connect:
+            with self.assertRaises(state.DeviceTransportError) as caught:
+                device.request("/api/display/settings", {"freq": 42}, timeout_s=.1)
+        row = caught.exception.receipt
+        self.assertEqual((row["phase"], row["outcome"], row["write_outcome"]), ("resolve", "stalled", "not_dispatched"))
+        self.assertLess(row["elapsed_ms"], 550)
+        connect.assert_not_called()
+
+    def test_ambiguous_slot_post_reads_back_once_without_replay(self):
+        for committed, status, reply in ((True, 200, b'{"success":true}'),
+                                          (False, 409, b'{"error":"Profile storage busy; retry"}')):
+            with self.subTest(committed=committed, status=status):
+                before = snapshot()["slots"]
+                current = deepcopy(before)
+                self.requests.clear()
+                self.receipts.clear()
+
+                def respond(request):
+                    if request.command == "POST":
+                        if committed:
+                            current["slots"][0]["alertPersist"] = 3
+                        header = self.header(status, extra=f"Content-Length: {len(reply) + 8}\r\n".encode())
+                        request.wfile.write(header + reply)
+                    else:
+                        body = json.dumps(current).encode()
+                        request.wfile.write(self.header(extra=f"Content-Length: {len(body)}\r\n".encode()) + body)
+
+                self.respond = respond
+                if committed:
+                    self.device.persistence(0, before, 3)
+                else:
+                    with self.assertRaisesRegex(state.Incomplete, "outcome could not be confirmed"):
+                        self.device.persistence(0, before, 3)
+                self.assertEqual([row[0] for row in self.requests], ["GET", "POST", "GET"])
+                self.assertEqual(parse_qs(self.requests[1][2].decode())["alertPersist"], ["3"])
+                self.assertEqual((self.receipts[1]["outcome"], self.receipts[1]["write_outcome"]),
+                                 ("short_response", "ambiguous"))
 
 
 class SnapshotReadinessTests(unittest.TestCase):
@@ -547,26 +783,24 @@ class SnapshotReadinessTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(state.time, "monotonic", side_effect=lambda: self.clock).start()
         patch.object(state.time, "sleep", side_effect=self.sleep).start()
-        patch.object(self.device.opener, "open", side_effect=self.open).start()
+        patch.object(self.device, "_exchange", side_effect=self.exchange).start()
 
     def sleep(self, seconds):
         self.clock += seconds
 
-    def open(self, request, timeout):
-        path = urlsplit(request.full_url).path
-        self.history.append((request.get_method(), path, timeout, self.clock))
+    def exchange(self, method, path, body, headers, timeout):
+        self.history.append((method, path, timeout, self.clock))
         self.clock += .01
         if path == self.failure_endpoint:
             action = self.actions.pop(0) if len(self.actions) > 1 else self.actions[0]
             if action == "busy":
-                raise urllib.error.HTTPError(request.full_url, self.failure_status, "fixture", {},
-                                               io.BytesIO(json.dumps(self.failure_body).encode()))
+                raise state.DeviceHttpError(path, self.failure_status, self.failure_body)
             if action == "late":
                 self.clock += timeout
             if action == "network":
                 raise TimeoutError("fixture transport timeout")
         key = next(key for key, endpoint in state.ENDPOINTS.items() if endpoint == path)
-        return io.BytesIO(json.dumps(snapshot()[key]).encode())
+        return snapshot()[key]
 
     def test_shipping_retryable_backup_then_ready_returns_complete_snapshot_with_gets_only(self):
         self.assertEqual(self.device.snapshot(timeout_s=2), snapshot())
@@ -645,55 +879,48 @@ class ReadinessTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(state.time, "monotonic", side_effect=lambda: self.clock).start()
         patch.object(state.time, "sleep", side_effect=self.sleep).start()
-        patch.object(self.device.opener, "open", side_effect=self.open).start()
+        patch.object(self.device, "_exchange", side_effect=self.exchange).start()
 
     def sleep(self, seconds):
         self.clock += seconds
 
-    def response(self, value):
-        return io.BytesIO(json.dumps(value).encode())
-
-    def rejection(self, url, status, value):
-        return urllib.error.HTTPError(url, status, "fixture rejection", {}, self.response(value))
-
-    def open(self, request, timeout):
-        method = request.get_method()
-        self.history.append((method, request.full_url, timeout, self.clock))
-        path = urlsplit(request.full_url).path
+    def exchange(self, method, endpoint, body, headers, timeout):
+        self.history.append((method, endpoint, timeout, self.clock))
+        path = urlsplit(endpoint).path
         if method == "GET" and path == "/api/v1/profile":
-            self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"name": [self.name]})
+            self.assertEqual(parse_qs(urlsplit(endpoint).query), {"name": [self.name]})
             action = self.readiness.pop(0) if len(self.readiness) > 1 else self.readiness[0]
             self.clock += .05
             if action == "busy":
-                raise self.rejection(request.full_url, 409, {"error": "Profile storage busy; retry"})
+                raise state.DeviceHttpError(endpoint, 409, {"error": "Profile storage busy; retry"})
             if action == "other409":
-                raise self.rejection(request.full_url, 409, {"error": "Profile is corrupt"})
+                raise state.DeviceHttpError(endpoint, 409, {"error": "Profile is corrupt"})
             if action == "extra409":
-                raise self.rejection(request.full_url, 409, {"error": "Profile storage busy; retry", "unknown": True})
+                raise state.DeviceHttpError(endpoint, 409, {"error": "Profile storage busy; retry", "unknown": True})
             if action == "drift":
                 self.current["slots"][0]["color"] = 99
             if action == "late":
                 self.clock += timeout
             if action == "wrong_name":
-                return self.response({**self.profile, "name": "Other"})
+                return {**self.profile, "name": "Other"}
             if action == "wrong_schema":
-                return self.response({**self.profile, "schemaVersion": 3})
+                return {**self.profile, "schemaVersion": 3}
             if action == "revision":
-                return self.response({**self.profile, "editRevision": "0123456789abcdef"})
+                return {**self.profile, "editRevision": "0123456789abcdef"}
             if action == "invalid_revision":
-                return self.response({**self.profile, "editRevision": 1})
-            return self.response(self.profile)
+                return {**self.profile, "editRevision": 1}
+            return deepcopy(self.profile)
         if method == "GET" and path == "/api/autopush/slots":
-            return self.response(self.current)
+            return deepcopy(self.current)
         if method == "POST" and path == "/api/autopush/slot":
-            fields = parse_qs(request.data.decode())
+            fields = parse_qs(body.decode())
             self.assertEqual(set(fields), {"slot", "profile", "alertPersist"})
             if self.post_mode == "reject":
-                raise self.rejection(request.full_url, 409, {"error": "Profile storage busy; retry"})
+                raise state.DeviceHttpError(endpoint, 409, {"error": "Profile storage busy; retry"})
             self.current["slots"][0]["alertPersist"] = int(fields["alertPersist"][0])
             if self.post_mode == "lost":
                 raise TimeoutError("fixture lost committed response")
-            return self.response({"success": True})
+            return {"success": True}
         raise AssertionError("Unexpected fixture request")
 
     def posts(self):
@@ -778,8 +1005,8 @@ class ReadinessTests(unittest.TestCase):
 
     def test_rejection_details_are_bounded_and_exclude_unrelated_content(self):
         error = state.DeviceHttpError("/api/v1/profile?name=PrivateName", 409,
-                                      {"error": "x" * 1000, "secret": "unrelated"})
-        self.assertEqual(len(error.payload["error"]), 240)
+                                      {"error": "body echo of PrivateName", "secret": "unrelated"})
+        self.assertEqual(error.payload, {})
         self.assertNotIn("PrivateName", str(error))
         self.assertNotIn("unrelated", str(error))
 

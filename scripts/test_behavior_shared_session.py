@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import behavior_bench as bench
 from test_behavior_bench import Fixture, IDENTITY
+from test_behavior_state import profiles
 
 
 class DeferredFiles:
@@ -256,6 +257,135 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
         receipt = json.loads(session.pending_path.read_text())
         self.assertEqual(receipt["pending_child"], str(fixture.directory))
         self.assertEqual(receipt["final_status"]["mode"], "normal")
+
+    def interrupted_read(self, name, suite, *, bad_read, failing_call):
+        fixture = self.fixture(name)
+        fixture.suite = suite
+        snapshot = fixture.Http.snapshot
+        calls = 0
+
+        def fail_once(http):
+            nonlocal calls
+            calls += 1
+            if calls == failing_call:
+                raise bad_read
+            return snapshot(http)
+
+        fixture.Http.snapshot = fail_once
+        return fixture
+
+    def recheck(self, session, fixture, *, admission_baseline=None):
+        with (patch.object(bench, "LoggedLink", fixture.Link), patch.object(bench.usb, "Device", fixture.Device),
+              patch.object(bench, "MaintenanceAssociation")):
+            return session.recheck_return(fixture.directory, admission_baseline=admission_baseline)
+
+    def test_warning_readback_recheck_preserves_original_and_next_case(self):
+        with self.session() as session:
+            fixture = self.interrupted_read("warning", "warning", failing_call=2,
+                bad_read=json.JSONDecodeError("Unterminated string", '"', 0))
+            result = fixture.execute(shared_session=session, evidence_only=True)
+            original = (fixture.directory / "result.json").read_bytes()
+            observed = (fixture.directory / "observations.json").read_bytes()
+            writes = (fixture.directory / "http-mutations.json").read_bytes()
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertTrue(result["collection_completed"])
+            self.assertIn("Unterminated string", session.fault)
+            proof = self.recheck(session, fixture)
+            self.assertEqual(proof["kind"], "post_restore")
+            self.assertEqual(proof["original_result_sha256"], hashlib.sha256(original).hexdigest())
+            self.assertEqual(original, (fixture.directory / "result.json").read_bytes())
+            self.assertEqual(observed, (fixture.directory / "observations.json").read_bytes())
+            self.assertEqual(writes, (fixture.directory / "http-mutations.json").read_bytes())
+            self.assertEqual(fixture.events.count("restore_write"), 1)
+            self.assertIsNone(session.recheck_return(fixture.directory))
+            next_case = self.fixture("next", prior=fixture)
+            self.assertEqual(next_case.execute(shared_session=session)["result"], "PASS")
+            self.assertEqual(next_case.runner.plan["shared_session"]["source_child"], str(fixture.directory))
+            self.return_status = deepcopy(next_case.status_value)
+        self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
+
+    def test_k_admission_timeout_rechecks_without_mutation_and_next_case_starts_fresh(self):
+        with self.session() as session:
+            fixture = self.interrupted_read("k-volume", "k-volume", failing_call=1,
+                                            bad_read=TimeoutError("snapshot timed out"))
+            result = fixture.execute(shared_session=session, evidence_only=True)
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertFalse(result["collection_completed"])
+            self.assertIs(session.pending_readback, fixture.runner)
+            proof = self.recheck(session, fixture,
+                                 admission_baseline=lambda: (fixture.initial, json.dumps(profiles()).encode()))
+            self.assertEqual(proof["kind"], "pre_admission")
+            self.assertEqual(proof["final_status"]["mode"], "normal")
+            self.assertFalse((fixture.directory / "recovery.json").exists())
+            self.assertNotIn("audio_collect", fixture.events)
+            self.assertNotIn("restore_write", fixture.events)
+            next_case = self.fixture("next", prior=fixture)
+            self.assertEqual(next_case.execute(shared_session=session)["result"], "PASS")
+            self.assertEqual(next_case.runner.plan["shared_session"]["admission"], "fresh")
+            self.return_status = deepcopy(next_case.status_value)
+        self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
+
+    def test_pre_admission_recheck_rejects_unavailable_baseline_and_same_boot_settings_or_profile_drift(self):
+        for fault in ("missing baseline", "changed unrelated setting", "changed raw profiles"):
+            with self.subTest(fault=fault):
+                name = fault.replace(" ", "-")
+                session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
+                with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
+                    fixture = self.interrupted_read(name, "k-volume", failing_call=1,
+                                                    bad_read=TimeoutError("snapshot timed out"))
+                    fixture.execute(shared_session=session, evidence_only=True)
+                    expected = fixture.runner.return_checkpoint[1]
+                    self.assertEqual(fixture.status_value, expected)
+                    baseline = (fixture.initial, json.dumps(profiles()).encode())
+                    if fault == "changed unrelated setting":
+                        fixture.config["display"]["bogey"] = 0x001F
+                    if fault == "changed raw profiles":
+                        backup = fixture.Device.backup
+
+                        def changed(device):
+                            raw, parsed = backup(device)
+                            return raw + b"\n", parsed
+
+                        fixture.Device.backup = changed
+                    with self.assertRaisesRegex(bench.Incomplete, "owned baseline|campaign's settings"):
+                        self.recheck(session, fixture, admission_baseline=None if fault == "missing baseline" else lambda: baseline)
+                    self.assertFalse((fixture.directory / "restoration-result.json").exists())
+                    self.assertNotIn("restore_write", fixture.events)
+                    self.return_status = deepcopy(fixture.status_value)
+
+    def test_return_recheck_rejects_unresolved_writes_other_child_and_lost_usb_boundary(self):
+        for fault in ("unresolved write", "other child", "wrong pending owner", "new boot", "stale receipt", "drift"):
+            with self.subTest(fault=fault):
+                name = fault.replace(" ", "-")
+                session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
+                with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
+                    fixture = self.interrupted_read(name, "warning", failing_call=2,
+                        bad_read=json.JSONDecodeError("Unterminated string", '"', 0))
+                    fixture.execute(shared_session=session, evidence_only=True)
+                    if fault == "unresolved write":
+                        fixture.runner.http_mutations[-1]["outcome"] = "unknown"
+                        bench.atomic_json(fixture.directory / "http-mutations.json", fixture.runner.http_mutations)
+                    elif fault == "other child":
+                        with self.assertRaisesRegex(bench.Incomplete, "does not own"):
+                            session.recheck_return(self.root / "different")
+                        self.return_status = deepcopy(fixture.status_value)
+                        continue
+                    elif fault == "new boot":
+                        fixture.status_value["boot"] += 1
+                    elif fault == "wrong pending owner":
+                        pending = json.loads(session.pending_path.read_text())
+                        pending["pending_child"] = str(self.root / "different")
+                        bench.atomic_json(session.pending_path, pending)
+                    elif fault == "stale receipt":
+                        bench.atomic_json(fixture.directory / "restoration-result.json", {"result": "PASS"})
+                    elif fault == "drift":
+                        fixture.config["display"]["bogey"] = 0x001F
+                    with self.assertRaises(bench.Incomplete):
+                        self.recheck(session, fixture)
+                    self.assertIsNone(session.recheck_return(fixture.directory))
+                    self.assertEqual(fixture.events.count("restore_write"), 1)
+                    self.assertIn("Unterminated string", session.fault)
+                    self.return_status = deepcopy(fixture.status_value)
 
     def test_wrong_usb_serial_cannot_admit_or_mutate_a_child(self):
         with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):

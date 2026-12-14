@@ -5,17 +5,23 @@ restores only fields owned by this run. It never imports a complete backup.
 """
 from __future__ import annotations
 
+from concurrent.futures import Future
 from copy import deepcopy
+from errno import ENOPROTOOPT
 import hashlib
+import http.client
+import io
 import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
+import sys
 import tempfile
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from behavior_browser import canonical_display, normalize_base_url, split_profile_http_document, target_display
 
@@ -45,6 +51,10 @@ class BehaviorFailure(RuntimeError):
 class DeviceHttpError(Incomplete):
     """Bounded HTTP rejection details suitable for the private run record."""
 
+    REPORTED_ERRORS = frozenset(("Invalid JSON", "Profile already exists", "Profile storage busy; retry",
+        "backup_snapshot_incomplete", "backup_snapshot_allocation_failed", "backup_snapshot_too_large",
+        "backup_snapshot_serialization_failed"))
+
     def __init__(self, endpoint: str, status: int, payload: object):
         self.status = status
         self.profile_storage_busy = status == 409 and payload == {"error": "Profile storage busy; retry"}
@@ -53,15 +63,42 @@ class DeviceHttpError(Incomplete):
                 "error": "backup_snapshot_incomplete", "success": False, "retryable": True})
         self.payload = {}
         if isinstance(payload, dict):
-            for key in ("error", "message", "success", "retryable"):
-                value = payload.get(key)
-                if type(value) is str:
-                    self.payload[key] = value[:240]
-                elif type(value) is bool:
-                    self.payload[key] = value
-        # Never include the profile-name query or unrelated response content.
+            for key in ("success", "retryable"):
+                if type(payload.get(key)) is bool:
+                    self.payload[key] = payload[key]
+            error = payload.get("error")
+            if isinstance(error, str) and error in self.REPORTED_ERRORS:
+                self.payload["error"] = error
         detail = json.dumps(self.payload, ensure_ascii=True, separators=(",", ":"))
-        super().__init__(f"HTTP {status} {urllib.parse.urlsplit(endpoint).path}: {detail}")
+        super().__init__(f"HTTP {status} {_http_route(urllib.parse.urlsplit(endpoint).path)}: {detail}")
+
+
+class DeviceTransportError(Incomplete):
+    """A request lacks a complete, admissible reply. A dispatched write may have applied."""
+
+    def __init__(self, receipt: dict):
+        super().__init__()
+        self.receipt = receipt
+
+    def __str__(self):
+        row = self.receipt
+        expected = "unknown" if row["expected_bytes"] is None else row["expected_bytes"]
+        status = "unknown" if row["status"] is None else row["status"]
+        write = f"; write transport {row['write_outcome']}" if row["write_outcome"] else ""
+        evidence = "; HTTP transport receipt could not be recorded" if row.get("receipt_recording_failed") else ""
+        outcome = row["outcome"].replace("_", " ")
+        return (f"Device HTTP {row['method']} {row['route']}: {outcome} in {row['phase']} "
+                f"(status {status}, {row['framing'] or 'unknown framing'}, "
+                f"{row['received_bytes']}/{expected} body bytes, "
+                f"{row['elapsed_ms']} ms elapsed, {row['timeout_ms']} ms deadline{write}{evidence})")
+
+
+class DeviceReceiptError(Incomplete):
+    """The HTTP result could not be recorded in its receipt log."""
+
+
+def _http_route(path: str) -> str:
+    return "/api/bench-peer-<nonce>" if path.startswith("/api/bench-peer-") else path
 
 
 def atomic_json(path: Path, value: object) -> None:
@@ -213,21 +250,222 @@ def validate_snapshot(snapshot: dict) -> None:
         raise Incomplete("Duplicate known-device identity")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise Incomplete("Device HTTP redirect refused")
+def _remaining_http_time(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+class _DeadlineSocket(io.RawIOBase):
+    """Give every operation of the stdlib HTTP parser the same absolute deadline."""
+
+    def __init__(self, stream: socket.socket, deadline: float):
+        super().__init__()
+        self.stream, self.deadline = stream, deadline
+        self.received, self.eof, self.sent = 0, False, False
+        self.last_received = None
+
+    def readable(self):
+        return True
+
+    def makefile(self, mode):
+        return io.BufferedReader(self)
+
+    def readinto(self, target):
+        self.stream.settimeout(_remaining_http_time(self.deadline))
+        size = self.stream.recv_into(target)
+        self.received += size
+        self.eof = size == 0
+        if size:
+            self.last_received = time.monotonic()
+        return size
+
+    def sendall(self, data):
+        self.stream.settimeout(_remaining_http_time(self.deadline))
+        self.sent = True  # A failed sendall does not tell us what the peer received.
+        self.stream.sendall(data)
+
+    def close(self):
+        if not self.closed:
+            try:
+                self.stream.close()
+            finally:
+                super().close()
 
 
 class HttpDevice:
     def __init__(self, base_url: str, *, timeout_s: float = 8):
-        from behavior_browser import normalize_base_url
         self.base_url = normalize_base_url(base_url)
         if not isinstance(timeout_s, (int, float)) or not 0 < timeout_s <= 60:
             raise ValueError("HTTP timeout must be between zero and 60 seconds")
         self.timeout_s = timeout_s
-        # Device requests must go directly to the pinned origin, never an
-        # environment-configured proxy or an HTTP redirect target.
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        origin = urllib.parse.urlsplit(self.base_url)
+        self.host = origin.hostname
+        self.https = origin.scheme == "https"
+        self.port = origin.port if origin.port is not None else (443 if self.https else 80)
+        self._dns = None
+        self.record_transport = None
+
+    def _resolve(self, deadline):
+        args = (self.host, self.port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        try:
+            return socket.getaddrinfo(*args, flags=socket.AI_NUMERICHOST)
+        except socket.gaierror as exc:
+            if exc.errno != socket.EAI_NONAME:
+                raise
+        # The ordinary bench AP is a numeric address. A named origin still
+        # uses the OS resolver, whose synchronous DNS call has no time budget.
+        # Only resolution runs off-thread. An expired lookup cannot send a request.
+        if self._dns is None or self._dns.done():
+            pending = self._dns = Future()
+
+            def lookup():
+                try:
+                    pending.set_result(socket.getaddrinfo(*args))
+                except Exception as exc:
+                    pending.set_exception(exc)
+
+            threading.Thread(target=lookup, daemon=True).start()
+        return self._dns.result(timeout=_remaining_http_time(deadline))
+
+    def _connect(self, addresses, deadline):
+        last = None
+        for family, socktype, protocol, _, address in addresses:
+            remaining = _remaining_http_time(deadline)
+            stream = socket.socket(family, socktype, protocol)
+            try:
+                stream.settimeout(remaining)
+                stream.connect(address)
+                try:
+                    stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError as exc:
+                    if exc.errno != ENOPROTOOPT:
+                        raise
+            except OSError as exc:
+                stream.close()
+                last = exc
+            else:
+                return stream
+        if last is not None:
+            raise last
+        raise OSError("No address returned by device resolver")
+
+    def _exchange(self, method, endpoint, body, headers, timeout):
+        started = time.monotonic()
+        deadline = started + timeout
+        receipt = {"method": method, "route": _http_route(urllib.parse.urlsplit(endpoint).path),
+                   "phase": "resolve", "outcome": "interrupted", "status": None, "framing": None,
+                   "expected_bytes": None, "received_bytes": 0, "wire_received_bytes": 0,
+                   "last_response_progress_ms": None,
+                   "timeout_ms": round(timeout * 1000, 2),
+                   "write_outcome": "not_dispatched" if method == "POST" else None}
+        connection = stream = wire = None
+
+        def failure(outcome):
+            receipt["outcome"] = outcome
+            return DeviceTransportError(receipt)
+
+        try:
+            addresses = self._resolve(deadline)
+            receipt["phase"] = "connect"
+            stream = self._connect(addresses, deadline)
+            connection = http.client.HTTPConnection(self.host, self.port)
+            if self.https:
+                receipt["phase"] = "tls"
+                context = ssl.create_default_context()
+                stream.settimeout(_remaining_http_time(deadline))
+                stream = context.wrap_socket(stream, server_hostname=self.host)
+                connection.default_port = 443
+            wire = connection.sock = _DeadlineSocket(stream, deadline)
+
+            receipt["phase"] = "request"
+            # A direct socket, one dispatch, and no proxy or redirect handling.
+            connection.request(method, endpoint, body=body, headers=headers)
+            receipt["phase"] = "response_headers"
+            with http.client.HTTPResponse(wire, method=method) as response:
+                response.begin()
+                status = receipt["status"] = response.status
+                if wire.eof:
+                    raise failure("short_response")
+                lengths = response.headers.get_all("Content-Length", [])
+                transfers = response.headers.get_all("Transfer-Encoding", [])
+                if (response.headers.defects or len(lengths) > 1
+                        or transfers and (lengths or not response.chunked or len(transfers) != 1)):
+                    raise failure("framing_error")
+                if lengths:
+                    if not re.fullmatch(r"[0-9]{1,20}", lengths[0].strip()):
+                        raise failure("framing_error")
+                    receipt["framing"] = "content_length"
+                    receipt["expected_bytes"] = int(lengths[0])
+                else:
+                    receipt["framing"] = "chunked" if transfers else "connection_close"
+                if 300 <= status < 400 and response.headers.get("Location"):
+                    raise failure("redirect_refused")
+
+                receipt["phase"] = "response_body"
+                limit = 524288 if 200 <= status < 300 else 2048
+                expected = receipt["expected_bytes"]
+                if expected is not None and expected > limit:
+                    raise failure("response_too_large")
+                raw = bytearray()
+                while part := response.read1(min(65536, limit + 1 - len(raw))):
+                    raw.extend(part)
+                    receipt["received_bytes"] = len(raw)
+                    if len(raw) > limit:
+                        raise failure("response_too_large")
+                if (expected is not None and len(raw) != expected) or (response.chunked and wire.eof):
+                    raise failure("short_response")
+
+            receipt["phase"] = "decode"
+            _remaining_http_time(deadline)
+            try:
+                value = json.loads(raw)
+            except (ValueError, RecursionError):
+                if 200 <= status < 300:
+                    raise failure("malformed_json") from None
+                # An HTTP rejection (including the peer check) may use plain text.
+                value = None
+            _remaining_http_time(deadline)
+            if method == "POST":
+                receipt["write_outcome"] = "response_received"
+            if status != 200 or not isinstance(value, dict) or "error" in value or value.get("success") is False:
+                receipt["outcome"] = "rejected"
+                raise DeviceHttpError(endpoint, status, value)
+            receipt["outcome"] = "complete"
+            return value
+        except TimeoutError:
+            reading_headers = receipt["phase"] == "response_headers"
+            progressed = (wire is not None and reading_headers and wire.received) or receipt["received_bytes"]
+            raise failure("slow_progress" if progressed else "stalled") from None
+        except (http.client.IncompleteRead, http.client.RemoteDisconnected):
+            raise failure("short_response") from None
+        except http.client.HTTPException:
+            raise failure("framing_error") from None
+        except OSError:
+            raise failure("transport_error") from None
+        finally:
+            if connection is not None:
+                connection.close()
+            if stream is not None:
+                stream.close()
+            if wire is not None:
+                receipt["wire_received_bytes"] = wire.received
+                if wire.last_received is not None:
+                    receipt["last_response_progress_ms"] = round((wire.last_received - started) * 1000, 2)
+                if wire.sent and receipt["write_outcome"] == "not_dispatched":
+                    receipt["write_outcome"] = "ambiguous"
+            receipt["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
+            if self.record_transport is not None:
+                primary = sys.exception()
+                try:
+                    self.record_transport(dict(receipt))
+                except Exception:
+                    if isinstance(primary, DeviceTransportError) and primary.receipt is receipt:
+                        receipt["receipt_recording_failed"] = True
+                    else:
+                        raise DeviceReceiptError(f"Could not record HTTP transport receipt for "
+                                                 f"{method} {receipt['route']}") from None
 
     def request(self, endpoint: str, fields: dict | None = None, *, timeout_s: float | None = None) -> dict:
         if not isinstance(endpoint, str):
@@ -249,7 +487,7 @@ class HttpDevice:
         timeout = self.timeout_s if timeout_s is None else min(timeout_s, self.timeout_s)
         if not 0 < timeout <= 60:
             raise ValueError("Invalid remaining HTTP read budget")
-        headers = {"Cache-Control": "no-store"}
+        headers = {"Cache-Control": "no-store", "Connection": "close"}
         body = None
         if fields is not None:
             headers["X-V1Simple-Request"] = "maintenance-ui"
@@ -264,25 +502,7 @@ class HttpDevice:
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
                 body = urllib.parse.urlencode({k: str(v).lower() if type(v) is bool else str(v)
                                               for k, v in fields.items()}).encode()
-        req = urllib.request.Request(self.base_url + endpoint, data=body, headers=headers)
-        try:
-            with self.opener.open(req, timeout=timeout) as response:
-                raw = response.read(524289)
-                status = getattr(response, "status", 200)
-        except urllib.error.HTTPError as exc:
-            with exc:
-                raw = exc.read(2049)
-            try:
-                payload = json.loads(raw) if len(raw) <= 2048 else {}
-            except (ValueError, UnicodeError):
-                payload = {}
-            raise DeviceHttpError(endpoint, exc.code, payload) from exc
-        if len(raw) > 524288:
-            raise Incomplete("Device response exceeds read bound")
-        value = json.loads(raw)
-        if status != 200 or not isinstance(value, dict) or "error" in value or value.get("success") is False:
-            raise DeviceHttpError(endpoint, status, value)
-        return value
+        return self._exchange("POST" if fields is not None else "GET", endpoint, body, headers, timeout)
 
     def snapshot(self, *, timeout_s: float = 30) -> dict:
         """One bounded complete read; poll only the explicit backup-not-ready GET."""
@@ -307,6 +527,8 @@ class HttpDevice:
                     raise Incomplete("Configuration snapshot response exceeded the read deadline")
                 break
         validate_snapshot(value)
+        if time.monotonic() >= deadline:
+            raise Incomplete("Configuration snapshot validation exceeded the read deadline")
         return value
 
     def display(self, *, timeout_s: float | None = None) -> dict:
@@ -453,9 +675,16 @@ class HttpDevice:
                 continue
             if isinstance(error, DeviceHttpError):
                 raise Incomplete("Persistence request was rejected: " + str(error)) from error
+            if isinstance(error, DeviceReceiptError):
+                raise error
+            if isinstance(error, DeviceTransportError):
+                if error.receipt.get("receipt_recording_failed"):
+                    raise error
+                if error.receipt["write_outcome"] == "not_dispatched":
+                    raise Incomplete("Persistence request was not dispatched: " + str(error)) from error
+            if error is not None and (actual != expected or expected == current):
+                raise Incomplete("Persistence write outcome could not be confirmed: " + str(error)) from error
             if actual != expected:
-                if error is not None:
-                    raise Incomplete("Persistence write outcome could not be confirmed: " + str(error)) from error
                 raise BehaviorFailure("Saved persistence did not match authoritative readback")
             evidence["result"] = "PASS"
             retain()

@@ -92,6 +92,8 @@ final class Player {
     private let peripheral: V1Peripheral
     private let options: Options
     private var thread: Thread?
+    private let stopWakeup = DispatchSemaphore(value: 0)
+    let playbackFinished = DispatchGroup()
 
     var onLog: ((String) -> Void)?
     var onReplayStarted: ((Double) -> Void)?
@@ -159,6 +161,7 @@ final class Player {
 
     func stop() {
         lock.lock(); _stopped = true; _paused = false; lock.unlock()
+        stopWakeup.signal()
     }
 
     /// Event-driven handshake-only response. The peripheral owns pending-row
@@ -258,7 +261,11 @@ final class Player {
     // MARK: - Run loop
 
     func start() {
-        let thread = Thread { [weak self] in self?.run() }
+        playbackFinished.enter()
+        let thread = Thread { [weak self, playbackFinished] in
+            defer { playbackFinished.leave() }
+            self?.run()
+        }
         thread.name = "v1replay.player"
         thread.stackSize = 512 * 1024
         self.thread = thread
@@ -383,7 +390,7 @@ final class Player {
             if isStopped { return .aborted }
             if consumeRestart() { return .restart }
             sendIdleFrame()
-            Thread.sleep(forTimeInterval: interval)
+            _ = stopWakeup.wait(timeout: .now() + interval)
             remaining -= interval
         }
         return .completed
@@ -404,7 +411,7 @@ final class Player {
                 }
                 sendIdleFrame()
             }
-            Thread.sleep(forTimeInterval: interval)
+            _ = stopWakeup.wait(timeout: .now() + interval)
         }
     }
 

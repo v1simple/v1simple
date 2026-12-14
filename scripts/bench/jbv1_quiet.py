@@ -331,19 +331,19 @@ def run_handoff(runner, original):
     if (info.serial != runner.args.android_serial or (package.version_name, package.version_code) != j.SELECTED_APP_BUILD.get()):
         raise Incomplete("ownership recipe requires the explicitly selected device and supported app tuple")
     j._prepare_awake(runner, device, info, backend="observer", observer_sha256=runner.args.android_observer_apk_sha256)
-    device.launch(j.PACKAGE)
-    initial = device.snapshot()
-    if initial.boot_id != info.boot_id or not j._disconnected_main(initial):
-        raise Incomplete("ownership witness requires original same-boot disconnected Main before input")
     directory = Path(runner.directory)/"jbv1"
     directory.mkdir(mode=0o700)
     atomic_json(Path(runner.directory)/j.RECOVERY_FILE, {"schema": 1, "identity": j._identity(runner.expected),
         "package": j.PACKAGE, "serial": info.serial, "adb": runner.args.adb,
         "version_name": package.version_name, "version_code": package.version_code, "boot_id": info.boot_id,
         "observation_backend": "observer", "observer_apk_sha256": runner.args.android_observer_apk_sha256,
-        "baseline": {"connected": False, "foreground_activity": initial.foreground_activity},
+        "baseline": {"connected": False, "foreground_activity": j.PACKAGE + "/.MainActivity"},
+        "baseline_kind": "explicit_disconnected_Main_return",
         "settings_intents": [], "app_mute_intents": [], "app_mute_baseline": False,
         "app_mute_restoration": "not_needed", "restoration": "required"})
+    j.close_returned_main(runner, device, info)
+    device.launch(j.PACKAGE)
+    initial = j.wait_for_main(device, info.boot_id, runner.directory)
     driver = j.Jbv1Driver(device, directory/"android", session_id="quiet-"+str(time.monotonic_ns()),
         package=j.PACKAGE, read_fields=j.read_v1_fields)
     driver._record(initial, "original_disconnected_main")

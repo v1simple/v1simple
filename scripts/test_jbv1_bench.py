@@ -1106,6 +1106,7 @@ class TimingCollectionTests(unittest.TestCase):
 class AndroidRestorationTests(unittest.TestCase):
     def saved(self):
         return {"schema": 1, "identity": {"git": "fixture", "image": "fixture"},
+                "boot_id": "boot-one",
                 "package": subject.PACKAGE, "serial": "fixture-tablet", "adb": "adb",
                 "version_name": subject.SUPPORTED_VERSION, "version_code": "fixture",
                 "baseline": {"connected": False, "foreground_activity": subject.PACKAGE + "/.MainActivity"},
@@ -1120,6 +1121,7 @@ class AndroidRestorationTests(unittest.TestCase):
                + subject.PACKAGE + ':id/btConnect" package="' + subject.PACKAGE
                + '" enabled="true" clickable="true" bounds="[0,0][40,40]"/></hierarchy>')
         ui = snapshot(NS, xml=xml)
+        ui.observer_apk_sha256 = None
         ui.nodes = parse_ui(xml)
         ui.foreground_activity = subject.PACKAGE + "/.MainActivity"
         class Device:
@@ -1213,6 +1215,16 @@ class AndroidRestorationTests(unittest.TestCase):
                     subject.atomic_json(directory/filename,{**control,"restoration":"verified"})
                     self.assertEqual(subject.restore_android(runner),"verified")
                 self.assertEqual(len(runner.checks),1)
+
+    def test_missing_boot_refuses_cleanup_before_any_control(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            saved = self.saved()
+            saved.pop("boot_id")
+            subject.atomic_json(directory/subject.RECOVERY_FILE, saved)
+            with patch("android.AndroidDevice.select", side_effect=AssertionError("unexpected device action")):
+                with self.assertRaisesRegex(subject.Incomplete, "disconnected baseline"):
+                    subject.restore_android(self.runner(directory))
 
     def test_version_drift_or_unowned_preference_change_blocks_cleanup_before_actions(self):
         with tempfile.TemporaryDirectory() as temporary:

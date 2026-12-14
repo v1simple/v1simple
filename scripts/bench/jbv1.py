@@ -69,6 +69,93 @@ def startup_snapshot(device, boot_id, directory):
     return observed
 
 
+_TABLET_LAUNCHER = "com.zui.launcher/.drawer.DrawerLauncher"
+
+
+def _main_observation(directory, stage, snapshot):
+    """Retain the actual app tree. Never export another app's UI into a packet."""
+    activity = snapshot.foreground_activity
+    local = activity.startswith(PACKAGE + "/")
+    path = Path(directory) / f"jbv1-{stage}-preflight-{time.monotonic_ns()}"
+    raw = snapshot.raw_xml.encode()
+    if local and all(node.package in ("", PACKAGE) for node in snapshot.nodes):
+        xml = path.with_suffix(".xml")
+        with xml.open("xb") as out:
+            out.write(raw)
+        xml.chmod(0o600)
+    atomic_json(path.with_suffix(".json"), {
+        "boot_id": snapshot.boot_id, "host_bounds_ns": [snapshot.host_start_ns, snapshot.host_end_ns],
+        "foreground_activity": activity if local or activity == _TABLET_LAUNCHER else "other",
+        "observer_apk_sha256": snapshot.observer_apk_sha256, "ui_sha256": hashlib.sha256(raw).hexdigest(),
+        "connect_controls": sum(_selector("btConnect", text="Connect").matches(n) for n in snapshot.nodes)})
+
+
+def wait_for_main(device, boot_id, directory, *, stage="startup"):
+    """Observe one launch. No control, launch or timed product action is retried."""
+    deadline = time.monotonic_ns() + 20_000_000_000
+    observed = startup_snapshot(device, boot_id, directory) if stage == "startup" else device.snapshot()
+    helper = getattr(device, "observer_apk_sha256", None)
+    if not isinstance(helper, str):
+        helper = observed.observer_apk_sha256
+    for attempt in range(5):
+        same = observed.boot_id == boot_id and observed.observer_apk_sha256 == helper
+        if same and _disconnected_main(observed) and time.monotonic_ns() < deadline:
+            return observed
+        _main_observation(directory, stage, observed)
+        if not same:
+            raise Incomplete("JBV1 boot or observer changed during Main admission")
+        if (observed.foreground_activity not in (PACKAGE + "/.MainActivity", _TABLET_LAUNCHER)
+                or any(_selector("btConnect").matches(n) for n in observed.nodes)):
+            raise Incomplete("Unexpected activity or controls during JBV1 Main admission")
+        if attempt == 4 or time.monotonic_ns() >= deadline:
+            break
+        previous_end = observed.host_end_ns
+        observed = device.snapshot(deadline_ns=deadline)
+        if observed.host_start_ns < previous_end:
+            raise Incomplete("Stale Android read while waiting for disconnected Main")
+    raise Incomplete("JBV1 launch never showed same-boot disconnected Main")
+
+
+def close_returned_main(runner, device, info):
+    """A previous case's disconnected Main can expire just after launch."""
+    previous = getattr(runner, "plan", {}).get("shared_session", {}).get("source_child")
+    if not previous:
+        return
+    path = Path(previous) / RECOVERY_FILE
+    if not path.exists():
+        return
+    saved = _load(path)
+    current = Path(runner.directory) / RECOVERY_FILE
+    receipt = current.with_name("jbv1-main-handoff.json")
+    observer = runner.args.android_observer_apk_sha256
+    intended = _load(current)
+    version, code = SELECTED_APP_BUILD.get()
+    expected = dict(identity=_identity(runner.expected), package=PACKAGE, serial=info.serial,
+                    observer_apk_sha256=observer, version_name=version, version_code=code, boot_id=info.boot_id)
+    if (receipt.exists() or intended.get("restoration") != "required"
+            or saved.get("restoration") != "verified" or saved.get("restored_boot_id") != info.boot_id
+            or any(record.get(k) != v for record in (saved, intended) for k, v in expected.items())):
+        raise Incomplete("Previous JBV1 return does not match this owned session")
+    seen = device.snapshot()
+    _main_observation(runner.directory, "handoff", seen)
+    if seen.boot_id != info.boot_id or seen.observer_apk_sha256 != observer:
+        raise Incomplete("Android handoff identity changed")
+    if seen.foreground_activity == _TABLET_LAUNCHER:
+        return
+    if not _disconnected_main(seen):
+        raise Incomplete("Cannot close JBV1 without an observed disconnected Main")
+    # A warm launch can inherit the old idle deadline. Close only the idle
+    # screen returned by this session, before acquiring any new process owner.
+    record = {"before_ns": time.monotonic_ns(), "boot_id": info.boot_id, "stage": "stop_intent"}
+    atomic_json(receipt, record)
+    device.force_stop(PACKAGE)
+    stopped = device.process_state(PACKAGE)
+    atomic_json(receipt, {**record, "stage": "readback", "process": stopped})
+    if (stopped.get("boot_id") != info.boot_id or stopped.get("returncode") != 1
+            or "pid" not in stopped or stopped["pid"] is not None):
+        raise Incomplete("Previous JBV1 Main did not stop on the admitted boot")
+
+
 def _identity(value):
     return {key: value.get(key) for key in ("git", "image")}
 
@@ -249,6 +336,7 @@ def _restore_app(runner, path):
 
     saved = _load(path)
     if (saved.get("schema") != 1 or saved.get("package") != PACKAGE
+            or not isinstance(saved.get("boot_id"), str) or not saved["boot_id"]
             or _identity(saved.get("identity", {})) != _identity(runner.expected)
             or saved.get("baseline", {}).get("connected") is not False
             or saved.get("baseline", {}).get("foreground_activity") != PACKAGE + "/.MainActivity"
@@ -298,15 +386,16 @@ def _restore_app(runner, path):
     # establishes the same original disconnected Main screen.
     device.force_stop(PACKAGE)
     device.launch(PACKAGE)
-    snapshot = device.snapshot()
+    try:
+        snapshot = wait_for_main(device, saved["boot_id"], runner.directory, stage="restore")
+    except Exception:
+        atomic_json(path, {**saved, "restoration": "unverified", "stage": "restoration_readback_failed"})
+        raise
     raw = snapshot.raw_xml.encode()
     evidence = Path(runner.directory) / "jbv1" / f"android-restored-{time.monotonic_ns()}.xml"
     with evidence.open("xb") as stream:
         stream.write(raw)
     evidence.chmod(0o600)
-    if not _disconnected_main(snapshot):
-        atomic_json(path, {**saved, "restoration": "unverified", "stage": "restoration_readback_failed"})
-        raise Incomplete("JBV1 restoration did not recover the original disconnected Main screen")
     app_mute_verified = (not saved.get("app_mute_intents") or saved.get("app_mute_restoration") == "verified")
     owned_controls_verified = True
     for filename,schema in (("jbv1-controls-recovery.json",1), ("jbv1-app-volume-recovery.json",1),
@@ -1529,9 +1618,7 @@ def run_round_trip(runner):
         raise Incomplete("this JBV1 app version requires a qualified adapter for this suite")
     _prepare_awake(runner, device, info, backend=backend, observer_sha256=observer_sha256)
     device.launch(PACKAGE)
-    initial = startup_snapshot(device, info.boot_id, runner.directory)
-    if not _disconnected_main(initial):
-        raise Incomplete("first JBV1 slice requires the observed original disconnected Main screen")
+    initial = wait_for_main(device, info.boot_id, runner.directory)
     directory = Path(runner.directory)/"jbv1"
     directory.mkdir(mode=0o700, exist_ok=False)
     recovery_path = Path(runner.directory)/RECOVERY_FILE

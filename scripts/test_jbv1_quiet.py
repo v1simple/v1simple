@@ -224,12 +224,14 @@ class RecipeTests(unittest.TestCase):
                     (self.out_dir/'detector-state.json').write_text(json.dumps(state['model']))
                     return result
             class Device:
+                observer_apk_sha256 = 'a' * 64
                 def info(self):return SimpleNamespace(serial='fixture-device',boot_id='b')
                 def package_info(self,*a):return SimpleNamespace(version_name='2026.11.04',version_code='2026110400')
                 def snapshot(self):
                     state['calls'].append('snapshot')
                     nodes=q.parse_ui('<hierarchy><node package="com.johnboysoftware.jbv1" resource-id="com.johnboysoftware.jbv1:id/btConnect" text="Connect" visible-to-user="true" enabled="true" bounds="[0,0][10,10]"/></hierarchy>')
-                    return SimpleNamespace(boot_id='b',nodes=nodes,foreground_activity=q.j.PACKAGE+'/.MainActivity'
+                    return SimpleNamespace(boot_id='b',nodes=nodes,observer_apk_sha256=self.observer_apk_sha256,
+                        foreground_activity=q.j.PACKAGE+'/.MainActivity'
                         if state['panel']=='main' else 'com.zui.launcher/.drawer.DrawerLauncher')
                 def process_state(self,*a):return {'boot_id':state['boot'],'returncode':0 if state['pid'] else 1,'pid':state['pid']}
                 def force_stop(self,*a):

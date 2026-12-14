@@ -221,10 +221,14 @@ class OwnerCameraHookTests(unittest.TestCase):
                                       _record=Mock(), session_id="session", boot_id="boot")
         package = SimpleNamespace(version_name=jbv1.SELECTED_APP_BUILD.get()[0],
                                   version_code=jbv1.SELECTED_APP_BUILD.get()[1])
-        self.device = SimpleNamespace(adb="not-used", launch=Mock(),
+        from android import parse_ui
+        nodes = parse_ui(f'<hierarchy><node package="{jbv1.PACKAGE}" resource-id="{jbv1.PACKAGE}:id/btConnect" '
+                         'text="Connect" visible-to-user="true" bounds="[0,0][40,40]"/></hierarchy>')
+        self.device = SimpleNamespace(adb="not-used", launch=Mock(), observer_apk_sha256="a"*64,
             info=Mock(return_value=SimpleNamespace(serial="fixture", boot_id="boot", android_release="14", sdk="34")),
             package_info=Mock(return_value=package),
-            snapshot=Mock(return_value=SimpleNamespace(boot_id="boot", foreground_activity=jbv1.PACKAGE + "/.MainActivity")))
+            snapshot=Mock(return_value=SimpleNamespace(boot_id="boot", nodes=nodes, observer_apk_sha256="a"*64,
+                                                      foreground_activity=jbv1.PACKAGE + "/.MainActivity")))
         self.driver.device = self.device
 
     def test_warning_admits_before_replay_construction(self):
@@ -238,7 +242,7 @@ class OwnerCameraHookTests(unittest.TestCase):
         import jbv1 as case
         import behavior_capture
         with patch("android.AndroidDevice.select", return_value=self.device), \
-             patch.object(case, "_prepare_awake"), patch.object(case, "_disconnected_main", return_value=True), \
+             patch.object(case, "_prepare_awake"), \
              patch.object(case, "Jbv1Driver", return_value=self.driver), \
              patch.object(behavior_capture, "ReplaySession") as replay, \
              self.assertRaisesRegex(bench.Incomplete, "registration sentinel"):
@@ -253,7 +257,7 @@ class OwnerCameraHookTests(unittest.TestCase):
         from test_jbv1_alerts import MODEL
         self.runner.args.suite = "jbv1-multiple-alerts"
         with patch.object(collector.AndroidDevice, "select", return_value=self.device), \
-             patch.object(collector, "_prepare_awake"), patch.object(collector, "_disconnected_main", return_value=True), \
+             patch.object(collector, "_prepare_awake"), \
              patch.object(collector, "Jbv1Driver", return_value=self.driver), \
              patch("jbv1_fixture.copy_model", return_value={"model": MODEL}), \
              patch.object(behavior_capture, "ReplaySession") as replay, \

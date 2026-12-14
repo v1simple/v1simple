@@ -158,6 +158,9 @@ final class V1ProcessLifecycleTests: XCTestCase {
                 range: stoppingEvent.upperBound..<mainSource.endIndex
             )
         )
+        let drain = String(mainSource[playerStop.upperBound..<peripheralStop.lowerBound])
+        XCTAssertTrue(drain.contains("if bench, machineEvents, ownerProcess?.isDirectParent() == true {"))
+        XCTAssertTrue(drain.contains("peripheral.drainPlayback(after: player.playbackFinished, until: .now() + .milliseconds(250))"))
         XCTAssertLessThan(playerStop.lowerBound, peripheralStop.lowerBound)
         XCTAssertLessThan(peripheralStop.lowerBound, stoppingEvent.lowerBound)
         XCTAssertLessThan(stoppingEvent.lowerBound, stoppedEvent.lowerBound)

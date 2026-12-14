@@ -24,7 +24,7 @@ def snapshot(version, *, generation="GN2", extra=(), disconnected=False):
         "<node package=" + quoteattr(subject.PACKAGE) + " resource-id="
         + quoteattr(subject.PACKAGE + ":id/" + resource) + " text=" + quoteattr(text)
         + ' visible-to-user="true" bounds="[0,0][40,40]"/>' for resource, text in (*values, *extra)) + "</hierarchy>"
-    return SimpleNamespace(raw_xml=raw, nodes=parse_ui(raw), boot_id="synthetic-boot",
+    return SimpleNamespace(raw_xml=raw, nodes=parse_ui(raw), boot_id="synthetic-boot", observer_apk_sha256=None,
         foreground_activity=subject.PACKAGE + ("/.MainActivity" if disconnected else "/.V1Screen"))
 
 

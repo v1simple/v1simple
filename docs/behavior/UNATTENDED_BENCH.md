@@ -105,6 +105,18 @@ phone's connection to the DUT proxy: the core recipe observes attachment and
 departure; the timing recipe requires the complete green rune throughout its
 watch. Both use verified green/red icon settings owned by the restoration journal.
 
+During a shared session the next phone case checks the previous case's
+verified return against the device, app, observer, Android boot and DUT image.
+If the old disconnected Main screen is still visible, the host closes it and
+checks that the process exited. This prevents a warm launch from inheriting the
+previous idle timeout. Fresh screen reads may settle after a single launch.
+Timed inputs are never repeated to obtain a different result.
+
+Rebuild the host emulator with `tools/v1replay/scripts/build.sh` after changing
+its source. At shutdown an owned machine-event bench session allows up to
+250 ms for the last player submission and pending Bluetooth notifications
+to finish. A skipped notification remains visible to the transport checks.
+
 The core adapter admits exact app name/code pairs `2026.11.04/2026110400` and
 `2026.11.30/2026113000`, and binds fresh screen metadata to the installed version.
 For a trial of an extension on the newer pair, add `--jbv1-version 2026.11.30`.

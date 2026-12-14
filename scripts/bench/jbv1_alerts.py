@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from android import AndroidControlError, AndroidDevice, AndroidError, AndroidObservationDeadline, OBSERVER_VERSION, parse_ui
 from behavior_state import Incomplete, atomic_json
 from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION as SUPPORTED_VERSION, _admit, _bounds,
-                  _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
+                  _disconnected_main, _identity, _prepare_awake, _pump, _require_pass, close_returned_main, wait_for_main,
                   _selector, _timing_primary_idle, _wait_app, observe_jbv1_primary,
                   read_v1_fields)
 from jbv1_controls import _command_valid, _packet
@@ -676,10 +676,9 @@ def _run_alert_matrix(runner, mode):
         "observer_apk_sha256":digest,"baseline":{"connected":False,"foreground_activity":PACKAGE+"/.MainActivity"},
         "baseline_kind":"explicit_disconnected_Main_return","settings_intents":[],"app_mute_intents":[],
         "app_mute_restoration":"not_needed","restoration":"required","stage":"launch_intent"})
+    close_returned_main(runner, device, info)
     device.launch(PACKAGE)
-    initial = device.snapshot()
-    if initial.boot_id != info.boot_id or not _disconnected_main(initial):
-        raise Incomplete("broader alerts require same-boot disconnected Main")
+    initial = wait_for_main(device, info.boot_id, runner.directory)
     if mode:
         from jbv1_silent_ride import prepare, verify_fixture
         initial = prepare(runner, device, mode)

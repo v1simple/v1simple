@@ -856,6 +856,79 @@ private final class PlaybackFixture {
 }
 
 final class PlayerLifecycleTests: XCTestCase {
+    @objc func testOwnedStopWaitsForInFlightPairAndFinalBluetoothReadiness() {
+        let f = PlaybackFixture(muted: [false, false], gap: 1, managed: true)
+        let ble = f.transport.peripheral
+        let submitting = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        var states: [String] = []
+        f.onSample = { _ in
+            submitting.signal()
+            _ = resume.wait(timeout: .now() + 1)
+        }
+        let record = ble.onNotificationEvent
+        ble.onNotificationEvent = { event in
+            record?(event)
+            guard event.stimulusSequence == 1 else { return }
+            states.append(event.state)
+            if event.state == "notification_accepted" && event.emissionOrdinal == 0 {
+                f.transport.manager.acceptsNotifications = false
+            } else if event.state == "notification_delayed" {
+                ble.queue.asyncAfter(deadline: .now() + .milliseconds(10)) {
+                    f.transport.manager.acceptsNotifications = true
+                    ble.peripheralManagerIsReady(toUpdateSubscribers: f.transport.manager)
+                }
+            }
+        }
+        f.startOrdinary()
+        XCTAssertEqual(submitting.wait(timeout: .now() + 1), .success)
+        f.player.stop()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) { resume.signal() }
+        XCTAssertTrue(ble.drainPlayback(after: f.player.playbackFinished, until: .now() + .milliseconds(250)))
+        ble.stop { _ in states.append("stopping") }
+        XCTAssertEqual(states, ["notification_requested", "notification_accepted", "notification_requested",
+                                "notification_delayed", "notification_accepted", "stopping"])
+        XCTAssertEqual(f.events.count, 1)
+        f.assertRequestedBytesAccepted()
+        ble.onNotificationEvent = nil
+    }
+
+    @objc func testOwnedStopTimeoutPreservesSkippedNotification() {
+        let f = Fixture()
+        let ble = f.peripheral
+        var states: [String] = []
+        ble.onNotificationEvent = { states.append($0.state) }
+        ble.queue.sync {
+            f.subscribe(f.first)
+            f.manager.acceptsNotifications = false
+            ble.sendDisplay([1, 2, 3], stimulusSequence: 1, emissionOrdinal: 1)
+        }
+        let deadline = DispatchTime.now() + .milliseconds(25)
+        XCTAssertFalse(ble.drainPlayback(after: DispatchGroup(), until: deadline))
+        XCTAssertGreaterThanOrEqual(DispatchTime.now(), deadline)
+        ble.stop { _ in states.append("stopping") }
+        XCTAssertEqual(states, ["notification_requested", "notification_delayed", "stopping", "notification_skipped"])
+        XCTAssertTrue(f.received(f.first).isEmpty)
+    }
+
+    @objc func testOwnedDrainCannotBlockPlayerOrPeripheralQueueIndefinitely() {
+        let ble = Fixture().peripheral
+        let unfinished = DispatchGroup()
+        unfinished.enter()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { unfinished.leave() }
+        let start = DispatchTime.now()
+        XCTAssertFalse(ble.drainPlayback(after: unfinished, until: .now() + .milliseconds(20)))
+        let release = DispatchSemaphore(value: 0)
+        ble.queue.async { _ = release.wait(timeout: .now() + 1) }
+        XCTAssertFalse(ble.drainPlayback(after: DispatchGroup(), until: .now() + .milliseconds(20)))
+        release.signal()
+        XCTAssertLessThan(DispatchTime.now(), start + .milliseconds(750))
+        ble.queue.sync {
+            XCTAssertFalse(ble.drainPlayback(after: DispatchGroup(), until: .now() + .milliseconds(250)))
+        }
+        ble.stop()
+    }
+
     private func assertFinishedNavigation(target: Int, action: (Player) -> Void) {
         let f = PlaybackFixture(muted: [false, true, false, true], gap: 0.015)
         defer { f.stop() }

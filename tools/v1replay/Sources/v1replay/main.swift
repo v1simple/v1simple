@@ -935,6 +935,11 @@ func runPlay(idleOnly: Bool,
     }
 
     player.stop()
+    if bench, machineEvents, ownerProcess?.isDirectParent() == true {
+        // One budget covers both the final submission and BLE backpressure.
+        // Timed-out items still reach the ordinary stop/skip evidence below.
+        _ = peripheral.drainPlayback(after: player.playbackFinished, until: .now() + .milliseconds(250))
+    }
     peripheral.stop { sessionTransportActive in
         guard machineEvents else { return }
         console.print(

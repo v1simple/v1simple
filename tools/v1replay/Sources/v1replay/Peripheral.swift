@@ -295,6 +295,7 @@ final class V1Peripheral: NSObject {
     }
 
     private var pending: [PendingNotification] = []
+    private var drainWaiter: DispatchSemaphore?
     private static let pendingCap = 96
     private var lastValues: [CBUUID: Data] = [:]
     /// In-memory only. One central owns the logical short-notify handshake;
@@ -643,6 +644,25 @@ final class V1Peripheral: NSObject {
                 onHandshakeClearDelivered?()
             }
         }
+        drainWaiter?.signal()
+        drainWaiter = nil
+    }
+
+    /// Stop the player first. Its final emission may still be submitting a
+    /// table/display pair. FIFO admission then puts this check behind both sends.
+    /// Wait off the BLE queue so CoreBluetooth can report readiness normally.
+    func drainPlayback(after playbackFinished: DispatchGroup, until deadline: DispatchTime) -> Bool {
+        guard DispatchQueue.getSpecific(key: queueIdentityKey) != queueIdentityValue,
+              playbackFinished.wait(timeout: deadline) == .success else { return false }
+        let drained = DispatchSemaphore(value: 0)
+        queue.async {
+            if self.pending.isEmpty {
+                drained.signal()
+            } else {
+                self.drainWaiter = drained
+            }
+        }
+        return drained.wait(timeout: deadline) == .success
     }
 
     // MARK: - Setup
@@ -749,6 +769,7 @@ final class V1Peripheral: NSObject {
             // queue still excludes transport mutations. The callback is
             // synchronous so its flushed machine event precedes every reset.
             onStopping?(withState { $0.session.sessionTransportActive })
+            drainWaiter = nil
             isStopping = true
             if manager.isAdvertising { manager.stopAdvertising() }
             manager.removeAllServices()

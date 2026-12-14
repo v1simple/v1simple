@@ -64,7 +64,7 @@ def startup_launch(runner, device, info, directory, *, startup_file=STARTUP):
         record["request_after_ns"] = time.monotonic_ns()
         atomic_json(path, record)
     try:
-        initial = j.startup_snapshot(device, info.boot_id, runner.directory)
+        initial = j.wait_for_main(device, info.boot_id, runner.directory)
         raw_path = directory / "startup-observed.xml"
         raw_path.write_text(initial.raw_xml)
         record["observed"] = {"xml_path": str(raw_path.relative_to(runner.directory)),
@@ -249,6 +249,7 @@ def prepare(runner, original, *, startup_file=STARTUP):
          "baseline": {"connected": False, "foreground_activity": PACKAGE + "/.MainActivity"},
          "baseline_kind": "explicit_disconnected_Main_return", "settings_intents": [],
          "app_mute_intents": [], "restoration": "required"})
+    j.close_returned_main(runner, device, info)
     initial, process = startup_launch(runner, device, info, directory, startup_file=startup_file)
     driver = j.Jbv1Driver(device, directory / "android", session_id="live-stop-" + str(time.monotonic_ns()),
         package=PACKAGE, read_fields=j.read_v1_fields)

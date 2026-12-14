@@ -6,6 +6,7 @@ import argparse
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -537,14 +538,18 @@ class Client:
                     self.pending.clear()
                     self.discard_line = True
 
-    def command(self, verb, *args, timeout=None, attempts=None, deadline=None):
+    def command(self, verb, *args, timeout=None, attempts=None, deadline=None, retry_status_until_deadline=False):
+        if retry_status_until_deadline:
+            require(verb == "status" and not args and deadline is not None and attempts is None,
+                    "Deadline-bound retries require a read-only status request")
         request_id = self.next_id
         self.next_id = request_id % 0xffffffff + 1
         # A blank line also terminates any interrupted request from a lost link.
         wire = (f"\n@V1USB1 {request_id} {verb}" + "".join(f" {arg}" for arg in args) + "\n").encode("ascii")
         require(len(wire) <= 256, "USB request exceeds transport limit")
         limit = self.timeout if timeout is None else timeout
-        for attempt in range(self.attempts if attempts is None else attempts):
+        retries = count() if retry_status_until_deadline else range(self.attempts if attempts is None else attempts)
+        for _ in retries:
             attempt_deadline = self.clock() + limit
             if deadline is not None:
                 attempt_deadline = min(attempt_deadline, deadline)
@@ -638,14 +643,18 @@ class Device:
             raise TransportError("Device remained busy; requested mode was not confirmed")
         while self.client.clock() < deadline:
             try:
-                current = self.status(timeout=min(2, deadline - self.client.clock()), attempts=1)
+                # USB can deliver queued status replies when the new boot is ready.
+                # Keep the read-only request ID until it answers or the mode deadline expires.
+                current = self.status(timeout=2, deadline=deadline, retry_status_until_deadline=True)
+                if self.client.clock() >= deadline:
+                    break
                 require(all(current[key] == original[key] for key in ("git", "image")),
                         "Firmware identity changed during mode transition")
                 if (current["mode"] == target and current["boot"] != original["boot"]
                         and (target != "normal" or current.get("driveReady", True))):
                     return current
             except TransportError:
-                pass
+                break
             self.client.sleep(min(0.1, max(0, deadline - self.client.clock())))
         raise TransportError("Requested mode and a new boot were not confirmed")
 

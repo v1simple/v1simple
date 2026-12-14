@@ -391,6 +391,57 @@ class USBProfilesTests(unittest.TestCase):
         self.assertLess(self.clock() - started, self.device.mode_timeout + .01)
         self.assertEqual(sum(verb == "maintenance" for _, verb, _ in self.peer.history), 1)
 
+    def test_restart_accepts_delayed_reply_to_current_status_id_only(self):
+        class QueuedRestart(WireDevice):
+            def __init__(self, clock):
+                super().__init__(clock)
+                self.old_mode_sent = False
+                self.delayed = bytearray()
+                self.released = False
+                self.queued_count = 0
+
+            def dispatch(self, verb, args):
+                reply = super().dispatch(verb, args)
+                if verb == "status" and self.mode == "maintenance" and not self.old_mode_sent:
+                    return {**reply, "mode": "normal", "boot": 10}
+                return reply
+
+            def write(self, data):
+                before_output, before_requests = len(self.output), len(self.history)
+                consumed = super().write(data)
+                if (len(self.history) > before_requests and self.history[-1][1] == "status"
+                        and self.mode == "maintenance"):
+                    if not self.old_mode_sent:
+                        self.old_mode_sent = True
+                    else:
+                        if self.clock() < 8:
+                            self.delayed.extend(self.output[before_output:])
+                            self.queued_count += 1
+                        del self.output[before_output:]
+                return consumed
+
+            def read(self, count):
+                if not self.released and self.clock() >= 20.5:
+                    # This positive reply is for no request from this host.
+                    foreign = {**super().dispatch("status", []), "boot": 99}
+                    self.output.extend(b"@V1USB1 0 " + json.dumps(foreign).encode() + b"\n")
+                    self.output.extend(self.delayed)
+                    self.released = True
+                return super().read(count)
+
+        peer = QueuedRestart(self.clock)
+        device = usb.Device(usb.Client(peer, clock=self.clock, sleep=self.clock.sleep))
+        original = device.status()
+        status = device.mode("maintenance", original)
+        self.assertEqual((status["mode"], status["boot"]), ("maintenance", 11))
+        self.assertGreaterEqual(self.clock(), 20.5)
+        self.assertLess(self.clock(), 21)
+        self.assertGreaterEqual(peer.queued_count, 2)
+        self.assertEqual(sum(verb == "maintenance" for _, verb, _ in peer.history), 1)
+        answered_old_mode, *awaited_reboot = [rid for rid, verb, _ in peer.history[1:] if verb == "status"]
+        self.assertNotIn(answered_old_mode, awaited_reboot)
+        self.assertEqual(len(set(awaited_reboot)), 1)
+
     def test_transport_retries_do_not_extend_mode_deadline(self):
         original = self.device.status()
         self.peer.no_transition = True

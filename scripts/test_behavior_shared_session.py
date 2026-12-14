@@ -272,6 +272,13 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             return snapshot(http)
 
         fixture.Http.snapshot = fail_once
+
+        class ProductionIdentityLink(fixture.Link):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.identity = tuple(self.identity)
+
+        fixture.Link = ProductionIdentityLink
         return fixture
 
     def recheck(self, session, fixture, *, admission_baseline=None):
@@ -290,6 +297,8 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             self.assertEqual(result["result"], "INCOMPLETE", result)
             self.assertTrue(result["collection_completed"])
             self.assertIn("Unterminated string", session.fault)
+            self.assertIsInstance(fixture.runner.journal.value["usb_identity"], tuple)
+            self.assertIsInstance(bench.RecoveryJournal.load(fixture.directory).value["usb_identity"], list)
             proof = self.recheck(session, fixture)
             self.assertEqual(proof["kind"], "post_restore")
             self.assertEqual(proof["original_result_sha256"], hashlib.sha256(original).hexdigest())
@@ -330,6 +339,7 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             with self.subTest(fault=fault):
                 name = fault.replace(" ", "-")
                 session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
+                checked = False
                 with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
                     fixture = self.interrupted_read(name, "k-volume", failing_call=1,
                                                     bad_read=TimeoutError("snapshot timed out"))
@@ -352,12 +362,16 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
                     self.assertFalse((fixture.directory / "restoration-result.json").exists())
                     self.assertNotIn("restore_write", fixture.events)
                     self.return_status = deepcopy(fixture.status_value)
+                    checked = True
+                self.assertTrue(checked, "outer cleanup masked the admission assertion")
 
     def test_return_recheck_rejects_unresolved_writes_other_child_and_lost_usb_boundary(self):
-        for fault in ("unresolved write", "other child", "wrong pending owner", "new boot", "stale receipt", "drift"):
+        for fault in ("unresolved write", "other child", "wrong pending owner", "new boot", "stale receipt",
+                      "changed journal", "drift"):
             with self.subTest(fault=fault):
                 name = fault.replace(" ", "-")
                 session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
+                checked = False
                 with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
                     fixture = self.interrupted_read(name, "warning", failing_call=2,
                         bad_read=json.JSONDecodeError("Unterminated string", '"', 0))
@@ -365,11 +379,6 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
                     if fault == "unresolved write":
                         fixture.runner.http_mutations[-1]["outcome"] = "unknown"
                         bench.atomic_json(fixture.directory / "http-mutations.json", fixture.runner.http_mutations)
-                    elif fault == "other child":
-                        with self.assertRaisesRegex(bench.Incomplete, "does not own"):
-                            session.recheck_return(self.root / "different")
-                        self.return_status = deepcopy(fixture.status_value)
-                        continue
                     elif fault == "new boot":
                         fixture.status_value["boot"] += 1
                     elif fault == "wrong pending owner":
@@ -378,14 +387,27 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
                         bench.atomic_json(session.pending_path, pending)
                     elif fault == "stale receipt":
                         bench.atomic_json(fixture.directory / "restoration-result.json", {"result": "PASS"})
+                    elif fault == "changed journal":
+                        journal = fixture.runner.journal.path
+                        disk = bench.RecoveryJournal.load(fixture.directory).value
+                        bench.atomic_json(journal, {**disk, "restoration_error": "different recorded error"})
                     elif fault == "drift":
                         fixture.config["display"]["bogey"] = 0x001F
-                    with self.assertRaises(bench.Incomplete):
-                        self.recheck(session, fixture)
-                    self.assertIsNone(session.recheck_return(fixture.directory))
+                    message = {"changed journal": "journal changed", "drift": "Final configuration differs",
+                               "other child": "does not own"}.get(fault)
+                    guard = self.assertRaisesRegex(bench.Incomplete, message) if message else self.assertRaises(bench.Incomplete)
+                    with guard:
+                        if fault == "other child":
+                            session.recheck_return(self.root / "different")
+                        else:
+                            self.recheck(session, fixture)
+                    if fault != "other child":
+                        self.assertIsNone(session.recheck_return(fixture.directory))
                     self.assertEqual(fixture.events.count("restore_write"), 1)
                     self.assertIn("Unterminated string", session.fault)
                     self.return_status = deepcopy(fixture.status_value)
+                    checked = True
+                self.assertTrue(checked, "outer cleanup masked the recovery assertion")
 
     def test_wrong_usb_serial_cannot_admit_or_mutate_a_child(self):
         with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"):

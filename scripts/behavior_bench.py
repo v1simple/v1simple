@@ -1126,8 +1126,11 @@ class Runner:
                         or any(final[key] != current[key] for key in ("slot", "persist", "enabled"))):
                     raise Incomplete("Pre-admission readback did not return verified NORMAL")
             else:
-                if RecoveryJournal.load(self.directory).value != self.journal.value:
+                saved = RecoveryJournal.load(self.directory)
+                # The serial identity is a tuple in memory and a JSON array on disk.
+                if digest(saved.value) != digest(self.journal.value):
                     raise Incomplete("Child recovery journal changed before its live readback")
+                self.journal = saved
                 self.verify_http_peer(time.monotonic() + MAINTENANCE_FAST_PROBE_SECONDS + 3)
                 restored = self.read_restored_configuration()
                 final = shared.wait_ready(self.device, self.status())

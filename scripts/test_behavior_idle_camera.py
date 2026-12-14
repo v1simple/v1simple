@@ -4,10 +4,45 @@ import unittest
 from unittest.mock import Mock, patch
 
 import behavior_bench as bench
-from test_behavior_shared_session import SharedSessionFixture
+from test_behavior_shared_session import DeferredFiles, SharedSessionFixture
 
 
 class IdleCameraTests(SharedSessionFixture, unittest.TestCase):
+    def test_first_shared_warning_registers_only_on_the_recipe_normal_boot(self):
+        with self.session() as session:
+            fixture = self.fixture("first-warning")
+            fixture.suite = "warning"
+            result = fixture.execute(shared_session=session, evidence_only=True)
+            self.return_status = deepcopy(fixture.status_value)
+            self.assertEqual(result["result"], "CAPTURED", result)
+            plan = fixture.runner.plan
+            self.assertEqual(plan["shared_session"]["admission"], "fresh")
+            self.assertEqual(plan["camera_admission"]["normal_status"], plan["fixture_normal_before"])
+            self.assertEqual(fixture.camera_started_status, plan["fixture_normal_before"])
+            self.assertEqual(fixture.events.count("camera_start"), 1)
+            self.assertLess(fixture.events.index("snapshot"), fixture.events.index("camera_start"))
+            self.assertLess(fixture.events.index("camera_start"), fixture.events.index("controlled_source_start"))
+
+    def test_camera_finalization_reports_measured_failure_after_verified_return(self):
+        detail = "camera video frame rate is below the requested profile (187.195 < 199.0)"
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                session = bench.SharedDutSession(self.root / f"session-{deferred}", held_lease=self.lease, serial="fixture")
+                with session:
+                    fixture = self.fixture(f"warning-{deferred}")
+                    fixture.suite = "warning"
+                    queue = DeferredFiles() if deferred else None
+                    with patch.object(fixture.Camera, "finalize", return_value={"result": "CAPTURE_FAILED", "errors": [detail]}):
+                        result = fixture.execute(shared_session=session, evidence_only=True, finalizer=queue)
+                        if queue:
+                            queue.finish()
+                            result = result.result()
+                    self.return_status = deepcopy(fixture.status_value)
+                    self.assertEqual(result["result"], "INCOMPLETE", result)
+                    self.assertEqual(result["restoration"], "verified")
+                    self.assertEqual(result["cleanup_errors"], [])
+                    self.assertEqual(result["error"], detail)
+
     def test_eligible_cases_register_on_natural_boot_before_controlled_source(self):
         for suite in ("warning", "jbv1", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
             with self.subTest(suite=suite):

@@ -53,6 +53,11 @@ MAINTENANCE_JOIN_SECONDS = 120
 MAINTENANCE_FAST_PROBE_SECONDS = .5
 IDLE_CAMERA_RECIPE_SUITES = frozenset(("warning", "jbv1", "jbv1-dut-reset",
                                       "jbv1-multiple-alerts", "jbv1-dark-display"))
+RECIPE_CAMERA_POLICY = "on_recipe_normal_boot_v1"
+
+
+def camera_failure_detail(receipt):
+    return "; ".join(receipt.get("errors") or ()) or "Camera evidence did not finalize successfully"
 
 
 def recoverable_readback(error):
@@ -377,6 +382,8 @@ class SharedDutSession:
             "initial_status": deepcopy(current),
             "source_child": self.cache["directory"] if self.cache else None,
             "source_journal_sha256": self.cache["journal_sha256"] if self.cache else None}
+        if self.cache is None and runner.args.suite == "warning":
+            runner.plan["shared_session"]["camera_admission_policy"] = RECIPE_CAMERA_POLICY
 
     def baseline(self, runner, maintenance):
         if self.cache is None:
@@ -751,7 +758,7 @@ class Runner:
         after = self.status()
         if any(after.get(key) != actual.get(key) for key in keys):
             raise BehaviorFailure("DUT boot or runtime configuration changed during idle camera registration")
-        self.plan["camera_admission"] = {"policy": "on_recipe_normal_boot_v1", "suite": self.args.suite,
+        self.plan["camera_admission"] = {"policy": RECIPE_CAMERA_POLICY, "suite": self.args.suite,
             "normal_status": actual, "started_ns": started, "completed_ns": time.monotonic_ns()}
         atomic_json(self.directory / "observations.json", self.plan)
 
@@ -1333,7 +1340,9 @@ class Runner:
             initial_status = current
             if shared is not None:
                 shared.attach(self, current)
-                if needs_camera and current["mode"] == "normal":
+                # Warning registers the idle panel on the Drive boot used for
+                # replay. Admission and settings setup need no camera recording.
+                if needs_camera and current["mode"] == "normal" and self.args.suite != "warning":
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
                     self.camera.start()
@@ -1480,7 +1489,7 @@ class Runner:
                         completed, after_recording=restore_once)) or {}
                     self.plan["capture_completed"] = capture.get("result") == "CAPTURED" and completed
                     if capture.get("result") != "CAPTURED":
-                        error = error or "Camera evidence did not finalize successfully"
+                        error = error or camera_failure_detail(capture)
                 self.capture_finished = True
                 cleanup("capture record", lambda: atomic_json(self.directory / "observations.json", self.plan))
             # Covers failed admission and a recorder failure before the hook.
@@ -1509,7 +1518,7 @@ class Runner:
                 capture = self.camera.finalize()
                 self.plan["capture_completed"] = capture.get("result") == "CAPTURED" and completed
                 if capture.get("result") != "CAPTURED":
-                    error = error or "Camera evidence did not finalize successfully"
+                    error = error or camera_failure_detail(capture)
             except Exception as exc:
                 self.plan["capture_completed"] = False
                 error = error or f"Camera file finalization incomplete: {exc}"

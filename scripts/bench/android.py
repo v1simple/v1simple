@@ -42,6 +42,16 @@ class AndroidReadTimeout(AndroidError):
     """Timeout in a known observation command, never a UI control."""
 
 
+class AndroidForegroundChangedBeforeControl(AndroidError):
+    """The final foreground check changed before controller dispatch."""
+
+    def __init__(self, snapshot: UiSnapshot, foreground: str, host_end_ns: int):
+        self.snapshot = snapshot
+        self.foreground = foreground
+        self.host_end_ns = host_end_ns
+        super().__init__("Android foreground changed before semantic control")
+
+
 class AndroidControlTargetMissing(AndroidError):
     """The pre-dispatch snapshot contained no matching control."""
 
@@ -1522,7 +1532,7 @@ class AndroidDevice:
             if self._boot_id(deadline) != snapshot.boot_id:
                 raise AndroidError("Android session changed before semantic control")
         if foreground != snapshot.foreground_activity:
-            raise AndroidError("Android session changed before semantic control")
+            raise AndroidForegroundChangedBeforeControl(snapshot, foreground, self._clock_ns())
         digest = self._observer_identity(deadline)
         if digest != snapshot.observer_apk_sha256:
             raise AndroidError("Android helper identity changed before semantic control")

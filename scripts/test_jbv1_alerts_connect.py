@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 import hashlib
+import json
 import tempfile
 import time
 import unittest
@@ -76,7 +77,7 @@ class InitialConnectTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        fake = fixtures.FakeAdb()
+        self.fake = fake = fixtures.FakeAdb()
         fake.foregrounds = [fixtures.FOREGROUND.replace("example.app", alerts.PACKAGE)]
         fake.xml = (fixtures.XML.replace("example.app", alerts.PACKAGE)
                     .replace("id/mute", "id/btConnect").replace('text="Mute"', 'text="Connect"'))
@@ -98,6 +99,104 @@ class InitialConnectTests(unittest.TestCase):
                                    read_fields=alerts.read_alert_fields)
         driver.observe("initial_main")
         return driver
+
+    def before_dispatch(self, *, changed="com.zui.launcher/.drawer.DrawerLauncher",
+                        launcher=None, after_launch=None, responses=None):
+        token = alerts.SELECTED_APP_BUILD.set(("2026.11.30", "2026113000"))
+        self.addCleanup(alerts.SELECTED_APP_BUILD.reset, token)
+        driver = self.setup_driver([{}, {}] if responses is None else responses)
+        main = self.fake.foregrounds[0]
+        # A complete, valid Main snapshot, then the foreground changes on
+        # the final check before a controller request can be constructed.
+        self.fake.foregrounds = [main, main, fixtures.FOREGROUND.replace("example.app/.MainActivity", changed), main]
+        self.fake.uptimes[:0] = ["20.00 0", "20.25 0"]
+        driver.device.launch = Mock()
+        read = driver.device.snapshot
+        snapshots = []
+
+        def snapshot(**kwargs):
+            if len(snapshots) == 1:
+                now = time.monotonic_ns()
+                fields = {"foreground_activity": changed, "host_start_ns": now, "host_end_ns": now,
+                          "nodes": (), "raw_xml": "<hierarchy/>", **(launcher or {})}
+                row = replace(snapshots[0], **fields)
+            else:
+                row = read(**kwargs)
+                if len(snapshots) == 2 and after_launch:
+                    row = replace(row, **after_launch)
+            snapshots.append(row)
+            return row
+
+        driver.device.snapshot = snapshot
+        return driver
+
+    def test_connect_foreground_changed_before_dispatch_uses_fresh_button_once(self):
+        driver = self.before_dispatch()
+        deadline = time.monotonic_ns() + 60*alerts.NS
+        first = alerts._first_connect(driver, deadline)
+        self.assertEqual(len(self.requests), 1)
+        driver.device.launch.assert_called_once_with(alerts.PACKAGE)
+        change = json.loads((driver.directory/"initial-connect-foreground.json").read_text())
+        self.assertFalse(change["input_attempted"])
+        self.assertEqual(change["observed_foreground"], "com.zui.launcher/.drawer.DrawerLauncher")
+        self.assertTrue((driver.directory/"initial-connect-launcher.json").is_file())
+        self.assertGreater(driver.observations[-1]["host_bounds_ns"][0], change["host_end_ns"])
+        final = driver.semantic_click("final_read_connect", alerts.CONNECT)
+        proof = {"connections":[{"action":first, "deadline_ns":deadline}, {"action":final, "deadline_ns":deadline}],
+                 "android_actions":driver.actions, "android_observations":driver.observations}
+        rows = alerts._raw_observations(self.root, proof)
+        self.assertEqual(alerts._verify_connect_inputs(self.root, proof, rows), proof["connections"])
+        self.assertEqual(len(self.requests), 2)
+
+    def test_connect_pre_dispatch_change_refuses_wrong_session_or_screen(self):
+        for args in ({"changed":"other/.Screen"}, {"changed":alerts.PACKAGE+"/.V1Screen"},
+                     {"launcher":{"boot_id":"changed"}}, {"launcher":{"observer_apk_sha256":"b"*64}},
+                     {"launcher":{"foreground_activity":"other/.Screen"}}, {"launcher":{"host_start_ns":1}},
+                     {"after_launch":{"boot_id":"changed"}}, {"after_launch":{"observer_apk_sha256":"b"*64}},
+                     {"after_launch":{"foreground_activity":alerts.PACKAGE+"/.V1Screen"}},
+                     {"after_launch":{"host_start_ns":1}}):
+            with self.subTest(args=args):
+                driver = self.before_dispatch(**args)
+                with self.assertRaises((alerts.Incomplete, alerts.AndroidError)):
+                    alerts._first_connect(driver, time.monotonic_ns()+60*alerts.NS)
+                self.assertEqual(self.requests, [])
+                self.assertEqual(driver.device.launch.call_count, int("after_launch" in args))
+
+    def test_connect_before_dispatch_is_bounded_by_enrollment_and_prior_input(self):
+        for case in ("old_app", "prior_action", "previous_launch", "expired", "wrong_observer"):
+            with self.subTest(case=case):
+                driver = self.before_dispatch()
+                deadline = time.monotonic_ns()+60*alerts.NS
+                if case == "old_app":
+                    token = alerts.SELECTED_APP_BUILD.set(("2026.11.04", "2026110400"))
+                    self.addCleanup(alerts.SELECTED_APP_BUILD.reset, token)
+                elif case == "prior_action":
+                    driver.actions.append({"kind":"connect"})
+                elif case == "previous_launch":
+                    (driver.directory/"initial-connect-launcher.json").touch()
+                elif case == "expired":
+                    deadline = time.monotonic_ns()-1
+                else:
+                    driver.observations[0]["observer_apk_sha256"] = "b"*64
+                with self.assertRaises(alerts.AndroidForegroundChangedBeforeControl):
+                    alerts._first_connect(driver, deadline)
+                self.assertEqual(self.requests, [])
+                driver.device.launch.assert_not_called()
+
+    def test_second_foreground_change_stops_without_clicking(self):
+        driver = self.before_dispatch()
+        self.fake.foregrounds[-1:] = self.fake.foregrounds[:3]
+        with self.assertRaises(alerts.AndroidForegroundChangedBeforeControl):
+            alerts._first_connect(driver, time.monotonic_ns()+60*alerts.NS)
+        self.assertEqual(self.requests, [])
+        driver.device.launch.assert_called_once_with(alerts.PACKAGE)
+
+    def test_connect_after_pre_dispatch_change_never_repeats_uncertain_input(self):
+        driver = self.before_dispatch(responses=[{"lost_reply":True}])
+        with self.assertRaises(AndroidControlError):
+            alerts._first_connect(driver, time.monotonic_ns()+60*alerts.NS)
+        self.assertEqual(len(self.requests), 1)
+        driver.device.launch.assert_called_once_with(alerts.PACKAGE)
 
     def test_fresh_connect_retains_zero_input_and_both_accepted_buttons(self):
         driver = self.setup_driver([NO_INPUT, {}, {}])

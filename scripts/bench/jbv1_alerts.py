@@ -18,7 +18,8 @@ import re
 import time
 from types import SimpleNamespace
 
-from android import AndroidControlError, AndroidDevice, AndroidError, AndroidObservationDeadline, OBSERVER_VERSION, parse_ui
+from android import (AndroidControlError, AndroidDevice, AndroidError, AndroidForegroundChangedBeforeControl,
+                     AndroidObservationDeadline, OBSERVER_VERSION, parse_ui)
 from behavior_state import Incomplete, atomic_json
 from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE, SUPPORTED_VERSION as SUPPORTED_VERSION, _admit, _bounds,
                   _disconnected_main, _identity, _prepare_awake, _pump, _require_pass, close_returned_main, wait_for_main,
@@ -610,6 +611,25 @@ def _verify_connect_refusal(directory, action, rows):
 def _first_connect(driver, deadline):
     try:
         return driver.semantic_click("connect", CONNECT)
+    except AndroidForegroundChangedBeforeControl as exc:
+        # No controller was invoked. Confirm the launcher independently
+        # before reopening Main, never reuse the old button selection.
+        previous = exc.snapshot
+        observer = previous.observer_apk_sha256
+        atomic_json(driver.directory/"initial-connect-foreground.json", {
+            "input_attempted": False, "host_end_ns": exc.host_end_ns, "boot_id": previous.boot_id,
+            "expected_foreground": previous.foreground_activity, "observed_foreground": exc.foreground})
+        if (driver.actions or not driver.observations or exc.foreground != "com.zui.launcher/.drawer.DrawerLauncher"
+                or not _disconnected_main(previous) or previous.boot_id != driver.boot_id
+                or not observer or observer != driver.observations[0].get("observer_apk_sha256")
+                or time.monotonic_ns() >= deadline):
+            raise
+        launcher = driver.device.snapshot(deadline_ns=deadline)
+        if (launcher.host_start_ns < exc.host_end_ns or launcher.foreground_activity != exc.foreground
+                or launcher.boot_id != driver.boot_id or launcher.observer_apk_sha256 != observer
+                or time.monotonic_ns() >= deadline or not driver.reopen_initial_main(launcher)):
+            raise
+        after = time.monotonic_ns()
     except AndroidControlError as exc:
         if (len(driver.actions) != 1 or exc.code != "controller_rejected_or_uncertain"
                 or exc.control_receipt.get("control_error") != "foreground_package_changed"):
@@ -618,16 +638,15 @@ def _first_connect(driver, deadline):
         _verify_connect_refusal(driver.directory, first, driver.observations)
         if time.monotonic_ns() >= deadline:
             raise Incomplete("initial Connect expired after a refused input")
-    # A refusal can race Main exiting to the launcher. Waiting on that
-    # screen alone will never bring the Connect button back.
-    after = first["host_bounds_ns"][1]
+        after = first["host_bounds_ns"][1]
+        observer = first["control_receipt"]["observer_apk_sha256"]
     last = "no fresh foreground observation"
 
     def ready(snapshot):
         nonlocal after, last
         if snapshot.boot_id != driver.boot_id:
             raise Incomplete("Android rebooted after the first Connect admission")
-        if snapshot.observer_apk_sha256 != first["control_receipt"]["observer_apk_sha256"]:
+        if snapshot.observer_apk_sha256 != observer:
             raise Incomplete("Android observer changed after the first Connect admission")
         if snapshot.host_start_ns < after or time.monotonic_ns() >= deadline:
             raise Incomplete("Initial Connect lacks a fresh observation inside its original deadline")

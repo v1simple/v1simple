@@ -3024,6 +3024,63 @@ void test_profile_delete_reconciliation_clears_all_slots_and_survives_reload() {
     TEST_ASSERT_EQUAL_STRING("", reloaded.get().slot2_comfort.profileName.c_str());
 }
 
+void test_delete_clears_only_dependent_volume_overrides_before_reassignment() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(storage));
+    SettingsManager manager(storage, profiles);
+    makeCurrentV21Source(manager.mutableSettings());
+    for (const char* name : {"Road", "City"}) {
+        V1Profile profile(name);
+        profile.detector.volumePolicy = V1VolumePolicy::Temporary;
+        profile.detector.mainVolume = 7;
+        profile.detector.mutedVolume = 2;
+        TEST_ASSERT_TRUE(profiles.saveProfile(profile).success);
+    }
+    for (int index = 0; index < 3; ++index) {
+        auto slot = manager.mutableSettings().autoPushSlotView(index);
+        slot.config.profileName = index == 1 ? "City" : "Road";
+        slot.volumeOverride = true;
+        slot.volume = 6;
+        slot.muteVolume = 2;
+        slot.darkModeOverride = slot.darkMode = true;
+        slot.alertPersist = 4;
+    }
+    TEST_ASSERT_TRUE(manager.saveDeferredBackup());
+
+    mock_preferences::set_fail_writes_for_key(kNvsSlot0VolumeOverride);
+    const auto failed = manager.deleteProfileAndReferences("Road");
+    mock_preferences::set_fail_writes_for_key(nullptr);
+    TEST_ASSERT_FALSE(failed.success());
+    TEST_ASSERT_TRUE(manager.getSlotVolumeOverride(0));
+    TEST_ASSERT_EQUAL_STRING("Road", manager.getSlot(0).profileName.c_str());
+
+    TEST_ASSERT_TRUE(manager.deleteProfileAndReferences("Road").success());
+    SettingsManager reloaded(storage, profiles);
+    reloaded.load();
+    for (int index : {0, 2}) {
+        const auto slot = reloaded.get().autoPushSlotView(index);
+        TEST_ASSERT_EQUAL_STRING("", slot.config.profileName.c_str());
+        TEST_ASSERT_FALSE(slot.volumeOverride);
+        TEST_ASSERT_EQUAL_UINT8(0xFF, slot.volume);
+        TEST_ASSERT_EQUAL_UINT8(0xFF, slot.muteVolume);
+        TEST_ASSERT_TRUE(slot.darkModeOverride && slot.darkMode);
+        TEST_ASSERT_EQUAL_UINT8(4, slot.alertPersist);
+    }
+    TEST_ASSERT_EQUAL_STRING("City", reloaded.getSlot(1).profileName.c_str());
+    TEST_ASSERT_TRUE(reloaded.getSlotVolumeOverride(1));
+    TEST_ASSERT_EQUAL_UINT8(6, reloaded.getSlotVolume(1));
+    TEST_ASSERT_EQUAL_UINT8(2, reloaded.getSlotMuteVolume(1));
+
+    TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
+    AutoPushSlotUpdate assign;
+    assign.slot = 0;
+    assign.hasProfileName = true;
+    assign.profileName = "Road";
+    TEST_ASSERT_TRUE(reloaded.applyAutoPushSlotUpdatePersisted(assign).success);
+    TEST_ASSERT_FALSE(reloaded.getSlotVolumeOverride(0));
+}
+
 void verify_healthy_nvs_recovers_referenced_profile(bool usePreviousBackup) {
     fs::FS fs(g_tempRoot);
     storage.setFilesystem(&fs, true);
@@ -9171,6 +9228,7 @@ int main() {
     RUN_TEST(test_v18_backup_eight_segment_theme_collapses_to_six);
     RUN_TEST(test_v19_backup_direct_colors_win_over_compatibility_shadow);
     RUN_TEST(test_profile_delete_reconciliation_clears_all_slots_and_survives_reload);
+    RUN_TEST(test_delete_clears_only_dependent_volume_overrides_before_reassignment);
     RUN_TEST(test_healthy_nvs_recovers_referenced_profile_from_primary_backup);
     RUN_TEST(test_healthy_nvs_recovers_referenced_profile_from_previous_backup);
     RUN_TEST(test_setter_first_nvs_recovery_completes_profile_reconciliation_before_mutation);

@@ -503,6 +503,33 @@ describe('autopush route page', () => {
         unmount();
     });
 
+    it('edits an unassigned slot without changing a volume override left by an older deletion', async () => {
+        const stored = baseline();
+        const override = { profile: '', volumeConfigured: true, volume: 6, muteVolume: 2 };
+        Object.assign(stored.slots[0], override);
+        const fetchMock = installDefaultFetch([], stored);
+        const { unmount } = render(Page);
+        await fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+        const main = screen.getByLabelText('Main volume (0–9)');
+        const save = screen.getByRole('button', { name: 'Save slot' });
+        await fireEvent.input(main, { target: { value: '5' } });
+        await fireEvent.click(save);
+        expect(await screen.findByText(/Choose a profile with Temporary/)).toBeInTheDocument();
+        expect(fetchMock.mock.calls.some(([url]) => url === '/api/autopush/slot')).toBe(false);
+
+        await fireEvent.input(main, { target: { value: '6' } });
+        await fireEvent.input(screen.getByLabelText('Slot name'), { target: { value: 'City' } });
+        await fireEvent.input(screen.getByLabelText('Alert persistence value (seconds)'), { target: { value: '5' } });
+        await fireEvent.click(save);
+        await screen.findByText('Slot saved!');
+        const [, init] = fetchMock.mock.calls.find(([url]) => url === '/api/autopush/slot');
+        expect(Object.fromEntries(init.body)).toEqual({
+            slot: '0', profile: '', expectedProfile: '', clearProfile: 'true', name: 'CITY', alertPersist: '5'
+        });
+        expect(stored.slots[0]).toMatchObject({ ...override, name: 'CITY', alertPersist: 5 });
+        unmount();
+    });
+
     it('keeps Apply unavailable with the other slot controls until migration completes', async () => {
         const fetchMock = installDefaultFetch([
             maintenanceStatus,

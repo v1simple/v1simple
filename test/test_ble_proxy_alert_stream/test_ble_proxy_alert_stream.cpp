@@ -1149,8 +1149,63 @@ void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency()
   }
 }
 
+static void writeStart(StreamFixture &f) {
+    f.input.setValue(kV1AlertStartRequest, sizeof(kV1AlertStartRequest));
+    f.writer.onWrite(&f.input, f.phone);
+    mockMillis += 15;
+    TEST_ASSERT_EQUAL_INT(1, f.client.processPhoneCommandQueue());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(kV1AlertStartRequest, f.remote.lastWriteValue().data(),
+                                  sizeof(kV1AlertStartRequest));
+}
+
+enum class Rejection { None, EarlierParsed, EarlierQueued, Current };
+
+static void exerciseStart(Rejection rejection) {
+    StreamFixture f;
+    // The fixture already sent one local request, then attached the phone.
+    TEST_ASSERT_EQUAL_UINT32(1, f.starts);
+    const auto nack = f.frame(PACKET_ID_RESP_REQUEST_NOT_PROCESSED, {PACKET_ID_REQ_START_ALERT});
+    mockMillis += 50;
+    if (rejection == Rejection::EarlierParsed || rejection == Rejection::EarlierQueued) {
+        f.detailedStream = false;
+        f.enqueue(nack);
+        if (rejection == Rejection::EarlierParsed) {
+            f.present();
+            f.feedDisplay();
+        }
+    }
+    // Production processes phone writes in processBleRuntime before draining
+    // receive notifications in processBleQueue (runtime_coordinator.h).
+    writeStart(f);
+    const auto before = f.starts;
+    TEST_ASSERT_EQUAL_UINT32(2, before);
+    if (rejection == Rejection::EarlierQueued) f.present();
+    if (rejection == Rejection::Current) {
+        f.detailedStream = false;
+        f.deliver(PACKET_ID_RESP_REQUEST_NOT_PROCESSED, {PACKET_ID_REQ_START_ALERT});
+    }
+    mockMillis += 25;
+    f.feedDisplay();
+    if (f.detailedStream) f.alert();
+    const bool recovery = f.client.needsAlertDataStartRecovery();
+    TEST_ASSERT_TRUE(f.connection.process(mockMillis));
+    printf("rejection=%d recovery=%d additional_STARTs=%u after=25ms active=%d rows=%zu\n",
+           int(rejection), int(recovery), f.starts - before, f.detailedStream, f.parser.getAlertCount());
+    TEST_ASSERT_EQUAL_UINT32(rejection == Rejection::Current ? 1 : 0, f.starts - before);
+    TEST_ASSERT_EQUAL(rejection == Rejection::Current, recovery);
+}
+
+void test_no_rejection() { exerciseStart(Rejection::None); }
+void test_previous_rejection_processed_before_latest_start() { exerciseStart(Rejection::EarlierParsed); }
+void test_current_rejection_needs_recovery() { exerciseStart(Rejection::Current); }
+void test_previous_rejection_queued_before_latest_start() { exerciseStart(Rejection::EarlierQueued); }
+
 int main() {
   UNITY_BEGIN();
+    RUN_TEST(test_no_rejection);
+    RUN_TEST(test_previous_rejection_processed_before_latest_start);
+    RUN_TEST(test_current_rejection_needs_recovery);
+    RUN_TEST(test_previous_rejection_queued_before_latest_start);
   RUN_TEST(test_phone_departure_and_restart_before_first_expired_paint_need_new_detail);
   RUN_TEST(test_rejected_stop_cannot_pause_a_usable_radar_table);
   RUN_TEST(test_dormant_interrupted_table_cannot_renew_at_clock_wrap_without_any_paint);

@@ -292,7 +292,11 @@
             busy = false;
             return;
         }
-        if (s.volumeConfigured && !['temporary', 'saved'].includes(selectedProfileVolumePolicy)) {
+        const base = editingBaseline;
+        const volumeChanged = s.volumeConfigured !== base.volumeConfigured ||
+            (s.volumeConfigured && (s.volume !== base.volume || s.muteVolume !== base.muteVolume));
+        const keepUnassignedVolume = !s.profile && !base.profile && !volumeChanged;
+        if (s.volumeConfigured && !keepUnassignedVolume && !['temporary', 'saved'].includes(selectedProfileVolumePolicy)) {
             message = { type: 'error', text: 'Choose a profile with Temporary or Save on V1 volume policy before overriding volume' };
             busy = false;
             return;
@@ -305,15 +309,13 @@
         message = { type: 'info', text: 'Saving slot...' };
         // Send only intentional changes. A stale tab must not roll back unrelated
         // settings. Firmware requires profile and validates its previous assignment.
-        const base = editingBaseline;
         const expected = { profile: s.profile };
         if (s.name !== base.name) expected.name = s.name.replace(/[a-z]/g, (letter) => letter.toUpperCase());
         for (const field of ['color', 'alertPersist', 'priorityArrowOnly']) {
             if (s[field] !== base[field]) expected[field] = s[field];
         }
         // Each override and its values form one unit in the device API.
-        if (s.volumeConfigured !== base.volumeConfigured ||
-            (s.volumeConfigured && (s.volume !== base.volume || s.muteVolume !== base.muteVolume))) {
+        if (volumeChanged) {
             expected.volumeConfigured = s.volumeConfigured;
             if (s.volumeConfigured) {
                 expected.volume = s.volume;

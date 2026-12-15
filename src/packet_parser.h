@@ -155,6 +155,7 @@ class PacketParser {
     size_t alertCount_;
     uint32_t alertLifetime_ = 0;
     uint32_t manualMuteLifetime_ = 0;
+    uint32_t manualMuteTargetIngress_ = 0;
     AlertData lastRenderableAlert_;
     ClearedV1Alert clearedAlert_;
     bool displayRadarActive_ = false;
@@ -196,6 +197,7 @@ class PacketParser {
                        uint32_t ingressSequence, bool receivedAfterPhoneStop = false);
     void observeRadarDisplay(uint32_t nowMs);
     bool displayExcludesPriorityBand() const;
+    bool radarDisplayFollowsTable(uint32_t tableMs, uint32_t tableIngress) const;
     void retireStoppedAllBogeysAlerts(const uint8_t* payload, uint32_t nowMs);
     bool parseDisplayData(const uint8_t* payload, size_t length);
     bool parseAlertData(const uint8_t* payload, size_t length, uint32_t nowMs, uint32_t ingress);

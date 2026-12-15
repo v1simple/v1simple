@@ -126,8 +126,13 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // the speed override, and discard any unsent fade from the old episode.
     if (volumeFade && parser_ && (speedVolActive_ || pendingSpeedVolRestoreVol_ != 0xFF)) {
         const bool alertEnded = consumeFadeAlertEnd();
-        if (!parser_->hasCurrentAlertDetails() || alertEnded) {
-            const VolumeFadeAction cleared = volumeFade->releaseClearedAlert();
+        const bool clearedAlert = alertEnded || !parser_->hasCurrentAlertDetails();
+        // On release, a new priority must get the driver's pair immediately.
+        // Do not first send (and wait for) the previous priority's fade level.
+        AlertData priority;
+        if (clearedAlert || (!wantsActive && parser_->getRenderablePriorityAlert(priority) &&
+                             volumeFade->releasesForPriority(priority.frequency, priority.band == BAND_LASER))) {
+            const VolumeFadeAction cleared = volumeFade->releaseToSpeed(clearedAlert);
             if (ble_->commandInFlight(V1CommandOwner::VolumeFade)) ble_->cancelCommand(V1CommandOwner::VolumeFade);
             pendingFadeAction_ = false;
             fadeWriteRevision_ = 0;

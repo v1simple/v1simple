@@ -32,6 +32,7 @@ class BleAlertDataRequestGate {
         }
         sessionGeneration_ = sessionGeneration;
         lastSuccessfulSendMs_ = sentAtMs;
+        lastSuccessfulSendIngress_ = ingressBoundary;
         hasSuccessfulSend_ = true;
         stopCount_ = 0;
         compacted_ = {};
@@ -112,7 +113,10 @@ class BleAlertDataRequestGate {
         return ingress != 0 && static_cast<int32_t>(ingress - boundary) > 0;
     }
 
-    void invalidate(uint32_t sessionGeneration) {
+    void invalidate(uint32_t sessionGeneration, uint32_t ingress = 0) {
+        // A queued rejection can precede a newer phone START even when it
+        // reaches the parser later. Preserve the newer send's retry interval.
+        if (ingress && !follows(ingress, lastSuccessfulSendIngress_)) return;
         if (hasSuccessfulSend(sessionGeneration)) hasSuccessfulSend_ = false;
     }
 
@@ -131,6 +135,7 @@ class BleAlertDataRequestGate {
     static constexpr size_t kMaxStopReceipts = 16;
     uint32_t sessionGeneration_ = 0;
     uint32_t lastSuccessfulSendMs_ = 0;
+    uint32_t lastSuccessfulSendIngress_ = 0;
     std::array<Stop, kMaxStopReceipts> stops_{};
     CompactedStops compacted_{};
     size_t stopCount_ = 0;

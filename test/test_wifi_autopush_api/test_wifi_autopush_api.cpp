@@ -454,6 +454,25 @@ void test_profile_owned_slot_save_rejects_volume_override_without_profile_policy
     }
 }
 
+void test_unassigned_slot_edit_preserves_an_existing_volume_override() {
+    WebServer server(80);
+    FakeRuntime fake;
+    fake.profileOwned = true;
+    const auto save = [&](const char* body) {
+        WifiAutoPushApiService::handleApiSlotSaveBody(
+            server, makeRuntime(fake), reinterpret_cast<const uint8_t*>(body), strlen(body),
+            alwaysAllow, nullptr);
+        return server.lastStatusCode;
+    };
+    // Slot 1 models an older deletion that left the volume pair in place.
+    TEST_ASSERT_EQUAL_INT(200, save("slot=1&profile=&expectedProfile=&clearProfile=true&name=CITY&alertPersist=5"));
+    TEST_ASSERT_TRUE(fake.update.hasName && fake.update.hasAlertPersist);
+    TEST_ASSERT_FALSE(fake.update.hasVolumeConfigured || fake.update.hasVolume || fake.update.hasMuteVolume);
+    TEST_ASSERT_EQUAL_INT(409, save("slot=1&profile=&clearProfile=true&volumeConfigured=true&volume=5&muteVol=2"));
+    TEST_ASSERT_EQUAL_INT(409, save("slot=1&profile=&expectedProfile=ROAD&clearProfile=true&name=STALE"));
+    TEST_ASSERT_EQUAL_INT(1, fake.updateCalls);
+}
+
 void test_profile_owned_slot_save_rejects_incomplete_modifiers_without_mutation() {
     for (const char* field : {"volumeConfigured", "darkModeConfigured"}) {
         WebServer server(80);
@@ -910,6 +929,7 @@ int main() {
     RUN_TEST(test_profile_owned_slot_save_accepts_only_assignment_and_slot_overlays);
     RUN_TEST(test_profile_owned_slot_save_accepts_explicit_volume_and_dark_modifiers);
     RUN_TEST(test_profile_owned_slot_save_rejects_volume_override_without_profile_policy);
+    RUN_TEST(test_unassigned_slot_edit_preserves_an_existing_volume_override);
     RUN_TEST(test_profile_owned_slot_save_rejects_incomplete_modifiers_without_mutation);
     RUN_TEST(test_profile_owned_slot_save_clears_disabled_modifiers);
     RUN_TEST(test_slot_save_rejects_non_roundtrippable_display_name_without_mutation);

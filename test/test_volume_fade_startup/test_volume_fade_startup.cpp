@@ -1902,8 +1902,61 @@ void test_speed_restore_accepts_fresh_canonical_pair_arriving_inside_send() {
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 
+void checkSpeedReleasePriority(bool changed, bool echo, bool applyZero = false) {
+    SpeedFadeRuntime runtime;
+    runtime.dropDuringFade(); // Main 6/2, faded 1/2, low speed 0/2.
+    if (applyZero) {
+        TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(0, 3));
+        volume(0, 3, 15050);
+    }
+    const int before = ble.setVolumeCalls;
+    auto frame = [&](uint32_t t, float speed, bool second) {
+        if (second) {
+            feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0x00, 0x22, 0x80}, t);
+        } else {
+            alert(t);
+        }
+        AlertData priority;
+        TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+        TEST_ASSERT_EQUAL_UINT16(second ? 35500 : 34700, priority.frequency);
+        runtime.speed.update(speed, true, t);
+        const int writes = ble.setVolumeCalls;
+        TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({t, true, false}));
+        if (echo && ble.setVolumeCalls != writes)
+            feed(PACKET_ID_RESP_ALL_VOLUME, {ble.lastVolume, ble.lastMuteVolume, 6, 2}, t);
+    };
+    for (unsigned t = 15100; t < 17000; t += 100) frame(t, 10, changed);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    const int expected = applyZero ? 0 : (changed ? 6 : 1);
+    for (unsigned t = 17000; t <= 19000; t += 100) {
+        frame(t, 35, changed);
+        TEST_ASSERT_GREATER_THAN_INT(before, ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(expected, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(applyZero ? 3 : 2, ble.lastMuteVolume);
+    }
+    if (echo && changed && !applyZero) {
+        TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
+        frame(19100, 35, true); // Two seconds since the confirmed restore.
+        TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+        frame(19200, 35, false); // Original priority already heard in this encounter.
+        TEST_ASSERT_EQUAL_INT(before + 2, ble.setVolumeCalls);
+        runtime.step(19300, 35, false);
+        TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    }
+}
+
+void test_speed_release_new_priority_restores_first_then_rearms() { checkSpeedReleasePriority(true, true); }
+void test_speed_release_retries_driver_pair_for_new_priority() { checkSpeedReleasePriority(true, false); }
+void test_speed_release_retries_fade_for_unchanged_priority() { checkSpeedReleasePriority(false, false); }
+void test_speed_release_preserves_new_zero_over_new_priority() { checkSpeedReleasePriority(true, true, true); }
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_speed_release_new_priority_restores_first_then_rearms);
+    RUN_TEST(test_speed_release_retries_driver_pair_for_new_priority);
+    RUN_TEST(test_speed_release_retries_fade_for_unchanged_priority);
+    RUN_TEST(test_speed_release_preserves_new_zero_over_new_priority);
     RUN_TEST(test_pre_restore_manual_packet_parsed_late_does_not_retire_speed_recovery);
     RUN_TEST(test_new_quiet_writer_retires_speed_restore_before_detector_echo);
     RUN_TEST(test_failed_new_writer_does_not_cancel_speed_recovery);

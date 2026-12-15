@@ -32,6 +32,7 @@ void PacketParser::markAlertStreamDiscontinuous() {
 void PacketParser::resetAlertState() {
     ++alertLifetime_;
     ++manualMuteLifetime_;
+    manualMuteTargetIngress_ = 0;
     lastRenderableAlert_ = AlertData{};
     clearedAlert_.alert = AlertData{};
     ++clearedAlert_.revision;
@@ -199,6 +200,15 @@ bool PacketParser::displayExcludesPriorityBand() const {
     // strength cannot identify a particular emitter or prove a row obsolete.
     const Band physicalBand = rowBand == BAND_KU ? BAND_K : rowBand;
     return !(displayState_.activeBands & physicalBand);
+}
+
+bool PacketParser::radarDisplayFollowsTable(uint32_t tableMs, uint32_t tableIngress) const {
+    if (!displayRadarActive_) return false;
+    // A split table belongs to its first fragment. The latest display
+    // observation carries the same receipt as its lamps, even within one ms.
+    const uint32_t displayIngress = displayOnObservation_.ingressSequence;
+    if (displayIngress && tableIngress) return static_cast<int32_t>(displayIngress - tableIngress) > 0;
+    return static_cast<int32_t>(radarDisplayAtMs_ - tableMs) > 0;
 }
 
 void PacketParser::observeRadarDisplay(uint32_t nowMs) {
@@ -376,10 +386,18 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         // before advancing the revision observed by downstream consumers.
         // Laser is not present in the radar-only table, so keep its
         // InfDisplayData direction while clearing the radar rows.
-        if (!hasDisplayLaserAlert()) {
-            displayState_.arrows = DIR_NONE;
+        if (radarDisplayFollowsTable(nowMs, ingress)) {
+            // The clear ends the earlier touch episode. Keep the newer lamp
+            // and its arrows, including a tap first acquired after this clear.
+            if (!ingress || !manualMuteTargetIngress_ ||
+                static_cast<int32_t>(ingress - manualMuteTargetIngress_) >= 0) {
+                ++manualMuteLifetime_;
+                manualMuteTargetIngress_ = displayOnObservation_.ingressSequence;
+            }
+        } else {
+            if (!hasDisplayLaserAlert()) displayState_.arrows = DIR_NONE;
+            displayRadarActive_ = false;
         }
-        displayRadarActive_ = false;
         publishedAlertIngress_ = ingress;
         resetAlertStateAt(nowMs, ingress);
         recordAlertTableReceipt(nowMs);
@@ -648,7 +666,7 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
     // New detail can lead the next display packet. A long table assembled
     // after a newer conflicting display still carries its original receipt time.
     radarTableContradicted_ = displayExcludesPriorityBand() &&
-                              static_cast<int32_t>(radarDisplayAtMs_ - tableTimestampMs) > 0;
+                              radarDisplayFollowsTable(tableTimestampMs, tableIngress);
     publishedAlertIngress_ = tableIngress;
     notifyAlertTableObserver(tableTimestampMs);
 

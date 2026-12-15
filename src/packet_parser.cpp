@@ -236,6 +236,7 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         }
         if (hadManualMuteTarget != hasManualMuteTarget()) {
             ++manualMuteLifetime_;
+            manualMuteTargetIngress_ = ingressSequence;
         }
         return parsed;
     }
@@ -259,6 +260,7 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         }
         if (hadManualMuteTarget != hasManualMuteTarget()) {
             ++manualMuteLifetime_;
+            manualMuteTargetIngress_ = ingressSequence;
         }
         return parsed;
     }

@@ -2851,6 +2851,12 @@ ProfileOperationResult SettingsManager::deleteProfileAndReferences(const String&
         V1Settings::AutoPushSlotView slot = settings_.autoPushSlotView(slotIndex);
         if (slot.config.profileName == profile.name) {
             slot.config.profileName = "";
+            // The slot editor requires an assigned profile for a volume override.
+            // Clear the pair in this same commit. Legacy slot volumes stand alone.
+            if (settings_.autoPushProfileSchemaVersion >= V1_PROFILE_V3_SCHEMA_VERSION && slot.volumeOverride) {
+                slot.volumeOverride = false;
+                slot.volume = slot.muteVolume = 0xFF;
+            }
         }
     }
     profileDeleteCommitWatermark_ = token;

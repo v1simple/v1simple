@@ -254,8 +254,114 @@ void test_same_slot_hold_duration_change_reschedules_from_original_clear() {
     }
 }
 
+// Place the rear lamp update before, during or after a split alert table.
+// The first fragment owns its order, including at the same millisecond.
+enum class LampOrder { BeforeHead, BetweenFragments, AfterTail };
+
+static void checkLampOrder(bool clear, LampOrder order, uint8_t lampBand, uint32_t offsetMs,
+                           bool seedAlert = true, bool wrap = false) {
+    DisplayRuntime r;
+    r.settings.slotAlertPersistSec[0] = 0;
+    const auto& frame = r.display.lastRenderFrame;
+    if (wrap) r.ingressSequence = UINT32_MAX - (seedAlert ? 2 : 1);
+    if (seedAlert) {
+        r.alert(9900);
+        r.present(9900);
+        TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
+    }
+    const auto priorLifetime = r.parser.manualMuteLifetime();
+    auto rearLamp = [&](uint32_t now) {
+        if (r.ingressSequence == UINT32_MAX) r.ingressSequence = 0;
+        const uint8_t image = 0x80 | lampBand;
+        r.enqueue(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, image, image, 0x0C, 4, 0x62}, now);
+        r.present(now);
+        TEST_ASSERT_TRUE(r.parser.hasDisplayRadar());
+        TEST_ASSERT_TRUE(r.parser.hasManualMuteTarget());
+    };
+
+    std::vector<uint8_t> table{0xAA, 0xD8, 0xEA, PACKET_ID_ALERT_DATA, 8};
+    std::vector<uint8_t> detail{0x11, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80}; // Ka 34.700
+    if (clear) detail.assign(7, 0);
+    table.insert(table.end(), detail.begin(), detail.end());
+    uint8_t sum = 0;
+    for (uint8_t b : table) sum += b;
+    table.push_back(sum);
+    table.push_back(0xAB);
+    auto chunk = [&](uint8_t id, size_t start, uint32_t now) {
+        std::vector<uint8_t> data{id};
+        data.insert(data.end(), table.begin() + start, table.begin() + start + 7);
+        TEST_ASSERT_TRUE(r.queue.tryOnNotify(data.data(), data.size(), 0xB4E0, r.generation,
+                                             now, ++r.ingressSequence));
+        mockMillis = now;
+        r.queue.process();
+    };
+
+    if (order == LampOrder::BeforeHead) rearLamp(10000);
+    chunk(0x12, 0, 10000);
+    TEST_ASSERT_FALSE(r.queue.consumeParsedFlag());
+    if (order == LampOrder::BetweenFragments) rearLamp(10000 + offsetMs);
+    const auto beforeTailLifetime = r.parser.manualMuteLifetime();
+    chunk(0x22, 7, 10005);
+    TEST_ASSERT_TRUE(r.queue.consumeParsedFlag());
+    r.admit(10005);
+    if (order == LampOrder::AfterTail) rearLamp(10006);
+    TEST_ASSERT_EQUAL_UINT32(0, HealthCounters::inputDrops());
+    TEST_ASSERT_EQUAL_UINT32(clear ? 0 : 1, r.parser.getAlertCount());
+
+    if (order == LampOrder::BeforeHead && clear) {
+        TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, frame.primaryKind);
+        TEST_ASSERT_FALSE(r.parser.hasManualMuteTarget());
+        TEST_ASSERT_FALSE(r.parser.hasDisplayRadar());
+        return;
+    }
+    TEST_ASSERT_TRUE(r.parser.hasManualMuteTarget());
+    TEST_ASSERT_EQUAL(DIR_REAR, frame.primaryState.arrows);
+    if (!clear && (order == LampOrder::BeforeHead || lampBand == BAND_KA)) {
+        TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_LIVE, frame.primaryKind);
+        TEST_ASSERT_EQUAL_UINT32(34700, frame.v1Priority.frequency);
+    } else {
+        TEST_ASSERT_EQUAL(RenderFramePrimaryKind::V1_DISPLAY_RADAR, frame.primaryKind);
+        TEST_ASSERT_FALSE(frame.v1Priority.isValid);
+    }
+    if (clear && seedAlert) TEST_ASSERT_NOT_EQUAL(priorLifetime, r.parser.manualMuteLifetime());
+    if (clear && !seedAlert && order == LampOrder::BetweenFragments)
+        TEST_ASSERT_EQUAL_UINT32(beforeTailLifetime, r.parser.manualMuteLifetime());
+}
+
+void test_split_clear_preserves_a_newer_radar_lamp_and_retires_the_old_tap() {
+    for (uint8_t band : {BAND_K, BAND_KA}) {
+        checkLampOrder(true, LampOrder::BetweenFragments, band, 1);
+        checkLampOrder(true, LampOrder::BetweenFragments, band, 0);
+        checkLampOrder(true, LampOrder::BetweenFragments, band, 0, true, true);
+        checkLampOrder(true, LampOrder::AfterTail, band, 0);
+    }
+}
+
+void test_split_clear_keeps_a_target_first_acquired_after_the_clear() {
+    checkLampOrder(true, LampOrder::BetweenFragments, BAND_K, 1, false);
+}
+
+void test_split_ka_respects_newer_disjoint_lamp_even_with_equal_timestamps() {
+    checkLampOrder(false, LampOrder::BetweenFragments, BAND_K, 1, false);
+    checkLampOrder(false, LampOrder::BetweenFragments, BAND_K, 0, false);
+    checkLampOrder(false, LampOrder::BetweenFragments, BAND_K, 0, false, true);
+    checkLampOrder(false, LampOrder::BetweenFragments, BAND_KA, 0, false);
+    checkLampOrder(false, LampOrder::AfterTail, BAND_K, 0, false);
+}
+
+void test_newer_clear_or_detail_still_supersedes_older_lamp_at_equal_timestamps() {
+    for (uint8_t band : {BAND_K, BAND_KA}) {
+        checkLampOrder(true, LampOrder::BeforeHead, band, 0);
+        checkLampOrder(false, LampOrder::BeforeHead, band, 0, false);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_split_clear_preserves_a_newer_radar_lamp_and_retires_the_old_tap);
+    RUN_TEST(test_split_clear_keeps_a_target_first_acquired_after_the_clear);
+    RUN_TEST(test_split_ka_respects_newer_disjoint_lamp_even_with_equal_timestamps);
+    RUN_TEST(test_newer_clear_or_detail_still_supersedes_older_lamp_at_equal_timestamps);
     RUN_TEST(test_same_slot_hold_duration_change_reschedules_from_original_clear);
     RUN_TEST(test_conflicting_display_clears_both_rows_and_hold_but_later_laser_can_persist);
     RUN_TEST(test_coalesced_disjoint_display_and_table_clear_discard_old_hold);

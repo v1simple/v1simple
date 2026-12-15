@@ -199,21 +199,10 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
 
     // A new distinct threat releases fade (Valentine's Law). Radar uses
     // frequency identity; laser is its own distinct class.
-    bool isNewFrequency = freq != 0;
-    if (isNewFrequency) {
-        for (int i = 0; i < seenCount_; i++) {
-            if (seenFreqs_[i] == freq) {
-                isNewFrequency = false;
-                break;
-            }
-        }
-    }
-    const bool isNewLaser = ctx.priorityIsLaser && !seenLaser_;
-
     // If we're currently faded and a new distinct alert shows up, restore and
     // restart the fade timer.
     if ((fadeActive_ || pendingRestoreVolume_ != 0xFF) &&
-        (isNewFrequency || isNewLaser || ctx.alertEpisodeEnded)) {
+        (ctx.alertEpisodeEnded || releasesForPriority(freq, ctx.priorityIsLaser))) {
         if (originalVolume_ != 0xFF) {
             action.type = VolumeFadeAction::Type::RESTORE;
             action.restoreVolume = originalVolume_;
@@ -228,10 +217,8 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
         alertStartMs_ = now;
         fadeActive_ = false;
         commandSent_ = false;
-        if (isNewFrequency) rememberFrequency(freq);
-        if (isNewLaser) {
-            seenLaser_ = true;
-        }
+        rememberFrequency(freq);
+        if (ctx.priorityIsLaser) seenLaser_ = true;
         return action;
     }
 
@@ -264,9 +251,7 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
         }
         fadeActive_ = false;
         commandSent_ = false;
-        seenCount_ = 0;
-        nextSeenFrequency_ = 0;
-        seenLaser_ = ctx.priorityIsLaser;
+        if (ctx.priorityIsLaser) seenLaser_ = true;
         rememberFrequency(freq);
     }
 
@@ -298,18 +283,30 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
     return action;
 }
 
-VolumeFadeAction VolumeFadeModule::releaseClearedAlert() {
+bool VolumeFadeModule::releasesForPriority(uint16_t frequency, bool laser) const {
+    if (!fadeActive_ && pendingRestoreVolume_ == 0xFF) return false;
+    if (laser && !seenLaser_) return true;
+    if (!frequency) return false;
+    for (int i = 0; i < seenCount_; ++i) {
+        if (seenFreqs_[i] == frequency) return false;
+    }
+    return true;
+}
+
+VolumeFadeAction VolumeFadeModule::releaseToSpeed(bool clearedAlert) {
     VolumeFadeAction action;
     if (originalVolume_ != 0xFF && (fadeActive_ || pendingRestoreVolume_ != 0xFF)) {
         action.type = VolumeFadeAction::Type::RESTORE;
         action.restoreVolume = originalVolume_;
         action.restoreMuteVolume = originalMuteVolume_;
     }
-    reset();
+    // A new priority gets its delay after speed restore confirmation. Earlier
+    // priorities still belong to this encounter and must not sound again.
+    resetOverride(!clearedAlert);
     return action;
 }
 
-void VolumeFadeModule::resetSessionState() {
+void VolumeFadeModule::resetSessionState(bool keepPriorities) {
     alertStartMs_ = 0;
     originalVolume_ = 0xFF;
     originalMuteVolume_ = 0;
@@ -319,14 +316,15 @@ void VolumeFadeModule::resetSessionState() {
     clearedDuringRestore_ = false;
     stillReducedDuringRestore_ = false;
     lastRestoreAttemptMs_ = 0;
-    seenCount_ = 0;
-    nextSeenFrequency_ = 0;
-    seenLaser_ = false;
+    if (!keepPriorities) {
+        seenCount_ = 0;
+        nextSeenFrequency_ = 0;
+        seenLaser_ = false;
+    }
     fadeTargetVolume_ = 0xFF;
     fadeTargetMuteVolume_ = 0;
     volumeObservationKnown_ = false;
     manualChoiceActive_ = false;
-    memset(seenFreqs_, 0, sizeof(seenFreqs_));
 }
 
 void VolumeFadeModule::rememberFrequency(uint16_t frequency) {
@@ -340,7 +338,11 @@ void VolumeFadeModule::rememberFrequency(uint16_t frequency) {
 }
 
 void VolumeFadeModule::reset() {
-    resetSessionState();
+    resetOverride(false);
+}
+
+void VolumeFadeModule::resetOverride(bool keepPriorities) {
+    resetSessionState(keepPriorities);
     pendingRestoreVolume_ = 0xFF;
     restoreSent_ = false;
     pendingRestoreMuteVolume_ = 0;

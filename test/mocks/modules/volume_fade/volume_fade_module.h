@@ -64,7 +64,8 @@ public:
     bool isTracking() const { return tracking; }
     bool hasActiveVolumeOverride() const { return activeVolumeOverride; }
 
-    VolumeFadeAction releaseClearedAlert() {
+    bool releasesForPriority(uint16_t, bool) const { return false; }
+    VolumeFadeAction releaseToSpeed(bool) {
         tracking = false;
         return {};
     }

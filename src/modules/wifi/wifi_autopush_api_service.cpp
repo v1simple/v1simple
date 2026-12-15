@@ -557,7 +557,11 @@ void handleApiSlotSaveImpl(WebServer& server, const Runtime& runtime, const Exac
     }
     const bool resultingVolumeOverride = hasVolumeConfigured
         ? volumeConfigured : current.slots[slot].volumeConfigured;
-    if (profileOwned && resultingVolumeOverride &&
+    // Older deletions could leave a volume pair on an empty slot. Allow
+    // unrelated edits only while both the empty assignment and pair stay put.
+    const bool keepUnassignedVolume = !hasVolumeConfigured && profile.length() == 0 &&
+                                      current.slots[slot].profile.length() == 0;
+    if (profileOwned && resultingVolumeOverride && !keepUnassignedVolume &&
         (profile.length() == 0 || !runtime.profileHasVolumePolicy ||
          !runtime.profileHasVolumePolicy(profile, runtime.profileHasVolumePolicyCtx))) {
         server.send(409, "application/json",

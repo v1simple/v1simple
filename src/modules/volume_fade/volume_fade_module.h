@@ -73,9 +73,9 @@ class VolumeFadeModule {
     // transfers our baseline. This emits no volume command.
     bool observeVolumeOwnership(const VolumeFadeContext& ctx);
 
-    // End a cleared alert while another volume owner suppresses fade commands.
-    // That owner must carry any returned restore pair until it releases volume.
-    VolumeFadeAction releaseClearedAlert();
+    // Transfer the original pair to the speed owner on clear or new priority.
+    bool releasesForPriority(uint16_t frequency, bool laser) const;
+    VolumeFadeAction releaseToSpeed(bool clearedAlert);
 
     // Record actual delivery separately from a requested restore. Cached volume
     // cannot acknowledge a deferred command or a write from another session.
@@ -137,6 +137,7 @@ class VolumeFadeModule {
     unsigned long hintSetMs_ = 0;
     static constexpr unsigned long HINT_WINDOW_MS = 1500;
 
-    void resetSessionState();
+    void resetOverride(bool keepPriorities);
+    void resetSessionState(bool keepPriorities = false);
     void rememberFrequency(uint16_t frequency);
 };

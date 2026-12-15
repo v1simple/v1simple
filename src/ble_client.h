@@ -243,7 +243,7 @@ class V1BLEClient {
     void onV1RequestNotProcessed(uint8_t packetId, uint32_t ingressSequence = 0) {
         v1RequestFlowControl_.onRequestNotProcessed(packetId);
         if (packetId == PACKET_ID_REQ_START_ALERT) {
-            alertDataRequestGate_.invalidate(sessionGeneration());
+            alertDataRequestGate_.invalidate(sessionGeneration(), ingressSequence);
         }
         const bool alertRequest = packetId == PACKET_ID_REQ_START_ALERT || packetId == PACKET_ID_REQ_STOP_ALERT;
         const bool directWrite = alertRequest && synchronousAlertRequestId_ == packetId &&

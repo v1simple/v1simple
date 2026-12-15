@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run the native replay timing checks from the local and hosted gates.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "[macos-replay] Native macOS is required." >&2

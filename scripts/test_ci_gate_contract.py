@@ -254,6 +254,18 @@ def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:
             "the focused command and native gate must run both actual suites")
 
 
+def test_swift_cache_paths_use_the_physical_checkout() -> None:
+    # Swift can load the same cached module twice if a symlink reaches the compiler.
+    for name, consumer in (
+        ("scripts/ci-test.sh", 'ROOT_DIR="$PWD"'),
+        ("scripts/run_macos_replay_tests.sh", 'local module_cache="$PWD/'),
+        ("tools/v1replay/scripts/build.sh", 'module_cache="$PWD/'),
+    ):
+        script = (ROOT / name).read_text(encoding="utf-8")
+        require('cd -P "$(dirname "$0")/.."' in script.partition(consumer)[0] and consumer in script,
+                f"{name} must resolve the checkout before choosing a Swift module cache")
+
+
 def test_hosted_macos_checks_the_native_microphone_recorder() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     recorder_step = workflow.split("- name: Check native camera and microphone recorders", maxsplit=1)
@@ -274,6 +286,7 @@ def main() -> int:
     test_linux_failure_bundle_retains_environment_and_build_reports()
     test_hosted_browser_checks_consume_the_production_build()
     test_macos_local_and_hosted_gates_run_both_swift_suites()
+    test_swift_cache_paths_use_the_physical_checkout()
     test_hosted_macos_checks_the_native_microphone_recorder()
     print("CI gate sequencing tests: PASS")
     return 0

@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 
 python3 verify/check_publication_safety.py
 
@@ -20,7 +20,9 @@ if ! command -v xcrun >/dev/null 2>&1; then
     exit 1
 fi
 
-mkdir -p .build/module-cache
+# Use the same physical cache path as the Swift package tests.
+module_cache="$PWD/.build/module-cache"
+mkdir -p "$module_cache"
 
 # Prefer the complete Xcode toolchain when it is installed. A macOS update can
 # briefly leave the standalone Command Line Tools compiler and SDK at different
@@ -31,8 +33,8 @@ if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
     SWIFT_DRIVER=(env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc)
 fi
 
-CLANG_MODULE_CACHE_PATH=".build/module-cache" "${SWIFT_DRIVER[@]}" -O \
-    -module-cache-path ".build/module-cache" \
+CLANG_MODULE_CACHE_PATH="$module_cache" "${SWIFT_DRIVER[@]}" -O \
+    -module-cache-path "$module_cache" \
     -framework CoreBluetooth \
     -Xlinker -sectcreate \
     -Xlinker __TEXT \

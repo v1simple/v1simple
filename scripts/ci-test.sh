@@ -3,8 +3,9 @@
 
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT_DIR"
+# Swift records absolute module paths. Use one spelling even through a symlink.
+cd -P "$(dirname "$0")/.."
+ROOT_DIR="$PWD"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

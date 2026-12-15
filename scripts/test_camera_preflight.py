@@ -909,7 +909,39 @@ def test_smoke_cli_refuses_reused_directory_without_changing_owned_evidence() ->
             start.assert_not_called()
 
 
+def test_prepared_camera_is_scoped_and_rejects_changes() -> None:
+    import camera_capture
+    from contextvars import Context
+
+    with tempfile.TemporaryDirectory() as temp, patch.object(camera_capture, "recorder_command") as fallback:
+        source = Path(temp) / "camera.swift"
+        binary = Path(temp) / "recorder"
+        source.write_bytes(b"source")
+        binary.write_bytes(b"build")
+        fallback.return_value = ["swift", str(source), "--self-test-timing"]
+
+        def command() -> list[str]:
+            return camera_capture._camera_command("swift", source, "--self-test-timing")
+
+        for target in (binary, source):
+            original = target.read_bytes()
+            try:
+                with camera_capture.compiled_camera_recorder(
+                    binary, hashlib.sha256(source.read_bytes()).hexdigest(), hashlib.sha256(binary.read_bytes()).hexdigest()
+                ):
+                    assert_true(command() == [str(binary), "--self-test-timing"], "prepared recorder lost its arguments")
+                    assert_true(Context().run(command) == fallback.return_value, "another context inherited the recorder")
+                    target.write_bytes(b"changed")
+                    command()
+                    raise AssertionError("changed recorder was accepted")
+            except RuntimeError as exc:
+                assert_true("changed after preflight" in str(exc), str(exc))
+            target.write_bytes(original)
+            assert_true(command() == fallback.return_value, "recorder selection survived a failed capture")
+
+
 def main() -> int:
+    test_prepared_camera_is_scoped_and_rejects_changes()
     test_video_gain_is_configured_reported_and_validated()
     test_recorder_failure_takes_precedence_over_delayed_readiness()
     test_dynamic_fixture_records_crop_exposure_and_hash()

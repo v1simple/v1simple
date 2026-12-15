@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 import json
 import os
 import shutil
@@ -117,6 +120,30 @@ def evaluate_camera_profile_frames(preflight: bytes, video: bytes) -> dict[str, 
             f"(background median {video_stats['median']} > {median_limit})"
         ),
     }
+
+
+_compiled_recorder = ContextVar("compiled_camera_recorder", default=None)
+
+
+@contextmanager
+def compiled_camera_recorder(binary: Path, source_sha256: str, binary_sha256: str):
+    """Use a preflighted build only in the calling acquisition context."""
+    token = _compiled_recorder.set((binary, source_sha256, binary_sha256))
+    try:
+        yield
+    finally:
+        _compiled_recorder.reset(token)
+
+
+def _camera_command(swift: str, source: Path, *args: str) -> list[str]:
+    prepared = _compiled_recorder.get()
+    if prepared is None:
+        return recorder_command(swift, source, *args)
+    binary, source_digest, binary_digest = prepared
+    if (sha256(source.read_bytes()).hexdigest() != source_digest or binary.is_symlink()
+            or not binary.is_file() or sha256(binary.read_bytes()).hexdigest() != binary_digest):
+        raise RuntimeError("Camera recorder changed after preflight")
+    return [str(binary), *args]
 
 
 def prepare_camera_recorder() -> None:
@@ -583,7 +610,7 @@ class CameraCapture:
             self._require_tools()
             assert self.swift is not None
             self.log_handle = self.log_path.open("wb")
-            command = recorder_command(
+            command = _camera_command(
                 self.swift,
                 self.native_recorder,
                 "--device-name",

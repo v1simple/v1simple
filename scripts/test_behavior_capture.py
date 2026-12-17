@@ -499,6 +499,21 @@ class CaptureTests(unittest.TestCase):
                     self.jbv1_phase(session,6,sequence=8)
             self.assertFalse(session.finish(True)["lifecycle_completed"])
 
+    def test_handshake_timeout_distinguishes_process_radio_advertising_and_start(self):
+        session = self.jbv1()
+        session.log_path.write_text("Bluetooth is not powered on for this process.\n")
+        session.process.feed({"state": "session_transport", "active": False})
+        with mock.patch.object(subject.os, "write") as write:
+            with self.assertRaisesRegex(subject.CaptureError, "Bluetooth unavailable"):
+                session.release_after_idle(timeout_s=.2)
+            session.process.feed({"state": "advertising_state", "advertising": True})
+            with self.assertRaisesRegex(subject.CaptureError, "advertising observed, no active display subscription"):
+                session.release_after_idle(timeout_s=.2)
+            session.process.feed({"state": "session_transport", "active": True})
+            with self.assertRaisesRegex(subject.CaptureError, "START missing"):
+                session.release_after_idle(timeout_s=.2)
+            write.assert_not_called()
+
     def test_jbv1_readiness_and_failed_control_do_not_claim_transition(self):
         session = self.jbv1()
         session.process.feed({"state": "session_transport", "active": False})

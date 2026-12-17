@@ -186,9 +186,9 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
             raise RuntimeError("Build production web assets before requested browser tests")
 
     @contextmanager
-    def driver(self, mode="normal"):
+    def driver(self, mode="normal", *, evidence_only=False):
         with tempfile.TemporaryDirectory(prefix="behavior-profiles-") as directory, profile_server(mode) as (url, state):
-            with BrowserDriver(url, directory, timeout_ms=15000,
+            with BrowserDriver(url, directory, timeout_ms=15000, evidence_only=evidence_only,
                                channel=os.environ.get("BEHAVIOR_BROWSER_CHANNEL", "chrome")) as driver:
                 yield driver, state
 
@@ -333,6 +333,35 @@ class BuiltProfilesBrowserTests(unittest.TestCase):
             self.assertTrue(collision["browser_closed"])
             self.assertEqual(state["profiles"], before)
             self.assertEqual(len(state["posts"]), 2)
+
+    def test_capture_keeps_actual_conflict_reply_and_draft_after_one_guarded_attempt(self):
+        with self.driver("collision_busy", evidence_only=True) as (driver, state):
+            new = profile_storage_document("Temporary", "Created")
+            edited = {**new, "description": "Edited"}
+            draft = {**new, "description": "Second description"}
+            stale = driver.prepare_profile_collision(draft, ["Original"])
+            created = driver.profile_create(new, ["Original"])
+            changed = driver.profile_edit(new, edited)
+            collision = driver.profile_collision(stale)
+            for receipt in (created, changed, collision):
+                self.assertEqual(receipt["result"], "CAPTURED", receipt)
+                self.assertTrue(receipt["browser_closed"])
+                self.assertTrue((driver.artifact_dir / receipt["screenshot"]).is_file())
+            self.assertEqual(collision["post_status"], 409)
+            self.assertEqual(collision["response"]["error"], "Profile storage busy; retry")
+            self.assertIn("Failed to save: Profile storage busy; retry", collision["status_messages"])
+            self.assertEqual(collision["dialog_fields"], {"profile-name": "Temporary",
+                                                        "profile-description": "Second description"})
+            self.assertEqual(collision["readback"], edited)
+            self.assertEqual(len(state["posts"]), 3)
+
+    def test_capture_does_not_turn_a_lost_create_response_into_confirmation(self):
+        with self.driver("lost_create", evidence_only=True) as (driver, state):
+            document = profile_storage_document("Temporary", "Created")
+            result = driver.profile_create(document, ["Original"])
+            self.assertEqual(result["result"], "INCOMPLETE", result)
+            self.assertEqual(result["readback"], document)
+            self.assertEqual(len(state["posts"]), 1)
 
     def test_failed_catalog_sends_nothing(self):
         with self.driver("catalog_failure") as (driver, state):

@@ -12,7 +12,7 @@ from behavior_state import Incomplete
 from test_jbv1_background import MODEL, callback
 
 class RecipeTests(unittest.TestCase):
-    def recipe(self,*,lost_stop=False,stop_applies=True,reboot_stop=False,graceful=True,stale_return=False,finish_error=False,lost_startup=False,startup_applies=True,startup_snapshot_failure=False,readiness_failure=False):
+    def recipe(self,*,lost_stop=False,stop_applies=True,reboot_stop=False,graceful=True,stale_return=False,finish_error=False,lost_startup=False,startup_applies=True,startup_snapshot_failure=False,readiness_failure=False,evidence_only=False):
         from android import UiSnapshot,ActionResult,parse_ui
         with tempfile.TemporaryDirectory() as raw:
             root=Path(raw)
@@ -71,7 +71,9 @@ class RecipeTests(unittest.TestCase):
                     else:
                         body=node('tvJBV1info','2026.11.04 411 v4.1038')+node('tvV1C','GN2')
                         if state['phase'] in (1,3,5):
-                            body+=node('tvStatus','1')+node('tvStatus2','L')+node('tvPriorityFrequency','34.850' if state['phase']==3 and not stale_return else '34.700')+node('tvPriorityBand','Ka band')
+                            fresh=state['phase']==3 and (not stale_return or state.get('returned_once'))
+                            if state['phase']==3:state['returned_once']=True
+                            body+=node('tvStatus','1')+node('tvStatus2','L')+node('tvPriorityFrequency','34.850' if fresh else '34.700')+node('tvPriorityBand','Ka band')
                         else:body+=node('tvStatus','L')+node('tvPriorityFrequency','')
                     xml='<hierarchy>'+body+'</hierarchy>'
                     return UiSnapshot(parse_ui(xml),xml,start,time.monotonic_ns(),start/1e9,time.monotonic_ns()/1e9,foreground,state['boot'],
@@ -91,7 +93,7 @@ class RecipeTests(unittest.TestCase):
             journal=SimpleNamespace(value={'baseline':{'device':{'proxy_ble':True},'obd':{'enabled':False},'slots':{'enabled':False}}},audio_intent=no_preference_input)
             display={'bleConnected':0x07E0,'hideBleIcon':False,'brightness':237}
             runner=SimpleNamespace(directory=root,camera=object(),capture_finished=False,journal=journal,replay=None,
-                args=SimpleNamespace(android_serial='fixture-device',adb='adb',android_observer_apk_sha256='a'*64,replay_executable='not-run'),
+                args=SimpleNamespace(android_serial='fixture-device',adb='adb',android_observer_apk_sha256='a'*64,replay_executable='not-run',evidence_only=evidence_only),
                 expected={'git':'e720346','image':'c9134a2c7'},plan={},checks=[],pump=lambda:None,wait=lambda _:None,
                 browser_open=no_preference_input,save_display=no_preference_input,recovery_write=no_preference_input,
                 http=SimpleNamespace(display=lambda:deepcopy(display),request=lambda endpoint:deepcopy(audio if endpoint=='/api/audio/settings' else slots)),
@@ -110,19 +112,12 @@ class RecipeTests(unittest.TestCase):
                 state['phase']=index;runner.replay.record()
                 stamp=time.monotonic_ns();runner.replay.events.append({'state':'stimulus_requested','expected':{'phase':'external_'+str(index)}})
                 return {'accepted_ns':stamp,'phase_index':index}
-            original_wait=c.j._wait_app
-            def wait_app(r,d,expected,**kwargs):
-                if stale_return and kwargs.get('label')=='new_process_fresh_warning':
-                    observed=d.observe('actual_stale_after_connect')
-                    c.reject_stale(d.observations,{'host_bounds_ns':[1,2]},{'accepted_ns':1},clock())
-                    raise AssertionError(observed)
-                return original_wait(r,d,expected,**kwargs)
             def awake(*a,**k):
                 state['calls'].append('awake');(root/c.j.AWAKE_FILE).write_text('{}')
             error=None
             with patch.object(c.AndroidDevice,'select',return_value=Device()),patch.object(c,'ReplaySession',Replay), \
                  patch.object(c.j,'_prepare_awake',side_effect=awake), \
-                 patch.object(c.j,'_wait_phase',phase),patch.object(c.time,'monotonic_ns',side_effect=clock),patch.object(c.j,'_wait_app',side_effect=wait_app):
+                 patch.object(c.j,'_wait_phase',phase),patch.object(c.time,'monotonic_ns',side_effect=clock):
                 try:c._run_interruption(runner,deepcopy(MODEL))
                 except (c.Incomplete,c.BehaviorFailure) as exc:error=exc
             state['source_owner_retained']=runner.replay is not None
@@ -206,6 +201,24 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(state['calls'].count('connect'),2)
         self.assertFalse(proof['collection_completed'])
         self.assertEqual(owner['restoration'],'verified')
+
+    def test_evidence_only_keeps_stale_warning_and_completes_all_phases_after_reconnect(self):
+        state,proof,owner,error=self.recipe(stale_return=True,evidence_only=True)
+        self.assertIsNone(error)
+        self.assertEqual(state['calls'].count('connect'),2)
+        self.assertEqual(state['phase'],6)
+        self.assertTrue(proof['collection_completed'])
+        self.assertEqual(proof['fresh_warning']['result'],'CAPTURED')
+        self.assertEqual(proof['fresh_warning']['witness']['fields']['frequency'],'34.700')
+        self.assertEqual(proof['fresh_warning']['settled_witness']['fields']['frequency'],'34.850')
+        self.assertEqual(owner['restoration'],'verified')
+
+    def test_evidence_only_cannot_skip_process_or_source_restoration(self):
+        for fault in ({'reboot_stop':True}, {'graceful':False}):
+            with self.subTest(fault=fault):
+                state,proof,owner,error=self.recipe(stale_return=True,evidence_only=True,**fault)
+                self.assertIsNotNone(error)
+                self.assertFalse(proof['collection_completed'])
 
     def test_primary_process_failure_survives_independent_source_finish_failure(self):
         state, proof, owner, error = self.recipe(stop_applies=False, finish_error=True)

@@ -186,6 +186,21 @@ class InputTests(unittest.TestCase):
                 with self.assertRaises(q.Incomplete):
                     owner.pair(1,after_ns=100,label="not_yet_echoed",seconds=0.000000015)
 
+    def test_capture_still_requires_checksum_valid_feedback_after_the_hold(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root=Path(raw);(root/"jbv1").mkdir()
+            corrupt=display(122,6)
+            raw_packet=bytearray.fromhex(corrupt["payloadHex"])
+            raw_packet[-2]^=1
+            corrupt["payloadHex"]=raw_packet.hex().upper()
+            runner=SimpleNamespace(directory=root,expected={},args=SimpleNamespace(evidence_only=True),
+                replay=SimpleNamespace(events=[display(110,1),corrupt]),wait=lambda _:None)
+            owner=q.Handoff(runner,SimpleNamespace(session_id="s",boot_id="b"),{},ORIGINAL)
+            owner.current=lambda **_:{"model":ORIGINAL,"writes":[]}
+            with patch.object(q.time,"monotonic_ns",side_effect=[120,123,126]):
+                with self.assertRaises(q.Incomplete):
+                    owner.pair(1,after_ns=100,label="missing_feedback",seconds=.000000025)
+
 
 class VolumeOpenTests(unittest.TestCase):
     def open_volume(self, fault=None):
@@ -279,7 +294,8 @@ class VolumeOpenTests(unittest.TestCase):
 
 
 class RecipeTests(unittest.TestCase):
-    def run_recipe(self, *, lost_open=False, lost_choice=False, final_unowned=False, lost_stop=False, stop_not_applied=False, reboot_stop=False, startup_launcher=False, unconfirmed_source_stop=False):
+    def run_recipe(self, *, lost_open=False, lost_choice=False, final_unowned=False, lost_stop=False, stop_not_applied=False, reboot_stop=False, startup_launcher=False, unconfirmed_source_stop=False,
+                   evidence_only=False, no_fade=False, stale_volume=False, missing_write=False, rejected_input=False):
         with tempfile.TemporaryDirectory() as raw:
             root=Path(raw)
             state={"model":deepcopy(ORIGINAL),"panel":"launcher" if startup_launcher else "main","phone":False,"sequence":0,"phase":0,
@@ -362,9 +378,18 @@ class RecipeTests(unittest.TestCase):
                     before=time.monotonic_ns()
                     owner=json.loads((root/q.OWNER).read_text())
                     assert owner['intents'][-1]['state']=='intent'
-                    state['model']['mainVolume']=target
-                    runner.replay.record(0x39,bytes([target,0,0xF2]));runner.replay.echo()
-                    action={'host_bounds_ns':[before,time.monotonic_ns()]};self.actions.append(action)
+                    if not (missing_write and label=='phone_choice'):
+                        state['model']['mainVolume']=target
+                        runner.replay.record(0x39,bytes([target,0,0xF2]))
+                    runner.replay.echo()
+                    source=self.observations[-1]['ui_xml_path']
+                    action={'host_bounds_ns':[before,time.monotonic_ns()],'kind':label,'value':target,
+                            'input_method':'semantic_set_progress',
+                            'control_receipt':{'control_action':'set_progress','response_admitted':True,
+                                'action_attempted':True,'accepted':not rejected_input,
+                                'target_resource_id':q.j.PACKAGE+':id/sbAlertV1'},
+                            'raw_source':{'path':source,'sha256':q.sha(self.directory/source)}}
+                    self.actions.append(action)
                     if lost_choice and label=='phone_choice':raise q.Incomplete('lost reply after actual six')
                     return action
             journal=SimpleNamespace(value={'baseline':{'device':{'proxy_ble':True},'obd':{'enabled':False},
@@ -373,7 +398,7 @@ class RecipeTests(unittest.TestCase):
             slots={'activeSlot':0,'slots':[{'alertPersist':0}]}
             http=SimpleNamespace(request=lambda endpoint:audio if endpoint=='/api/audio/settings' else slots)
             runner=SimpleNamespace(camera=None,journal=journal,directory=root,expected={'git':'e720346','image':'c9134a2c7'},
-                args=SimpleNamespace(android_serial='fixture-device',adb='adb',android_observer_apk_sha256='a'*64,replay_executable='not-run'),
+                args=SimpleNamespace(android_serial='fixture-device',adb='adb',android_observer_apk_sha256='a'*64,replay_executable='not-run',evidence_only=evidence_only),
                 plan={},http=http,recovery_write=lambda *a:None,mode=lambda _: {'persist':0,'enabled':False},
                 pump=lambda:None,checks=[],observe_replay_target=lambda:state['calls'].append('observe_target'))
             runner.wait=lambda _:runner.replay.echo()
@@ -383,6 +408,9 @@ class RecipeTests(unittest.TestCase):
                 runner.replay.events.append({'state':'stimulus_requested','expected':{'phase':'external_'+str(index)}})
                 if index:
                     target=1 if index in (1,3,5) else 6 if any(i.get('target')==6 for i in json.loads((root/q.OWNER).read_text())['intents']) else 4
+                    if no_fade:target=state['model']['mainVolume']
+                    if stale_volume and index==2:target=4
+                    if missing_write and index in (2,4,6):target=4
                     if state['model']['mainVolume']!=target:
                         state['model']['mainVolume']=target;runner.replay.record(0x39,bytes([target,0,0xF2]))
                 runner.replay.echo()
@@ -390,6 +418,8 @@ class RecipeTests(unittest.TestCase):
             def navigation(runner,driver,action,expected,**kwargs):
                 return {'result':'PASS','witness':driver.observe('navigation')}
             def transaction(runner,driver,action,judge,**kwargs):
+                if evidence_only and action['kind']=='phone_choice':
+                    raise AssertionError('collector attempted to grade phone response')
                 return {'result':'PASS','action':action}
             with patch.object(q.AndroidDevice,'select',return_value=device),patch.object(q,'ReplaySession',Replay), \
                  patch.object(q.j,'_prepare_awake',side_effect=lambda *a,**k:state['calls'].append('awake')), \
@@ -412,6 +442,32 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(state['calls'].count('phone_choice'),1)
         self.assertEqual(state['calls'].count('restore_original'),1)
         self.assertEqual(state['model'],ORIGINAL)
+
+    def test_evidence_only_retains_actual_volumes_without_requiring_fade_or_hold(self):
+        for fault,expected in (({'no_fade':True},[4,6,6,6,6,6,6]),({'stale_volume':True},[1,6,4,1,6,1,6]),
+                               ({'missing_write':True},[1,1,4,1,4,1,4])):
+            with self.subTest(fault=fault):
+                state,proof,owner,error=self.run_recipe(evidence_only=True,**fault)
+                self.assertIsNone(error)
+                self.assertTrue(proof['collection_completed'])
+                self.assertEqual([w['feedback']['main_volume'] for w in proof['witnesses']],expected)
+                self.assertEqual(state['calls'].count('phone_choice'),1)
+                self.assertEqual(state['calls'].count('restore_original'),0 if fault.get('missing_write') else 1)
+                self.assertEqual(proof['phone_choice']['result'],'CAPTURED')
+                self.assertEqual(proof['phone_choice']['witness']['fields']['main_volume'],expected[1])
+                self.assertEqual(state['model'],ORIGINAL)
+                self.assertEqual(owner['restoration'],'verified')
+                self.assertFalse(any(row['check']==q.CHECK and row['result']=='PASS' for row in proof['checks']))
+
+    def test_evidence_only_rejects_uncertain_slider_and_unowned_model_mutation(self):
+        for fault in ({'lost_choice':True},{'final_unowned':True},{'rejected_input':True}):
+            with self.subTest(fault=fault):
+                state,proof,owner,error=self.run_recipe(evidence_only=True,**fault)
+                self.assertIsNotNone(error)
+                self.assertFalse(proof['collection_completed'])
+                self.assertEqual(state['calls'].count('phone_choice'),1)
+                if fault.get('final_unowned'):
+                    self.assertEqual(owner['restoration'],'unverified')
 
     def test_unconfirmed_source_stop_retains_owner_for_independent_shared_cleanup(self):
         state, proof, owner, error = self.run_recipe(unconfirmed_source_stop=True)

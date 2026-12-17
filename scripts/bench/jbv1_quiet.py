@@ -167,6 +167,7 @@ def _volume_refused(driver, error, prior):
 class Handoff:
     def __init__(self, runner, driver, proof, original):
         self.runner, self.driver, self.proof = runner, driver, proof
+        self.evidence_only = getattr(getattr(runner, "args", None), "evidence_only", False)
         self.original = deepcopy(original)
         if ((original.get("mainVolume"), original.get("mutedVolume"), original.get("savedMainVolume"),
              original.get("savedMutedVolume")) != (4, 0, 4, 0)):
@@ -183,20 +184,30 @@ class Handoff:
 
     def current(self, *, recovery_only=False):
         j._pump(self.runner)
-        return source_history(self.runner.replay.events, self.original, self.data["intents"], recovery_only=recovery_only,
+        # The recovery audit still enforces identity, framing, owned current
+        # volumes and every saved/unrelated field. Fade timing belongs to review.
+        return source_history(self.runner.replay.events, self.original, self.data["intents"],
+                              recovery_only=recovery_only or self.evidence_only,
                               detach_before_ns=self.data.get("detach_intent",{}).get("request_before_ns"))
 
     def pair(self, main, *, after_ns, label, phase_index=None, seconds=15):
         deadline = after_ns+int(seconds*1e9)
+        feedback_start = after_ns
+        if self.evidence_only:
+            # Hold beyond the one-second fade delay regardless of what the
+            # DUT writes. Retain the actual feedback even if it never writes.
+            self.runner.wait(2)
+            feedback_start = max(after_ns, time.monotonic_ns())
         while time.monotonic_ns() < deadline:
             history = self.current()
-            feedback = j.display_feedback(self.runner.replay.events, after_ns=after_ns, before_ns=deadline)
-            matches = [f for f in feedback if (f["main_volume"], f["mute_volume"], f["muted"]) == (main, 0, False)]
-            writes = [w for w in history["writes"] if w["main"] == main
-                      and w["event"]["hostMonotonicNs"] >= after_ns]
-            if (matches and history["model"]["mainVolume"] == main
-                    and (main == 6 or writes)
-                    and (not writes or matches[-1]["event"]["hostMonotonicNs"] >= writes[-1]["event"]["hostMonotonicNs"])):
+            matches = j.display_feedback(self.runner.replay.events, after_ns=feedback_start, before_ns=deadline)
+            writes = [w for w in history["writes"] if w["event"]["hostMonotonicNs"] >= after_ns]
+            if not self.evidence_only:
+                matches = [f for f in matches if (f["main_volume"], f["mute_volume"], f["muted"]) == (main, 0, False)]
+                writes = [w for w in writes if w["main"] == main]
+                if history["model"]["mainVolume"] != main or (main != 6 and not writes):
+                    matches = []
+            if matches and (not writes or matches[-1]["event"]["hostMonotonicNs"] >= writes[-1]["event"]["hostMonotonicNs"]):
                 stamp = max(after_ns, matches[-1]["event"]["hostMonotonicNs"],
                             writes[-1]["event"]["hostMonotonicNs"] if writes else after_ns)
                 result = {"label": label, "phase_index": phase_index, "start_ns": after_ns,
@@ -207,7 +218,7 @@ class Handoff:
                 self.save()
                 return result
             self.runner.wait(.05)
-        raise Incomplete("no complete actual volume command/feedback witness for "+label)
+        raise Incomplete("no complete actual volume feedback witness for "+label)
 
     def open_volume(self, label, *, recovery_only=False):
         if getattr(self, "_volume_unconfirmed", False):
@@ -257,6 +268,12 @@ class Handoff:
         if (fields.get("screen") != "volume" or fields.get("app_muted") is not False
                 or (fields.get("main_volume"), fields.get("mute_volume")) != (model["mainVolume"], 0)):
             raise Incomplete("ownership slider has no independent same-model dialog baseline")
+        capture_choice = self.evidence_only and kind == "phone_choice" and not recovery_only
+        if capture_choice:
+            prior = j.display_feedback(self.runner.replay.events, after_ns=1, before_ns=time.monotonic_ns())
+            if (not prior or prior[-1]["main_volume"] != model["mainVolume"]
+                    or prior[-1]["mute_volume"] != 0 or prior[-1]["muted"]):
+                raise Incomplete("phone slider lacks matching detector feedback before input")
         controls = [node for node in parse_ui((self.driver.directory/before["ui_xml_path"]).read_text())
                     if j._selector("sbAlertV1", class_name="android.widget.SeekBar").matches(node)]
         if (len(controls) != 1 or 16908349 not in controls[0].action_ids or controls[0].range_info is None
@@ -280,6 +297,15 @@ class Handoff:
         deadline = action["host_bounds_ns"][1]+45_000_000_000
         intent["deadline_ns"] = deadline
         self.save()
+        if capture_choice:
+            slider_receipt(action, self.driver.directory)
+            panel = j._wait_navigation(self.runner, self.driver, action,
+                {"screen": "volume", "app_muted": False}, label="phone_choice_observed")
+            result = {"result": "CAPTURED", "action": action, "witness": panel["witness"]}
+            intent.update(state="captured", result=result, response_end_event_count=len(self.runner.replay.events))
+            self.save()
+            return result
+
         def judge(**window):
             self.current(recovery_only=recovery_only)
             return grade_volume_round_trip(before, action, self.runner.replay.events, self.driver.observations,
@@ -295,7 +321,9 @@ class Handoff:
     def connect(self, label, phase):
         action = self.driver.semantic_click(label, j._selector("btConnect", text="Connect", clickable=True))
         expected = {"connected": True, "has_alert": phase in (1, 3, 5)}
-        if phase in (1, 3, 5):
+        if self.evidence_only and label == "connect_phone":
+            expected = {"screen": "v1", "connected": True}
+        elif phase in (1, 3, 5):
             expected.update(band="ka", frequency="34.850" if phase == 3 else "34.700", counter="1")
         return j._wait_navigation(self.runner, self.driver, action, expected, label=label+"_verified", seconds=60)
 
@@ -394,6 +422,7 @@ class Handoff:
 
 
 def run_handoff(runner, original):
+    evidence_only = getattr(runner.args, "evidence_only", False)
     if runner.camera is not None or runner.journal is None:
         raise Incomplete("ownership witness requires the existing camera-skipped Runner recovery")
     baseline = runner.journal.value["baseline"]
@@ -459,7 +488,8 @@ def run_handoff(runner, original):
         owner.open_volume("open_phone_volume")
         proof["phone_choice"] = owner.set_main(6, "phone_choice")
         choice_end = proof["phone_choice"]["action"]["host_bounds_ns"][1]
-        runner.wait(2)
+        if not evidence_only:
+            runner.wait(2)
         owner.pair(6, after_ns=choice_end, label="phone_holds_six", phase_index=1)
         close = driver.semantic_click("close_phone_volume", j._selector("ivClose", clickable=True))
         j._wait_navigation(runner, driver, close, {"screen": "v1"}, label="phone_volume_closed")
@@ -513,7 +543,7 @@ def run_handoff(runner, original):
                 proof["collection_completed"] = False
             try:
                 history = source_history(replay.events, original, owner.data["intents"] if owner else [],
-                                         final=True, restored=True,
+                                         final=True, restored=True, recovery_only=evidence_only,
                                          detach_before_ns=owner.data.get("detach_intent",{}).get("request_before_ns") if owner else None)
                 if (result.get("lifecycle_completed") is not True or result.get("graceful_stop_confirmed") is not True
                         or not j._same(json.loads((replay.out_dir/"detector-state.json").read_text()), original)):
@@ -524,9 +554,10 @@ def run_handoff(runner, original):
                 proof["checks"].append({"check": SOURCE, "result": "FAIL" if isinstance(exc, BehaviorFailure) else "INCOMPLETE",
                                         "reason": type(exc).__name__+": "+str(exc)})
                 proof["collection_completed"] = False
-        proof["checks"].append({"check": CHECK, "result": "PASS" if proof["collection_completed"] else
-            "FAIL" if isinstance(qualification_error, BehaviorFailure) or any(c["result"] == "FAIL" for c in proof["checks"]) else "INCOMPLETE",
-            "reason": proof.get("qualification_error", proof.get("restoration_error", "actual local/app/local volume witnesses"))})
+        if not evidence_only:
+            proof["checks"].append({"check": CHECK, "result": "PASS" if proof["collection_completed"] else
+                "FAIL" if isinstance(qualification_error, BehaviorFailure) or any(c["result"] == "FAIL" for c in proof["checks"]) else "INCOMPLETE",
+                "reason": proof.get("qualification_error", proof.get("restoration_error", "actual local/app/local volume witnesses"))})
         proof.update(android_observations=driver.observations, android_actions=driver.actions,
                      android_observation_errors=driver.observation_errors)
         atomic_json(directory/"quiet-handoff.json", proof)

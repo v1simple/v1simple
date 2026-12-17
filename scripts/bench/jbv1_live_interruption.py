@@ -191,20 +191,21 @@ class Interruption:
             j._selector("btConnect", text="Connect", clickable=True))
         self.proof["reconnect_action"] = action
         self.save()
-        result = j._wait_app(self.runner, self.driver,
+        result = j._observe_passive_phase(self.runner, self.driver,
             {"screen": "v1", "connected": True, "has_alert": True,
              "band": "ka", "frequency": "34.850", "counter": "1"},
             start_ns=max(action["host_bounds_ns"][1], phase["accepted_ns"]),
             deadline_ns=action["host_bounds_ns"][1] + 60_000_000_000,
-            label="new_process_fresh_warning")
+            label="new_process_fresh_warning", reconnect=True)
         final_process = self.process("after_fresh_warning")
         if final_process["pid"] != process["pid"]:
             raise Incomplete("app restarted again during its owned reconnect")
         self.proof["fresh_warning"] = result
         self.proof["qualification_closed_ns"] = time.monotonic_ns()
         self.save()
-        reject_stale(self.driver.observations, action, phase,
-            self.proof["qualification_closed_ns"])
+        if not getattr(self.runner.args, "evidence_only", False):
+            reject_stale(self.driver.observations, action, phase,
+                self.proof["qualification_closed_ns"])
         if not launch["request_after_ns"] <= process["host_start_ns"]:
             raise Incomplete("owned launch overlaps its process observation")
 
@@ -304,7 +305,7 @@ def _run_interruption(runner, original):
             expected = {"connected": True, "has_alert": index == 5}
             if index == 5:
                 expected.update(band="ka", frequency="34.700", counter="1")
-            j._wait_app(runner, driver, expected, start_ns=phase["accepted_ns"], label="tail_" + str(index))
+            j._observe_passive_phase(runner, driver, expected, start_ns=phase["accepted_ns"], label="tail_" + str(index))
             nav.source()
         after = runner.status()
         if any(after[k] != normal[k] for k in ("git", "image", "boot", "mode", "slot", "persist", "enabled")):
@@ -344,8 +345,9 @@ def _run_interruption(runner, original):
             proof["checks"].append({"check": SOURCE, "result": "INCOMPLETE", "reason": proof["source_finish_error"]})
         proof.update(android_observations=driver.observations, android_actions=driver.actions,
             android_observation_errors=driver.observation_errors)
-        proof["checks"].append({"check": CHECK, "result": "PASS" if proof["collection_completed"] else
-            "FAIL" if isinstance(error, BehaviorFailure) else "INCOMPLETE", "reason": proof.get("collection_error", "actual live stop and fresh warning")})
+        if not getattr(runner.args, "evidence_only", False):
+            proof["checks"].append({"check": CHECK, "result": "PASS" if proof["collection_completed"] else
+                "FAIL" if isinstance(error, BehaviorFailure) else "INCOMPLETE", "reason": proof.get("collection_error", "actual live stop and fresh warning")})
         if nav is not None:
             nav.data["collection_completed"] = proof["collection_completed"]
             nav.save()

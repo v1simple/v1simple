@@ -163,6 +163,76 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
         self.assertEqual(receipt["restoration"], "required")
         self.assertEqual(receipt["final_status"]["mode"], "normal")
 
+    def test_separate_return_releases_only_the_failed_owner_for_shutdown(self):
+        with self.session() as session:
+            fixture = self.fixture("failed", failures=("audio_collection", "restore"))
+            fixture.suite = "k-volume"
+            directory = fixture.directory
+            result = fixture.execute(shared_session=session, evidence_only=True)
+            self.assertEqual((result["result"], result["restoration"]), ("INCOMPLETE", "unverified"))
+            fixture.failures.clear()
+            self.assertEqual(fixture.execute(command="restore")["restoration"], "verified")
+            final = deepcopy(fixture.status_value)
+            self.return_status = final
+            wire = directory / "usb-2.ndjson"
+            wire.write_bytes(b"fixture restore log")
+            proof = dict(operation="standalone_restore", acquisition="INCOMPLETE", final_status=final,
+                         evidence={name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+                                   for name in ("result.json", "restoration-result.json", "recovery.json",
+                                                "http-mutations.json", wire.name)})
+            receipt = directory / "standalone-return.json"
+            pending = json.loads(session.pending_path.read_bytes())
+
+            def refused(child=directory):
+                with self.assertRaises(bench.Incomplete):
+                    session.accept_verified_standalone_return(child, proof)
+                self.assertEqual(session.pending_child, directory)
+                self.assertEqual(session.fault, result["error"])
+
+            refused()  # No durable receipt.
+            receipt.write_bytes(b"")
+            refused()
+            bench.atomic_json(receipt, {**proof, "evidence": {}})
+            refused()
+            bench.atomic_json(receipt, proof)
+            refused(self.root / "another")
+            with patch.object(self.lease, "fd", None):
+                refused()
+            with patch.object(session, "pending_readback", object()):
+                refused()
+            bench.atomic_json(session.pending_path, {**pending, "fault": "different failure"})
+            refused()
+            bench.atomic_json(session.pending_path, pending)
+            for change in ({"acquisition": "CAPTURED"}, {"evidence": {}},
+                           {"final_status": {**final, "mode": "maintenance"}},
+                           {"final_status": {**final, "driveReady": False}}):
+                with self.subTest(change=change), patch.dict(proof, change):
+                    bench.atomic_json(receipt, proof)
+                    refused()
+            refused()  # The last receipt no longer agrees with the verified proof.
+            outside = self.root / wire.name
+            outside.write_bytes(wire.read_bytes())
+            for name in ("../" + wire.name, str(outside)):
+                with self.subTest(name=name), patch.dict(proof["evidence"], {name: proof["evidence"][wire.name]}):
+                    bench.atomic_json(receipt, proof)
+                    refused()
+            bench.atomic_json(receipt, proof)
+            wire.unlink()
+            refused()  # Missing extra evidence.
+            wire.symlink_to(outside)
+            refused()  # A link with identical bytes cannot stand in for the verified file.
+            wire.unlink()
+            wire.write_bytes(b"changed")
+            refused()
+            outside.replace(wire)
+            session.accept_verified_standalone_return(directory, proof)
+            self.assertFalse(session.matches_boundary(final, session.expected))
+            self.assertIsNone(session.pending_child)
+            self.assertIsNone(session.fault)
+            self.assertEqual(json.loads((directory / "result.json").read_bytes()), result)
+        self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
+        self.assertEqual(self.return_events, ["normal", "usb_closed"])
+
     def test_deferred_worker_runs_only_files_after_hardware_restoration(self):
         queue = DeferredFiles()
         with self.session() as session:

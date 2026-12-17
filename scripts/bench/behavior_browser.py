@@ -442,13 +442,14 @@ class BrowserDriver:
 
     def __init__(self, base_url: str, artifact_dir: Path | str, *, timeout_ms: int = 30000,
                  headless: bool = True, channel: str | None = "chrome",
-                 executable_path: str | None = None):
+                 executable_path: str | None = None, evidence_only: bool = False):
         self.base_url = normalize_base_url(base_url)
         if type(timeout_ms) is not int or not 1000 <= timeout_ms <= 120000:
             raise ValueError("Browser timeout must be between 1000 and 120000 ms")
         self.artifact_dir = Path(artifact_dir)
         self.timeout_ms, self.headless = timeout_ms, headless
         self.channel, self.executable_path = channel, executable_path
+        self.evidence_only = evidence_only
         self._playwright = self._browser = None
         self._operation = 0
         self._profile_collisions = {}
@@ -496,7 +497,7 @@ class BrowserDriver:
         result["blocked_requests"] = session.guard.blocked
         result["browser_errors"] = session.errors
         if session.guard.blocked or session.errors:
-            result.update(result="FAIL", reason="browser_profile_contract_failed")
+            result.update(result="INCOMPLETE" if self.evidence_only else "FAIL", reason="browser_profile_contract_failed")
         try:
             session.page.screenshot(path=str(self.artifact_dir / f"{session.label}.png"),
                                     timeout=2000, full_page=True)
@@ -508,7 +509,7 @@ class BrowserDriver:
                 session.close()
             except Exception:
                 result["browser_close_error"] = True
-                if result["result"] == "PASS":
+                if result["result"] in ("PASS", "CAPTURED"):
                     result.update(result="INCOMPLETE", reason="browser_close_unconfirmed")
         result["browser_closed"] = session.closed
         atomic_json(self.artifact_dir / f"{session.label}-responses.json", session.responses)
@@ -551,6 +552,16 @@ class BrowserDriver:
         if value is not None:
             value[0].close()
 
+    def _observe_profile_save(self, session, result, response, document, *, collision=False):
+        """Record the UI after one resolved request. The caller checks ownership independently."""
+        result["response"] = session.response_json(response)
+        result["readback"] = session.read_profile(document["name"])
+        result["status_messages"] = session.page.locator(".surface-alert:visible").all_inner_texts()
+        result["dialog_fields"] = session.page.locator("dialog:visible :is(#profile-name,#profile-description)").evaluate_all(
+            "fields => Object.fromEntries(fields.map(field => [field.id, field.value]))")
+        if response.status == 200 or (collision and 400 <= response.status < 500):
+            result.update(result="CAPTURED", reason="profile_save_observed")
+
     def profile_create(self, document, catalog_names):
         document = _profile_document(document)
         if not _same_json(document, profile_storage_document(document["name"], document["description"])):
@@ -562,6 +573,8 @@ class BrowserDriver:
             dialog = session.draft(document)
             response = session.send(dialog.get_by_role("button", name="Save", exact=True),
                                     "/api/v1/profile", _profile_payload(document, creating=True))
+            if self.evidence_only:
+                return self._observe_profile_save(session, result, response, document)
             if response.status != 200:
                 result.update(result="FAIL", reason="profile_create_rejected")
                 return
@@ -584,6 +597,8 @@ class BrowserDriver:
             response = session.send(editor.get_by_role("button", name="Save Profile", exact=True),
                                     "/api/v1/profile",
                                     _profile_payload(after, creating=False, edit_revision=edit_revision))
+            if self.evidence_only:
+                return self._observe_profile_save(session, result, response, after)
             if response.status != 200:
                 result.update(result="FAIL", reason="profile_edit_rejected")
                 return
@@ -607,6 +622,8 @@ class BrowserDriver:
             dialog = session.page.get_by_role("dialog", name="Save Profile")
             response = session.send(dialog.get_by_role("button", name="Save", exact=True),
                                     "/api/v1/profile", _profile_payload(document, creating=True))
+            if self.evidence_only:
+                return self._observe_profile_save(session, result, response, document, collision=True)
             body = session.response_json(response) if response.status == 409 else None
             # The shipping error response also includes a companion message.
             # Only the canonical collision error establishes this scenario.
@@ -689,6 +706,8 @@ class BrowserDriver:
         def route_request(route):
             request = route.request
             if guard.admit(request.method, request.url, request.headers, request.post_data):
+                if self.evidence_only and request.method == "POST":
+                    result["request_body"] = request.post_data
                 route.continue_()
             else:
                 route.abort("blockedbyclient")
@@ -779,8 +798,21 @@ class BrowserDriver:
             if "hideBatteryIcon" in patch or "showBatteryPercent" in patch:
                 toggle("hideBatteryIcon", target["hideBatteryIcon"])
             remaining()
+            save_button = page.get_by_role("button", name="Save display settings", exact=True)
             guard.armed = True
-            page.get_by_role("button", name="Save display settings", exact=True).click()
+            save_button.click()
+
+            if self.evidence_only:
+                # The page checks the POST status without consuming the body. Its
+                # Save label returns after the display and quiet reads have settled.
+                pump_until(lambda: guard.blocked or (guard.forwarded and save_button.is_visible()))
+                messages = page.locator(".surface-alert:visible > span:not(.loading)").all_inner_texts()
+                result["status_messages"] = messages
+                result["terminal_message"] = messages[0] if len(messages) == 1 else None
+                result["readback"] = observations["post_readback"]
+                if guard.forwarded == 1 and not guard.blocked and result["post_status"] == 200 and result["readback"]:
+                    result.update(result="CAPTURED", reason="display_save_observed", mutation_outcome="responded")
+                return result
 
             def terminal():
                 if guard.blocked:
@@ -829,15 +861,18 @@ class BrowserDriver:
             if result["result"] != "PASS":
                 try:
                     screenshot = self.artifact_dir / f"{prefix}.png"
-                    page.screenshot(path=str(screenshot), timeout=2000, full_page=False)
+                    page.screenshot(path=str(screenshot), timeout=2000, full_page=self.evidence_only)
                     result["screenshot"] = screenshot.name
                 except Exception:
-                    pass
+                    if self.evidence_only:
+                        result["screenshot_unavailable"] = True
+            if self.evidence_only and guard.blocked:
+                result.update(result="INCOMPLETE", reason="browser_write_contract_failed")
             try:
                 context.close()
             except Exception:
                 result["browser_close_error"] = True
-                if result["result"] == "PASS":
+                if result["result"] in ("PASS", "CAPTURED"):
                     result.update(result="INCOMPLETE", reason="browser_close_unconfirmed")
             (self.artifact_dir / f"{prefix}.json").write_text(json.dumps(result, indent=2) + "\n")
         return result

@@ -419,6 +419,30 @@ def phase_events(index, start=NS):
 
 
 class AcceptedPhaseTests(unittest.TestCase):
+    def test_passive_phase_retains_wrong_warning_and_disconnect_without_claiming_a_clear(self):
+        runner = SimpleNamespace(args=SimpleNamespace(evidence_only=True), pump=lambda: None,
+                                 replay=None, wait=lambda seconds: None)
+        first = observation("first", 2*NS, connected=True, has_alert=True, frequency="34.700")
+        last = observation("last", 4*NS, connected=False, screen="main")
+        for row in (first, last):
+            row.update(package=subject.PACKAGE, foreground_activity=subject.PACKAGE+"/.V1Screen")
+        last["foreground_activity"] = subject.PACKAGE+"/.MainActivity"
+        def capture(rows):
+            reads = iter(rows)
+            driver = SimpleNamespace(session_id="run-one", boot_id="boot-one",
+                                     observe=lambda label, deadline_ns: next(reads))
+            return subject._observe_passive_phase(runner, driver, {"connected": True, "has_alert": False},
+                                                  start_ns=NS, deadline_ns=5*NS, label="first_clear")
+        result = capture([first, last])
+        self.assertEqual(result["result"], "CAPTURED")
+        self.assertEqual(result["witness"], first)
+        self.assertEqual(result["settled_witness"], last)
+        for bad in ({"source_id": "first"}, {"boot_id": "other"}, {"host_bounds_ns": [4*NS, 6*NS]}):
+            with self.subTest(bad=bad), self.assertRaises(subject.Incomplete):
+                capture([first, {**last, **bad}])
+        with self.assertRaises(subject.Incomplete):
+            capture([{**first, "host_bounds_ns": [1, 2]}, last])
+
     def test_all_controlled_phases_bind_actual_complete_table_and_display(self):
         for index in range(7):
             phase = subject.accepted_phase(phase_events(index), index)
@@ -1440,6 +1464,12 @@ class AppMuteRoundTripTests(unittest.TestCase):
 
 class CollectorFailureTests(unittest.TestCase):
     def test_actual_mode_contradiction_survives_real_collection_finally_as_failed_check(self):
+        self.mode_contradiction(evidence_only=False)
+
+    def test_capture_keeps_wrong_warning_but_still_stops_on_unverified_mode_change(self):
+        self.mode_contradiction(evidence_only=True)
+
+    def mode_contradiction(self, *, evidence_only):
         """Exercise orchestration admission, actual grader, persistence and stop."""
         initial_device = AndroidRestorationTests().device()
         initial_device.package_info = lambda package: SimpleNamespace(
@@ -1482,10 +1512,12 @@ class CollectorFailureTests(unittest.TestCase):
             def _record(self, snapshot, label):
                 now = time.monotonic_ns()
                 live = Replay.latest is not None and Replay.latest.phase_index == 1
-                record = observation(str(len(self.observations)+1), now,
-                                     connected=True, has_alert=live, mode=self.mode)
+                record = observation(str(len(self.observations)+1), now, screen="v1",
+                                     connected=True, has_alert=live or evidence_only, mode=self.mode)
                 if live:
                     record["fields"].update(counter="1", frequency="34.700", band="ka")
+                if evidence_only:
+                    record["fields"].update(counter="1", frequency="24.150", band="k")
                 record["session_id"] = self.session_id
                 record["package"] = subject.PACKAGE
                 record["foreground_activity"] = subject.PACKAGE+"/.V1Screen"
@@ -1516,6 +1548,12 @@ class CollectorFailureTests(unittest.TestCase):
             witness = driver.observe(kwargs["label"])
             if kwargs.get("judge") is not None:
                 return kwargs["judge"](deadline_ns=kwargs["deadline_ns"], observed_until_ns=time.monotonic_ns())
+            self.assertEqual({k: witness["fields"].get(k) for k in expected}, expected)
+            if evidence_only:
+                self.assertIs(expected["connected"], True)
+                self.assertEqual(expected["screen"], "v1")
+                if kwargs["label"] == "ka_live":
+                    self.assertEqual(expected["counter"], "1")
             return {"result": "PASS", "witness": witness}
 
         def wait_phase(runner, phase_index, **kwargs):
@@ -1531,7 +1569,8 @@ class CollectorFailureTests(unittest.TestCase):
                 camera=SimpleNamespace(mark=lambda *args, **kwargs: None), capture_finished=False,
                 journal=SimpleNamespace(value={"baseline": {"device": {"proxy_ble": True},
                     "obd": {"enabled": False}, "slots": slots}}),
-                args=SimpleNamespace(android_serial="fixture-tablet", adb="adb"), plan={}, replay=None,
+                args=SimpleNamespace(android_serial="fixture-tablet", adb="adb", evidence_only=evidence_only),
+                plan={}, replay=None,
                 http=SimpleNamespace(request=lambda endpoint: slots), browser_open=lambda: None,
                 save_display=lambda *args: None, mode=lambda target: normal, pump=lambda: None)
             initial_device.snapshot = lambda: original_snapshot
@@ -1544,6 +1583,9 @@ class CollectorFailureTests(unittest.TestCase):
                     subject.run_round_trip(runner)
             self.assertFalse(Replay.latest.finished)
             proof = subject._load(directory/"jbv1"/"round-trip.json")
+            if evidence_only:
+                self.assertEqual(proof["checks"][0]["result"], "CAPTURED")
+                self.assertEqual(proof["checks"][0]["witness"]["fields"]["frequency"], "24.150")
             failed = [check for check in proof["checks"] if check.get("check") == "jbv1_setting_readback"]
             self.assertEqual(failed[0]["result"], "FAIL")
             self.assertIn(failed[0], runner.checks)

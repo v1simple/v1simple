@@ -1519,6 +1519,32 @@ def _wait_navigation(runner, driver, action, expected, *, label, seconds=45):
                      deadline_ns=start+int(seconds*1e9))
 
 
+def _connection_state(evidence_only):
+    # An attached V1 screen permits the next source phase even with a stale warning.
+    return {"screen": "v1", "connected": True} if evidence_only else {"connected": True, "has_alert": False}
+
+
+def _observe_passive_phase(runner, driver, expected, *, start_ns, label, deadline_ns=None, reconnect=False):
+    """Bound two real reads without making the next stimulus depend on the displayed warning."""
+    if not getattr(runner.args, "evidence_only", False):
+        return _wait_app(runner, driver, expected, start_ns=start_ns, label=label, deadline_ns=deadline_ns)
+    deadline = deadline_ns if deadline_ns is not None else time.monotonic_ns()+45_000_000_000
+    _pump(runner)
+    if reconnect:
+        first = _wait_app(runner, driver, {"screen": "v1", "connected": True},
+                          start_ns=start_ns, label="reconnected_v1_screen", deadline_ns=deadline)["witness"]
+    else:
+        first = driver.observe(label, deadline_ns=deadline)
+    runner.wait(1.2)
+    settled = driver.observe(label+"_settled", deadline_ns=deadline)
+    _pump(runner)
+    problem = _admit([first, settled], session_id=driver.session_id, boot_id=driver.boot_id, package=PACKAGE)
+    if problem or first["host_bounds_ns"][0] < start_ns or settled["host_bounds_ns"][1] > deadline:
+        raise Incomplete(problem or "JBV1 observations fall outside the accepted source window")
+    return {"result": "CAPTURED", "window_ns": [start_ns, settled["host_bounds_ns"][1]], "deadline_ns": deadline,
+            "witness": first, "settled_witness": settled}
+
+
 def _wait_phase(runner, phase_index, *, advance=False):
     control = runner.replay.next_change() if advance else None
     deadline = time.monotonic() + 15
@@ -1673,15 +1699,21 @@ def run_round_trip(runner):
             raise Incomplete("no admitted DUT upstream command/session identity")
         proof.update(upstream_generation=commands[-1]["transportGeneration"], hidden_upstream=hidden)
         _hold_stage(runner, proof, 0, "before_phone")
+        core_capture = getattr(runner.args, "evidence_only", False) and getattr(runner.args, "suite", "jbv1") == "jbv1"
+        phase_result = "CAPTURED" if core_capture else "PASS"
+        connection_state = _connection_state(core_capture)
         action = driver.semantic_click("connect", _selector("btConnect", text="Connect", clickable=True))
-        connected = _wait_navigation(runner, driver, action, {"connected": True, "has_alert": False},
+        connected = _wait_navigation(runner, driver, action, connection_state,
                                      label="jbv1_connection", seconds=60)
-        proof["checks"].append({**connected, "check": "jbv1_connection", "hidden_upstream": hidden})
+        proof["checks"].append({**connected, "check": "jbv1_connection", "result": phase_result, "hidden_upstream": hidden})
         _hold_stage(runner, proof, 0, "connected_idle")
 
         phase = _wait_phase(runner, 1, advance=True)
         expected_alert = {"connected": True, "has_alert": True, "band": "ka", "frequency": "34.700", "counter": "1"}
-        if getattr(runner.args, "suite", "jbv1") in ("jbv1-controls", "jbv1-soft-mute"):
+        if core_capture:
+            # The mode gesture targets the live counter. Keep the actual band and frequency for review.
+            expected_alert = {**connection_state, "counter": "1"}
+        elif getattr(runner.args, "suite", "jbv1") in ("jbv1-controls", "jbv1-soft-mute"):
             expected_alert["user_muted"] = False
         alert = _wait_app(runner, driver, expected_alert, start_ns=phase["accepted_ns"], label="ka_live")
         _require_pass(alert)
@@ -1691,7 +1723,7 @@ def run_round_trip(runner):
         # fresh gesture to its visible live counter, then read the separate
         # mode field and independent returned detector bits.
         before = driver.observations[-1]
-        original_mode = before["fields"]["mode"]
+        original_mode = before["fields"].get("mode")
         cycle = {"L": "A", "A": "l", "l": "L"}
         if original_mode not in cycle:
             raise Incomplete("JBV1 mode cycle baseline is not one of the observed US modes")
@@ -1745,13 +1777,16 @@ def run_round_trip(runner):
             from jbv1_soft_mute import start_soft_mute
             start_soft_mute(runner,driver,proof,original_model)
 
+        # Controls and soft mute still need the exact screen to finish their
+        # policy checks. The core tail only advances the detector source.
+        observe_phase = _observe_passive_phase if core_capture else _wait_app
         clears = []
         soft_clear_phase = None
         for index, name in ((2, "first_clear"), (3, "fresh_alert"), (4, "second_clear")):
             phase = _wait_phase(runner, index, advance=True)
             expected = ({"connected": True, "has_alert": True, "band": "ka", "frequency": "34.850", "counter": "1"}
                         if index == 3 else {"connected": True, "has_alert": False})
-            observed = _wait_app(runner, driver, expected, start_ns=phase["accepted_ns"], label=name)
+            observed = observe_phase(runner, driver, expected, start_ns=phase["accepted_ns"], label=name)
             if index == 2:
                 soft_clear_phase = phase
             if index == 3 and getattr(runner.args,"suite","jbv1") in ("jbv1-controls","jbv1-soft-mute"):
@@ -1760,7 +1795,7 @@ def run_round_trip(runner):
                                        clear_phase=soft_clear_phase,new_phase=phase)
             _hold_stage(runner, proof, index, name)
             if index == 3:
-                proof["checks"].append({"check": "jbv1_alert", "result": "PASS", "first": alert, "fresh": observed})
+                proof["checks"].append({"check": "jbv1_alert", "result": phase_result, "first": alert, "fresh": observed})
             else:
                 clears.append(observed)
 
@@ -1772,21 +1807,21 @@ def run_round_trip(runner):
             raise Incomplete("app disconnect did not recover the explicit disconnected Main control")
         _hold_stage(runner, proof, 4, "disconnected_idle")
         action = driver.semantic_click("reconnect", _selector("btConnect", text="Connect", clickable=True))
-        recovered = _wait_navigation(runner, driver, action, {"connected": True, "has_alert": False},
+        recovered = _wait_navigation(runner, driver, action, connection_state,
                                      label="reconnected_idle", seconds=60)
         _hold_stage(runner, proof, 4, "reconnected_idle")
         phase = _wait_phase(runner, 5, advance=True)
-        recovered_alert = _wait_app(runner, driver, {"connected": True, "has_alert": True,
+        recovered_alert = observe_phase(runner, driver, {"connected": True, "has_alert": True,
             "band": "ka", "frequency": "34.700", "counter": "1"},
             start_ns=phase["accepted_ns"], label="reconnected_ka")
         _hold_stage(runner, proof, 5, "reconnected_ka")
-        proof["checks"].append({"check": "jbv1_reconnect", "result": "PASS", "disconnected": off,
+        proof["checks"].append({"check": "jbv1_reconnect", "result": phase_result, "disconnected": off,
                                 "reconnected": recovered, "fresh_alert": recovered_alert})
         phase = _wait_phase(runner, 6, advance=True)
-        clears.append(_wait_app(runner, driver, {"connected": True, "has_alert": False},
+        clears.append(observe_phase(runner, driver, {"connected": True, "has_alert": False},
             start_ns=phase["accepted_ns"], label="final_clear"))
         _hold_stage(runner, proof, 6, "final_clear")
-        proof["checks"].append({"check": "jbv1_clear", "result": "PASS", "clear_observations": clears})
+        proof["checks"].append({"check": "jbv1_clear", "result": phase_result, "clear_observations": clears})
         _pump(runner)
         if any(event.get("transportGeneration") != proof["upstream_generation"] for event in runner.replay.events
                if event.get("state") == "detector_command"):

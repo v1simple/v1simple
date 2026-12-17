@@ -687,6 +687,52 @@ class CoordinatorTests(unittest.TestCase):
         runner.journal.display_intent.assert_not_called()
         runner.browser.save_display.assert_not_called()
 
+    def test_ignored_palette_save_is_observed_but_cannot_establish_a_required_control(self):
+        runner = bench.Runner.__new__(bench.Runner)
+        runner.directory, runner.plan = self.directory, {"previews": []}
+        runner.args = SimpleNamespace(suite="acceptance", evidence_only=True)
+        runner.journal = bench.RecoveryJournal.create(self.directory, IDENTITY, snapshot(), profiles(), USB_IDENTITY)
+        runner.browser, runner.http, runner.wait, runner.mode = Mock(), Mock(), Mock(), Mock()
+        runner.status = Mock(return_value={**IDENTITY, "mode": "maintenance"})
+        runner.http.preview_start.return_value = (10, 15)
+        actual = snapshot()["display"]
+        runner.http.display.return_value = actual
+        runner.browser.save_display.return_value = {"result": "CAPTURED", "post_count": 1,
+            "post_status": 200, "blocked_requests": [], "readback": actual}
+        runner.colors()
+        self.assertEqual([r["display_readback"] for r in runner.plan["previews"]], [actual] * 6)
+        receipt = json.loads((self.directory / "custom_a-browser.json").read_bytes())
+        self.assertNotEqual(receipt["submitted"], receipt["independent_readback"])
+        with self.assertRaisesRegex(bench.Incomplete, "Required display setup"):
+            runner.save_display(bench.trial_patch("magenta", bench.BARS_A), "control")
+
+    def test_acceptance_keeps_rebooted_preview_with_actual_readback_and_guards_later_writes(self):
+        runner = bench.Runner.__new__(bench.Runner)
+        runner.directory, runner.plan = self.directory, {"previews": []}
+        runner.args = SimpleNamespace(suite="acceptance", evidence_only=True)
+        runner.journal = bench.RecoveryJournal.create(self.directory, IDENTITY, snapshot(), profiles(), USB_IDENTITY)
+        runner.browser, runner.http, runner.wait = Mock(), Mock(), Mock()
+        runner.status = Mock(return_value={**IDENTITY, "mode": "maintenance"})
+        runner.http.preview_start.return_value = (10, 15)
+        saved = snapshot()["display"]
+        runner.http.display.side_effect = lambda: dict(saved)
+
+        def save(patch, current):
+            self.assertEqual(current, saved)
+            saved.update(patch)
+            return {"result": "CAPTURED", "post_count": 1, "post_status": 200,
+                    "mutation_outcome": "confirmed", "blocked_requests": [], "readback": dict(saved)}
+
+        runner.browser.save_display.side_effect = save
+        with self.assertRaisesRegex(bench.Incomplete, "unowned value"):
+            runner.colors(exercise_boot=lambda: saved.update(freq=0x001F))
+        previews = json.loads((self.directory / "observations.json").read_bytes())["previews"]
+        self.assertEqual([row["label"] for row in previews], ["custom_a_saved", "custom_a_rebooted"])
+        self.assertEqual(previews[0]["display_readback"]["freq"], bench.SENTINELS["magenta"])
+        self.assertEqual(previews[1]["display_readback"]["freq"], 0x001F)
+        self.assertEqual(previews[1]["expected_frequency_colors"]["24.150"], "magenta")
+        self.assertEqual(runner.browser.save_display.call_count, 1)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -957,6 +1003,22 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(fixture.events.count("profile_edit"), 1)
         self.assertEqual(fixture.events.count("recovery_delete"), 1)
         self.assertLess(fixture.events.index("browser_close"), fixture.events.index("recovery_delete"))
+
+    def test_unguarded_or_uncertain_profile_input_cannot_authorize_later_actions(self):
+        for change in ({}, {"result": "INCOMPLETE"}, {"blocked_requests": ["duplicate_write"]},
+                       {"post_count": 0}, {"browser_closed": False}, {"post_status": None}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                fixture = Fixture(Path(directory), suite="profiles")
+                receipt = dict(result="CAPTURED", post_status=409, post_count=1, mutation_outcome="rejected",
+                               browser_closed=True, blocked_requests=[], response={"error": "busy"})
+                receipt.update(change)
+                with patch.object(fixture.Browser, "profile_collision", return_value=receipt):
+                    result = fixture.execute(evidence_only=True)
+                self.assertEqual(result["result"], "INCOMPLETE" if change else "CAPTURED", result)
+                self.assertEqual(result["checks"], [])
+                self.assertEqual(result["restoration"], "verified")
+                self.assertEqual(fixture.events.count("profile_delete"), int(not change))
+                self.assertEqual(json.loads((Path(directory) / "profiles_collision-browser.json").read_bytes()), receipt)
 
     def test_profile_external_edit_and_unresolved_delete_are_preserved_without_retry(self):
         for failure in ("profile_foreign_edit", "profile_delete_failed", "collision_close"):

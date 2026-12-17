@@ -492,6 +492,55 @@ class SharedDutSession:
             self.pending_child = Path(child)
         self._save("recovery_required")
 
+    def _verify_pending_record(self, directory):
+        if self.pending_path.is_symlink():
+            raise Incomplete("Refusing a linked shared pending record")
+        record = json.loads(self.pending_path.read_bytes())
+        if (record.get("stage") != "recovery_required" or record.get("restoration") != "required"
+                or record.get("original") != self.original or record.get("expected") != self.expected
+                or record.get("pending_child") != str(directory) or record.get("fault") != self.fault
+                or record.get("serial") != self.serial or tuple(record.get("usb_identity", ())) != self.usb_identity):
+            raise Incomplete("Shared pending record does not name this live child")
+
+    def accept_verified_standalone_return(self, directory, proof):
+        """Close a separately verified NORMAL return without authorizing another case."""
+        if (not self.active or self.lease.fd is None or not self.fault or self.pending_child != directory
+                or self.pending_readback is not None or self.cache is not None or self.admission_return is not None
+                or self.original is None or not getattr(self._args, "evidence_only", False)):
+            raise Incomplete("Standalone recovery does not own this live child")
+        self._verify_pending_record(directory)
+        receipt = directory / "standalone-return.json"
+        try:
+            if (receipt.is_symlink() or not receipt.is_file() or not isinstance(proof, dict)
+                    or digest(json.loads(receipt.read_bytes())) != digest(proof)
+                    or proof.get("operation") != "standalone_restore" or proof.get("acquisition") != "INCOMPLETE"):
+                raise Incomplete("Standalone return lacks its verified receipt")
+        except (OSError, TypeError, ValueError) as exc:
+            raise Incomplete("Unreadable standalone return receipt") from exc
+        evidence = proof.get("evidence")
+        required = {"result.json", "restoration-result.json", "recovery.json"}
+        if not isinstance(evidence, dict) or not required <= evidence.keys():
+            raise Incomplete("Standalone return lacks required evidence")
+        for name, expected in evidence.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", name):
+                raise Incomplete("Unsafe standalone return evidence name")
+            path = directory / name
+            if path.is_symlink() or not path.is_file():
+                raise Incomplete("Standalone return requires regular evidence files")
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise Incomplete("Standalone return evidence changed after verification")
+        final = proof.get("final_status")
+        saved = RecoveryJournal.load(directory).value
+        if (not isinstance(final, dict) or final != saved.get("final_status") or saved["restoration"] != "verified"
+                or tuple(saved["usb_identity"]) != self.usb_identity or saved["identity"] != self.original
+                or final.get("mode") != "normal" or final.get("driveReady") is not True
+                or final.get("busy") is not False or final.get("boot") == self.original["boot"]
+                or any(final.get(key) != self.original[key] for key in ("git", "image", "slot", "persist", "enabled"))):
+            raise Incomplete("Standalone return does not match the original board and settings")
+        # Leave the durable pending marker in place until __exit__ verifies NORMAL.
+        self.pending_child = self.fault = None
+
     def recheck_return(self, directory, *, admission_baseline=None):
         """A live failed child can supply one separate, read-only return proof."""
         runner = self.pending_readback
@@ -501,13 +550,7 @@ class SharedDutSession:
                 or self.pending_child != directory or runner.directory != directory):
             raise Incomplete("Readback recovery does not own this live child")
         self.pending_readback = None
-        if self.pending_path.is_symlink():
-            raise Incomplete("Refusing a linked shared pending record")
-        record = json.loads(self.pending_path.read_bytes())
-        if (record.get("stage") != "recovery_required"
-                or record.get("pending_child") != str(directory) or record.get("fault") != self.fault
-                or record.get("serial") != self.serial or tuple(record.get("usb_identity", ())) != self.usb_identity):
-            raise Incomplete("Shared pending record does not name this live child")
+        self._verify_pending_record(directory)
         proof = runner.recheck_return(admission_baseline=admission_baseline)
         if proof["kind"] == "pre_admission":
             self.admission_return = proof
@@ -813,10 +856,11 @@ class Runner:
 
     def browser_open(self):
         self.browser = BrowserDriver(self.connection["base_url"], self.directory / "browser",
-                                     headless=not self.args.headed)
+                                     headless=not self.args.headed,
+                                     evidence_only=self.args.evidence_only and self.args.suite in (*VISUAL_SUITES, "profiles"))
         self.browser.__enter__()
 
-    def save_display(self, patch: dict, label: str, *, require_change: bool = False):
+    def save_display(self, patch: dict, label: str, *, require_change: bool = False, preview_trial=False):
         current = self.http.display()
         target = canonical_display({**current, **patch})
         if target == current:
@@ -829,13 +873,26 @@ class Runner:
         atomic_json(self.directory / f"{label}-browser.json", result)
         if result["result"] == "FAIL":
             raise BehaviorFailure("Website Save failed verified readback: " + label)
-        if result["result"] != "PASS":
+        captured = (result["result"] == "CAPTURED" and self.args.evidence_only
+                    and result.get("post_count") == 1 and result.get("post_status") == 200
+                    and result.get("blocked_requests") == [] and not result.get("browser_close_error"))
+        if result["result"] != "PASS" and not captured:
             raise Incomplete("Website Save did not complete unambiguously: " + label)
-        if self.http.display() != target:
-            raise BehaviorFailure("Independent display readback differs from the submitted setting")
-        return target
+        actual = self.http.display()
+        if captured:
+            atomic_json(self.directory / f"{label}-browser.json",
+                        {**result, "submitted": target, "independent_readback": actual})
+        if actual != target:
+            if not captured:
+                raise BehaviorFailure("Independent display readback differs from the submitted setting")
+            # The preview measures the save itself. Other encounters depend on
+            # the requested palette being in place before they can start.
+            if not preview_trial or any(actual[k] != current[k] for k in current.keys() - patch.keys()):
+                raise Incomplete("Required display setup or an unrelated setting changed")
+            self.journal.validate_display_change(actual, patch)
+        return actual
 
-    def preview(self, label: str, target: dict, bars: list[str], band_mode: bool):
+    def preview(self, label: str, target: dict, bars: list[str], band_mode: bool, readback=None):
         before_status = self.status()
         if before_status["mode"] != "maintenance":
             raise Incomplete("Preview requires confirmed maintenance mode")
@@ -854,6 +911,7 @@ class Runner:
                                      for frequency in ("10.525", "24.150", "33.800", "34.700")})
         self.plan["previews"].append({"label": label, "request_before_ns": before,
                                       "request_after_ns": after, "ended_ns": ended,
+                                      "display_readback": target if readback is None else readback,
                                       "expected_frequency_colors": colors, "expected_bars": bars})
         atomic_json(self.directory / "observations.json", self.plan)
 
@@ -869,8 +927,9 @@ class Runner:
         first_display = None
         for name, patch, bars, band in trials:
             progress("checking saved colors: " + name)
-            target = self.save_display(patch, name, require_change=True)
-            self.preview(name + "_saved", target, bars, band)
+            saved = self.save_display(patch, name, require_change=True, preview_trial=True)
+            target = canonical_display({**saved, **patch})
+            self.preview(name + "_saved", target, bars, band, saved)
             if exercise_boot is None:
                 self.mode("normal")
                 self.mode("maintenance")
@@ -878,11 +937,12 @@ class Runner:
                 # Each audio phase already proves a fresh drive-ready boot,
                 # the replay peer and a return to the same maintenance site.
                 if first_display is None:
-                    first_display = target
+                    first_display = saved
                 exercise_boot()
-            if self.http.display() != target:
+            retained = self.http.display()
+            if retained != target and not getattr(self.args, "evidence_only", False):
                 raise BehaviorFailure("Display setting did not survive normal reboot: " + name)
-            self.preview(name + "_rebooted", target, bars, band)
+            self.preview(name + "_rebooted", target, bars, band, retained)
         if exercise_boot is not None:
             # Match the first audible Ka encounter for both mute and recovery.
             if self.save_display(trials[0][1], "ka_control_palette", require_change=True) != first_display:
@@ -1074,11 +1134,16 @@ class Runner:
             atomic_json(self.directory / (label + "-browser.json"), receipt)
             if receipt.get("result") == "FAIL":
                 raise BehaviorFailure("Shipping profile operation failed: " + label)
-            if receipt.get("result") != "PASS":
+            status = receipt.get("post_status")
+            captured = (self.args.evidence_only and receipt.get("result") == "CAPTURED"
+                        and receipt.get("post_count") == 1 and receipt.get("blocked_requests") == []
+                        and (status == 200 or (label == "profiles_collision" and status in range(400, 500))))
+            if receipt.get("result") != "PASS" and not captured:
                 raise Incomplete("Shipping profile operation is uncertain: " + label)
             if receipt.get("browser_closed") is not True:
                 raise Incomplete("Profile page closure was not confirmed: " + label)
-            self.checks.append({"check": label, "result": "PASS"})
+            if not self.args.evidence_only:
+                self.checks.append({"check": label, "result": "PASS"})
 
         try:
             self.profile_checkpoint(None, "profiles-before-create")

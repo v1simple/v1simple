@@ -26,8 +26,9 @@ SETTINGS = "jbv1_dut_reset_settings"
 CHECKS = {BOOT, SOURCE, FRESH, PHYSICAL, SETTINGS, "jbv1_android_restoration"}
 
 
-def collection_checks():
-    return [{"check": name, "result": "PASS"} for name in (BOOT, SOURCE, FRESH, SETTINGS)]
+def collection_checks(*, evidence_only=False):
+    names = (BOOT, SOURCE, SETTINGS) if evidence_only else (BOOT, SOURCE, FRESH, SETTINGS)
+    return [{"check": name, "result": "PASS"} for name in names]
 
 
 def physical_check(result, windows):
@@ -379,7 +380,24 @@ def _window(runner):
     return [start, time.monotonic_ns()]
 
 
+def _before_reset(runner, driver, *, evidence_only):
+    connect = driver.semantic_click("initial_connect", j._selector("btConnect", text="Connect", clickable=True))
+    connection_state = j._connection_state(evidence_only)
+    j._wait_navigation(runner, driver, connect, connection_state, label="initial_connected", seconds=60)
+    phase = j._wait_phase(runner, 1, advance=True)
+    # The accepted source bundle establishes the live input. Confirm the phone is still attached.
+    required = connection_state if evidence_only else {
+        "connected": True, "has_alert": True, "band": "ka", "frequency": "34.700", "counter": "1"}
+    observation = j._wait_app(runner, driver, required, start_ns=phase["accepted_ns"], label="before_dut_reset")
+    window = _window(runner)
+    if evidence_only:
+        settled = j._wait_app(runner, driver, connection_state, start_ns=window[1], label="settled_before_dut_reset")
+        observation = {**observation, "result": "CAPTURED", "settled_witness": settled["witness"]}
+    return observation, window
+
+
 def _run_reset(runner, original):
+    evidence_only = getattr(runner.args, "evidence_only", False)
     directory, driver, proof, timeout = app.prepare(runner, original, startup_file=STARTUP)
     runner.plan.pop("live_interruption", None)
     runner.plan["dut_reset"] = {"proof_file": PROOF}
@@ -410,13 +428,8 @@ def _run_reset(runner, original):
                 and hidden.get("hideAfterSubscribeConfigured") is True and hidden.get("displaySubscribed") is True):
             raise Incomplete("upstream fixture was not actually hidden before app connection")
         owner.source()
-        connect = driver.semantic_click("initial_connect", j._selector("btConnect", text="Connect", clickable=True))
-        j._wait_navigation(runner, driver, connect, {"connected": True, "has_alert": False}, label="initial_connected", seconds=60)
-        phase = j._wait_phase(runner, 1, advance=True)
-        proof["original_warning"] = j._wait_app(runner, driver,
-            {"connected": True, "has_alert": True, "band": "ka", "frequency": "34.700", "counter": "1"},
-            start_ns=phase["accepted_ns"], label="before_dut_reset")
-        proof["before_reset_window"] = _window(runner)
+        proof["original_warning"], proof["before_reset_window"] = _before_reset(
+            runner, driver, evidence_only=evidence_only)
         owner.reset_once(normal)
         owner.wait_rejoin()
         # The app can either retain its original process or auto-quit after the
@@ -431,7 +444,7 @@ def _run_reset(runner, original):
             expected = {"connected": True, "has_alert": index == 5}
             if index == 5:
                 expected.update(band="ka", frequency="34.700", counter="1")
-            j._wait_app(runner, driver, expected, start_ns=phase["accepted_ns"], label="tail_" + str(index))
+            j._observe_passive_phase(runner, driver, expected, start_ns=phase["accepted_ns"], label="tail_" + str(index))
             owner.source()
         after = runner.status()
         if any(after[k] != owner.data["reset"]["after"][k] for k in ("git", "image", "mode", "boot", "slot", "persist", "enabled")):
@@ -501,7 +514,7 @@ def _run_reset(runner, original):
     if not j._same(proof["fixture_before"], proof["fixture_after"]):
         raise BehaviorFailure("DUT reset changed a fixture preference")
     proof["post_settings_sha256"] = sha(directory / "post-reset-settings.json")
-    proof["checks"] = collection_checks()
+    proof["checks"] = collection_checks(evidence_only=evidence_only)
     atomic_json(Path(runner.directory) / PROOF, proof)
     runner.checks.extend(proof["checks"])
     return []

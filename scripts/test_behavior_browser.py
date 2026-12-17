@@ -18,6 +18,7 @@ import re
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from urllib.parse import urlencode, urlsplit, parse_qsl
 
@@ -145,6 +146,11 @@ def built_page_server(mode="normal"):
                 else:
                     self.send_json(state["display"])
             elif path == "/api/quiet/settings":
+                if mode == "slow_quiet_read" and state["posts"]:
+                    time.sleep(.5)
+                if mode == "failed_quiet_read" and state["posts"]:
+                    self.send_json({"error": "fixture"}, 503)
+                    return
                 self.send_json({"stealthEnabled": False})
             elif path == "/api/status":
                 self.send_json({"maintenanceBoot": True, "device": {"uptime": 10, "heap_free": 100000}})
@@ -164,6 +170,9 @@ def built_page_server(mode="normal"):
                                    "ui_header": self.headers.get("X-V1Simple-Request")})
             if self.path != "/api/display/settings":
                 self.send_json({"error": "unexpected"}, 400)
+                return
+            if mode == "rejected_save":
+                self.send_json({"error": "fixture"}, 503)
                 return
             values = dict(parse_qsl(raw))
             decoded = {key: values[key] == "true" if key in TOGGLES else int(values[key])
@@ -197,9 +206,9 @@ class BuiltPageBrowserTests(unittest.TestCase):
         if not (ROOT / "interface/build/colors.html").is_file():
             raise RuntimeError("Build the production web assets before requested browser tests")
 
-    def exercise(self, mode, patch):
+    def exercise(self, mode, patch, *, evidence_only=False):
         with tempfile.TemporaryDirectory(prefix="behavior-browser-") as directory, built_page_server(mode) as (url, state):
-            with BrowserDriver(url, directory, timeout_ms=20000,
+            with BrowserDriver(url, directory, timeout_ms=20000, evidence_only=evidence_only,
                                channel=os.environ.get("BEHAVIOR_BROWSER_CHANNEL", "chrome")) as driver:
                 result = driver.save_display(patch, baseline())
             records = list(Path(directory).glob("*.json"))
@@ -392,6 +401,25 @@ class BuiltPageBrowserTests(unittest.TestCase):
         self.assertEqual(result["readback"], baseline())
         self.assertEqual(state["display"], baseline())
         self.assertEqual(len(state["posts"]), 1)
+
+    def test_capture_records_actual_display_message_and_readback_without_crediting_lost_response(self):
+        for mode, status, message in (
+                ("slow_quiet_read", 200, "Colors saved! Previewing on display..."),
+                ("failed_quiet_read", 200, "Failed to load quiet screen setting. Retry before changing it."),
+                ("ignored_save", 200, "The device reports different display settings. Review the values before saving again."),
+                ("rejected_save", 503, "Failed to save colors"),
+                ("lost_response", None, "Save response was lost. Current display settings reloaded.")):
+            with self.subTest(mode=mode):
+                result, state = self.exercise(mode, {"freq": 0xF800}, evidence_only=True)
+                self.assertEqual(result["result"], "CAPTURED" if status == 200 else "INCOMPLETE", result)
+                self.assertEqual(result["readback"], state["display"])
+                self.assertEqual(len(state["posts"]), 1)
+                self.assertEqual(result["status_messages"], [message])
+                self.assertEqual(result["terminal_message"], message)
+                self.assertEqual(result["request_body"], state["posts"][0]["body"])
+                self.assertEqual(result["post_status"], status)
+                if status == 200:
+                    self.assertEqual(result["mutation_outcome"], "responded")
 
 
 if __name__ == "__main__":

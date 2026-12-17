@@ -1017,7 +1017,10 @@ class ReplaySession:
         raise CaptureError("replay did not complete before its deadline")
 
     def paused_ready(self) -> bool:
-        """Require the real START handshake and accepted idle pixels' stimulus."""
+        """Require the active subscription, real START and accepted idle controls."""
+        return self._paused_blocker() is None
+
+    def _paused_blocker(self) -> str | None:
         if self.scenario not in AUTHORED_REPLAY_SCENARIOS or self._released:
             raise CaptureError("readiness requires the owned unreleased authored replay")
         problem = self.health_problem()
@@ -1027,10 +1030,21 @@ class ReplaySession:
             raise CaptureError("authored stimulus began before automatic release")
         transports = [event for event in self.events if event["state"] == "session_transport"]
         log = self.log_path.read_text(errors="replace")
-        return bool(transports and transports[-1].get("active") is True
-                    and "reqStartAlertData — alert table enabled" in log and "paused" in log
-                    and any(is_idle_notification(event) for event in self.events)
-                    and accepted_capture_replies(self.events, self.detector_volume) is not None)
+        if not transports or transports[-1].get("active") is not True:
+            if any(e["state"] == "advertising_state" and e.get("advertising") is True for e in self.events):
+                return "advertising observed, no active display subscription"
+            if "Bluetooth is not powered on for this process" in log:
+                return "replay reported Bluetooth unavailable, no advertising observed"
+            return "no active display subscription"
+        if "reqStartAlertData — alert table enabled" not in log:
+            return "display subscribed, START missing"
+        if "paused" not in log:
+            return "replay pause missing"
+        if not any(is_idle_notification(event) for event in self.events):
+            return "accepted idle notification missing"
+        if accepted_capture_replies(self.events, self.detector_volume) is None:
+            return "required control replies missing"
+        return None
 
     def release_after_idle(self, seconds: float = 3, *, timeout_s: float = 120,
                            pump: Callable[[], None] | None = None) -> dict[str, Any]:
@@ -1038,14 +1052,16 @@ class ReplaySession:
         if not math.isfinite(seconds) or seconds < 3 or not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("readiness requires at least three idle seconds and a bounded timeout")
         deadline = self.clock() + timeout_s
+        blocker = "no handshake observation"
         while self.clock() < deadline:
             if pump:
                 pump()
-            if self.paused_ready():
+            blocker = self._paused_blocker()
+            if blocker is None:
                 break
             self.sleep(.05)
         else:
-            raise CaptureError("authored replay did not reach paused handshake readiness")
+            raise CaptureError(f"authored replay did not reach paused handshake readiness: {blocker}")
         ready = round(self.clock() * 1e9)
         capture_replies = accepted_capture_replies(self.events, self.detector_volume)
         event_index = len(self.events)

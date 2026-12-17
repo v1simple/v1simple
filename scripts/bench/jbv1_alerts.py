@@ -46,6 +46,7 @@ FIXTURE_SUITE = "jbv1-alerts"
 RECOVERY_MARKER = "jbv1-alerts-recovery.json"
 SCOPE = "settled single X/K/Laser native identity; X/K physical primary; full physical proxy rune; no physical Laser primary, RF, audio or latency claim"
 CONNECT = _selector("btConnect", text="Connect", clickable=True)
+CONNECTED = {"screen": "v1", "connected": True, "mode": "L"}
 CLEAR_SCOPE = "positive primary idle label and captured unique empty priority widget; retained table history remains observable"
 NON_TARGET_VERSION_DESTINATIONS = {0:"Concealed/Tech Display",1:"Remote Audio",2:"SAVVY",
     3:"Third-party 1",4:"Third-party 2",5:"Third-party 3",6:"V1connection",7:"Reserved"}
@@ -487,20 +488,26 @@ def _wait_native(runner, driver, phase, *, deadline_ns, label, after_ns=None):
     return result
 
 
-def _wire_baseline(runner, driver, seed, *, after_index, deadline_ns, label):
+def _wire_baseline(runner, driver, seed, connection, *, label, capture_only):
+    deadline_ns = connection["deadline_ns"]
+    expected = CONNECTED if capture_only else phase_expected(0)
     while time.monotonic_ns() < deadline_ns:
         _pump(runner)
         witness = driver.observe(label,deadline_ns=deadline_ns)
-        if (not all(_exact(witness["fields"].get(key),value) for key,value in phase_expected(0).items())
+        start, end = witness["host_bounds_ns"]
+        if capture_only and (start < connection["action"]["host_bounds_ns"][1] or end > deadline_ns):
+            raise Incomplete("original wire observation falls outside its Connect window")
+        if (not all(_exact(witness["fields"].get(key),value) for key,value in expected.items())
                 or witness["fields"].get("profile_label") != "Unknown"):
             continue
         try:
             source = find_user_bytes_baseline(runner.replay.events,seed,
-                before_ns=witness["host_bounds_ns"][0],after_event_index=after_index)
+                before_ns=start,after_event_index=connection["after_event_index"])
         except Incomplete:
             continue
         return {**source,"witness":witness}
-    raise Incomplete("fresh original six-byte reply and primary-idle/Unknown app context were not observed")
+    context = "connected" if capture_only else "primary-idle"
+    raise Incomplete(f"fresh original six-byte reply and {context}/Unknown app context were not observed")
 
 
 def _hold(runner, proof, phase, name, *, witness=None):
@@ -765,8 +772,17 @@ def _run_alert_matrix(runner, mode):
         deadline = time.monotonic_ns()+60*NS
         action = _first_connect(driver, deadline)
         proof["connections"].append({"action":action,"deadline_ns":deadline,"after_event_index":connect_start})
-        _wait_native(runner,driver,phase,deadline_ns=deadline,label="initial_connected_clear")
-        original = _wire_baseline(runner,driver,seed,after_index=connect_start,deadline_ns=deadline,label="initial_original_wire")
+        capture_only = (getattr(runner.args, "evidence_only", False)
+                        and recipe_value("FIXTURE_SUITE", FIXTURE_SUITE) == "jbv1-multiple-alerts")
+        if capture_only:
+            # Both connections must establish the selected model. An unexpected
+            # warning on either connected screen is itself an observation.
+            _wait_app(runner, driver, CONNECTED, start_ns=max(phase["accepted_ns"], action["host_bounds_ns"][1]),
+                      deadline_ns=deadline, label="initial_connected")
+        else:
+            _wait_native(runner,driver,phase,deadline_ns=deadline,label="initial_connected_clear")
+        original = _wire_baseline(runner, driver, seed, proof["connections"][-1],
+                                  capture_only=capture_only, label="initial_original_wire")
         proof["original_wire"] = original
         _hold(runner,proof,phase,"connected_clear",witness=original["witness"])
         for name,index in recipe_value("STAGES", STAGES)[2:]:
@@ -792,7 +808,8 @@ def _run_alert_matrix(runner, mode):
         connect_start = len(replay.events)
         action = driver.semantic_click("final_read_connect",_selector("btConnect",text="Connect",clickable=True))
         proof["connections"].append({"action":action,"deadline_ns":deadline,"after_event_index":connect_start})
-        final_wire = _wire_baseline(runner,driver,seed,after_index=connect_start,deadline_ns=deadline,label="final_original_wire")
+        final_wire = _wire_baseline(runner, driver, seed, proof["connections"][-1],
+                                    capture_only=capture_only, label="final_original_wire")
         proof["final_wire"] = final_wire
         audit_model(replay.events,seed,proof["upstream_anchor_index"])
         after = runner.status()

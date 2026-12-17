@@ -514,6 +514,12 @@ class RuntimeTests(unittest.TestCase):
                 self.assertNotEqual(data.get('restoration'),'verified')
 
     def test_complete_collector_uses_existing_wait_apis_all_phases_and_distinct_checks(self):
+        self.collect_dark(evidence_only=False)
+
+    def test_capture_requires_attached_gen2_during_the_accepted_ka_input(self):
+        self.collect_dark(evidence_only=True)
+
+    def collect_dark(self, *, evidence_only):
         with TemporaryDirectory() as directory:
             root=Path(directory);sub=root/'jbv1';sub.mkdir()
             normal={'git':'g','image':'i'}
@@ -525,7 +531,7 @@ class RuntimeTests(unittest.TestCase):
             def request(endpoint):
                 if not state['maintenance']:raise Incomplete('normal mode has no HTTP surface')
                 return {'alertVolumeFadeEnabled':False,'speedMuteEnabled':False,'stealthEnabled':False}
-            runner=SimpleNamespace(directory=root,args=SimpleNamespace(replay_executable='fake'),expected=normal,plan={},
+            runner=SimpleNamespace(directory=root,args=SimpleNamespace(replay_executable='fake',evidence_only=evidence_only),expected=normal,plan={},
                 mode=Mock(side_effect=mode),pump=Mock(),checks=[],replay=None,
                 observe_replay_target=Mock(side_effect=lambda:state.update(maintenance=True)),
                 http=SimpleNamespace(request=request,display=lambda:{}))
@@ -565,7 +571,7 @@ class RuntimeTests(unittest.TestCase):
                 patch.object(case,'Owner',return_value=owned),patch.object(case,'ReplaySession',Replay),\
                 patch.object(j,'_wait_phase',autospec=True,side_effect=phase) as phases,\
                 patch.object(j,'_wait_navigation',autospec=True,return_value={}) as navigation,\
-                patch.object(j,'_wait_app',autospec=True,return_value={}),\
+                patch.object(j,'_wait_app',autospec=True,return_value={}) as live,\
                 patch.object(case,'grade_control',return_value={'result':'PASS','app_ui_result':'INCOMPLETE'}):
                 self.assertEqual(case.run_dark(runner),[])
             self.assertEqual([call.args[1] for call in phases.call_args_list],list(range(7)))
@@ -574,12 +580,21 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual([i['on'] for i in owned.data['intents']],[False,True])
             self.assertEqual(owned.policy_count,2)
             navigation.assert_called_once()
+            self.assertEqual(navigation.call_args.args[3],{'connected':True,'screen':'v1','device_generation':'GN2'}
+                             if evidence_only else {'connected':True,'has_alert':False})
+            self.assertEqual(live.call_args.args[2],{'screen':'v1','connected':True,'device_generation':'GN2'}
+                             if evidence_only else {'screen':'v1','connected':True,'has_alert':True,
+                             'band':'ka','frequency':'34.700','counter':'1'})
+            self.assertEqual(live.call_args.kwargs['start_ns'],proof['phase1']['accepted_ns'])
             self.assertIsNone(runner.replay)
+            runner.observe_replay_target.assert_called_once()
+            if evidence_only:
+                self.assertEqual([row['check'] for row in runner.checks],[case.SOURCE])
+                return
             self.assertEqual(len({row['check'] for row in runner.checks}),3)
             self.assertEqual(len(runner.checks),3)
             self.assertEqual(next(r['result'] for r in runner.checks if r['check']==case.WIRE),'PASS')
             self.assertEqual(next(r['result'] for r in runner.checks if r['check']==case.UI),'INCOMPLETE')
-            runner.observe_replay_target.assert_called_once()
 
     def test_unknown_startup_never_selects_device_or_invokes_default_restore(self):
         with TemporaryDirectory() as directory:
@@ -1020,6 +1035,21 @@ class TimerAwareOnTests(unittest.TestCase):
                 is_main=(not state['new_popup'] and change!='never_Main' and started>=state['expiry'])
                 raw=main if is_main else popup
                 if is_main and change=='wrong_Main':raw=raw.replace('text="GN2"','text="GN1"')
+                if is_main and change=='wrong_warning':
+                    # Wrong K at popup opening, then idle at the SDK preflight.
+                    if state.get('first_warning'):
+                        tree=ET.fromstring(raw)
+                        for node in list(tree):
+                            if node.get('resource-id').endswith('/tvStatus2'):tree.remove(node)
+                        raw=ET.tostring(tree,encoding='unicode').replace('text="1"','text="L"')
+                        raw=raw.replace('text="34.700"','text=""').replace('text="Ka band"','text=""')
+                    else:
+                        raw=raw.replace('text="34.700"','text="24.150"').replace('text="Ka band"','text="K band"')
+                        state['first_warning']=True
+                if is_main and change=='duplicate_icon':
+                    tree=ET.fromstring(raw);tree.append(deepcopy(tree[0]))
+                    raw=ET.tostring(tree,encoding='unicode')
+                if is_main and change=='wrong_mode':raw=raw.replace('text="L"','text="A"')
                 if is_main and change=='deadline':
                     clock.value=state['original_deadline']-10*case.NS
                     started,ended=clock.value-600_000_000,clock.value
@@ -1072,6 +1102,37 @@ class TimerAwareOnTests(unittest.TestCase):
         owner.observe_icon=lambda label,deadline:owner.driver.observe(label+'_independent_ui',deadline_ns=deadline)
         owner.hold=lambda label:{'name':label,'start_ns':tick(),'end_ns':tick()+case.NS}
         return owner,state,tick
+
+    def test_capture_uses_the_unique_display_icon_when_the_warning_is_wrong_or_missing(self):
+        for on in (False,True):
+            with self.subTest(on=on),TemporaryDirectory() as directory:
+                owner,state,tick=self.setup_route(Path(directory),change='wrong_warning')
+                owner.evidence_only=True
+                with patch.object(case.time,'monotonic_ns',side_effect=tick):
+                    if on:
+                        intent=owner.control(True)
+                        self.assertEqual(intent['command_id'],0x33)
+                        owner.source()
+                    else:
+                        state['expiry']=0
+                        owner.popup('display_off',state['original_deadline'])
+                self.assertEqual((state['nav'],state['power']),(1,int(on)))
+                prior=owner.data['icon_inputs'][-1]['before']
+                current=owner.data['display_main']
+                self.assertEqual(prior['fields']['frequency'],'24.150')
+                self.assertIs(current['fields']['has_alert'],False)
+                for row in (prior,current):
+                    raw=(owner.driver.directory/row['ui_xml_path']).read_bytes()
+                    self.assertEqual(hashlib.sha256(raw).hexdigest(),row['ui_xml_sha256'])
+
+    def test_capture_still_refuses_unknown_main_or_changed_source_before_display_input(self):
+        for change in ('wrong_Main','duplicate_icon','wrong_mode','pid','generation','new_on'):
+            with self.subTest(change=change),TemporaryDirectory() as directory:
+                owner,state,tick=self.setup_route(Path(directory),change=change)
+                owner.evidence_only=True
+                with patch.object(case.time,'monotonic_ns',side_effect=tick),self.assertRaises(Incomplete):
+                    owner.control(True)
+                self.assertEqual((state['nav'],state['power']),(0,0))
 
     def test_popup_expiry_Main_one_fresh_open_then_On_with_real_capture_and_wire_grade(self):
         with TemporaryDirectory() as directory:

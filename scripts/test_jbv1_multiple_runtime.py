@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,13 +14,71 @@ import test_jbv1_alerts_runtime as flow
 NS=subject.NS
 
 
+def resolved():
+    return {"schemaVersion":2,"origin":"external","samples":[
+        {"sourceIndex":index,"offsetSeconds":index/3,"phase":f"external_{index//360}",
+         "muted":False,"scenarioArrowBlink":False,"alerts":subject._expected_alerts(index//360,resolved=True)}
+        for index in range(2520)]}
+
+
 class MultipleCollectorFlowTests(unittest.TestCase):
+    def test_evidence_retains_wrong_warning_and_missing_clear_across_both_connects(self):
+        def snapshot(index):
+            if index == 6:
+                return flow.ui(blank=False)
+            return flow.ui(frequency="24.199", band="K band", status="1", secondary="L")
+
+        with tempfile.TemporaryDirectory() as value, patch.object(
+                subject, "grade_android_phase", side_effect=AssertionError("graded a warning during capture")):
+            root = Path(value)
+            runner, proof, state, error = flow.CollectorFlowTests().exercise(root, subject.collector,
+                make_resolved=resolved, make_bundle=helpers.bundle, make_snapshot=snapshot,
+                run_case=subject.run_multiple_alerts, proof_file=subject.PROOF_FILE, evidence_only=True)
+            self.assertIsNone(error, str(error))
+            self.assertTrue(proof["collection_completed"])
+            self.assertEqual(state["query"], 2)
+            self.assertEqual(len(proof["phases"]), 6)
+            self.assertEqual(proof["original_wire"]["witness"]["fields"]["frequency"], "24.199")
+            self.assertIsNone(proof["final_wire"]["witness"]["fields"]["primary_idle_observed"])
+            for phase in proof["phases"]:
+                for read in ("native", "settled_native"):
+                    self.assertEqual(phase[read]["result"], "CAPTURED")
+            with subject._collector_case():
+                self.assertEqual(subject.collector._raw_observations(root, proof), proof["android_observations"])
+            self.assertEqual(state["calls"].count("target_admission"), 1)
+            self.assertIsNone(runner.replay)
+
+    def test_wire_needs_selected_connection_and_fresh_six_byte_reply(self):
+        from test_jbv1_programming_contract import accepted_reply, queued_reply
+        connection = {"action": {"host_bounds_ns": [10, 20]}, "after_event_index": 1, "deadline_ns": 100}
+        queued = queued_reply(flow.MODEL["userBytes"], 40, 1)
+        events = [{"state": "session_transport", "active": True}, flow.command(0x11, when=30),
+                  queued, accepted_reply(queued, 50)]
+        expected = {"screen": "v1", "connected": True, "mode": "L"}
+        witness = {"host_bounds_ns": [60, 70], "fields": {**expected, "profile_label": "Unknown"}}
+
+        def read(rows=events, observation=witness, boundary=connection, capture_only=True):
+            replay = SimpleNamespace(events=rows, health_problem=lambda: None)
+            runner = SimpleNamespace(replay=replay, pump=lambda: None)
+            driver = SimpleNamespace(observe=lambda *args, **kwargs: observation)
+            with patch.object(subject.collector.time, "monotonic_ns", side_effect=[55, 100]):
+                return subject.collector._wire_baseline(runner, driver, flow.MODEL, boundary,
+                                                        capture_only=capture_only, label="wire")
+
+        self.assertEqual(read()["readback_ns"], 50)
+        with self.assertRaises(subject.Incomplete):
+            read(capture_only=False)
+        for field, value in (("screen", "other"), ("connected", False), ("mode", "A"), ("profile_label", "Other")):
+            with self.subTest(field=field), self.assertRaises(subject.Incomplete):
+                read(observation={**witness, "fields": {**witness["fields"], field: value}})
+        with self.assertRaises(subject.Incomplete):
+            read(rows=events[:-1])
+        with self.assertRaises(subject.Incomplete):
+            read(boundary={**connection, "after_event_index": 2})
+        with self.assertRaises(subject.Incomplete):
+            read(observation={**witness, "host_bounds_ns": [60, 101]})
+
     def test_entry_runs_real_two_row_case_all_six_advances_and_unique_analyzer_checks(self):
-        def resolved():
-            return {"schemaVersion":2,"origin":"external","samples":[
-                {"sourceIndex":index,"offsetSeconds":index/3,"phase":f"external_{index//360}",
-                 "muted":False,"scenarioArrowBlink":False,"alerts":subject._expected_alerts(index//360,resolved=True)}
-                for index in range(2520)]}
         def snapshot(index):
             alerts=subject.phase_alerts(index)
             if not alerts:return helpers.helpers.ui()

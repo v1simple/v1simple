@@ -431,13 +431,32 @@ def feedback(events,*,after_ns,before_ns,on):
     return rows
 
 
-def same_main_control(before, current):
+def main_requirements(evidence_only, *, after_off=False):
+    # The source supplies the Ka stimulus. The Main click targets ivDisplay.
+    required = {'screen':'v1', 'connected':True}
+    if evidence_only or after_off:
+        required['device_generation'] = 'GN2'
+    if after_off:
+        required.update(mode='L', user_muted=False)
+    if not evidence_only:
+        required.update(has_alert=True, band='ka', frequency='34.700', counter='1')
+    return required
+
+
+def same_main_control(before, current, *, evidence_only=False):
     """Main may reflow between snapshots while its unique ivDisplay control remains eligible."""
     if before.get('screen') != 'v1' or current.get('screen') != 'v1':
         return False
+    ignored = {'display_icon','v1_voltage','v1_voltage_text','v1_voltage_visible'}
+    if evidence_only:
+        # Preserve the changing warning in both XML reads and compare the control context independently.
+        if not all(j._same(fields.get(k), v) for k,v in main_requirements(True).items() for fields in (before,current)):
+            return False
+        ignored.update(('has_alert','band','frequency','counter','table_frequencies',
+                        'primary_state','primary_idle_observed','primary_idle_label'))
     def control_fields(fields):
         # Connector voltage updates independently. The native click validates its own current bounds.
-        return {k:v for k,v in fields.items() if k not in ('display_icon','v1_voltage','v1_voltage_text','v1_voltage_visible')}
+        return {k:v for k,v in fields.items() if k not in ignored}
     def icon_identity(fields):
         icon = fields.get('display_icon', {})
         attributes = icon.get('attributes', {})
@@ -451,12 +470,12 @@ def same_main_control(before, current):
     return fresh is not None and fresh == icon_identity(before) and j._same(control_fields(before), control_fields(current))
 
 
-def main_input_source(before, action, observations):
+def main_input_source(before, action, observations, *, evidence_only=False):
     source = _native_input(before,action,observations,{k:v for k,v in vars(ICON).items() if v is not None})
-    require(source is not None and same_main_control(before['fields'], source['fields'])
+    require(source is not None and same_main_control(before['fields'], source['fields'], evidence_only=evidence_only)
             and action['target']['bounds'] == source['fields']['display_icon']['bounds']
             and all(source.get(k) == before.get(k) for k in ('session_id','boot_id','observer_apk_sha256','foreground_activity')),
-            'Main navigation does not bind the current semantic display icon and alert to the native click')
+            'Main navigation does not bind the current semantic display icon and context to the native click')
     return source
 
 
@@ -464,8 +483,7 @@ def verify_timer_on_route(events,intent,records,binding,original):
     if intent.get('timer_popup_route') is not True:return
     route=binding.get('on_popup_navigation',{})
     main,popup,action=route.get('main',{}),route.get('popup',{}),route.get('action',{})
-    expected={'screen':'v1','connected':True,'device_generation':'GN2','has_alert':True,
-        'band':'ka','frequency':'34.700','counter':'1','mode':'L','user_muted':False}
+    expected=main_requirements(False,after_off=True)
     require(intent['on'] is True and route.get('original_deadline_ns')==intent['deadline_ns']
         and route.get('opening_attempts')==1 and route.get('state')=='fresh_popup_observed'
         and main in records and popup in records and j._same(intent['before'],popup)
@@ -549,8 +567,11 @@ def grade_control(events,intent,records,binding,original,*,end_index,closed_ns):
 
 
 class Owner:
+    evidence_only=False
+
     def __init__(self,runner,driver,proof,original):
         self.runner,self.driver,self.device,self.proof=runner,driver,driver.device,proof
+        self.evidence_only=getattr(runner.args,'evidence_only',False)
         self.path=Path(runner.directory)/OWNER
         require(not self.path.exists(),'dark owner already exists; no input replay')
         self.data={'schema':1,'identity':j._identity(runner.expected),'session_id':driver.session_id,
@@ -730,7 +751,7 @@ class Owner:
                     same_control = (all(j._same(fields.get(k),before['fields'].get(k)) for k in ('screen','display_popup'))
                         and fields.get('display_icon',{}).get('bounds') == before['fields']['display_icon']['bounds'])
                 else:
-                    same_control = same_main_control(before['fields'], fields)
+                    same_control = same_main_control(before['fields'], fields, evidence_only=self.evidence_only)
                 matched=(snapshot.boot_id==self.driver.boot_id
                     and snapshot.observer_apk_sha256==self.data['observer_apk_sha256']
                     and snapshot.foreground_activity==j.PACKAGE+'/.V1Screen'
@@ -764,7 +785,8 @@ class Owner:
 
     def open_main_popup(self,label,row,deadline_ns):
         action = self.icon_click(label+'_open_display',row,deadline_ns=deadline_ns)
-        self.data['display_main'] = deepcopy(main_input_source(row,action,self.driver.observations))
+        self.data['display_main'] = deepcopy(main_input_source(row,action,self.driver.observations,
+                                                             evidence_only=self.evidence_only))
         self.save()
         return action
 
@@ -785,9 +807,8 @@ class Owner:
             if fields.get('screen')=='v1':break
             require(j._same(fields,initial_popup),'ON expiry wait observed another popup/context')
             row=self.driver.observe(label+'_wait_actual_expiry_Main',deadline_ns=deadline_ns)
-        expected={'screen':'v1','connected':True,'device_generation':'GN2','has_alert':True,
-            'band':'ka','frequency':'34.700','counter':'1','mode':'L','user_muted':False}
-        require(time.monotonic_ns()<deadline_ns and all(row['fields'].get(k)==v for k,v in expected.items()),
+        expected=main_requirements(self.evidence_only,after_off=True)
+        require(time.monotonic_ns()<deadline_ns and all(j._same(row['fields'].get(k),v) for k,v in expected.items()),
                 'ON dialog expiry did not produce the actual eligible Main inside its original deadline')
         process=self.process(label+'_actual_expiry_Main')
         require(process['host_start_ns']>=row['host_bounds_ns'][1],'ON expiry process read overlaps its actual Main')
@@ -823,8 +844,9 @@ class Owner:
         row=self.driver.observe(label+'_before_popup',deadline_ns=deadline_ns)
         if label=='display_on':return self.timer_on_popup(label,deadline_ns,row)
         if row['fields'].get('screen')!='display_popup':
-            require(all(row['fields'].get(k)==v for k,v in {'screen':'v1','connected':True,'has_alert':True,
-                'band':'ka','frequency':'34.700','counter':'1'}.items()),'display popup lacks actual eligible Ka Main context')
+            required=main_requirements(self.evidence_only)
+            require(all(j._same(row['fields'].get(k),v) for k,v in required.items()),
+                    'display popup lacks an eligible connected Main context')
             self.process(label+'_before_open')
             self.open_main_popup(label,row,deadline_ns)
         while time.monotonic_ns()<deadline_ns:
@@ -1015,6 +1037,7 @@ def grade_icon_evidence(directory,proof,owner):
 
 
 def run_dark(runner):
+    evidence_only=getattr(runner.args,'evidence_only',False)
     fixture=copy_model(runner,SUITE)
     original=fixture['model']
     require(original['mode']==0x38 and original['mainVolume']==4 and original['mutedVolume']==0,
@@ -1047,9 +1070,10 @@ def run_dark(runner):
             'upstream fixture must be actually hidden before app Connect')
         connect=driver.semantic_click('dark_connect',j._selector('btConnect',text='Connect',clickable=True))
         proof['connect_action']=connect
-        j._wait_navigation(runner,driver,connect,{'connected':True,'has_alert':False},label='dark_connected')
+        connected=main_requirements(True) if evidence_only else {'connected':True,'has_alert':False}
+        j._wait_navigation(runner,driver,connect,connected,label='dark_connected')
         proof['phase1']=j._wait_phase(runner,1,advance=True);proof['phases'].append(proof['phase1'])
-        j._wait_app(runner,driver,{'screen':'v1','connected':True,'has_alert':True,'band':'ka','frequency':'34.700','counter':'1'},
+        j._wait_app(runner,driver,main_requirements(evidence_only),
                     start_ns=proof['phase1']['accepted_ns'],label='dark_initial_Ka')
         owner.wait_feedback(True,after_ns=time.monotonic_ns(),deadline_ns=time.monotonic_ns()+15*NS)
         proof['windows']=[owner.hold('before_off')]
@@ -1093,7 +1117,7 @@ def run_dark(runner):
                 proof['return_error']=type(exc).__name__+': '+str(exc);error=error or exc;owner.save()
         if error is not None:proof['collection_completed']=False
         checks=[]
-        if not getattr(runner.args, "evidence_only", False):
+        if not evidence_only:
             try:
                 require(replay is not None and runner.replay is None and owner.data.get('restoration')=='verified','source/model/preferences return is unverified')
                 require(owner.data.get('fixture_recovery') is None,'fixture p recovery cannot qualify app OFF/ON')

@@ -219,6 +219,45 @@ class UsbTests(unittest.TestCase):
 
 
 class ResetRuntimeTests(unittest.TestCase):
+    def test_capture_retains_wrong_warning_but_requires_attachment_before_reset(self):
+        from android import AndroidObservationDeadline
+        from test_jbv1_bench import NS, observation
+
+        def collect(*, connected=True, evidence_only=True):
+            with tempfile.TemporaryDirectory() as raw:
+                runner = SimpleNamespace(replay=None, pump=Mock(), wait=Mock())
+                driver = SimpleNamespace(directory=Path(raw), session_id="run-one", boot_id="boot-one",
+                    observations=[], observation_errors=[], semantic_click=Mock(return_value={"host_bounds_ns": [1, NS]}))
+                def observe(label, *, deadline_ns):
+                    if any(r["source_id"] == label for r in driver.observations):
+                        raise AndroidObservationDeadline("insufficient_observer_budget")
+                    initial = label == "initial_connected"
+                    settled = label == "settled_before_dut_reset"
+                    row = observation(label, (2 if initial else 6 if settled else 4)*NS,
+                                      screen="v1", connected=initial or connected, has_alert=True, counter="1",
+                                      frequency="34.700" if settled else "24.150", band="ka" if settled else "k")
+                    row.update(package=c.j.PACKAGE, foreground_activity=c.j.PACKAGE+"/.V1Screen")
+                    driver.observations.append(row)
+                    return row
+                driver.observe = observe
+                with patch.object(c.time, "monotonic_ns", return_value=5*NS), \
+                     patch.object(c.j, "_wait_phase", return_value={"accepted_ns": 3*NS}) as advance:
+                    result, window = c._before_reset(runner, driver, evidence_only=evidence_only)
+                    runner.wait.assert_called_once_with(1.2)
+                    self.assertGreaterEqual(result["settled_witness"]["host_bounds_ns"][0], window[1])
+                driver.semantic_click.assert_called_once()
+                advance.assert_called_once_with(runner, 1, advance=True)
+                return result
+
+        result = collect()
+        self.assertEqual(result["result"], "CAPTURED")
+        self.assertEqual(result["witness"]["fields"]["frequency"], "24.150")
+        self.assertEqual(result["settled_witness"]["fields"]["frequency"], "34.700")
+        with self.assertRaises(c.Incomplete):
+            collect(connected=False)
+        with self.assertRaises(c.Incomplete):
+            collect(evidence_only=False)
+
     def run_once(self, *, fail=False, first_status_lost=False):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         root=Path(temporary.name); (root/"jbv1").mkdir(); log=(root/"usb.ndjson").open("xb")
@@ -390,6 +429,10 @@ class JoinTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
+    def test_capture_does_not_claim_the_fresh_warning_passed(self):
+        self.assertEqual({row["check"] for row in c.collection_checks(evidence_only=True)},
+                         {c.BOOT,c.SOURCE,c.SETTINGS})
+
     def test_actual_runner_aggregates_collector_analysis_and_return_names_exactly_once(self):
         from test_behavior_bench import Fixture, IDENTITY
         with tempfile.TemporaryDirectory() as raw:

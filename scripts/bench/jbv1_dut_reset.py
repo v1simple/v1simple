@@ -10,7 +10,8 @@ import jbv1 as j
 import jbv1_live_interruption as app
 from android import AndroidDevice, parse_ui
 from behavior_capture import ReplaySession, RecordedFrames, jbv1_scenario
-from behavior_state import BehaviorFailure, Incomplete, RecoveryJournal, atomic_json
+from behavior_state import (BehaviorFailure, Incomplete, RecoveryJournal, atomic_json,
+                            differences, semantic_snapshot, validate_snapshot)
 from jbv1_programming_contract import MUTATIONS, _command_valid
 from run_window import native_usb_reset_strategy, parse_runtime_boot_identity
 from usb_profiles import TransportError
@@ -396,6 +397,49 @@ def _before_reset(runner, driver, *, evidence_only):
     return observation, window
 
 
+def _reset_settings(journal, snapshot, boot, address, *, verify_return=False):
+    """Compare the untouched post-reset snapshot, accounting for one newly learned peer."""
+    baseline = journal.value["baseline"]["devices"]
+    target = journal.value.get("replay_target", {})
+    row = dict(address=address, name="", defaultProfile=0, connected=False)
+    validate_snapshot(snapshot)
+    catalog = snapshot["devices"]
+    if (address is None or target.get("address") != address or target.get("captured_boot") != boot
+            or any(device["address"] == address for device in baseline["devices"])
+            or catalog["count"] != baseline["count"] + 1 or catalog["devices"].count(row) != 1):
+        if verify_return:
+            raise Incomplete("Recorded temporary detector does not match the reset capture")
+        return (*journal.restoration_differences(snapshot), {})
+
+    capture_path = journal.path.parent / f"replay-target-{boot}.json"
+    if capture_path.is_symlink() or not capture_path.is_file():
+        raise Incomplete("Missing reset replay target")
+    capture = json.loads(capture_path.read_bytes())
+    source = capture.get("provenance", {})
+    if (capture.get("address") != address or capture.get("available") is not True
+            or source.get("captureTimedOut") is not False
+            or not j._same(source.get("capturedBootId"), boot)
+            or not j._same(source.get("sessionGeneration"), target["session_generation"])):
+        raise Incomplete("Temporary detector lacks the admitted post-reset session")
+
+    comparable = deepcopy(snapshot)
+    comparable["devices"]["devices"].remove(row)
+    comparable["devices"]["count"] -= 1
+    if verify_return:
+        path = journal.path.parent / "temporary-detector.json"
+        if path.is_symlink() or not path.is_file():
+            raise Incomplete("Missing temporary detector return")
+        receipt = json.loads(path.read_bytes())
+        if (journal.value["restoration"] != "verified" or differences(receipt.get("target"), target)
+                or differences(receipt.get("row"), row) or receipt.get("capture_sha256") != sha(capture_path)
+                or type(receipt.get("intent_ns")) is not int or type(receipt.get("observed_ns")) is not int
+                or not 0 < receipt["intent_ns"] < receipt["observed_ns"]
+                or differences(semantic_snapshot(receipt.get("before")), semantic_snapshot(snapshot))
+                or differences(semantic_snapshot(receipt.get("after")), semantic_snapshot(comparable))):
+            raise Incomplete("Temporary detector return differs from the reset capture")
+    return (*journal.restoration_differences(comparable), {"temporary_replay_address": address})
+
+
 def _run_reset(runner, original):
     evidence_only = getattr(runner.args, "evidence_only", False)
     directory, driver, proof, timeout = app.prepare(runner, original, startup_file=STARTUP)
@@ -503,10 +547,13 @@ def _run_reset(runner, original):
     after = runner.http.snapshot()
     raw, profiles = runner.device.backup()
     (directory / "post-reset-usb.json").write_bytes(raw)
-    differences, metadata = runner.journal.restoration_differences(after)
+    peer = getattr(runner.args, "replay_peer", None)
+    differences, metadata, temporary = _reset_settings(
+        runner.journal, after, proof["normal_after"]["boot"], peer.address if peer is not None else None)
     differences.extend(runner.journal.usb_differences(raw, profiles))
     atomic_json(directory / "post-reset-settings.json", {"snapshot": after, "profiles": profiles,
-        "raw_profiles_sha256": hashlib.sha256(raw).hexdigest(), "differences": differences, "runtime_metadata": metadata})
+        "raw_profiles_sha256": hashlib.sha256(raw).hexdigest(), "differences": differences, "runtime_metadata": metadata,
+        **temporary})
     if differences:
         raise BehaviorFailure("DUT reset changed persistent settings/profiles before recovery: " + ", ".join(differences[:12]))
     proof["fixture_after"] = {"audio": runner.http.request("/api/audio/settings"), "display": runner.http.display(),
@@ -663,7 +710,8 @@ def analyze_reset(directory, *, frames_factory=RecordedFrames):
         raise Incomplete("reset post-fault settings artifact changed")
     settings = json.loads(settings_path.read_bytes())
     raw_settings = (directory / "jbv1/post-reset-usb.json").read_bytes()
-    differences, _ = journal.restoration_differences(settings["snapshot"])
+    differences, _, _ = _reset_settings(journal, settings["snapshot"], proof["normal_after"]["boot"],
+        settings.get("temporary_replay_address"), verify_return="temporary_replay_address" in settings)
     differences.extend(journal.usb_differences(raw_settings, settings["profiles"]))
     if differences or settings.get("differences") != [] or hashlib.sha256(raw_settings).hexdigest() != settings.get("raw_profiles_sha256"):
         raise BehaviorFailure("reset independently retained settings/profiles differ from the original baseline")

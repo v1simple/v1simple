@@ -48,6 +48,7 @@ DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "k-volume", "acceptance")
 JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")
+REPLAY_SUITES = {"all", "clearance", "warning", "laser-count", *JBV1_SUITES, *AUDIO_SUITES} - {"jbv1-settings"}
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 MAINTENANCE_JOIN_SECONDS = 120
 MAINTENANCE_FAST_PROBE_SECONDS = .5
@@ -952,7 +953,7 @@ class Runner:
         before = self.status()
         if before["mode"] != "normal" or before["persist"] != persist:
             raise Incomplete("Normal firmware does not report the selected persistence")
-        self.replay = ReplaySession(ROOT / "tools/v1replay/.build/v1replay",
+        self.replay = ReplaySession(Path(self.args.replay_executable),
                                     self.directory / name, scenario)
         self.replay.start()
         completed = False
@@ -1017,7 +1018,7 @@ class Runner:
         self.mode("maintenance")
         captured = self.http.request("/api/v1/current")
         atomic_json(self.directory / f"replay-target-{normal['boot']}.json", captured)
-        if getattr(self.args, "k_replay", None) is not None and captured.get("address") != self.args.k_replay.address:
+        if getattr(self.args, "replay_peer", None) is not None and captured.get("address") != self.args.replay_peer.address:
             raise Incomplete("Detector capture differs from the selected replay peer")
         self.journal.admit_replay_target(captured, normal["boot"])
 
@@ -1054,7 +1055,7 @@ class Runner:
             raise Incomplete("Warning fixture requires zero persistence and disabled AutoPush")
         if getattr(self.args, "shared_session", None) is not None:
             self.admit_idle_camera(before)
-        self.replay = ReplaySession(ROOT / "tools/v1replay/.build/v1replay", self.directory / "warning",
+        self.replay = ReplaySession(Path(self.args.replay_executable), self.directory / "warning",
                                     "warning", authored=warning_scenario(), detector_volume=0)
         self.replay.start()
         completed = False
@@ -1364,12 +1365,16 @@ class Runner:
                 # never prevent restoration of the admitted physical device.
                 android_error = exc
         replay_address = getattr(self.args, "replay_address", None)
-        source = self.directory / "jbv1/replay/behavior_replay_result.json"
-        k_replay = getattr(self.args, "k_replay", None)
-        if k_replay is not None:
-            replay_address = k_replay.address
-            source = self.directory / "audio-k-volume/replay/launch-intent.json"
-        previous = self.status() if replay_address and source.is_file() else {}
+        replay_peer = getattr(self.args, "replay_peer", None)
+        if replay_peer is not None:
+            replay_address = replay_peer.address
+            # Interrupted captures can have a launch intent but no final result.
+            # Display replays live directly in the case, audio and JBV1 one level deeper.
+            launched = any(path.is_file() for pattern in ("*/launch-intent.json", "*/replay/launch-intent.json")
+                           for path in self.directory.glob(pattern))
+        else:
+            launched = (self.directory / "jbv1/replay/behavior_replay_result.json").is_file()
+        previous = self.status() if replay_address and launched else {}
         self.mode("maintenance")
         if previous.get("mode") == "normal":
             # Read the last normal boot's capture before any restoration reboot.
@@ -1425,8 +1430,8 @@ class Runner:
             self.set_persistence(slot, slots, value)
             slots = self.http.request("/api/autopush/slots")
         self.http.request("/api/display/preview/clear", {})
-        if k_replay is not None:
-            k_replay.restore(self)
+        if replay_peer is not None:
+            replay_peer.restore(self)
         # A completed test boot can itself prove durability only when this
         # child performed no persistent mutation at all. Every other child
         # retains the explicit post-restoration normal reboot.
@@ -1610,8 +1615,8 @@ class Runner:
                         drift.append("profile_documents")
                     if drift:
                         raise Incomplete("Configuration changed between cycles: " + ", ".join(drift))
-                if getattr(self.args, "k_replay", None) is not None:
-                    self.args.k_replay.admit(baseline)
+                if getattr(self.args, "replay_peer", None) is not None:
+                    self.args.replay_peer.admit(baseline)
                 self.journal = RecoveryJournal.create(self.directory, current, baseline, profiles,
                                                       self.link.identity, connection=self.connection,
                                                       profile_documents=documents, raw_profiles=raw)
@@ -2176,7 +2181,7 @@ def restore_campaign(args, directory: Path, runner_factory=Runner) -> dict:
 
 
 def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=None, finalizer=None,
-         evidence_only=False, k_replay=None):
+         evidence_only=False, replay_peer=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.set_defaults(replay_executable=str(ROOT / "tools/v1replay/.build/v1replay"))
     parser.add_argument("command", choices=("run", "restore", "analyze"))
@@ -2228,12 +2233,16 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         parser.error("deferred finalization requires an explicit shared DUT session")
     args.shared_session = shared_session
     args.finalizer = finalizer
-    if k_replay is not None:
-        if not (evidence_only and shared_session is not None and args.suite == "k-volume"
+    if replay_peer is not None:
+        if not (evidence_only and shared_session is not None and held_lease is not None and args.suite in REPLAY_SUITES
                 and args.real_v1_off and args.release_package):
-            parser.error("An alternate replay requires an owned K-volume capture")
-        args.k_replay = k_replay
-        args.replay_executable = str(k_replay.executable)
+            parser.error("An alternate replay requires a shared, qualified capture with --real-v1-off")
+        if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", replay_peer.address):
+            parser.error("The selected replay peer requires an uppercase Bluetooth address")
+        if args.replay_address is not None and args.replay_address != replay_peer.address:
+            parser.error("--replay-address differs from the selected replay peer")
+        args.replay_peer = replay_peer
+        args.replay_executable = str(replay_peer.executable)
     if args.replay_address and (args.command != "run" or args.suite not in JBV1_SUITES
             or not args.real_v1_off or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", args.replay_address)):
         parser.error("replay-address requires a JBV1 run, --real-v1-off and an uppercase Bluetooth address")
@@ -2340,7 +2349,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
             minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "laser-count": 1, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
-            if args.suite in ("all", "clearance", "warning", "laser-count", *JBV1_SUITES, *AUDIO_SUITES) and args.suite != "jbv1-settings" and not Path(args.replay_executable).is_file():
+            if args.suite in REPLAY_SUITES and not Path(args.replay_executable).is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.release_package or args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)

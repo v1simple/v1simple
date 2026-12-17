@@ -1020,6 +1020,7 @@ class TimingCollectionTests(unittest.TestCase):
         class Replay:
             latest = None
             def __init__(self,executable,directory,scenario,authored):
+                self.executable = executable
                 self.directory = Path(directory)
                 self.directory.mkdir()
                 self.events = [*phase_events(0),{"state":"advertising_state","hiddenAfterSubscribe":True,
@@ -1056,7 +1057,7 @@ class TimingCollectionTests(unittest.TestCase):
                 camera=SimpleNamespace(mark=lambda *args,**kwargs: None),capture_finished=False,
                 journal=SimpleNamespace(value={"baseline":{"device":{"proxy_ble":True},"obd":{"enabled":False},"slots":slots}}),
                 args=SimpleNamespace(android_serial="fixture-tablet",adb="adb",android_observation="observer",
-                                     android_observer_apk_sha256="a"*64),plan={},replay=None,
+                                     android_observer_apk_sha256="a"*64, replay_executable="fixture-replay"),plan={},replay=None,
                 http=SimpleNamespace(request=lambda endpoint: slots),mode=lambda target:normal,pump=lambda:None,
                 browser_open=lambda:None,save_display=lambda patch,label:dict(patch))
             device.snapshot = lambda: initial
@@ -1066,6 +1067,7 @@ class TimingCollectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"fixture stream failed"):
                     subject.run_timing_train(runner)
             self.assertEqual(calls,["stream_poll","stream_finish","replay_finish"])
+            self.assertEqual(Replay.latest.executable, Path("fixture-replay"))
             self.assertEqual(Replay.latest.controls,0)
             proof = subject._load(directory/"jbv1/timing.json")
             self.assertFalse(proof["collection_completed"])
@@ -1483,6 +1485,7 @@ class CollectorFailureTests(unittest.TestCase):
         class Replay:
             latest = None
             def __init__(self, executable, directory, scenario, authored):
+                self.executable = executable
                 self.directory = Path(directory)
                 self.directory.mkdir()
                 self.events = [{"state": "advertising_state", "hiddenAfterSubscribe": True,
@@ -1569,7 +1572,8 @@ class CollectorFailureTests(unittest.TestCase):
                 camera=SimpleNamespace(mark=lambda *args, **kwargs: None), capture_finished=False,
                 journal=SimpleNamespace(value={"baseline": {"device": {"proxy_ble": True},
                     "obd": {"enabled": False}, "slots": slots}}),
-                args=SimpleNamespace(android_serial="fixture-tablet", adb="adb", evidence_only=evidence_only),
+                args=SimpleNamespace(android_serial="fixture-tablet", adb="adb", evidence_only=evidence_only,
+                                     replay_executable="fixture-replay"),
                 plan={}, replay=None,
                 http=SimpleNamespace(request=lambda endpoint: slots), browser_open=lambda: None,
                 save_display=lambda *args: None, mode=lambda target: normal, pump=lambda: None)
@@ -1581,6 +1585,7 @@ class CollectorFailureTests(unittest.TestCase):
                  patch.object(subject, "_hold_stage", return_value=None):
                 with self.assertRaises(subject.BehaviorFailure):
                     subject.run_round_trip(runner)
+            self.assertEqual(Replay.latest.executable, Path("fixture-replay"))
             self.assertFalse(Replay.latest.finished)
             proof = subject._load(directory/"jbv1"/"round-trip.json")
             if evidence_only:

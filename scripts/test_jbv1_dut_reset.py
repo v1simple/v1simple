@@ -219,6 +219,49 @@ class UsbTests(unittest.TestCase):
 
 
 class ResetRuntimeTests(unittest.TestCase):
+    def test_new_replay_detector_needs_selected_session_and_exact_return(self):
+        from test_behavior_state import IDENTITY, USB_IDENTITY, profiles, snapshot
+
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            baseline = snapshot()
+            journal = c.RecoveryJournal.create(folder, IDENTITY, baseline, profiles(), USB_IDENTITY)
+            address, boot = "AA:BB:CC:00:00:03", AFTER["boot"]
+            row = dict(address=address, name="", defaultProfile=0, connected=False)
+            capture = dict(address=address, available=True,
+                           provenance=dict(capturedBootId=boot, sessionGeneration=2, captureTimedOut=False))
+            path = folder / f"replay-target-{boot}.json"
+            c.atomic_json(path, capture)
+            journal.admit_replay_target(capture, boot)
+            observed = deepcopy(baseline)
+            observed["devices"]["devices"].append(row)
+            observed["devices"]["count"] += 1
+            self.assertEqual(c._reset_settings(journal, observed, boot, address),
+                             ([], None, {"temporary_replay_address": address}))
+            self.assertIn(row, observed["devices"]["devices"])
+            for selected, recorded_boot in ((None, boot), (address, boot - 1), ("AA:BB:CC:00:00:01", boot)):
+                self.assertTrue(c._reset_settings(journal, observed, recorded_boot, selected)[0])
+            c.atomic_json(path, dict(capture, provenance=dict(capture["provenance"], sessionGeneration=3)))
+            with self.assertRaisesRegex(c.Incomplete, "admitted post-reset session"):
+                c._reset_settings(journal, observed, boot, address)
+            c.atomic_json(path, capture)
+            changed = deepcopy(observed)
+            changed["backup"]["brightness"] += 1
+            self.assertEqual(c._reset_settings(journal, changed, boot, address)[0], ["backup.brightness"])
+            changed = deepcopy(observed)
+            changed["devices"]["devices"][-1]["defaultProfile"] = 1
+            self.assertTrue(c._reset_settings(journal, changed, boot, address)[0])
+            journal.save(restoration="verified", stage="restored")
+            with self.assertRaisesRegex(c.Incomplete, "Missing temporary detector return"):
+                c._reset_settings(journal, observed, boot, address, verify_return=True)
+            receipt = dict(target=journal.value["replay_target"], row=row, capture_sha256=c.sha(path),
+                           intent_ns=10, observed_ns=20, before=observed, after=baseline)
+            c.atomic_json(folder / "temporary-detector.json", receipt)
+            self.assertEqual(c._reset_settings(journal, observed, boot, address, verify_return=True)[0], [])
+            c.atomic_json(folder / "temporary-detector.json", dict(receipt, after=observed))
+            with self.assertRaisesRegex(c.Incomplete, "return differs"):
+                c._reset_settings(journal, observed, boot, address, verify_return=True)
+
     def test_capture_retains_wrong_warning_but_requires_attachment_before_reset(self):
         from android import AndroidObservationDeadline
         from test_jbv1_bench import NS, observation

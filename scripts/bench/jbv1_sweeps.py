@@ -988,7 +988,7 @@ def run_sweeps(runner):
         navigation.cold_main("after_original_sweep_catalog")
         normal = runner.mode("normal")
         proof["normal_before"] = normal
-        replay = ReplaySession(Path(__file__).resolve().parents[2] / "tools/v1replay/.build/v1replay",
+        replay = ReplaySession(Path(runner.args.replay_executable),
             directory / "replay", "jbv1-programming", authored=jbv1_programming_scenario())
         runner.replay = replay
         replay.start()

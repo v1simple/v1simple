@@ -1682,7 +1682,7 @@ def run_round_trip(runner):
         proof["normal_before"] = normal
         if getattr(runner.args, "shared_session", None) is not None:
             runner.admit_idle_camera(normal)
-        runner.replay = ReplaySession(Path(__file__).resolve().parents[2]/"tools/v1replay/.build/v1replay",
+        runner.replay = ReplaySession(Path(runner.args.replay_executable),
                                       directory/"replay", "jbv1", authored=jbv1_scenario(
                                           live_seconds=600 if getattr(runner.args,"suite","jbv1") in
                                           ("jbv1-controls","jbv1-soft-mute") else 120))
@@ -1972,7 +1972,7 @@ def run_timing_train(runner):
         if normal["persist"] != 0 or normal["enabled"] is not False:
             raise Incomplete("JBV1 timing requires zero persistence and disabled AutoPush")
         proof["normal_before"] = normal
-        runner.replay = ReplaySession(Path(__file__).resolve().parents[2]/"tools/v1replay/.build/v1replay",
+        runner.replay = ReplaySession(Path(runner.args.replay_executable),
             directory/"replay",scenario="jbv1-timing",authored=jbv1_timing_scenario())
         runner.replay.start()
         proof["initial_idle"] = runner.replay.release_after_idle(3,pump=runner.pump)

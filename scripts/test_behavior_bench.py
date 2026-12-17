@@ -1515,6 +1515,53 @@ class AcceptanceAdmissionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name).resolve()
 
+    def test_selected_replay_requires_shared_ownership_and_matching_address(self):
+        selected_device, other = snapshot()["devices"]["devices"]
+        peer = SimpleNamespace(address=selected_device["address"], executable=self.directory / "selected-replay")
+        peer.executable.write_bytes(b"fixture")
+        lease = SimpleNamespace(fd=12)
+        owner = dict(held_lease=lease, shared_session=SimpleNamespace(lease=lease),
+                     replay_peer=peer, evidence_only=True)
+        output = self.directory / "run"
+        args = ["run", "--out-dir", str(output), "--suite", "jbv1", "--android-serial", "fixture",
+                "--android-observer-apk-sha256", "a" * 64, "--git", IDENTITY["git"], "--image", IDENTITY["image"],
+                "--release-package", str(self.directory), "--replay-address", peer.address, "--real-v1-off"]
+        with patch.object(bench, "Runner") as runner, patch.object(bench, "require_space"), \
+                patch.object(bench, "qualify_candidate") as candidate, patch.object(bench.signal, "signal"), \
+                redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            for argv, options in ((args, dict(owner, shared_session=None)), (args, dict(owner, evidence_only=False)),
+                                  (args[:-1], owner), (args[:-2] + [other["address"], "--real-v1-off"], owner)):
+                with self.assertRaises(SystemExit):
+                    bench.main(argv, **options)
+            self.assertFalse(output.exists())
+            runner.assert_not_called()
+            candidate.assert_not_called()
+            runner.return_value.execute.return_value = {"result": "CAPTURED", "restoration": "verified"}
+            self.assertEqual(bench.main(args, **owner), 0)
+            selected = runner.call_args.args[0]
+            self.assertIs(selected.replay_peer, peer)
+            self.assertEqual(Path(selected.replay_executable), peer.executable)
+            self.assertIs(candidate.call_args.args[0], selected)
+
+    def test_display_replay_uses_selected_executable_and_rejects_another_detector(self):
+        runner = bench.Runner.__new__(bench.Runner)
+        runner.directory = self.directory
+        selected_device, other = snapshot()["devices"]["devices"]
+        runner.args = SimpleNamespace(replay_executable="fixture-replay",
+                                      replay_peer=SimpleNamespace(address=selected_device["address"]))
+        runner.status = Mock(return_value=dict(IDENTITY))
+        runner.mode, runner.http, runner.journal = Mock(), Mock(), Mock()
+        runner.plan = {"replays": []}
+        with patch.object(bench, "ReplaySession") as replay:
+            replay.return_value.finish.return_value = {"lifecycle_completed": True}
+            replay.return_value.hold_quiet.return_value = {}
+            runner.run_replay("clearance-0", "clearance", 0)
+            self.assertEqual(replay.call_args.args[0], Path("fixture-replay"))
+        runner.http.request.return_value = {"address": other["address"]}
+        with self.assertRaisesRegex(bench.Incomplete, "selected replay peer"):
+            runner.observe_replay_target()
+        runner.journal.admit_replay_target.assert_not_called()
+
     def candidate(self):
         root = self.directory / "repo"
         (root / ".artifacts").mkdir(parents=True)

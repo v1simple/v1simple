@@ -643,9 +643,10 @@ class Device:
             raise TransportError("Device remained busy; requested mode was not confirmed")
         while self.client.clock() < deadline:
             try:
-                # USB can deliver queued status replies when the new boot is ready.
-                # Keep the read-only request ID until it answers or the mode deadline expires.
-                current = self.status(timeout=2, deadline=deadline, retry_status_until_deadline=True)
+                # Read continuously, but resend the same status ID only every six
+                # seconds on a silent link. This sends at most eight requests
+                # in 45 s (8 x 27 bytes maximum) into the 256-byte HWCDC RX queue.
+                current = self.status(timeout=6, deadline=deadline, retry_status_until_deadline=True)
                 if self.client.clock() >= deadline:
                     break
                 require(all(current[key] == original[key] for key in ("git", "image")),

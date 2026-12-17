@@ -442,6 +442,48 @@ class USBProfilesTests(unittest.TestCase):
         self.assertNotIn(answered_old_mode, awaited_reboot)
         self.assertEqual(len(set(awaited_reboot)), 1)
 
+    def test_slow_restart_keeps_complete_status_requests_in_hwcdc_queue(self):
+        class SlowRestart(WireDevice):
+            def __init__(self, clock):
+                super().__init__(clock)
+                self.queued = bytearray()
+                self.dropped = 0
+                self.drained = False
+
+            def write(self, data):
+                if self.boot == 11 and not self.drained:
+                    # USB accepts the transfer even if the RX queue drops its tail.
+                    accepted = min(len(data), 256 - len(self.queued))
+                    self.queued.extend(data[:accepted])
+                    self.dropped += len(data) - accepted
+                    return len(data)
+                return super().write(data)
+
+            def read(self, count):
+                if not self.drained and self.clock() >= 43.5:
+                    self.drained = True
+                    pending = self.queued
+                    while pending:
+                        pending = pending[super().write(pending):]
+                return super().read(count)
+
+        for status_id in (123456789, 1234567890):
+            with self.subTest(status_id=status_id):
+                clock = Clock()
+                peer = SlowRestart(clock)
+                peer.mode = "maintenance"
+                client = usb.Client(peer, clock=clock, sleep=clock.sleep)
+                client.next_id = status_id - 2  # Initial status, normal, then reboot status.
+                device = usb.Device(client)
+                status = device.mode("normal")
+                self.assertEqual((status["mode"], status["boot"]), ("normal", 11))
+                self.assertGreaterEqual(clock(), 43.5)
+                self.assertLess(clock(), 44)  # Consume the first reply without a retry delay.
+                self.assertEqual(peer.dropped, 0)
+                self.assertEqual(peer.queued, f"\n@V1USB1 {status_id} status\n".encode() * 8)
+                self.assertEqual([verb for _, verb, _ in peer.history if verb != "status"], ["normal"])
+                self.assertEqual(device.status(), status)
+
     def test_transport_retries_do_not_extend_mode_deadline(self):
         original = self.device.status()
         self.peer.no_transition = True

@@ -245,7 +245,8 @@ def record_audio_session(runner, directory, case, device, scenario, previous_boo
         while time.monotonic() < deadline:
             pump()
             time.sleep(.05)
-        runner.replay = ReplaySession(ROOT / "tools/v1replay/.build/v1replay",
+        executable = vars(runner.args).get("replay_executable", ROOT / "tools/v1replay/.build/v1replay")
+        runner.replay = ReplaySession(Path(executable),
             directory / "replay", "audio", authored=scenario, detector_volume=case["detector"])
         runner.replay.start()
         idle = runner.replay.release_after_idle(3, pump=pump)

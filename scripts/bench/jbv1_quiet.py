@@ -7,6 +7,7 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import time
 
@@ -125,6 +126,44 @@ def source_history(events, original, intents, *, final=False, restored=False, re
             "anchor_index": anchor, "last_sequence": seq, "native_stop_index": boundary if final else None}
 
 
+def _volume_refused(driver, error, prior):
+    """Require the observer's complete refusal before any click was attempted."""
+    receipt, raw = error.control_receipt, error.raw_control_response
+    if (error.code != "controller_rejected_or_uncertain" or receipt.get("response_admitted") is not True
+            or len(driver.actions) != prior + 1 or not driver.observations or not isinstance(raw, str)
+            or receipt.get("input_method") != "semantic_click" or not j._same(receipt.get("target_steps"), 0)
+            or receipt.get("observer_apk_sha256") != driver.device.observer_apk_sha256
+            or not isinstance(receipt.get("request"), str) or not re.fullmatch(r"[a-f0-9]{32}", receipt["request"])):
+        return False
+    fields = dict(control_protocol="4", control_version=j.OBSERVER_VERSION, control_action="click",
+                  control_error="target_not_unique", action_id="16", action_attempted="false", accepted="unknown",
+                  before_ns="0", action_start_ns="0", action_end_ns="0", target_role="anchor",
+                  target_actions="", target_base64="", guard_checked="unknown", request=receipt["request"])
+    for flag in ("checkable", "checked", "clickable", "enabled", "long_clickable", "scrollable", "visible"):
+        fields["target_" + flag] = "unknown"
+    for key in ("device_start_ns", "device_end_ns"):
+        if not isinstance(receipt.get(key), str) or not re.fullmatch(r"[1-9][0-9]{0,18}", receipt[key]):
+            return False
+        fields[key] = receipt[key]
+    lines = raw.splitlines()
+    if (int(fields["device_start_ns"]) > int(fields["device_end_ns"])
+            or any(receipt.get(k) != v for k, v in fields.items())
+            or not lines or lines[-1] != "INSTRUMENTATION_CODE: 0"
+            or sorted(lines[:-1]) != sorted(f"INSTRUMENTATION_RESULT: {k}={v}" for k, v in fields.items())):
+        return False
+    action, source = driver.actions[-1], driver.observations[-1]
+    return (action.get("kind") == "open_phone_volume" and action.get("error_code") == error.code
+            and action.get("outcome") == "error" and "source_capture_error" not in action
+            and (action.get("target") or {}).get("resource_id") == j.PACKAGE + ":id/audioButton"
+            and action.get("control_receipt") == dict(receipt) and action.get("source_id") == source["source_id"]
+            and action.get("raw_control_response", {}).get("sha256") == hashlib.sha256(raw.encode()).hexdigest()
+            and action.get("raw_source", {}).get("sha256") == source["ui_xml_sha256"]
+            and action["session_id"] == source["session_id"] == driver.session_id
+            and action["boot_id"] == source["boot_id"] == driver.boot_id
+            and j._bounds(action["host_bounds_ns"]) and source["host_bounds_ns"][1] <= error.host_start_ns
+            and action["host_bounds_ns"] == [error.host_start_ns, error.host_end_ns])
+
+
 class Handoff:
     def __init__(self, runner, driver, proof, original):
         self.runner, self.driver, self.proof = runner, driver, proof
@@ -171,11 +210,42 @@ class Handoff:
         raise Incomplete("no complete actual volume command/feedback witness for "+label)
 
     def open_volume(self, label, *, recovery_only=False):
+        if getattr(self, "_volume_unconfirmed", False):
+            raise Incomplete("Previous volume opening has no confirmed dialog")
         current = self.current(recovery_only=recovery_only)["model"]
-        action = self.driver.semantic_click(label, j._selector("audioButton", clickable=True))
+        driver = self.driver
+        activity = j.PACKAGE + "/.V1Screen"
+        selector = j._selector("audioButton", clickable=True)
+        session, boot, helper = driver.session_id, driver.boot_id, driver.device.observer_apk_sha256
+        after = 0
+
+        def ready(snapshot):
+            button = snapshot.select_unique(j._selector("audioButton"))
+            fields = driver.read_fields(snapshot)
+            if (driver.session_id != session or not boot or snapshot.boot_id != boot or driver.boot_id != boot
+                    or not helper or snapshot.observer_apk_sha256 != helper or driver.device.observer_apk_sha256 != helper
+                    or snapshot.foreground_activity != activity or snapshot.host_start_ns < after
+                    or fields.get("screen") != "v1" or fields.get("connected") is not True
+                    or not button.enabled or not button.clickable or 16 not in button.action_ids):
+                raise Incomplete("Volume control lost its connected V1 screen or target")
+            return True
+
+        self._volume_unconfirmed = True
+        prior = len(driver.actions)
+        try:
+            action = driver.semantic_click(label, selector, snapshot_ready=ready)
+        except j.AndroidControlError as exc:
+            if recovery_only or label != "open_phone_volume" or not _volume_refused(driver, exc, prior):
+                raise
+            after = exc.host_end_ns
+            action = driver.semantic_click(label, selector, snapshot_ready=ready, deadline_ns=after+10_000_000_000)
         result = j._wait_navigation(self.runner, self.driver, action,
             {"screen": "volume", "app_muted": False, "main_volume": current["mainVolume"],
              "mute_volume": current["mutedVolume"]}, label=label+"_readback")
+        if (result["witness"]["foreground_activity"] != activity
+                or result["witness"]["observer_apk_sha256"] != helper):
+            raise Incomplete("Volume readback changed activity or observer")
+        self._volume_unconfirmed = False
         return result["witness"]
 
     def set_main(self, target, kind, *, recovery_only=False):
@@ -299,6 +369,11 @@ class Handoff:
         index = int(phase.rsplit("_", 1)[1])
         if index in (1, 3, 5):
             j._wait_phase(self.runner, index+1, advance=True)
+            if j._same(self.current(recovery_only=True)["model"], self.original):
+                self.data.update(restoration="live_model_verified",
+                                 restoration_scope="original model after alert clear; native final drain pending")
+                self.save()
+                return
         # A new explicit connection is compensation for the known fixture
         # state, not a retry of any preceding Connect/control command.
         observed = self.driver.observe("cleanup_app_state")

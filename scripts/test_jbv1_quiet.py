@@ -187,8 +187,99 @@ class InputTests(unittest.TestCase):
                     owner.pair(1,after_ns=100,label="not_yet_echoed",seconds=0.000000015)
 
 
+class VolumeOpenTests(unittest.TestCase):
+    def open_volume(self, fault=None):
+        from android import ActionResult, AndroidControlError, AndroidError, UiSnapshot
+
+        device = SimpleNamespace(observation_backend="observer", observer_apk_sha256="a"*64)
+        def snapshot(n):
+            top = n*10
+            button = (f'<node package="{q.j.PACKAGE}" resource-id="{q.j.PACKAGE}:id/audioButton" '
+                      f'enabled="true" visible-to-user="true" clickable="true" actions="16" '
+                      f'bounds="[0,{top}][20,{top+10}]"/>')
+            if n == 2 and fault == "duplicate":
+                button *= 2
+            panel = (f'<node package="{q.j.PACKAGE}" resource-id="{q.j.PACKAGE}:id/sbAlertV1" '
+                     'class="android.widget.SeekBar" visible-to-user="true" enabled="true" bounds="[0,0][100,20]"/>')
+            xml = "<hierarchy>" + (button if n < 3 else panel) + "</hierarchy>"
+            activity = "/.MainActivity" if (n, fault) in ((2, "activity"), (3, "readback_activity")) else "/.V1Screen"
+            start = 100 if n == 2 and fault == "stale" else n*100
+            return UiSnapshot(q.parse_ui(xml), xml, start, start+5, .1, .2, q.j.PACKAGE+activity,
+                              "other" if n == 2 and fault == "reboot" else "b", observation_backend="observer",
+                              observer_apk_sha256="c"*64 if n == 2 and fault == "helper" else device.observer_apk_sha256)
+
+        def fields(ui):
+            if ui.host_start_ns == 300:
+                return dict(screen="volume", app_muted=False, main_volume=4 if fault == "wrong_volume" else 1, mute_volume=0)
+            return dict(screen="v1", connected=not (fault == "disconnected" and ui.host_start_ns == 200))
+
+        def click(selector, *, snapshot_ready, deadline_ns=None):
+            n = len(driver.actions)+1
+            self.assertLessEqual(n, 2)
+            self.assertEqual(deadline_ns, None if n == 1 else 120+10_000_000_000)
+            ui = snapshot(n)
+            self.assertTrue(snapshot_ready(ui))
+            node = ui.select_unique(selector)
+            if n == 2 and fault != "second_refusal":
+                return ActionResult(210, 220, ui, node, input_method="semantic_click",
+                    control_receipt=dict(response_admitted=True, action_attempted=True, accepted=True))
+            wire = dict(request="f"*32, control_protocol="4", control_version=q.j.OBSERVER_VERSION,
+                control_action="click", action_id="16", target_role="anchor", target_actions="", target_base64="",
+                control_error="target_not_unique", accepted="unknown", action_attempted="false", guard_checked="unknown",
+                before_ns="0", action_start_ns="0", action_end_ns="0", device_start_ns="1", device_end_ns="2")
+            for flag in "checkable checked clickable enabled long_clickable scrollable visible".split():
+                wire["target_"+flag] = "unknown"
+            if fault == "attempted": wire.update(action_attempted="true")
+            if fault == "uncertain": wire.update(action_attempted="unknown")
+            if fault == "contradiction": wire.update(action_start_ns="1")
+            if fault == "other_error": wire.update(control_error="target_changed")
+            if fault == "missing": wire.pop("before_ns")
+            response = "".join(f"INSTRUMENTATION_RESULT: {key}={value}\n" for key, value in wire.items())
+            if fault == "malformed": response += "INSTRUMENTATION_CODE: 1\n"
+            receipt = dict(wire, response_admitted=fault != "unadmitted", observer_apk_sha256=device.observer_apk_sha256,
+                           input_method="semantic_click", target_steps=0)
+            raise AndroidControlError("controller_rejected_or_uncertain", receipt, snapshot=ui, node=node,
+                host_start_ns=n*100+10, host_end_ns=n*100+20,
+                raw_control_response=None if fault == "lost" else response+"INSTRUMENTATION_CODE: 0\n")
+
+        device.semantic_click = click
+        device.snapshot = lambda **_: snapshot(3)
+        with tempfile.TemporaryDirectory() as raw, patch.object(q.time,"monotonic_ns",side_effect=[250,260,50*10**9,50*10**9]):
+            driver = q.j.Jbv1Driver(device, Path(raw)/"android", session_id="s", package=q.j.PACKAGE, read_fields=fields)
+            driver.boot_id = "b"
+            owner = SimpleNamespace(driver=driver, runner=SimpleNamespace(pump=lambda: None, replay=None),
+                                    current=lambda **_: {"model": {**ORIGINAL, "mainVolume": 1}})
+            if fault:
+                with self.assertRaises((AndroidError, q.Incomplete, q.BehaviorFailure)):
+                    q.Handoff.open_volume(owner, "open_phone_volume")
+                with self.assertRaises(q.Incomplete):
+                    q.Handoff.open_volume(owner, "cleanup_open_volume", recovery_only=True)
+            else:
+                witness = q.Handoff.open_volume(owner, "open_phone_volume")
+                self.assertEqual(witness["source_id"], "ui-00003")
+            return driver.actions
+
+    def test_one_fresh_source_and_one_accepted_click_after_zero_input_refusal(self):
+        first, second = self.open_volume()
+        self.assertEqual(first["control_receipt"]["action_attempted"], "false")
+        self.assertIs(second["control_receipt"]["accepted"], True)
+        self.assertNotEqual(first["source_id"], second["source_id"])
+        self.assertNotEqual(first["target"]["bounds"], second["target"]["bounds"])
+
+    def test_no_click_after_uncertainty_or_changed_context(self):
+        for fault in ("lost", "unadmitted", "attempted", "uncertain", "missing", "contradiction", "malformed",
+                      "other_error", "duplicate", "activity", "reboot", "helper", "stale", "disconnected"):
+            with self.subTest(fault=fault):
+                self.assertEqual(len(self.open_volume(fault)), 1)
+
+    def test_no_third_call_when_rejected_again_or_dialog_unconfirmed(self):
+        for fault in ("second_refusal", "wrong_volume", "readback_activity"):
+            with self.subTest(fault=fault):
+                self.assertEqual(len(self.open_volume(fault)), 2)
+
+
 class RecipeTests(unittest.TestCase):
-    def run_recipe(self, *, lost_choice=False, final_unowned=False, lost_stop=False, stop_not_applied=False, reboot_stop=False, startup_launcher=False, unconfirmed_source_stop=False):
+    def run_recipe(self, *, lost_open=False, lost_choice=False, final_unowned=False, lost_stop=False, stop_not_applied=False, reboot_stop=False, startup_launcher=False, unconfirmed_source_stop=False):
         with tempfile.TemporaryDirectory() as raw:
             root=Path(raw)
             state={"model":deepcopy(ORIGINAL),"panel":"launcher" if startup_launcher else "main","phone":False,"sequence":0,"phase":0,
@@ -256,9 +347,12 @@ class RecipeTests(unittest.TestCase):
                         if state['panel']=='volume' else {'screen':'v1','connected':True,'has_alert':state['phase'] in (1,3,5)})
                     path='ui-'+str(len(self.observations))+'.xml'
                     (self.directory/path).write_text('<hierarchy><node package="com.johnboysoftware.jbv1" resource-id="com.johnboysoftware.jbv1:id/sbAlertV1" class="android.widget.SeekBar" visible-to-user="true" enabled="true" bounds="[0,0][100,20]" actions="16908349" range-type="0" range-min="0.0" range-max="9.0" range-current="'+str(float(state['model']['mainVolume']))+'"/></hierarchy>')
-                    row={'fields':fields,'ui_xml_path':path};self.observations.append(row);return row
+                    row={'fields':fields,'ui_xml_path':path,'observer_apk_sha256':self.device.observer_apk_sha256,
+                         'foreground_activity':q.j.PACKAGE+('/.MainActivity' if state['panel']=='main' else '/.V1Screen')}
+                    self.observations.append(row);return row
                 def semantic_click(self,label,selector,**kwargs):
                     state['calls'].append(label)
+                    if lost_open and label=='open_phone_volume':raise q.Incomplete('lost open reply')
                     if 'connect' in label:state.update(phone=True,panel='v1');runner.replay.record()
                     elif 'open' in label:state['panel']='volume'
                     elif 'close' in label:state['panel']='v1'
@@ -332,6 +426,16 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(state['calls'][:3],['awake','launch','snapshot'])
         self.assertTrue(proof['collection_completed'])
         self.assertEqual(owner['restoration'],'verified')
+
+    def test_lost_open_does_not_repeat_in_cleanup_after_alert_clear(self):
+        state,proof,owner,error=self.run_recipe(lost_open=True)
+        self.assertIsNotNone(error)
+        self.assertFalse(proof['collection_completed'])
+        self.assertEqual(state['calls'].count('open_phone_volume'),1)
+        self.assertNotIn('cleanup_open_volume',state['calls'])
+        self.assertNotIn('phone_choice',state['calls'])
+        self.assertEqual(owner['restoration'],'verified')
+        self.assertEqual(state['model'],ORIGINAL)
 
     def test_lost_choice_keeps_incomplete_but_original_compensation_and_final_drain_are_verified(self):
         state,proof,owner,error=self.run_recipe(lost_choice=True)

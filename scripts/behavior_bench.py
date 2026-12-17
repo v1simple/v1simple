@@ -70,6 +70,13 @@ def recoverable_readback(error):
     return isinstance(error, (TimeoutError, json.JSONDecodeError))
 
 
+class MaintenanceReadbackInterrupted(Incomplete):
+    """USB confirmed the transition, but the read-only HTTP probe failed."""
+    def __init__(self, status, error):
+        self.status = status
+        super().__init__(f"Maintenance website could not be reached and verified on the selected USB device: {error}")
+
+
 def required_checks(suite: str, *, profile_option="laser") -> set[str]:
     checks = set()
     if suite in ("all", "colors", "acceptance"):
@@ -723,6 +730,8 @@ class Runner:
                     association = MaintenanceAssociation(ssid=self.connection["ssid"], deadline=deadline)
                     association.start()
                 time.sleep(min(.25, remaining))
+            if getattr(self.args, "suite", None) == "k-volume" and recoverable_readback(last):
+                raise MaintenanceReadbackInterrupted(actual, last) from last
             raise Incomplete(f"Maintenance website could not be reached and verified on the selected USB device: {last}") from last
         finally:
             if association is not None:
@@ -1084,7 +1093,8 @@ class Runner:
         receipt["finished_ns"] = time.monotonic_ns()
         atomic_json(path, receipt)
 
-    def read_restored_configuration(self):
+    def read_restored_configuration(self, *, maintenance=None):
+        started = time.monotonic_ns() if maintenance is not None else None
         after = self.http.snapshot()
         raw, profiles = self.device.backup()
         drift, metadata = self.journal.restoration_differences(after)
@@ -1092,11 +1102,55 @@ class Runner:
         documents = self.full_profiles(after) if "profile_documents" in self.journal.value else None
         if documents is not None:
             drift.extend(differences(self.journal.value["profile_documents"], documents, "profile_documents"))
-        atomic_json(self.directory / f"restoration-{time.time_ns()}.json", {"snapshot": after, "differences": drift,
-                                                                      "runtime_metadata": metadata})
+        observation = {"snapshot": after, "differences": drift, "runtime_metadata": metadata}
+        if maintenance is not None:
+            if self.status() != maintenance:
+                raise Incomplete("USB boundary changed during interrupted return readback")
+            observation.update(maintenance=maintenance, started_ns=started, finished_ns=time.monotonic_ns())
+        atomic_json(self.directory / f"restoration-{time.time_ns()}.json", observation)
         if drift:
             raise Incomplete("Final configuration differs from the saved baseline: " + ", ".join(drift[:12]))
         return after, raw, profiles, documents, metadata
+
+    def verify_interrupted_return(self):
+        """Observe both sides of a durability reboot without repeating a settings write."""
+        saved = self.journal.value
+        boundary = saved["interrupted_return"]
+        start = saved["identity"]
+        writes = self.directory / "http-mutations.json"
+        if (self.args.command != "restore" or self.args.suite != "k-volume"
+                or saved["restoration"] != "unverified" or start["mode"] != "normal"
+                or saved.get("shared_session", {}).get("admission") != "fresh"
+                or not saved.get("usb_profiles_sha256") or saved.get("replay_target")
+                or saved.get("profile_intents") or (self.directory / "restoration-result.json").exists()
+                or any(self.directory.glob("restoration-[0-9]*.json"))
+                or writes.is_symlink() or hashlib.sha256(writes.read_bytes()).hexdigest() != boundary["http_mutations_sha256"]):
+            raise Incomplete("Interrupted return lacks a fresh, unchanged settings and USB baseline")
+        normal, maintenance = boundary["normal"], boundary["maintenance"]
+
+        def check_boot(status, previous, mode):
+            if (status["mode"] != mode or status["busy"] is not False
+                    or (mode == "normal" and status.get("driveReady") is not True)
+                    or (status["boot"] - previous["boot"]) % (1 << 32) not in range(1, 1 << 31)
+                    or any(status[key] != start[key] for key in ("git", "image", "slot", "persist", "enabled"))):
+                raise Incomplete("Interrupted return changed boot order, identity or settings")
+
+        check_boot(normal, start, "normal")
+        check_boot(maintenance, normal, "maintenance")
+        if (self.status() != maintenance or tuple(self.link.identity or ()) != tuple(saved["usb_identity"])
+                or self.mode("maintenance") != maintenance):
+            raise Incomplete("Interrupted return did not find the original maintenance boundary")
+        self.transport_phase = "return_readback"
+        self.read_restored_configuration(maintenance=maintenance)
+        reboot = self.mode("normal")
+        check_boot(reboot, maintenance, "normal")
+        second = self.mode("maintenance")
+        check_boot(second, reboot, "maintenance")
+        self.read_restored_configuration(maintenance=second)
+        final = self.mode("normal")
+        check_boot(final, second, "normal")
+        self.journal.save(restoration="verified", stage="restored", final_status=final, runtime_metadata=None)
+        return "verified"
 
     def record_shared_return(self, restored, baseline, normal, final, *, reused_test_boot=False):
         after, raw, profiles, documents, metadata = restored
@@ -1188,6 +1242,8 @@ class Runner:
             return "not_needed"
         self.transport_phase = "restore"
         progress("restoring and checking the original configuration")
+        if "interrupted_return" in self.journal.value:
+            return self.verify_interrupted_return()
         android_error = None
         if any((self.directory / name).exists() for name in
                ("jbv1-android-recovery.json", "jbv1-android-awake.json", "jbv1-settings-recovery.json",
@@ -1281,7 +1337,18 @@ class Runner:
             witness = self.mode("normal")
             if shared is not None:
                 witness = shared.wait_ready(self.device, witness)
-            maintenance = self.mode("maintenance")
+            try:
+                maintenance = self.mode("maintenance")
+            except MaintenanceReadbackInterrupted as exc:
+                if (shared is not None and self.args.suite == "k-volume" and android_error is None
+                        and self.journal.value["shared_session"]["admission"] == "fresh"
+                        and self.http_mutations and all(write["outcome"] == "responded"
+                            and write["response"].get("success") is True for write in self.http_mutations)):
+                    writes = (self.directory / "http-mutations.json").read_bytes()
+                    if json.loads(writes) == self.http_mutations:
+                        self.journal.save(interrupted_return=dict(normal=witness, maintenance=exc.status,
+                            http_mutations_sha256=hashlib.sha256(writes).hexdigest()))
+                raise
         self.transport_phase = "return_readback"
         try:
             restored = self.read_restored_configuration()

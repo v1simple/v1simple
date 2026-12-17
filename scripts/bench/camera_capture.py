@@ -244,6 +244,7 @@ class CameraCapture:
         self.recorder_failure: dict[str, Any] = {}
         self.recorder_stats: dict[str, Any] = {}
         self.recorder_returncode: int | None = None
+        self.recorder_launch_attempted = False
         self.first_frame_event: dict[str, Any] = {}
         self.profile_readback: dict[str, Any] = {}
         self.video_timing_verification: dict[str, Any] = {}
@@ -275,6 +276,7 @@ class CameraCapture:
             "recorder_failure": self.recorder_failure,
             "recorder_stats": self.recorder_stats,
             "recorder_returncode": self.recorder_returncode,
+            "recorder_launch_attempted": self.recorder_launch_attempted,
             "first_frame_event": self.first_frame_event,
             "video_timing_verification_result": self.video_timing_verification,
             "expected_duration_seconds": self.expected_duration_s,
@@ -311,36 +313,59 @@ class CameraCapture:
 
     def _set_control(self, name: str, value: int) -> None:
         assert self.uvc_util is not None
-        proc = subprocess.run(
-            [str(self.uvc_util), "-N", self.camera_name, "-s", f"{name}={value}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
-        )
+        assignment = f"{name}={value}"
+        try:
+            proc = subprocess.run(
+                [str(self.uvc_util), "-N", self.camera_name, "-s", assignment],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False, timeout=10,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"camera control {assignment} timed out with unknown outcome") from exc
         if proc.returncode != 0:
             detail = proc.stdout.strip().splitlines()
             suffix = f": {detail[-1]}" if detail else ""
-            raise RuntimeError(f"camera control {name} failed{suffix}")
+            raise RuntimeError(f"camera control {assignment} failed (exit {proc.returncode}){suffix}")
 
-    def _get_control_value(self, name: str) -> int | bool:
+    def _read_controls(self, names: list[str]) -> dict[str, int | bool]:
+        """One read-only UVC session per check. Reject partial or ambiguous output."""
         assert self.uvc_util is not None
-        proc = subprocess.run(
-            [str(self.uvc_util), "-N", self.camera_name, "-o", name],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
-        )
-        value = proc.stdout.strip().splitlines()[-1].strip() if proc.stdout.strip() else ""
-        if proc.returncode != 0 or not value:
-            raise RuntimeError(f"camera control {name} could not be read")
-        if value.lower() in {"true", "false"}:
-            return value.lower() == "true"
+        args = [arg for name in names for arg in ("-g", name)]
         try:
-            return int(value)
-        except ValueError as exc:
-            raise RuntimeError(f"camera control {name} returned an invalid value: {value}") from exc
+            proc = subprocess.run([str(self.uvc_util), "-N", self.camera_name, *args],
+                                  capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("camera control readback timed out") from exc
+        if proc.returncode:
+            raise RuntimeError(f"camera control readback failed (exit {proc.returncode}): {proc.stderr.strip()}")
+        values: dict[str, int | bool] = {}
+        for line in proc.stdout.splitlines():
+            key, _, value = line.partition(" = ")
+            if key not in names or key in values:
+                raise RuntimeError("unexpected or duplicate camera control readback")
+            if value.lower() in {"true", "false"}:
+                values[key] = value.lower() == "true"
+            else:
+                try:
+                    values[key] = int(value)
+                except ValueError as exc:
+                    raise RuntimeError(f"invalid camera control readback for {key}") from exc
+        if set(values) != set(names):
+            raise RuntimeError("incomplete camera control readback")
+        return values
+
+    def prepare_profile(self) -> None:
+        """Write the fixed profile only before the recorder opens the device."""
+        self._require_tools()
+        if (self.camera_name != EXPECTED_CAMERA_NAME or self.profile() != EXPECTED_CAMERA_PROFILE
+                or self.recorder_launch_attempted):
+            raise RuntimeError("camera profile requires the idle, configured camera")
+        self._configure(VIDEO_EXPOSURE)
+
+    def validate_profile(self) -> dict[str, int | bool]:
+        # AVFoundation may reset controls on format selection. Always measure
+        # the live device before accepting evidence. Never repair it midstream.
+        time.sleep(CAMERA_PROFILE_SETTLE_S)
+        return self._validate_live_profile()
 
     def _configure(self, exposure: int) -> None:
         video_profile = exposure == VIDEO_EXPOSURE
@@ -382,11 +407,11 @@ class CameraCapture:
             "auto-white-balance-temp": False,
             "white-balance-temp": 4650,
         }
-        measured = {name: self._get_control_value(name) for name in expected}
+        measured = self._read_controls(list(expected))
         mismatches = {
             name: {"expected": expected[name], "measured": value}
             for name, value in measured.items()
-            if value != expected[name]
+            if type(value) is not type(expected[name]) or value != expected[name]
         }
         self.profile_readback = measured
         if mismatches:
@@ -657,6 +682,8 @@ class CameraCapture:
                     "--raw-frame-output-dir", str(self.raw_frame_dir),
                     "--raw-frame-indices", self.raw_frame_indices,
                 ])
+            self.prepare_profile()
+            self.recorder_launch_attempted = True
             self.process = subprocess.Popen(
                 command,
                 stdout=self.log_handle,
@@ -668,12 +695,7 @@ class CameraCapture:
                 CAMERA_SESSION_READY_TIMEOUT_S,
                 "native session readiness",
             )
-            # Starting the AVFoundation session selects the exact 720p/200
-            # format but may reset UVC controls. Apply and verify the profile
-            # while that session owns the camera, before admitting the bench.
-            self._configure(VIDEO_EXPOSURE)
-            time.sleep(CAMERA_PROFILE_SETTLE_S)
-            self._validate_live_profile()
+            self.validate_profile()
             self.start_marker_path.write_text("start\n", encoding="utf-8")
             self._wait_for_marker(
                 self.preflight_ready_path,

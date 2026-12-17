@@ -275,7 +275,10 @@ def test_video_gain_is_configured_reported_and_validated() -> None:
         camera = CameraCapture(Path(tmp) / "camera", 1)
         controls: dict[str, int] = {}
         camera._set_control = lambda name, value: controls.__setitem__(name, value)
-        camera._get_control_value = lambda name: controls[name]
+        camera._read_controls = lambda names: {
+            name: bool(controls[name]) if name in ("auto-focus", "auto-white-balance-temp") else controls[name]
+            for name in names
+        }
         camera._configure(VIDEO_EXPOSURE)
         assert_true(controls["gain"] == 128, "video gain was not configured to 128")
         assert_true(camera.profile()["gain"] == 128, "reported video gain differs from configuration")
@@ -295,6 +298,81 @@ def test_video_gain_is_configured_reported_and_validated() -> None:
         mismatch = result["diagnostics"][0]["measured"]["mismatched_fields"]["gain"]
         assert_true(mismatch == {"measured": 0, "expected": 128}, f"wrong gain evidence: {result}")
         assert_true(stale.start_calls == 0, "old gain profile opened the camera")
+
+
+def test_profile_is_written_idle_and_verified_in_the_live_session() -> None:
+    import camera_capture
+
+    for fault in ("manual", "priority", "timeout", "reset", "missing", "duplicate", "invalid", "ok"):
+        with tempfile.TemporaryDirectory() as tmp:
+            camera = CameraCapture(Path(tmp), 1)
+            camera.uvc_util = Path("uvc-util")
+            camera.swift = "swift"
+            events = []
+            controls = {}
+
+            def request(args, **kwargs):
+                assert_true(kwargs.get("timeout") == 10, "unbounded control operation")
+                if args[3] == "-s":
+                    assert_true(not camera.recorder_launch_attempted, "settings changed during capture")
+                    key, value = args[4].split("=")
+                    events.append(args[4])
+                    if fault == "timeout":
+                        raise subprocess.TimeoutExpired(args, 10)
+                    if key == "auto-exposure-mode" and fault == {"1": "manual", "8": "priority"}[value]:
+                        return subprocess.CompletedProcess(args, 13, "write failed")
+                    controls[key] = "false" if key in ("auto-focus", "auto-white-balance-temp") else value
+                    return subprocess.CompletedProcess(args, 0, "")
+                assert_true(events[-1] == "settled" and not camera.start_marker_path.exists(),
+                            "readback must precede permission to record")
+                events.append("readback")
+                keys = args[4::2]
+                assert_true(len(keys) == len(set(keys)) == 8, "all live controls required")
+                if fault == "reset":
+                    controls["auto-exposure-mode"] = "1"
+                if fault == "invalid":
+                    controls["gain"] = "unknown"
+                lines = [f"{key} = {controls[key]}" for key in keys]
+                if fault == "missing":
+                    lines.pop()
+                if fault == "duplicate":
+                    lines.append(lines[0])
+                return subprocess.CompletedProcess(args, 0, "\n".join(lines), "")
+
+            def launch(*args, **kwargs):
+                assert_true(events[-1] == "auto-exposure-mode=8", "recorder opened before profile completion")
+                events.append("launch")
+                return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+            def marker(path, *args):
+                if path == camera.session_ready_path:
+                    events.append("stream")
+                else:
+                    assert_true(events[-1] == "readback" and camera.start_marker_path.exists(),
+                                "recording began without live verification")
+                return {"result": "READY"}
+
+            with (patch.object(camera, "_require_tools"), patch.object(camera_capture, "_camera_command", return_value=[]),
+                  patch.object(camera_capture.subprocess, "run", side_effect=request),
+                  patch.object(camera_capture.subprocess, "Popen", side_effect=launch),
+                  patch.object(camera_capture.time, "sleep", side_effect=lambda t:
+                               events.append("settled") if t == camera_capture.CAMERA_PROFILE_SETTLE_S else None),
+                  patch.object(camera, "_wait_for_marker", side_effect=marker),
+                  patch.object(camera, "_ingest_first_frame_event"), patch.object(camera, "_extract_video_still")):
+                started = camera.start()
+                if started:
+                    camera._stop_process()
+            assert_true(started == (fault == "ok") and started == camera.start_marker_path.exists(),
+                        f"{fault} admitted incorrect camera evidence: {camera.errors}")
+            if fault in ("manual", "priority", "timeout"):
+                assignment = {"manual": "auto-exposure-mode=1", "priority": "auto-exposure-mode=8",
+                              "timeout": "auto-focus=0"}[fault]
+                receipt = json.loads(camera.result_path.read_text())
+                assert_true(receipt["recorder_launch_attempted"] is False and events.count(assignment) == 1
+                            and events[-1] == assignment and assignment in receipt["errors"][0],
+                            f"{fault} did not stop at the first failed control")
+            else:
+                assert_true(events[-4:] == ["launch", "stream", "settled", "readback"], "wrong admission order")
 
 
 def test_recorder_failure_takes_precedence_over_delayed_readiness() -> None:
@@ -943,6 +1021,7 @@ def test_prepared_camera_is_scoped_and_rejects_changes() -> None:
 def main() -> int:
     test_prepared_camera_is_scoped_and_rejects_changes()
     test_video_gain_is_configured_reported_and_validated()
+    test_profile_is_written_idle_and_verified_in_the_live_session()
     test_recorder_failure_takes_precedence_over_delayed_readiness()
     test_dynamic_fixture_records_crop_exposure_and_hash()
     test_reseated_dut_position_and_scale_are_applied_before_capture()

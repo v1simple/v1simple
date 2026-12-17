@@ -334,6 +334,93 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             self.return_status = deepcopy(next_case.status_value)
         self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
 
+    def failed_k_camera(self, session, name):
+        fixture = self.fixture(name)
+        fixture.suite = "k-volume"
+
+        class FailedCamera(fixture.Camera):
+            def start(self):
+                super().start()
+                self.result = dict(result="CAPTURE_FAILED", collection_completed=False,
+                                   recorder_returncode=None if name == "uncertain" else 130)
+                camera = fixture.directory / "camera"
+                camera.mkdir()
+                if name in ("prelaunch", "contradictory"):
+                    native = dict(result="CAPTURE_FAILED", recorder_launch_attempted=False,
+                                  recorder_returncode=None, recorder_session={}, first_frame_event={})
+                    self.result = dict(native, collection_completed=False)
+                    (camera / "behavior_markers.ndjson").touch()
+                    if name == "contradictory":
+                        (camera / ".camera_session_ready.json").touch()
+                if name != "missing-native":
+                    native = {k: v for k, v in self.result.items() if k != "collection_completed"}
+                    bench.atomic_json(camera / "camera_result.json", native)
+                bench.atomic_json(camera / "behavior_capture_result.json", self.result)
+                if name == "reboot":
+                    fixture.status_value["boot"] += 1
+                if name == "write":
+                    fixture.runner.http_mutations.append({"outcome": "unknown"})
+                raise bench.CaptureError("camera profile failed")
+
+            def finalize(self):
+                return self.result
+
+        fixture.Camera = FailedCamera
+        result = fixture.execute(shared_session=session, evidence_only=True, finalizer=DeferredFiles())
+        self.assertEqual(result["result"], "INCOMPLETE")
+        self.assertEqual(result["error"], "CaptureError: camera profile failed")
+        self.assertEqual(result["restoration"], "unverified")
+        self.assertNotIn("snapshot", fixture.events)
+        self.assertNotIn("audio_collect", fixture.events)
+        self.assertNotIn("restore_write", fixture.events)
+        return fixture
+
+    def test_closed_camera_before_k_admission_allows_only_a_separate_return(self):
+        self.check_camera_return("closed")
+
+    def test_explicit_camera_prelaunch_failure_allows_only_a_separate_return(self):
+        self.check_camera_return("prelaunch")
+
+    def test_start_failure_produces_matching_native_and_behavior_receipts(self):
+        directory = self.root / "camera"
+        capture = bench.CaptureSession(directory)
+        with patch.object(capture.camera, "_require_tools", side_effect=RuntimeError("fixture unavailable")):
+            with self.assertRaisesRegex(bench.CaptureError, "fixture unavailable"):
+                capture.start()
+        receipt = json.loads((directory / "behavior_capture_result.json").read_bytes())
+        self.assertIs(receipt["recorder_launch_attempted"], False)
+        self.assertTrue(bench.failed_camera_released(directory, receipt))
+        (directory / "camera_result.json").unlink()
+        self.assertFalse(bench.failed_camera_released(directory, receipt))
+
+    def check_camera_return(self, name):
+        with self.session() as session:
+            fixture = self.failed_k_camera(session, name)
+            self.assertIs(session.pending_readback, fixture.runner)
+            original = (fixture.directory / "result.json").read_bytes()
+            proof = self.recheck(session, fixture,
+                                 admission_baseline=lambda: (fixture.initial, json.dumps(profiles()).encode()))
+            self.assertEqual(proof["kind"], "pre_admission")
+            self.assertIn("camera_failure_sha256", proof)
+            self.assertEqual(proof["readback_start"], session.original)
+            self.assertEqual(proof["final_status"]["mode"], "normal")
+            self.assertEqual(fixture.events.count("snapshot"), 1)
+            self.assertEqual(fixture.events.count("profiles_backup"), 1)
+            self.assertEqual((fixture.directory / "result.json").read_bytes(), original)
+            self.assertFalse((fixture.directory / "recovery.json").exists())
+            self.assertNotIn("restore_write", fixture.events)
+            self.return_status = deepcopy(fixture.status_value)
+        self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
+
+    def test_uncertain_camera_changed_boot_or_prior_write_keeps_k_pending(self):
+        for name in ("uncertain", "contradictory", "reboot", "write", "missing-native"):
+            session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
+            with self.subTest(name=name), self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
+                fixture = self.failed_k_camera(session, name)
+                self.return_status = deepcopy(fixture.status_value)
+            self.assertIsNone(session.pending_readback)
+            self.assertEqual(session.pending_child, fixture.directory)
+
     def test_pre_admission_recheck_rejects_unavailable_baseline_and_same_boot_settings_or_profile_drift(self):
         for fault in ("missing baseline", "changed unrelated setting", "changed raw profiles"):
             with self.subTest(fault=fault):

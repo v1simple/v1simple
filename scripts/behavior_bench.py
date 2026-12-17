@@ -62,6 +62,35 @@ def camera_failure_detail(receipt):
     return "; ".join(receipt.get("errors") or ()) or "Camera evidence did not finalize successfully"
 
 
+def failed_camera_released(directory, receipt):
+    """Require a recorder exit or an explicit, uncontradicted failure before launch."""
+    if (not isinstance(receipt, dict) or receipt.get("result") != "CAPTURE_FAILED"
+            or receipt.get("collection_completed") is not False):
+        return False
+    try:
+        native_path = directory / "camera_result.json"
+        if native_path.is_symlink() or not native_path.is_file():
+            return False
+        native = json.loads(native_path.read_bytes())
+        if not isinstance(native, dict) or digest({"collection_completed": False, **native}) != digest(receipt):
+            return False
+        attempted = receipt.get("recorder_launch_attempted", True)
+        if attempted is not False:
+            return attempted is True and type(receipt.get("recorder_returncode")) is int
+        if ("recorder_returncode" not in receipt or receipt["recorder_returncode"] is not None
+                or receipt.get("recorder_session") != {} or receipt.get("first_frame_event") != {}
+                or receipt.get("recorder_stats") or receipt.get("recorder_failure")):
+            return False
+        for path in directory.iterdir():
+            if (path.is_symlink() or path.name.startswith(".camera_") or path.suffix in (".mov", ".jpg")
+                    or path.name in ("raw_frames", "frame_timing.ndjson", "preflight_frame_timing.ndjson")
+                    or (path.name == "behavior_markers.ndjson" and path.stat().st_size)):
+                return False
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
 def recoverable_readback(error):
     if isinstance(error, DeviceTransportError):
         return (error.receipt["method"] == "GET" and not error.receipt.get("receipt_recording_failed")
@@ -1185,6 +1214,12 @@ class Runner:
                 raise Incomplete("Pre-admission return requires the selected campaign's settings and USB profile baseline")
             if writes or self.journal is not None or (self.directory / "recovery.json").exists():
                 raise Incomplete("Pre-admission recovery cannot accept prior writes or a settings journal")
+            if witnesses:
+                camera = self.directory / "camera/behavior_capture_result.json"
+                if (camera.is_symlink() or digest(receipt := json.loads(camera.read_bytes())) != witnesses[0]
+                        or not failed_camera_released(camera.parent, receipt)
+                        or expected != shared.original or (self.directory / "http-transport.ndjson").exists()):
+                    raise Incomplete("Early camera failure no longer matches the original admission")
             expected_snapshot, expected_raw = admission_baseline()
         wire = f"usb-{time.time_ns()}.ndjson"
         self.link = LoggedLink(self.args.port, self.directory / wire, shared.usb_identity)
@@ -1234,6 +1269,8 @@ class Runner:
         else:
             proof["maintenance_status"] = maintenance
             proof["settings_sha256"] = digest(observed_snapshot)
+            if witnesses:
+                proof["camera_failure_sha256"] = witnesses[0]
         atomic_json(self.directory / name, proof)
         return json.loads((self.directory / name).read_bytes())
 
@@ -1389,6 +1426,7 @@ class Runner:
         restoration_attempted = False
         browser_shutdown_confirmed = True
         initial_status = None
+        camera_failure = None
         cleanup_errors = []
         shared = getattr(self.args, "shared_session", None)
         deferred = getattr(self.args, "finalizer", None) is not None
@@ -1426,7 +1464,11 @@ class Runner:
                 # Snapshot admission failed before writes. Still restore the
                 # mode changed while attempting that read-only admission.
                 returned = cleanup("original mode", lambda: self.mode(initial_status["mode"]))
-                if self.return_checkpoint is not None:
+                if (camera_failure is not None and returned == initial_status == shared.original
+                        and tuple(self.link.identity or ()) == shared.usb_identity):
+                    self.return_checkpoint = ("pre_admission", returned, camera_failure)
+                    restoration = "unverified"
+                elif self.return_checkpoint is not None:
                     if returned is not None and returned["mode"] == "normal":
                         self.return_checkpoint = ("pre_admission", returned)
                         restoration = "unverified"
@@ -1443,7 +1485,19 @@ class Runner:
                 if needs_camera and current["mode"] == "normal" and self.args.suite != "warning":
                     self.wait(2)
                     self.camera = CaptureSession(self.directory / "camera")
-                    self.camera.start()
+                    try:
+                        self.camera.start()
+                    except CaptureError:
+                        # Camera setup can fail before the very first settings read.
+                        # Keep the failed acquisition and require an independent return.
+                        receipt = getattr(self.camera, "result", None)
+                        if (self.args.suite == "k-volume" and self.args.evidence_only
+                                and self.plan["shared_session"]["admission"] == "fresh"
+                                and self.journal is None and not self.http_mutations
+                                and self.replay is None and self.browser is None
+                                and failed_camera_released(self.directory / "camera", receipt)):
+                            camera_failure = digest(receipt)
+                        raise
             if self.journal:
                 restoration_attempted = True
                 restoration = self.restore()

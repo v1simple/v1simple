@@ -45,7 +45,7 @@ void setUp() {
 
 void tearDown() {}
 
-static void assertOneTransientRetryCompletes() {
+void test_not_yet_retries_fade_without_spin_or_resend_after_success() {
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(1000, &fade));
     ble.nextVolumeSendResult = SendResult::NOT_YET;
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(3500, &fade));
@@ -60,14 +60,6 @@ static void assertOneTransientRetryCompletes() {
 
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(3600, &fade));
     TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
-}
-
-void test_one_time_pacing_not_yet_retries_without_spin_or_resend_after_success() {
-    assertOneTransientRetryCompletes();
-}
-
-void test_one_time_write_busy_not_yet_retries_without_losing_fade() {
-    assertOneTransientRetryCompletes();
 }
 
 void test_pending_fade_is_replaced_by_restore_when_new_alert_arrives() {
@@ -113,8 +105,7 @@ int main() {
     RUN_TEST(test_fade_keeps_pending_ack_until_completed_without_reissuing_after_feedback);
     RUN_TEST(test_new_threat_cancels_inflight_fade_before_restore);
 
-    RUN_TEST(test_one_time_pacing_not_yet_retries_without_spin_or_resend_after_success);
-    RUN_TEST(test_one_time_write_busy_not_yet_retries_without_losing_fade);
+    RUN_TEST(test_not_yet_retries_fade_without_spin_or_resend_after_success);
     RUN_TEST(test_pending_fade_is_replaced_by_restore_when_new_alert_arrives);
     return UNITY_END();
 }

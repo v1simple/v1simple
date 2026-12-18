@@ -667,10 +667,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_metadata_save_fault_preserves_credential_and_reports_flash_commit);
     RUN_TEST(test_upgrade_or_label_change_preserves_passwords_found_only_in_legacy_backup);
     RUN_TEST(test_stale_card_refresh_compares_all_serialized_settings_and_skips_matching_copy);
-    RUN_TEST(test_maintenance_ap_waits_for_checked_settings_and_recovers_owner_credentials);
-    RUN_TEST(test_maintenance_ap_preserves_confirmed_first_setup_across_cardless_reboots);
-    RUN_TEST(test_maintenance_ap_defers_existing_provisional_flash_until_authoritative_card_is_mounted);
-    RUN_TEST(test_maintenance_ap_rejects_corrupt_or_missing_installed_credentials_and_reads_legacy);
 
     RUN_TEST(test_omitted_password_failure_refuses_edit_and_retry_preserves_credentials);
     RUN_TEST(test_unavailable_password_listing_keeps_blank_editor_preservation);

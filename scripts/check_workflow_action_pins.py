@@ -120,12 +120,14 @@ def check_reproducible_linux_contract(path: Path) -> list[str]:
             f"found {actual_runner_count}"
         )
 
-    if "name: Cache PlatformIO" in text:
-        if PIO_CACHE_HASH not in text:
+    for step in text.split("\n      - "):
+        if "actions/cache@" not in step or ".platformio/" not in step:
+            continue
+        if PIO_CACHE_HASH not in step:
             errors.append(
                 f"{relative}: PlatformIO cache key must cover dependency patch and verifier inputs"
             )
-        if "restore-keys:" in text:
+        if "restore-keys:" in step:
             errors.append(
                 f"{relative}: PlatformIO cache must not restore a differently patched package state"
             )

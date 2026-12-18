@@ -1,5 +1,9 @@
 // Hardware-only boot baselines that native mocks cannot establish.
 
+#ifndef UNIT_TEST
+#error "Device boot tests require UNIT_TEST"
+#endif
+
 #include <unity.h>
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -172,16 +176,6 @@ void test_boot_sdk_version_readable() {
     TEST_ASSERT_GREATER_THAN(0, strlen(sdk));
 }
 
-void test_boot_firmware_version_defined() {
-    // This environment uses test_build_src=false, so the build flag is the
-    // available compile-time contract rather than config.h.
-#ifdef UNIT_TEST
-    TEST_PASS_MESSAGE("UNIT_TEST build flag is active");
-#else
-    TEST_FAIL_MESSAGE("UNIT_TEST build flag should be defined in device test env");
-#endif
-}
-
 void setup() {
     if (deviceTestSetup("test_device_boot")) return;
 
@@ -221,9 +215,6 @@ void setup() {
 
     // SDK
     RUN_TEST(test_boot_sdk_version_readable);
-
-    // Build flags
-    RUN_TEST(test_boot_firmware_version_defined);
 
     UNITY_END();
     deviceTestFinish();

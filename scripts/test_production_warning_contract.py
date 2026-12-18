@@ -63,6 +63,10 @@ def check_arduino_overload_compatibility() -> None:
         ("production", production_scripts),
         ("device", device_scripts),
     ):
+        network = "pre:scripts/patch_arduino_network_progress.py"
+        require(scripts.count(network) == 1 and framework_check in scripts
+                and scripts.index(network) < scripts.index(framework_check),
+                f"{environment} must patch NetworkClient before framework verification")
         require(scripts.count(fs_script) == 1,
                 f"{environment} builds must apply the FS overload repair exactly once")
         require(framework_check in scripts and scripts.index(fs_script) < scripts.index(framework_check),
@@ -134,18 +138,19 @@ def check_arduino_overload_compatibility() -> None:
     require(display_source.count('#pragma GCC diagnostic ignored "-Woverloaded-virtual"') == 1,
             "display overload exception may be used only at the Arduino_GFX include")
 
-    project_inheritance = re.compile(r"\bpublic\s+(?:Print|Stream)\b")
-    reviewed_inheritance = {"include/json_stream_response.h"}
-    found_inheritance: set[str] = set()
+    # GCC can miss a hidden overload when another overload is overridden.
+    # Track the reviewed adapter independently of the header that contains it.
+    bases = []
     for directory in (ROOT / "include", ROOT / "src"):
         for path in directory.rglob("*"):
             if path.suffix not in {".h", ".hpp", ".cpp"}:
                 continue
-            if project_inheritance.search(path.read_text(encoding="utf-8")):
-                found_inheritance.add(path.relative_to(ROOT).as_posix())
-    require(found_inheritance == reviewed_inheritance,
-            "project-owned Print/Stream inheritance changed; review its complete overload sets: "
-            f"{sorted(found_inheritance)}")
+            text = path.read_text(encoding="utf-8")
+            for match in re.finditer(r"\bpublic\s+(Print|Stream)\b", text):
+                adapter = re.search(r"\bclass\s+(\w+)\s*(?:final\s*)?:\s*$", text[:match.start()])
+                bases.append((adapter[1] if adapter else str(path.relative_to(ROOT)), match[1]))
+    require(bases == [("BufferedClientPrint", "Print")],
+            f"check Print/Stream overload coverage for {bases}")
 
     _, framework_constants = literal_constants(ROOT / "scripts" / "verify_esp32s3_framework.py")
     framework_expected = framework_constants.get("EXPECTED")
@@ -218,9 +223,6 @@ def check_network_progress_patch() -> None:
     require(framework_constants["EXPECTED"]["network_client_sha256"] == constants["PATCHED_SHA256"],
             "framework qualification must require progress-aware NetworkClient")
     require("-Wno-" not in source, "NetworkClient patch must not suppress warnings")
-    config = (ROOT / "platformio.ini").read_text()
-    require(config.count("pre:scripts/patch_arduino_network_progress.py") == 2,
-            "both ESP32 framework owners must apply the NetworkClient patch")
 
 
 def main() -> int:

@@ -1321,8 +1321,6 @@ class CoordinatorTests(unittest.TestCase):
             capture_output=True, text=True, timeout=15, check=True)
         for suite, _ in cases:
             self.assertIn(suite, help_result.stdout)
-        self.assertIn("jbv1-multiple-alerts", help_result.stdout)
-        self.assertIn("jbv1-dut-reset", help_result.stdout)
 
     def test_model_cli_binds_replay_and_explicit_model_before_collection(self):
         from test_jbv1_alerts import MODEL

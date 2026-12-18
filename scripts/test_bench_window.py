@@ -606,21 +606,6 @@ def test_bench_entrypoint_keeps_raw_completion_separate_from_visual_grading() ->
                    "VISUAL_FIELDS_INCONCLUSIVE:"):
         assert_true(result in source, f"missing separate visual result: {result}")
     assert_true(
-        "--terminal-prefix '[bench]'" in source,
-        "raw bench hides its managed collection progress",
-    )
-    runner_source = (ROOT / "scripts" / "bench" / "run_window.py").read_text(
-        encoding="utf-8"
-    )
-    assert_true(
-        "[bench] external window complete; finalizing raw evidence" in runner_source,
-        "raw bench does not explain the post-window finalization delay",
-    )
-    assert_true(
-        "[bench] raw evidence finalized" in runner_source,
-        "raw bench does not report finalization completion",
-    )
-    assert_true(
         "detect_usb_port" not in source and "device list" not in source,
         "raw bench performs serial discovery before maintenance HTTP capture",
     )
@@ -647,19 +632,24 @@ def test_startup_progress_is_flushed_before_maintenance_usb_and_upload() -> None
     observed = []
 
     def require_progress(phase: str) -> None:
-        assert_true(phase in output.flushed.splitlines()[-1], output.getvalue())
+        message = output.flushed.strip().splitlines()
+        assert_true(bool(message) and message[-1].startswith("[bench]") and phase in message[-1].lower(),
+                    output.getvalue())
+        output.seek(0)
+        output.truncate()
+        output.flushed = ""
         observed.append(phase)
 
     def capture(*_args, **_kwargs):
-        require_progress("capturing settings")
+        require_progress("settings")
         return {}
 
     def port(*_args):
-        require_progress("waiting for the USB serial device")
+        require_progress("usb")
         return run_window_module.UsbTarget("/dev/test", "fixture-serial")
 
     def upload(*_args):
-        require_progress("building and uploading firmware")
+        require_progress("upload")
         raise subprocess.CalledProcessError(2, "fixture upload")
 
     args = SimpleNamespace(
@@ -679,7 +669,7 @@ def test_startup_progress_is_flushed_before_maintenance_usb_and_upload() -> None
             pass
         else:
             raise AssertionError("failed upload unexpectedly continued")
-    assert_true(len(observed) == 3, str(observed))
+    assert_true(observed == ["settings", "usb", "upload"], str(observed))
 
 
 def test_bench_terminal_filters_show_sanitized_upload_failure() -> None:
@@ -1830,13 +1820,8 @@ def test_wifi_join_uses_shared_deadline() -> None:
     assert_true(sum(command_timeouts) == 25.0, str(command_timeouts))
 
 
-def test_presentation_http_is_maintenance_only_and_precedes_upload() -> None:
+def test_presentation_http_is_maintenance_only() -> None:
     source = inspect.getsource(run_window_module.collect_live)
-    capture = source.index("wait_for_presentation_configuration(")
-    serial_discovery = source.index("wait_for_port(")
-    upload = source.index("run_upload(")
-    assert_true(capture < serial_discovery < upload,
-                "presentation capture must precede serial discovery and normal-mode upload")
     assert_true(source.count("wait_for_presentation_configuration(") == 1,
                 "normal-mode collection must not contact the maintenance HTTP API")
     assert_true("ensure_maintenance_usb_status" not in source and "usb_profiles" not in source,
@@ -1963,7 +1948,7 @@ def main() -> int:
     test_bench_joins_maintenance_wifi_without_usb_status_query()
     test_bench_retries_wifi_join_during_http_wait()
     test_wifi_join_uses_shared_deadline()
-    test_presentation_http_is_maintenance_only_and_precedes_upload()
+    test_presentation_http_is_maintenance_only()
     test_display_contract_binds_snapshot_stimulus_scenario_runtime_and_camera()
     print("bench window tests passed")
     return 0

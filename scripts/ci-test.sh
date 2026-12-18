@@ -165,9 +165,9 @@ BENCH_PYTHON="$(./scripts/bench_python.sh)" || exit 1
 run_step "Bench Python environment regression suite" "$BENCH_PYTHON" scripts/test_bench_python.py
 run_step "USB profile host regression suite" python3 scripts/test_usb_profiles.py
 run_step "Profile controls bundle regression suite" python3 scripts/bench/test_profile_controls_bundle.py
-run_step "Bench window regression suite" python3 scripts/test_bench_window.py
 run_step "Swift recorder cache regression suite" python3 scripts/test_swift_recorder.py
 VISUAL_PYTHON="$(./scripts/bench_python.sh --visual)" || exit 1
+run_step "Bench window regression suite" "$VISUAL_PYTHON" scripts/test_bench_window.py
 run_step "Maintenance association regression suite" "$VISUAL_PYTHON" scripts/test_maintenance_association.py
 run_step "Serial reply readiness regression suite" "$VISUAL_PYTHON" scripts/test_serial_reply_readiness.py
 run_step "Replay visual field reader regression suite" env PYTHONPATH=scripts \

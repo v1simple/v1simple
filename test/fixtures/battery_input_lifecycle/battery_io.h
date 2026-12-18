@@ -95,8 +95,16 @@ AudioI2cResult readTca9554RegisterWithTimeout(uint8_t, uint8_t& value, TickType_
     value = latchIsLow ? 0 : 1 << TCA9554_PWR_LATCH_PIN; return AudioI2cResult::Ok;
 }
 const char* audioI2cResultToString(AudioI2cResult) { return "fixture"; }
-int esp_task_wdt_reset() { return 0; }
+static bool watchdogFedAfterLatch = false, waitedForPowerButton = false;
+int esp_task_wdt_reset() {
+    watchdogFedAfterLatch = latchWrites > 0;
+    return 0;
+}
 bool waitForPinHigh(uint8_t pin, uint32_t timeoutMs) {
+    if (pin == PWR_BUTTON_GPIO) {
+        assert(watchdogFedAfterLatch);
+        waitedForPowerButton = true;
+    }
     if (digitalRead(pin) == HIGH) return true;
     delay(timeoutMs); return digitalRead(pin) == HIGH;
 }
@@ -122,6 +130,7 @@ void esp_deep_sleep_start() { assert(armedWakeMask && sleepHold); throw Slept{ar
 #include "battery_owners.inc"
 
 static void resetBatteryIo() {
+    watchdogFedAfterLatch = waitedForPowerButton = false;
     mockMillis = 0; bootLatchVerified = adcAvailable = adcReadOk = externallyPowered = latchWriteOk = true;
     rearmWriteOk = rearmReadOk = ext1SetupOk = true;
     rearmStuckLow = sleepHold = false;

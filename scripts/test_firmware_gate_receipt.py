@@ -125,9 +125,9 @@ class FirmwareGateReceiptTests(unittest.TestCase):
     def test_ci_invalidates_receipts_before_running_steps(self):
         text = Path(__file__).with_name("ci-test.sh").read_text()
         invalidate = text.index('rm -f "$ROOT_DIR/.artifacts/ci-gate-passed.sha"')
-        self.assertLess(invalidate, text.index('START_TIME=$(date +%s)'))
-        publish = text.index('run_step "Firmware gate receipt"')
-        self.assertGreater(publish, text.index('run_step "HTTP transfer lifecycle with pinned transport"'))
+        self.assertLess(invalidate, text.index('if python3 scripts/check_tracked_source_state.py'))
+        publish = text.index('python3 scripts/firmware_gate_receipt.py')
+        self.assertGreater(publish, text.index('python3 scripts/test_http_transfer_lifecycle.py'))
 
 
 if __name__ == "__main__":

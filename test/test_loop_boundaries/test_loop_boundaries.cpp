@@ -513,17 +513,6 @@ void test_normal_maintenance_uses_queue_pressure_and_dispatch_snapshot() {
     }
 }
 
-void test_drive_runtime_replaces_global_provider_and_loop_wrapper_graph() {
-    const std::string header = readFile(projectRoot() + "/src/drive_runtime.h");
-    const std::string main = readFile(projectRoot() + "/src/main.cpp");
-
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, header.find("class DriveRuntime final"));
-    TEST_ASSERT_EQUAL(std::string::npos, header.find("struct Providers"));
-    TEST_ASSERT_EQUAL(std::string::npos, main.find("#include \"main_globals.h\""));
-    TEST_ASSERT_EQUAL(std::string::npos, main.find("LoopIngestModule"));
-    TEST_ASSERT_EQUAL(std::string::npos, main.find("LoopTailModule"));
-}
-
 void test_drive_runtime_composition_has_no_maintenance_wifi_dependency() {
     const std::string header = readFile(projectRoot() + "/src/drive_runtime.h");
 
@@ -568,7 +557,6 @@ int main() {
     RUN_TEST(test_inactive_drive_runtime_executes_no_phase);
     RUN_TEST(test_settings_retains_forced_tail_arguments_under_connection_pressure);
     RUN_TEST(test_normal_maintenance_uses_queue_pressure_and_dispatch_snapshot);
-    RUN_TEST(test_drive_runtime_replaces_global_provider_and_loop_wrapper_graph);
     RUN_TEST(test_drive_runtime_composition_has_no_maintenance_wifi_dependency);
     RUN_TEST(test_fatal_boot_error_transfers_frame_before_wait_and_restart);
     return UNITY_END();

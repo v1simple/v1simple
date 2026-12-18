@@ -61,6 +61,7 @@ static void shutdownTriesLatchThenReleasedWakeFallback() {
                 terminated = true;
             }
             assert(terminated && latchWrites == 1 && latchRearms == 0);
+            assert(waitedForPowerButton == external);
             requireBacklightStayedOff();
         }
     }

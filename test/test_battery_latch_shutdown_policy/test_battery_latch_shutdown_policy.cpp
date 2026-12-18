@@ -4,20 +4,11 @@
  */
 #include <unity.h>
 
-#include <filesystem>
-#include <fstream>
-#include <string>
-
 #include "../../include/battery_latch_shutdown_policy.h"
 
 namespace {
 
 using battery_latch_shutdown_policy::Verification;
-
-std::string readFile(const std::filesystem::path& path) {
-    std::ifstream in(path);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
 
 void assertDecision(const battery_latch_shutdown_policy::Input& input, Verification expectedVerification,
                     bool expectedWait, const char* expectedFallbackReason) {
@@ -58,18 +49,6 @@ void test_unknown_verification_fails_toward_readback_failure() {
     TEST_ASSERT_EQUAL_STRING("latch_readback_failed", battery_latch_shutdown_policy::batteryFallbackReason(unknown));
 }
 
-void test_battery_fallback_feeds_watchdog_before_button_release_wait() {
-    const std::string source = readFile(std::filesystem::path(PROJECT_DIR) / "src" / "battery_manager.cpp");
-    const size_t fallback = source.find("const char* fallbackReason");
-    const size_t watchdogFeed = source.find("(void)esp_task_wdt_reset();", fallback);
-    const size_t buttonWait = source.find("waitForPinHigh(PWR_BUTTON_GPIO", fallback);
-
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, fallback);
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, watchdogFeed);
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, buttonWait);
-    TEST_ASSERT_TRUE(watchdogFeed < buttonWait);
-}
-
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_write_failure_skips_rail_wait_and_reports_write_failure);
@@ -78,6 +57,5 @@ int main() {
     RUN_TEST(test_verified_high_reports_stuck_latch_and_specific_fallback);
     RUN_TEST(test_failed_write_dominates_impossible_readback_values);
     RUN_TEST(test_unknown_verification_fails_toward_readback_failure);
-    RUN_TEST(test_battery_fallback_feeds_watchdog_before_button_release_wait);
     return UNITY_END();
 }

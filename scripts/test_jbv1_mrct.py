@@ -68,7 +68,6 @@ class MRCTTests(unittest.TestCase):
         self.assertEqual(MRCT.target(MODEL["userBytes"], True), [127, 255, 127, 255, 255, 255])
         self.assertEqual(MRCT.target([127, 255, 127, 255, 255, 255], False), MODEL["userBytes"])
         self.assertEqual(profile_checks(MRCT)[1], "jbv1_profile_mrct_write")
-        self.assertEqual(profile_checks()[1], "jbv1_profile_laser_write")
         self.assertIn("Save/invert/original-return", option_scope(MRCT))
         self.assertIn("Save/invert/original-return", option_scope(PHOTO_VERIFIER))
         self.assertIn("Save/off/on", option_scope(LASER))

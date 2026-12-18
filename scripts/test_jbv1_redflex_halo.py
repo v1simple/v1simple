@@ -150,12 +150,10 @@ class RedflexHaloTests(unittest.TestCase):
             receipt_deadline_ns=1300,workflow_deadline_ns=1400,save_target=SAVE_TARGET,
             observed_until_ns=1300,option=REDFLEX_HALO)
 
-    def test_inverse_literal_targets_and_old_check_names_remain_exact(self):
+    def test_inverse_literal_targets_and_write_check(self):
         self.assertEqual(REDFLEX_HALO.target(MODEL['userBytes'],True),[127,255,255,239,255,255])
         self.assertEqual(REDFLEX_HALO.target([127,255,255,239,255,255],False),MODEL['userBytes'])
         self.assertEqual(profile_checks(REDFLEX_HALO)[1],'jbv1_profile_redflex_halo_write')
-        self.assertEqual(profile_checks(LASER)[1],'jbv1_profile_laser_write')
-        self.assertEqual(profile_checks(KA_BAND)[1],'jbv1_profile_ka_band_write')
 
     def test_actual_original_unchecked_projects_false_and_toggle_changes_only_byte3_bit4(self):
         original=read_profile_editor(snap(halo_editor()),option=REDFLEX_HALO)
@@ -187,22 +185,6 @@ class RedflexHaloTests(unittest.TestCase):
             with self.subTest(value=value),self.assertRaises(Incomplete):
                 change_and_restore_option(owner,{'model':deepcopy(MODEL)},{'fields':{'redflex_halo_enabled':value}})
             owner.change.assert_not_called()
-
-    def test_generalized_helper_keeps_existing_Ka_off_on_targets_and_default_Laser_values(self):
-        with TemporaryDirectory() as directory:
-            flow=SaveFlow(directory)
-            logical={'witness':flow.off[1],'fields':flow.off[1]['fields'],'association_witness':None}
-            with patch('jbv1_profiles.time.monotonic_ns',side_effect=lambda:flow.now):
-                change_and_restore_option(flow.owner,flow.initial,logical)
-            self.assertEqual([row['target_user_bytes'][0] for row in flow.owner.data['intents']],[123,127])
-            self.assertEqual([row['enabled'] for row in flow.owner.data['intents']],[False,True])
-        changed={'wire':{'model':'returned'},'editor':{'fields':'fresh'}}
-        owner=SimpleNamespace(option=LASER,change=Mock(side_effect=[changed,'restored']))
-        self.assertEqual(change_and_restore_option(owner,{'model':deepcopy(MODEL)},
-            {'fields':{'laser_enabled':True}}),'restored')
-        self.assertIs(owner.change.call_args_list[0].args[2],False)
-        self.assertIs(owner.change.call_args_list[1].args[2],True)
-        self.assertEqual(owner.change.call_args_list[1].kwargs,{'restoring':True})
 
     def test_lost_applied_Save_compensates_original_only_without_promoting_failed_epoch(self):
         with TemporaryDirectory() as directory:

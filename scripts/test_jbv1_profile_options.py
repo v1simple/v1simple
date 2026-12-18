@@ -236,6 +236,7 @@ class ProfileOptionTests(unittest.TestCase):
         self.assertEqual(grade(on,model=off[-1])["result"],"PASS")
         self.assertEqual(on[-1],MODEL)
         self.assertEqual(grade(off)["check"],"jbv1_profile_ka_band_save")
+        self.assertEqual(profile_checks(LASER), profile_checks())
         self.assertEqual(profile_checks()[1],"jbv1_profile_laser_write")
         self.assertEqual(profile_checks(KA_BAND)[1],"jbv1_profile_ka_band_write")
         self.assertEqual(grade_profile_save(*laser_fixture()[:3],laser_fixture()[3],original_model=MODEL,

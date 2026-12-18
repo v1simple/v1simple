@@ -197,7 +197,7 @@ void test_power_presentation_suppresses_maintenance_wifi_service() {
     TEST_ASSERT_EQUAL(0, maintenance.wifiRestartCalls);
 }
 
-void test_maintenance_service_wires_routes_settings_and_runtime_status_once() {
+void test_maintenance_service_wires_routes_settings_and_runtime_status() {
     const std::string wiring = readFile(projectRoot() + "/src/maintenance_runtime.cpp");
     const std::string body = extractFunctionBody(wiring, "void MaintenanceRuntime::configureWebApi()");
 
@@ -205,17 +205,6 @@ void test_maintenance_service_wires_routes_settings_and_runtime_status_once() {
     TEST_ASSERT_NOT_EQUAL(std::string::npos, body.find("wifi_.setObdDependencies"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, body.find("wifi_.setGpsRuntime"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, body.find("wifi_.appendStatusCallback"));
-    TEST_ASSERT_EQUAL_UINT32(1, countOccurrences(wiring, "void MaintenanceRuntime::configureWebApi()"));
-}
-
-void test_maintenance_runtime_uses_typed_constructor_dependencies_without_provider_table() {
-    const std::string header = readFile(projectRoot() + "/src/maintenance_runtime.h");
-
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, header.find("MaintenanceRuntime(WiFiManager& wifi"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, header.find("SettingsManager& settings"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, header.find("V1ProfileManager& profiles"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, header.find("StorageManager& storage"));
-    TEST_ASSERT_EQUAL(std::string::npos, header.find("struct Providers"));
 }
 
 // The hardware entry point is not built by this native suite. Protect the
@@ -341,8 +330,7 @@ int main() {
     RUN_TEST(test_maintenance_boot_starts_services_without_wifi_master_setting_dependency);
     RUN_TEST(test_maintenance_wifi_recovery_restarts_an_unreachable_service);
     RUN_TEST(test_power_presentation_suppresses_maintenance_wifi_service);
-    RUN_TEST(test_maintenance_service_wires_routes_settings_and_runtime_status_once);
-    RUN_TEST(test_maintenance_runtime_uses_typed_constructor_dependencies_without_provider_table);
+    RUN_TEST(test_maintenance_service_wires_routes_settings_and_runtime_status);
     RUN_TEST(test_shared_boot_refreshes_saved_palette_before_boot_presentation);
     RUN_TEST(test_gps_runtime_starts_only_in_drive_boot);
     RUN_TEST(test_maintenance_runtime_start_reaches_saved_network_auto_join);

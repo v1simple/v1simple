@@ -70,8 +70,6 @@ class KaPriorityTests(unittest.TestCase):
         self.assertEqual(KA_PRIORITY.target(baseline,True),[127,239,165,219,203,227])
         self.assertEqual(KA_PRIORITY.target([127,239,165,219,203,227],False),baseline)
         self.assertEqual(profile_checks(KA_PRIORITY)[1],'jbv1_profile_ka_priority_write')
-        self.assertEqual(profile_checks(LASER)[1],'jbv1_profile_laser_write')
-        self.assertEqual(profile_checks(KA_BAND)[1],'jbv1_profile_ka_band_write')
         with self.assertRaises(ValueError):require_option(ProfileOption(**KA_PRIORITY.record()))
 
     def test_blank_actual_checkbox_projection_requires_typed_visible_enabled_direct_target(self):

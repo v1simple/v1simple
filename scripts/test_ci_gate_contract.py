@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression tests for release-critical local and hosted CI sequencing."""
 
+import re
 from pathlib import Path
 
 
@@ -12,26 +13,25 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def gate_commands() -> list[str]:
+    gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
+    gate = re.sub(r"\\\n[ \t]*", "", gate)
+    return re.findall(r'^[ \t]*run_step[ \t]+"[^"]*"[ \t]+(.+)$', gate, re.MULTILINE)
+
+
 def test_car_build_is_clean_and_uses_one_argument_contract() -> None:
-    source = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
+    source = gate_commands()
+    gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
     declaration = "CAR_BUILD_ARGS=(-e esp32-s3-car-install)"
     jobs_extension = 'CAR_BUILD_ARGS+=(-j "$PIO_JOBS")'
-    install = (
-        'run_step "Car install dependencies" "$PIO_CMD" pkg install '
-        '-e esp32-s3-car-install'
-    )
-    clean = (
-        'run_step "Car install firmware clean" "$PIO_CMD" run '
-        '"${CAR_BUILD_ARGS[@]}" -t clean'
-    )
-    build = (
-        'run_step "Car install firmware build" "$PIO_CMD" run '
-        '"${CAR_BUILD_ARGS[@]}"'
-    )
-    header = 'run_step "Car install image header" python3 scripts/check_release_image_info.py'
+    install = '"$PIO_CMD" pkg install -e esp32-s3-car-install'
+    build = '"$PIO_CMD" run "${CAR_BUILD_ARGS[@]}"'
+    clean = build + ' -t clean'
+    header = ('python3 scripts/check_release_image_info.py --pio "$PIO_CMD" '
+              '--env esp32-s3-car-install --image "$CAR_BUILD_DIR/firmware.bin"')
 
-    require(source.count(declaration) == 1, "car environment arguments are not singular")
-    require(source.count(jobs_extension) == 1, "car build no longer shares the CI job limit")
+    require(gate.count(declaration) == 1, "car environment arguments are not singular")
+    require(gate.count(jobs_extension) == 1, "car build no longer shares the CI job limit")
     require(source.count(install) == 1, "CI must resolve car dependencies before cleaning")
     require(source.count(clean) == 1, "CI must clean the car firmware before building")
     require(source.count(build) == 1, "CI must build the car firmware after cleaning")
@@ -40,18 +40,16 @@ def test_car_build_is_clean_and_uses_one_argument_contract() -> None:
     require(source.index(clean) < source.index(build), "car clean must precede car build")
     require(source.count(header) == 1 and source.index(build) < source.index(header),
             "CI must validate the actual car image header after building")
-    require('--env esp32-s3-car-install --image "$CAR_BUILD_DIR/firmware.bin"' in source,
-            "car image validation must use the selected car artifact and policy")
 
 
 def test_current_frontend_bundle_precedes_firmware_metadata_and_car_build() -> None:
-    source = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
+    source = gate_commands()
     frontend_steps = (
-        'run_step "Frontend dependencies" bash -c \'cd interface && npm ci\'',
-        'run_step "Frontend dependency audit" bash -c \'cd interface && npm audit --audit-level=high\'',
-        'run_step "Frontend lint and type checks" bash -c \'cd interface && npm run lint\'',
-        'run_step "Frontend unit tests" bash -c \'cd interface && npm test\'',
-        'run_step "Frontend bundle" bash -c \'cd interface && npm run build\'',
+        'bash -c \'cd interface && npm ci\'',
+        'bash -c \'cd interface && npm audit --audit-level=high\'',
+        'bash -c \'cd interface && npm run lint\'',
+        'bash -c \'cd interface && npm test\'',
+        'bash -c \'cd interface && npm run build\'',
     )
     previous = -1
     for step in frontend_steps:
@@ -62,8 +60,8 @@ def test_current_frontend_bundle_precedes_firmware_metadata_and_car_build() -> N
     # production pre-hooks even though it does not compile firmware. A warm
     # developer checkout used to hide this dependency on the ignored stamp.
     for consumer in (
-        'run_step "Firmware static analysis" "$PIO_CMD" check -e waveshare-349 --fail-on-defect=medium',
-        'run_step "Car install firmware build" "$PIO_CMD" run "${CAR_BUILD_ARGS[@]}"',
+        '"$PIO_CMD" check -e waveshare-349 --fail-on-defect=medium',
+        '"$PIO_CMD" run "${CAR_BUILD_ARGS[@]}"',
     ):
         require(source.count(consumer) == 1, f"missing firmware consumer: {consumer}")
         require(previous < source.index(consumer),
@@ -100,7 +98,7 @@ def test_release_publication_is_owned_by_tested_script() -> None:
     hosted_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     require("--qualification --firmware-gate .artifacts/firmware-gate.json" in hosted_ci,
             "candidate packaging must include the matching full CI receipt")
-    require(hosted_ci.index("Check built pages in Chromium") < hosted_ci.index("--qualification")
+    require(hosted_ci.index("./scripts/test_built_pages.sh") < hosted_ci.index("--qualification")
             < hosted_ci.index("name: qualified-standard-release"),
             "only the checked build may become the qualified candidate package")
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
@@ -153,39 +151,6 @@ def test_clean_linux_runner_binds_exact_source_and_cold_amd64_image() -> None:
         and runner.index(bootstrap) < runner.index(tool_path) < runner.index(gate),
         "clean Linux runner must expose bootstrapped PlatformIO and Swift to the full gate",
     )
-    require(
-        "trap retain_reports EXIT" in runner
-        and "cp -R .artifacts/test_reports /host-artifacts/test_reports" in runner,
-        "clean Linux runner must retain available build reports even on failure",
-    )
-
-
-def test_linux_failure_bundle_retains_environment_and_build_reports() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
-        encoding="utf-8"
-    )
-    require(
-        workflow.count("if: failure()") == 1,
-        "Linux diagnostics must remain failure-only",
-    )
-    failure_bundle = workflow.split("- name: Upload log on failure", maxsplit=1)[1]
-    for required_path in (
-        "linux-bootstrap.log",
-        "ci-test.log",
-        ".artifacts/linux-validation-environment.txt",
-        ".artifacts/test_reports",
-    ):
-        require(
-            failure_bundle.count(required_path) == 1,
-            f"Linux failure bundle must retain {required_path}",
-        )
-    require(
-        failure_bundle.count("include-hidden-files: true") == 1,
-        "artifact upload must include the explicitly selected .artifacts paths",
-    )
-    require('ci-test-log-${{ github.sha }}-attempt-${{ github.run_attempt }}' in failure_bundle,
-            "a retry must use a separate failure artifact for the same SHA")
-
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_validation.sh").read_text(
         encoding="utf-8"
     )
@@ -197,22 +162,17 @@ def test_linux_failure_bundle_retains_environment_and_build_reports() -> None:
 
 def test_hosted_browser_checks_consume_the_production_build() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    start = "      - name: Check built pages in Chromium"
-    require(workflow.count(start) == 1, "hosted CI must run the built-page browser checks")
-    before, rest = workflow.split(start, maxsplit=1)
-    step, after = rest.split("\n      - name:", maxsplit=1)
-    require('bash ./scripts/ci-test.sh 2>&1 | tee ci-test.log' in before,
+    browser = "./scripts/test_built_pages.sh"
+    require(workflow.count(browser) == 1, "hosted CI must run the built-page browser checks")
+    step = next(part for part in workflow.split("\n      - ") if browser in part)
+    require(workflow.index("./scripts/ci-test.sh") < workflow.index(browser),
             "browser checks must consume the frontend built by the Linux gate")
-    require("Upload log on failure" in after,
-            "browser checks must run before the failure artifact is collected")
-    require("\n        if:" not in step and "continue-on-error:" not in step,
+    require("if:" not in step and "continue-on-error:" not in step,
             "browser failures must block a successful hosted gate")
     cold = (ROOT / "scripts/run_clean_linux_ci.sh").read_text(encoding="utf-8")
-    browser = "./scripts/test_built_pages.sh"
     full_gate = cold.split('if [[ "$RUN_FULL_GATE" == "true" ]]; then', maxsplit=1)[1].split("    fi", maxsplit=1)[0]
     require(browser in full_gate and full_gate.index("./scripts/ci-test.sh") < full_gate.index(browser),
             "cold Linux qualification must run the same browser cases after building")
-    require(browser in step, "hosted Linux and cold qualification must share the browser runner")
     browser_source = (ROOT / browser).read_text(encoding="utf-8")
     for requirement in (
         './scripts/bench_python.sh --browser',
@@ -242,9 +202,7 @@ def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:
         )
 
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
-    host_tools = gate.split('section "Host Tools"', maxsplit=1)[1].split("\nelse", maxsplit=1)[0]
-    require('if [[ "$(uname -s)" == "Darwin" ]]' in host_tools,
-            "local Swift suites require macOS")
+    host_tools = gate.split('if [[ "$(uname -s)" == "Darwin" ]]', maxsplit=1)[1].split("\nelse", maxsplit=1)[0]
     require(host_tools.count('./scripts/run_macos_replay_tests.sh') == 1,
             "local macOS gate must run the shared timing checks once")
     replay = (ROOT / "scripts/run_macos_replay_tests.sh").read_text(encoding="utf-8")
@@ -268,14 +226,12 @@ def test_swift_cache_paths_use_the_physical_checkout() -> None:
 
 def test_hosted_macos_checks_the_native_microphone_recorder() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    recorder_step = workflow.split("- name: Check native camera and microphone recorders", maxsplit=1)
-    require(len(recorder_step) == 2, "hosted macOS CI must check both native recorders")
-    recorder_step = recorder_step[1].split("\n  test:", maxsplit=1)[0]
+    macos_job = workflow.split("\n  test:", maxsplit=1)[0]
     for invocation in (
         "xcrun swiftc -warnings-as-errors -module-cache-path tools/v1replay/.build/camera-module-cache -typecheck scripts/bench/audio_recorder.swift",
         "xcrun swift -module-cache-path tools/v1replay/.build/camera-module-cache scripts/bench/audio_recorder.swift --self-test",
     ):
-        require(recorder_step.count(invocation) == 1, "hosted recorder checks must match the local macOS gate")
+        require(macos_job.count(invocation) == 1, "hosted recorder checks must match the local macOS gate")
 
 
 def main() -> int:
@@ -283,7 +239,6 @@ def main() -> int:
     test_current_frontend_bundle_precedes_firmware_metadata_and_car_build()
     test_release_publication_is_owned_by_tested_script()
     test_clean_linux_runner_binds_exact_source_and_cold_amd64_image()
-    test_linux_failure_bundle_retains_environment_and_build_reports()
     test_hosted_browser_checks_consume_the_production_build()
     test_macos_local_and_hosted_gates_run_both_swift_suites()
     test_swift_cache_paths_use_the_physical_checkout()

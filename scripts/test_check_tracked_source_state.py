@@ -92,7 +92,7 @@ def test_tracked_submodule_changes_fail_but_untracked_content_passes() -> None:
 def test_ci_gate_tests_dirty_trees_but_qualifies_only_an_unchanged_clean_commit() -> None:
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
     assert 'QUALIFICATION_SHA="$(git rev-parse HEAD)"' in gate
-    assert "testing the current working tree" in gate
+    assert 'if python3 scripts/check_tracked_source_state.py' in gate
     assert '[[ -n "$QUALIFICATION_SHA"' in gate
     assert '"$(git rev-parse HEAD)" == "$QUALIFICATION_SHA"' in gate
     marker = 'printf \'%s\\n\' "$QUALIFICATION_SHA" > "$ROOT_DIR/.artifacts/ci-gate-passed.sha"'

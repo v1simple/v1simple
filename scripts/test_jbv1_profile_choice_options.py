@@ -226,8 +226,7 @@ class ProfileChoiceOptionTests(unittest.TestCase):
             for bad in (True, 1, None, 'Full', 'lever', 'off'):
                 self.assertFalse(valid_value(option, bad))
                 with self.assertRaises(ValueError): option.target(MODEL['userBytes'], bad)
-        self.assertIs(select_option('laser'), LASER)
-        self.assertEqual(profile_checks()[1], 'jbv1_profile_laser_write')
+
         with self.assertRaises(ValueError): select_option('auto-mute')
         with self.assertRaises(ValueError): select_option('muted-volume')
 

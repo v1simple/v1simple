@@ -128,12 +128,10 @@ class PhotoVerifierTests(unittest.TestCase):
             receipt_deadline_ns=1300,workflow_deadline_ns=1400,save_target=SAVE_TARGET,
             observed_until_ns=1300,option=PHOTO_VERIFIER)
 
-    def test_inverse_literal_targets_and_old_check_names_remain_exact(self):
+    def test_inverse_literal_targets_and_write_check(self):
         self.assertEqual(PHOTO_VERIFIER.target(MODEL['userBytes'],True),[127,255,255,127,255,255])
         self.assertEqual(PHOTO_VERIFIER.target([127,255,255,127,255,255],False),MODEL['userBytes'])
         self.assertEqual(profile_checks(PHOTO_VERIFIER)[1],'jbv1_profile_photo_verifier_write')
-        self.assertEqual(profile_checks(LASER)[1],'jbv1_profile_laser_write')
-        self.assertEqual(profile_checks(KA_BAND)[1],'jbv1_profile_ka_band_write')
 
     def test_actual_original_unchecked_projects_false_and_toggle_changes_only_byte3_bit7(self):
         original=read_profile_editor(snap(photo_editor()),option=PHOTO_VERIFIER)

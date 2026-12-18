@@ -177,6 +177,18 @@ class AudioOracleTests(unittest.TestCase):
         result = audio.phrase_observation(recording(self.ka, gain=.03, noise=.03), self.ka)
         self.assertEqual(result["result"], "INCOMPLETE", result)
 
+    def test_long_capture_uses_the_requested_bound_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "drive.wav"
+            with wave.open(str(path), "wb") as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(audio.SAMPLE_RATE)
+                stream.writeframes(bytes(audio.SAMPLE_RATE * 2 * 250))
+            with self.assertRaises(audio.Incomplete):
+                audio.read_recording(path)
+            self.assertEqual(len(audio.read_recording(path, max_seconds=305)), audio.SAMPLE_RATE * 250)
+
     def test_wav_contract_rejects_wrong_rate_and_truncation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "input.wav"

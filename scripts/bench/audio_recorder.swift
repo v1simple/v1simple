@@ -90,7 +90,7 @@ struct Options {
               device == device.trimmingCharacters(in: .whitespacesAndNewlines),
               !device.contains("\n"), let owner = Int32(values["--owner-pid"] ?? ""), owner > 1,
               owner != getpid(), let maximum = Double(values["--max-seconds"] ?? ""),
-              maximum.isFinite, maximum > 0, maximum <= 240 else { throw AudioFailure.arguments }
+              maximum.isFinite, maximum > 0, maximum <= 480 else { throw AudioFailure.arguments }
         self.device = device
         self.output = URL(fileURLWithPath: values["--output"]!).standardizedFileURL
         self.timing = URL(fileURLWithPath: values["--timing-sidecar"]!).standardizedFileURL

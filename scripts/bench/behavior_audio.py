@@ -86,12 +86,12 @@ def reference_clips(root, phrase):
     return clips, {path.name: file_sha(path) for path in sorted(Path(root).glob("*.mul"))}
 
 
-def read_recording(path):
+def read_recording(path, *, max_seconds=240):
     with wave.open(str(path), "rb") as stream:
         if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate(), stream.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
             raise Incomplete("Microphone recording must be mono 16-bit PCM at 22050 Hz")
         frames = stream.getnframes()
-        if not SAMPLE_RATE <= frames <= SAMPLE_RATE * 240:
+        if not SAMPLE_RATE <= frames <= SAMPLE_RATE * max_seconds:
             raise Incomplete("Microphone recording duration is outside the bounded capture")
         raw = stream.readframes(frames)
     if len(raw) != frames * 2:
@@ -409,7 +409,10 @@ def verify_native_recording(directory, sample_count, *, sample_rate=SAMPLE_RATE)
 
 class MicrophoneCapture:
     """One bounded local WAV recorder, stopped before any DUT cleanup."""
-    def __init__(self, directory, device, *, executable="swift"):
+    def __init__(self, directory, device, *, executable="swift", max_seconds=240):
+        if type(max_seconds) is not int or not 1 <= max_seconds <= 480:
+            raise ValueError("Microphone limit must be 1–480 seconds")
+        self.max_seconds = max_seconds
         if not isinstance(device, str) or not device.strip() or ":" in device or "\n" in device:
             raise ValueError("Use an explicit microphone device name")
         self.directory, self.device = Path(directory), device
@@ -431,7 +434,7 @@ class MicrophoneCapture:
                    "--device-name", self.device, "--output", str(self.directory / "microphone.wav"),
                    "--timing-sidecar", str(self.directory / "audio_timing.ndjson"),
                    "--summary", str(self.directory / "native_summary.json"),
-                   "--owner-pid", str(os.getpid()), "--max-seconds", "240")
+                   "--owner-pid", str(os.getpid()), "--max-seconds", str(self.max_seconds))
         self.started_ns = time.monotonic_ns()
         intent = {"device": self.device, "command": command, "started_host_ns": self.started_ns,
                   "executable_sha256": file_sha(self.executable), "recorder_source_sha256": file_sha(RECORDER),
@@ -500,7 +503,7 @@ class MicrophoneCapture:
         if self.log is not None:
             self.log.close()
         try:
-            samples = read_recording(self.directory / "microphone.wav")
+            samples = read_recording(self.directory / "microphone.wav", max_seconds=self.max_seconds)
             duration = len(samples) / SAMPLE_RATE
             digest = file_sha(self.directory / "microphone.wav")
             native = verify_native_recording(self.directory, len(samples))

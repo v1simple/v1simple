@@ -66,6 +66,7 @@ AudioPlaybackResult submitVoicePlayback(const VoiceAction& action, const VoiceSe
 
 void VoicePlaybackCoordinator::begin(uint32_t currentEpisode) {
     voiceAlertLifetime_ = currentEpisode;
+    awaitingDirectionTable_ = false;
     pendingVoiceAction_ = VoiceAction{};
     pendingVoicePriorityId_ = 0;
     hasPendingVoiceAction_ = false;
@@ -131,6 +132,7 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     const bool episodeChanged = lifetime != voiceAlertLifetime_;
     voiceAlertLifetime_ = lifetime;
     if (episodeChanged || v1Alerts.count == 0) {
+        awaitingDirectionTable_ = false;
         awaitingVoicePlayback_ = false;
         hasPendingVoiceAction_ = false;
         voiceRetryScheduled_ = false;
@@ -139,6 +141,15 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     }
     if (v1Alerts.count == 0) {
         return;
+    }
+
+    // Audio may reopen between radar rows. A direction from the retained
+    // table would spend the voice cooldown before the new priority arrives.
+    if (observation.softMuted) {
+        mutedTableRevision_ = parser_->alertTableRevision();
+        awaitingDirectionTable_ = true;
+    } else if (awaitingDirectionTable_ && parser_->alertTableRevision() != mutedTableRevision_) {
+        awaitingDirectionTable_ = false;
     }
 
     VoiceContext voiceCtx;
@@ -190,6 +201,7 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     hasPendingVoiceAction_ = false;
     const VoiceAction voiceAction = voice_->selectObservedAction(voiceCtx);
 
+    if (awaitingDirectionTable_ && voiceAction.type == VoiceAction::Type::ANNOUNCE_DIRECTION) return;
     if (!voiceAction.hasAction()) {
         return;
     }

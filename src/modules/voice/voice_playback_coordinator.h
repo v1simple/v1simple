@@ -55,6 +55,8 @@ class VoicePlaybackCoordinator {
     SpeedMuteModule* speedMute_;
     AudioPlaybackPort playback_;
     uint32_t voiceAlertLifetime_ = 0;
+    uint32_t mutedTableRevision_ = 0;
+    bool awaitingDirectionTable_ = false;
     VoiceAction pendingVoiceAction_{};
     uint32_t pendingVoicePriorityId_ = 0;
     bool hasPendingVoiceAction_ = false;

@@ -37,6 +37,8 @@ AudioPlaybackReceipt* activeReceipt = nullptr;
 std::vector<uint16_t> attemptedFrequencies;
 std::vector<AlertBand> attemptedBands;
 unsigned escalationAttempts = 0;
+unsigned directionAttempts = 0;
+bool expectDirection = false;
 
 struct VoiceRuntime {
     BleQueueModule queue;
@@ -139,8 +141,9 @@ AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t frequency,
 }
 AudioPlaybackResult try_play_direction_only(AlertDirection, uint8_t, AudioPlaybackReceipt* receipt) {
     if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    TEST_FAIL_MESSAGE("unexpected direction-only announcement");
-    return AudioPlaybackResult::Unavailable;
+    TEST_ASSERT_TRUE_MESSAGE(expectDirection, "unexpected direction-only announcement");
+    ++directionAttempts;
+    return AudioPlaybackResult::Accepted;
 }
 AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t frequency, AlertDirection,
                                                uint8_t, uint8_t, uint8_t, uint8_t,
@@ -158,6 +161,8 @@ void setUp() {
     attemptedFrequencies.clear();
     attemptedBands.clear();
     escalationAttempts = 0;
+    directionAttempts = 0;
+    expectDirection = false;
     HealthCounters::reset();
 }
 void tearDown() {}
@@ -515,8 +520,43 @@ void test_session_close_pending_voice_follows_configured_volume_zero_policy() {
     }
 }
 
+static void turnWhileMuted(VoiceRuntime& runtime) {
+    runtime.enqueue(PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0x8C, 0, 0x24, 0x80}, 10000);
+    runtime.present(10000);
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {6, 6, 3, 0x34, 0x34, 0x8D, 0xD8, 0x60}, 13000);
+    runtime.present(13000);
+    runtime.enqueue(PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0xA9, 0, 0x44, 0x80}, 15000);
+    runtime.present(15000);
+    TEST_ASSERT_EQUAL_UINT(1, attemptedFrequencies.size());
+}
+
+void test_unmute_between_rows_does_not_spend_priority_cooldown_on_old_direction() {
+    VoiceRuntime runtime;
+    turnWhileMuted(runtime);
+    runtime.enqueue(PACKET_ID_ALERT_DATA, {0x12, 0x5E, 0x56, 0xA9, 0, 0x44, 0}, 18000);
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x5B, 0x5B, 15, 0xC6, 0x44, 0x8C, 0xC8, 0x60}, 18001);
+    runtime.present(18001);
+    runtime.enqueue(PACKET_ID_ALERT_DATA, {0x22, 0x87, 0x8C, 0, 0xA1, 0x82, 0x80}, 18078);
+    runtime.present(18078);
+    TEST_ASSERT_EQUAL_UINT(2, attemptedFrequencies.size());
+    TEST_ASSERT_EQUAL_UINT16(34700, attemptedFrequencies.back());
+}
+
+void test_unmute_preserves_direction_if_next_table_confirms_it() {
+    VoiceRuntime runtime;
+    turnWhileMuted(runtime);
+    runtime.enqueue(PACKET_ID_DISPLAY_DATA, {6, 6, 31, 0x44, 0x44, 0x8C, 0xC8, 0x60}, 18000);
+    runtime.present(18000);
+    expectDirection = true;
+    runtime.enqueue(PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0xA9, 0, 0x44, 0x80}, 18075);
+    runtime.present(18075);
+    TEST_ASSERT_EQUAL_UINT(1, directionAttempts);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_unmute_between_rows_does_not_spend_priority_cooldown_on_old_direction);
+    RUN_TEST(test_unmute_preserves_direction_if_next_table_confirms_it);
     RUN_TEST(test_completed_radar_and_laser_episodes_never_submit_obsolete_speech);
     RUN_TEST(test_session_close_pending_voice_follows_configured_volume_zero_policy);
     RUN_TEST(test_reconnect_short_alert_is_announced_before_fresh_display_data);

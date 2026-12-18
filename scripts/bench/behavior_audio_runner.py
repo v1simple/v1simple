@@ -19,8 +19,6 @@ from behavior_audio import (NOISE_BASELINE_POLICY, NOISE_BASELINE_SAMPLES, NOISE
                             verify_native_recording)
 from behavior_capture import (ReplaySession, accepted_capture_replies, is_idle_notification,
                               terminal_clear_bundle, verified_replay_delivery)
-from laser_count_recipe import laser_cases
-from k_volume_recipe import k_volume_input
 from behavior_state import Incomplete, atomic_json
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,10 +30,6 @@ CASES = (
     {"label": "speaker_zero", "phrase": "ka", "band": "Ka", "frequency": 34700, "speaker": 0, "detector": 4},
     {"label": "recovery", "phrase": "ka", "band": "Ka", "frequency": 34700, "speaker": 97, "detector": 4},
 )
-K_VOLUME_CASES = tuple(
-    {"label": label, "phrase": "k", "band": "K", "frequency": 24150, "speaker": 97, "detector": volume}
-    for label, volume in (("before", 4), ("detector_zero", 0), ("recovery", 4)))
-CASE_SETS = {"audio": CASES, "k-volume": K_VOLUME_CASES}
 
 
 def listening_level(saved):
@@ -45,22 +39,17 @@ def listening_level(saved):
     return min(saved, 50)
 
 
-def cases_at_level(recipe, level):
-    return tuple({**case, "speaker": level if case["speaker"] else 0} for case in CASE_SETS[recipe])
+def cases_at_level(level):
+    return tuple({**case, "speaker": level if case["speaker"] else 0} for case in CASES)
 
 
 def selected_cases(plan, directory=None):
-    """Admit named recipes and exact legacy inventories, never caller-supplied rules."""
+    """Require the ordered audio cases, including for older recordings."""
     name = plan.get("audio_case_set")
     require(isinstance(plan.get("audio"), list) and all(isinstance(item, dict) for item in plan["audio"]),
             "Recorded audio inventory is missing or malformed")
     labels = tuple(item.get("label") for item in plan.get("audio", []))
-    if name is None:
-        matches = [key for key, cases in CASE_SETS.items()
-                   if labels == tuple(case["label"] for case in cases)]
-        require(len(matches) == 1, "Recorded audio cases do not identify a supported recipe")
-        name = matches[0]
-    require(name in CASE_SETS and labels == tuple(case["label"] for case in CASE_SETS[name]),
+    require(name in (None, "audio") and labels == tuple(case["label"] for case in CASES),
             "All ordered cases of the recorded audio recipe are required")
     declared = "noise_baseline_policy" in plan
     require((not declared or plan["noise_baseline_policy"] == NOISE_BASELINE_POLICY) and all(
@@ -71,9 +60,9 @@ def selected_cases(plan, directory=None):
         from behavior_state import RecoveryJournal
         require(plan["audio_level_policy"] == "saved_capped_at_50", "Unknown audio level policy")
         saved = RecoveryJournal.load(directory).value["baseline"]["backup"]["voiceVolume"]
-        return name, cases_at_level(name, listening_level(saved))
+        return cases_at_level(listening_level(saved))
     # Old recordings were made with the original fixed 97/100 recipe.
-    return name, CASE_SETS[name]
+    return CASES
 
 
 ARTIFACTS = ("replay/audio-input.json", "replay/replay_scenario.json", "replay/behavior_replay_result.json",
@@ -84,15 +73,12 @@ ARTIFACTS = ("replay/audio-input.json", "replay/replay_scenario.json", "replay/b
 
 def audio_patch(case):
     return {"voiceAlertMode": case.get("voice_mode", 3), "voiceVolume": case["speaker"], "voiceDirectionEnabled": True,
-            "announceBogeyCount": case.get("announce_count", False), "announceSecondaryAlerts": False,
+            "announceBogeyCount": False, "announceSecondaryAlerts": False,
             "muteVoiceIfVolZero": True, "alertVolumeFadeEnabled": False,
             "speedMuteEnabled": False, "speedMuteVoice": False, "stealthEnabled": False}
 
 
 def authored_input(case):
-    if "announce_count" in case:
-        from laser_count_recipe import laser_input
-        return laser_input(case)
     # Twenty-eight repeated live tables span nine seconds. The owned paused
     # session supplies the preceding three-second connected-idle control.
     return {"band": case["band"], "frequencyMHz": case["frequency"], "samples": [
@@ -112,13 +98,10 @@ def one_write_readback(http, endpoint, patch, expected, *, read_endpoint=None):
     return actual
 
 
-def configure(runner, case, *, limit_to_current=False):
+def configure(runner, case):
     runner.mode("maintenance")
     audio = runner.http.request("/api/audio/settings")
     patch = audio_patch(case)
-    if "announce_count" in case or limit_to_current:
-        require(type(audio.get("voiceVolume")) is int and 0 < case["speaker"] <= min(50, audio["voiceVolume"]),
-                "Audio acquisition cannot increase the current DUT voice level")
     runner.journal.audio_intent(audio, patch)
     actual = one_write_readback(runner.http, "/api/audio/settings", patch, {**audio, **patch})
     slots = runner.http.request("/api/autopush/slots")
@@ -147,22 +130,15 @@ def run_audio_cases(runner, *, palette_trials=None):
     device = getattr(runner.args, "microphone", None)
     if not device or getattr(runner.args, "real_v1_off", False) is not True:
         raise Incomplete("Audio acceptance requires an explicit microphone and real-V1-off admission")
-    if runner.args.suite != "laser-count" and (runner.camera is None or runner.capture_finished):
+    if runner.camera is None or runner.capture_finished:
         raise Incomplete("Audio acceptance requires the admitted continuous camera")
     runner.plan["noise_baseline_policy"] = NOISE_BASELINE_POLICY
     runner.plan["audio"] = []
-    recipe = "k-volume" if runner.args.suite == "k-volume" else "audio"
-    if runner.args.suite == "laser-count":
-        recipe = "laser-count"
-    runner.plan["audio_case_set"] = recipe
+    runner.plan["audio_case_set"] = "audio"
     level = listening_level(runner.journal.value["baseline"]["backup"]["voiceVolume"])
     runner.plan["audio_level_policy"] = "saved_capped_at_50"
     previous_boot = None
-    cases = cases_at_level(recipe, level) if recipe != "laser-count" else laser_cases(
-        level, mixed_only=runner.plan.get("laser_mixed_only") is True)
-    if recipe == "k-volume":
-        collect_k_volume_session(runner, cases, device)
-        return []
+    cases = cases_at_level(level)
     if palette_trials is not None:
         if (runner.args.suite != "acceptance" or [case["label"] for case in cases] !=
                 ["ka", "detector_zero", "x", "speaker_zero", "recovery"]):
@@ -201,29 +177,9 @@ def collect_audio_phase(runner, case, device, previous_boot):
     return proof["normal_before"]["boot"]
 
 
-def collect_k_volume_session(runner, cases, device):
-    directory = runner.directory / "audio-k-volume"
-    directory.mkdir(mode=0o700)
-    session = {"kind": "k_volume_continuous_v1", "bundle_file": "audio-k-volume/phase.json",
-               "completed": False}
-    runner.plan["audio_session"] = session
-    items = [{"label": case["label"], "bundle_file": session["bundle_file"], "completed": False,
-              "noise_baseline_policy": NOISE_BASELINE_POLICY}
-             for case in cases]
-    runner.plan["audio"] = items
-    atomic_json(runner.directory / "observations.json", runner.plan)
-    proof = record_audio_session(runner, directory, cases[0], device, k_volume_input())
-    proof.update(schema=3, cases=list(cases), usb_identity=list(runner.link.identity))
-    atomic_json(directory / "phase.json", proof)
-    digest = file_sha(directory / "phase.json")
-    for item in [session, *items]:
-        item.update(completed=True, bundle_sha256=digest)
-    atomic_json(runner.directory / "observations.json", runner.plan)
-
-
 def record_audio_session(runner, directory, case, device, scenario, previous_boot=None):
     """One configured normal boot, one replay process, one original recording."""
-    configured = configure(runner, case, limit_to_current=runner.args.suite == "k-volume")
+    configured = configure(runner, case)
     maintenance = runner.status()
     runner.mode("normal")
     normal = runner.status()
@@ -335,13 +291,13 @@ def validate_phase(directory, item, case, identity):
     return validate_audio_evidence(base, proof, case, identity, settled=settled)
 
 
-def validate_audio_evidence(base, proof, case, identity, *, settled, continuous=False):
+def validate_audio_evidence(base, proof, case, identity, *, settled):
     require(set(proof.get("artifacts", {})) == set(ARTIFACTS), "Audio artifact inventory is incomplete")
     for name in ARTIFACTS:
         artifact = base / name
         require(artifact.is_file() and not artifact.is_symlink() and not artifact.parent.is_symlink()
                 and file_sha(artifact) == proof["artifacts"][name], "Audio artifact hash mismatch: " + name)
-    authored = k_volume_input() if continuous else authored_input(case)
+    authored = authored_input(case)
     require(load_json(base / "replay/audio-input.json") == authored, "Authored audio input changed")
     clips, assets = reference_clips(ASSETS, case["phrase"])
     require(proof.get("reference_sha256") == assets, "Audio reference assets changed")
@@ -375,19 +331,14 @@ def validate_audio_evidence(base, proof, case, identity, *, settled, continuous=
     require(delivery["completed_runs"] == 1 and delivery["requested_stimuli"] == len(authored["samples"]),
             "Audio phase must contain exactly one complete authored encounter")
     resolved = load_json(base / "replay/replay_scenario.json")
-    if "announce_count" in case:
-        from laser_count_recipe import verify_laser_delivery
-        verify_laser_delivery(authored, resolved, replay["events"])
-    elif not continuous:
-        for index, sample in enumerate(resolved["samples"]):
-            alerts = sample.get("alerts", [])
-            require(sample.get("offsetSeconds") == index / 3 and sample.get("muted") is False and len(alerts) == 1
-                    and alerts[0].get("frequencyMHz") == case["frequency"] and alerts[0].get("strength") == 6
-                    and alerts[0].get("direction") == "FRONT" and alerts[0].get("priority") is True
-                    and alerts[0].get("junk") is False, "Resolved audio stimulus differs from its authored control")
+    for index, sample in enumerate(resolved["samples"]):
+        alerts = sample.get("alerts", [])
+        require(sample.get("offsetSeconds") == index / 3 and sample.get("muted") is False and len(alerts) == 1
+                and alerts[0].get("frequencyMHz") == case["frequency"] and alerts[0].get("strength") == 6
+                and alerts[0].get("direction") == "FRONT" and alerts[0].get("priority") is True
+                and alerts[0].get("junk") is False, "Resolved audio stimulus differs from its authored control")
     events = replay["events"]
-    if not continuous:
-        accepted_display_volume(events, case["detector"])
+    accepted_display_volume(events, case["detector"])
     requests = [row for row in events if row.get("state") == "stimulus_requested"]
     start = requests[0]["requestedHostMonotonicNs"]
     idle, tail = proof["idle"], proof["tail"]

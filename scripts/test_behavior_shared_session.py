@@ -166,7 +166,7 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
     def test_separate_return_releases_only_the_failed_owner_for_shutdown(self):
         with self.session() as session:
             fixture = self.fixture("failed", failures=("audio_collection", "restore"))
-            fixture.suite = "k-volume"
+            fixture.suite = "audio"
             directory = fixture.directory
             result = fixture.execute(shared_session=session, evidence_only=True)
             self.assertEqual((result["result"], result["restoration"]), ("INCOMPLETE", "unverified"))
@@ -383,9 +383,9 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             self.return_status = deepcopy(next_case.status_value)
         self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
 
-    def test_k_admission_timeout_rechecks_without_mutation_and_next_case_starts_fresh(self):
+    def test_audio_admission_timeout_rechecks_without_mutation_and_next_case_starts_fresh(self):
         with self.session() as session:
-            fixture = self.interrupted_read("k-volume", "k-volume", failing_call=1,
+            fixture = self.interrupted_read("audio", "audio", failing_call=1,
                                             bad_read=TimeoutError("snapshot timed out"))
             result = fixture.execute(shared_session=session, evidence_only=True)
             self.assertEqual(result["result"], "INCOMPLETE", result)
@@ -404,9 +404,9 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             self.return_status = deepcopy(next_case.status_value)
         self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
 
-    def failed_k_camera(self, session, name):
+    def failed_audio_camera(self, session, name):
         fixture = self.fixture(name)
-        fixture.suite = "k-volume"
+        fixture.suite = "audio"
 
         class FailedCamera(fixture.Camera):
             def start(self):
@@ -445,7 +445,7 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
         self.assertNotIn("restore_write", fixture.events)
         return fixture
 
-    def test_closed_camera_before_k_admission_allows_only_a_separate_return(self):
+    def test_closed_camera_before_audio_admission_allows_only_a_separate_return(self):
         self.check_camera_return("closed")
 
     def test_explicit_camera_prelaunch_failure_allows_only_a_separate_return(self):
@@ -465,7 +465,7 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
 
     def check_camera_return(self, name):
         with self.session() as session:
-            fixture = self.failed_k_camera(session, name)
+            fixture = self.failed_audio_camera(session, name)
             self.assertIs(session.pending_readback, fixture.runner)
             original = (fixture.directory / "result.json").read_bytes()
             proof = self.recheck(session, fixture,
@@ -482,11 +482,11 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
             self.return_status = deepcopy(fixture.status_value)
         self.assertEqual(json.loads(session.pending_path.read_text())["restoration"], "verified")
 
-    def test_uncertain_camera_changed_boot_or_prior_write_keeps_k_pending(self):
+    def test_uncertain_camera_changed_boot_or_prior_write_keeps_audio_pending(self):
         for name in ("uncertain", "contradictory", "reboot", "write", "missing-native"):
             session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
             with self.subTest(name=name), self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
-                fixture = self.failed_k_camera(session, name)
+                fixture = self.failed_audio_camera(session, name)
                 self.return_status = deepcopy(fixture.status_value)
             self.assertIsNone(session.pending_readback)
             self.assertEqual(session.pending_child, fixture.directory)
@@ -498,7 +498,7 @@ class SharedSessionTests(SharedSessionFixture, unittest.TestCase):
                 session = bench.SharedDutSession(self.root / ("session-" + name), held_lease=self.lease, serial="fixture")
                 checked = False
                 with self.assertRaisesRegex(bench.Incomplete, "cleanup needs inspection"), session:
-                    fixture = self.interrupted_read(name, "k-volume", failing_call=1,
+                    fixture = self.interrupted_read(name, "audio", failing_call=1,
                                                     bad_read=TimeoutError("snapshot timed out"))
                     fixture.execute(shared_session=session, evidence_only=True)
                     expected = fixture.runner.return_checkpoint[1]

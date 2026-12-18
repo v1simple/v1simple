@@ -263,7 +263,7 @@ class Fixture:
             return real_save(journal, **updates)
 
         def analyze(_directory, *, tolerance, checks=None):
-            if self.suite in ("audio", "k-volume", "warning"):
+            if self.suite in ("audio", "warning"):
                 self.events.append("display_analysis")
                 raise AssertionError("audio-only run used the display-suite analyzer")
             if checks is None:
@@ -340,7 +340,7 @@ class Fixture:
             stack.enter_context(patch.object(bench.RecoveryJournal, "save", save))
             stack.enter_context(patch.object(bench.Runner, "wait", lambda *_: None))
             stack.enter_context(patch.object(bench, "analyze", side_effect=analyze))
-            if self.suite in ("audio", "k-volume"):
+            if self.suite == "audio":
                 stack.enter_context(patch("behavior_audio_runner.run_audio_cases", side_effect=collect_audio))
             if self.suite == "warning":
                 stack.enter_context(patch.object(bench, "analyze_warning", side_effect=lambda *a, **kw:
@@ -382,7 +382,7 @@ class Fixture:
                         "check":"jbv1_soft_mute_visual","result":"PASS"}))
             self.runner = bench.Runner(args, self.directory)
             self.runner.colors = MethodType(lambda runner: self.colors(runner), self.runner)
-            if self.suite in ("audio", "k-volume"):
+            if self.suite == "audio":
                 for name in ("colors", "clearance", "profiles"):
                     setattr(self.runner, name, Mock(side_effect=AssertionError("unselected suite ran")))
             if self.suite == "warning":
@@ -1433,21 +1433,21 @@ class CoordinatorTests(unittest.TestCase):
                 fixture.runner.restore()
         self.assertEqual(fixture.config, fixture.initial)
 
-    def test_audio_suites_capture_and_restore_without_issuing_a_product_verdict(self):
-        for suite in ("audio", "k-volume"):
-            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as directory:
-                fixture = Fixture(Path(directory), suite=suite)
-                result = fixture.execute()
-                self.assertEqual(result["result"], "CAPTURED", result)
-                self.assertEqual(result["product_review"], "PENDING")
-                self.assertEqual(result["scope"], suite)
-                self.assertEqual(result["checks"], [])
-                self.assertEqual(fixture.config, fixture.initial)
-                self.assertEqual(result["restoration"], "verified")
-                self.assertNotIn("display_analysis", fixture.events)
-                self.assertLess(fixture.events.index("camera_start"), fixture.events.index("audio_collect"))
-                self.assertLess(fixture.events.index("audio_collect"), fixture.events.index("restore_write"))
-                self.assertIn("usb_close", fixture.events)
+    def test_audio_capture_and_restore_without_issuing_a_product_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite = "audio"
+            fixture = Fixture(Path(directory), suite=suite)
+            result = fixture.execute()
+            self.assertEqual(result["result"], "CAPTURED", result)
+            self.assertEqual(result["product_review"], "PENDING")
+            self.assertEqual(result["scope"], suite)
+            self.assertEqual(result["checks"], [])
+            self.assertEqual(fixture.config, fixture.initial)
+            self.assertEqual(result["restoration"], "verified")
+            self.assertNotIn("display_analysis", fixture.events)
+            self.assertLess(fixture.events.index("camera_start"), fixture.events.index("audio_collect"))
+            self.assertLess(fixture.events.index("audio_collect"), fixture.events.index("restore_write"))
+            self.assertIn("usb_close", fixture.events)
 
     def test_single_run_api_distinguishes_capture_from_product_review_without_camera(self):
         args = ["run", "--suite", "profiles", "--git", IDENTITY["git"], "--image", IDENTITY["image"],

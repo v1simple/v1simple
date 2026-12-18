@@ -196,7 +196,7 @@ the existing private run directory:
 ./behavior-bench.sh analyze --out-dir "$HOME/private-bench/retained-run"
 ```
 
-Audio and K-volume reanalysis also require a new `--analysis-dir` outside the
+Audio reanalysis also requires a new `--analysis-dir` outside the
 original capture, as shown in the bench guide.
 
 Automated tests establish code behavior. Device tests and bench runs establish

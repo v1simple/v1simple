@@ -507,26 +507,25 @@ class PhaseAdmissionTests(unittest.TestCase):
 
 class WriteAndReplayTests(unittest.TestCase):
     def test_new_audio_plan_never_raises_saved_volume_and_legacy_keeps_original_levels(self):
-        for recipe, cases in subject.CASE_SETS.items():
-            plan = {"audio_case_set": recipe, "audio": [{"label": case["label"]} for case in cases]}
-            self.assertEqual(subject.selected_cases(plan)[1], cases)
-            plan["audio_level_policy"] = "saved_capped_at_50"
-            for saved in (9, 50, 97):
-                journal = mock.Mock(value={"baseline": {"backup": {"voiceVolume": saved}}})
-                with mock.patch("behavior_state.RecoveryJournal.load", return_value=journal):
-                    chosen = subject.selected_cases(plan, Path("."))[1]
-                for original, new in zip(cases, chosen, strict=True):
-                    self.assertEqual(new["speaker"], min(saved, 50) if original["speaker"] else 0)
-                    self.assertEqual(new["detector"], original["detector"])
-            for value in (0, -1, 101, True, None):
-                with self.assertRaises(subject.Incomplete):
-                    subject.listening_level(value)
+        plan = {"audio_case_set": "audio", "audio": [{"label": case["label"]} for case in subject.CASES]}
+        self.assertEqual(subject.selected_cases(plan), subject.CASES)
+        plan["audio_level_policy"] = "saved_capped_at_50"
+        for saved in (9, 50, 97):
+            journal = mock.Mock(value={"baseline": {"backup": {"voiceVolume": saved}}})
+            with mock.patch("behavior_state.RecoveryJournal.load", return_value=journal):
+                chosen = subject.selected_cases(plan, Path("."))
+            for original, new in zip(subject.CASES, chosen, strict=True):
+                self.assertEqual(new["speaker"], min(saved, 50) if original["speaker"] else 0)
+                self.assertEqual(new["detector"], original["detector"])
+        for value in (0, -1, 101, True, None):
+            with self.assertRaises(subject.Incomplete):
+                subject.listening_level(value)
 
     def test_current_policy_rejects_evidence_at_the_legacy_forced_volume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _, _, item, identity = fixture(root, subject.CASES[0], 0)
-            quieter_case = subject.cases_at_level("audio", 50)[0]
+            quieter_case = subject.cases_at_level(50)[0]
             with self.assertRaisesRegex(subject.Incomplete, "expectation"):
                 subject.validate_phase(root, item, quieter_case, identity)
 
@@ -561,7 +560,7 @@ class WriteAndReplayTests(unittest.TestCase):
             self.assertEqual(runner.plan["audio"][0]["completed"], False)
 
     def test_audio_persistence_change_uses_the_evidence_recording_owner(self):
-        case = subject.cases_at_level("audio", 50)[0]
+        case = subject.cases_at_level(50)[0]
         audio = {"voiceVolume": 50}
         configured_audio = {**audio, **subject.audio_patch(case)}
         slots = {"enabled": False, "activeSlot": 0, "slots": [{"alertPersist": 3}]}

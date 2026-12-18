@@ -66,14 +66,6 @@ A completed recording with verified restoration is marked `CAPTURED`.
 Product review stays pending. Review the original WAV, camera frames and
 replay timestamps together to establish what the device did.
 
-`--suite k-volume` sends three fresh K 24.150 GHz alerts on one normal boot
-and one detector connection. The replay sets detector volume to 4, then 0,
-then 4 while the table is clear before each alert. V2 keeps its saved speaker
-level capped at 50. The camera must see all three alerts appear and clear.
-The original WAV is `audio-k-volume/microphone/microphone.wav`. This recipe
-requires 8 GB and the same candidate, microphone and real-detector-off
-admission as `audio`.
-
 `--suite warning` is a camera-only zero-detector-volume regression. It sends the
 fixed nine-second K encounter after seven seconds of connected idle, clears it,
 and holds the connection for 30 seconds

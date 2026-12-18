@@ -48,13 +48,6 @@ CLIPS = {
     "k": ("band_k", "tens_24", "digit_1", "tens_50", "dir_ahead"),
     "x": ("band_x", "tens_10", "digit_5", "tens_25", "dir_ahead"),
 }
-# CLIPS describes radar frequency phrases used by the mute classifier.
-LASER_COUNT_CLIPS = {
-    "k_count": ("band_k", "dir_ahead", "digit_2", "bogeys"),
-    "k_behind": ("band_k", "dir_behind"),
-    "laser_count": ("band_laser", "dir_ahead", "digit_2", "bogeys"),
-    "laser_short": ("band_laser", "dir_ahead"),
-}
 
 
 def file_sha(path):
@@ -81,7 +74,7 @@ def decode_mulaw(raw):
 
 
 def reference_clips(root, phrase):
-    words = CLIPS.get(phrase) or LASER_COUNT_CLIPS.get(phrase)
+    words = CLIPS.get(phrase)
     if words is None:
         raise ValueError("Unknown authored audio phrase")
     paths = [Path(root) / (name + ".mul") for name in words]

@@ -46,9 +46,9 @@ PREVIEW_SECONDS = 39.0  # Stop before the muted step at 42 seconds.
 DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
-AUDIO_SUITES = ("audio", "k-volume", "acceptance")
+AUDIO_SUITES = ("audio", "acceptance")
 JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")
-REPLAY_SUITES = {"all", "clearance", "warning", "laser-count", *JBV1_SUITES, *AUDIO_SUITES} - {"jbv1-settings"}
+REPLAY_SUITES = {"all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES} - {"jbv1-settings"}
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 MAINTENANCE_JOIN_SECONDS = 120
 MAINTENANCE_FAST_PROBE_SECONDS = .5
@@ -98,13 +98,6 @@ def recoverable_readback(error):
                 and error.receipt["outcome"] in {
                     "stalled", "slow_progress", "short_response", "malformed_json", "transport_error"})
     return isinstance(error, (TimeoutError, json.JSONDecodeError))
-
-
-class MaintenanceReadbackInterrupted(Incomplete):
-    """USB confirmed the transition, but the read-only HTTP probe failed."""
-    def __init__(self, status, error):
-        self.status = status
-        super().__init__(f"Maintenance website could not be reached and verified on the selected USB device: {error}")
 
 
 def required_checks(suite: str, *, profile_option="laser") -> set[str]:
@@ -803,8 +796,6 @@ class Runner:
                     association = MaintenanceAssociation(ssid=self.connection["ssid"], deadline=deadline)
                     association.start()
                 time.sleep(min(.25, remaining))
-            if getattr(self.args, "suite", None) == "k-volume" and recoverable_readback(last):
-                raise MaintenanceReadbackInterrupted(actual, last) from last
             raise Incomplete(f"Maintenance website could not be reached and verified on the selected USB device: {last}") from last
         finally:
             if association is not None:
@@ -1209,46 +1200,6 @@ class Runner:
             raise Incomplete("Final configuration differs from the saved baseline: " + ", ".join(drift[:12]))
         return after, raw, profiles, documents, metadata
 
-    def verify_interrupted_return(self):
-        """Observe both sides of a durability reboot without repeating a settings write."""
-        saved = self.journal.value
-        boundary = saved["interrupted_return"]
-        start = saved["identity"]
-        writes = self.directory / "http-mutations.json"
-        if (self.args.command != "restore" or self.args.suite != "k-volume"
-                or saved["restoration"] != "unverified" or start["mode"] != "normal"
-                or saved.get("shared_session", {}).get("admission") != "fresh"
-                or not saved.get("usb_profiles_sha256") or saved.get("replay_target")
-                or saved.get("profile_intents") or (self.directory / "restoration-result.json").exists()
-                or any(self.directory.glob("restoration-[0-9]*.json"))
-                or writes.is_symlink() or hashlib.sha256(writes.read_bytes()).hexdigest() != boundary["http_mutations_sha256"]):
-            raise Incomplete("Interrupted return lacks a fresh, unchanged settings and USB baseline")
-        normal, maintenance = boundary["normal"], boundary["maintenance"]
-
-        def check_boot(status, previous, mode):
-            if (status["mode"] != mode or status["busy"] is not False
-                    or (mode == "normal" and status.get("driveReady") is not True)
-                    or (status["boot"] - previous["boot"]) % (1 << 32) not in range(1, 1 << 31)
-                    or any(status[key] != start[key] for key in ("git", "image", "slot", "persist", "enabled"))):
-                raise Incomplete("Interrupted return changed boot order, identity or settings")
-
-        check_boot(normal, start, "normal")
-        check_boot(maintenance, normal, "maintenance")
-        if (self.status() != maintenance or tuple(self.link.identity or ()) != tuple(saved["usb_identity"])
-                or self.mode("maintenance") != maintenance):
-            raise Incomplete("Interrupted return did not find the original maintenance boundary")
-        self.transport_phase = "return_readback"
-        self.read_restored_configuration(maintenance=maintenance)
-        reboot = self.mode("normal")
-        check_boot(reboot, maintenance, "normal")
-        second = self.mode("maintenance")
-        check_boot(second, reboot, "maintenance")
-        self.read_restored_configuration(maintenance=second)
-        final = self.mode("normal")
-        check_boot(final, second, "normal")
-        self.journal.save(restoration="verified", stage="restored", final_status=final, runtime_metadata=None)
-        return "verified"
-
     def record_shared_return(self, restored, baseline, normal, final, *, reused_test_boot=False):
         after, raw, profiles, documents, metadata = restored
         durable = {"policy": "unchanged_after_test_boot_v1" if reused_test_boot else "post_restore_reboot_v1",
@@ -1347,8 +1298,6 @@ class Runner:
             return "not_needed"
         self.transport_phase = "restore"
         progress("restoring and checking the original configuration")
-        if "interrupted_return" in self.journal.value:
-            return self.verify_interrupted_return()
         android_error = None
         if any((self.directory / name).exists() for name in
                ("jbv1-android-recovery.json", "jbv1-android-awake.json", "jbv1-settings-recovery.json",
@@ -1452,18 +1401,7 @@ class Runner:
             witness = self.mode("normal")
             if shared is not None:
                 witness = shared.wait_ready(self.device, witness)
-            try:
-                maintenance = self.mode("maintenance")
-            except MaintenanceReadbackInterrupted as exc:
-                if (shared is not None and self.args.suite == "k-volume" and android_error is None
-                        and self.journal.value["shared_session"]["admission"] == "fresh"
-                        and self.http_mutations and all(write["outcome"] == "responded"
-                            and write["response"].get("success") is True for write in self.http_mutations)):
-                    writes = (self.directory / "http-mutations.json").read_bytes()
-                    if json.loads(writes) == self.http_mutations:
-                        self.journal.save(interrupted_return=dict(normal=witness, maintenance=exc.status,
-                            http_mutations_sha256=hashlib.sha256(writes).hexdigest()))
-                raise
+            maintenance = self.mode("maintenance")
         self.transport_phase = "return_readback"
         try:
             restored = self.read_restored_configuration()
@@ -1569,7 +1507,7 @@ class Runner:
                         # Camera setup can fail before the very first settings read.
                         # Keep the failed acquisition and require an independent return.
                         receipt = getattr(self.camera, "result", None)
-                        if (self.args.suite == "k-volume" and self.args.evidence_only
+                        if (self.args.suite == "audio" and self.args.evidence_only
                                 and self.plan["shared_session"]["admission"] == "fresh"
                                 and self.journal is None and not self.http_mutations
                                 and self.replay is None and self.browser is None
@@ -1635,7 +1573,7 @@ class Runner:
                         self.camera = CaptureSession(self.directory / "camera")
                         self.camera.start()
                         self.mode("maintenance")
-                if self.args.suite not in (*JBV1_SUITES, "laser-count"):
+                if self.args.suite not in JBV1_SUITES:
                     self.browser_open()
                 if self.args.suite in ("profiles", "acceptance"):
                     self.profiles()
@@ -1644,12 +1582,7 @@ class Runner:
                     self.colors()
                 if self.args.suite in ("all", "clearance", "acceptance"):
                     self.clearance()
-                if self.args.suite == "laser-count":
-                    self.plan.update(laser_count_firmware=self.args.laser_count_identity, microphone=self.args.microphone)
-                    if getattr(self.args, "laser_mixed_only", False):
-                        self.plan["laser_mixed_only"] = True
-                    atomic_json(self.directory / "observations.json", self.plan)
-                if self.args.suite in (*AUDIO_SUITES, "laser-count"):
+                if self.args.suite in AUDIO_SUITES:
                     from behavior_audio_runner import run_audio_cases
                     self.checks.extend(run_audio_cases(self, palette_trials=self.colors) if share_boots else run_audio_cases(self))
                 if self.args.suite == "warning":
@@ -1757,7 +1690,7 @@ class Runner:
                 self.plan["capture_completed"] = False
                 error = error or f"Camera file finalization incomplete: {exc}"
             atomic_json(self.directory / "observations.json", self.plan)
-        evidence_only = getattr(self.args, "evidence_only", False) or (self.args.command == "run" and self.args.suite in (*AUDIO_SUITES, "laser-count"))
+        evidence_only = getattr(self.args, "evidence_only", False) or (self.args.command == "run" and self.args.suite in AUDIO_SUITES)
         grade = self.args.command == "run" and not evidence_only
         if grade and completed and self.plan["capture_completed"]:
             try:
@@ -2189,14 +2122,12 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     parser.add_argument("--port")
     parser.add_argument("--git", default="")
     parser.add_argument("--image", default="")
-    parser.add_argument("--laser-mixed-only", action="store_true", help="record the mixed alert and its two radar controls")
-    parser.add_argument("--laser-count-firmware", type=Path, help="application binary for the focused laser-count run")
     parser.add_argument("--firmware", help="retained qualified firmware.bin with sibling identity.json")
     parser.add_argument("--release-package", type=Path, help="extracted qualified standard release")
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
-    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "k-volume", "laser-count", "acceptance", "warning", *JBV1_SUITES), default="all")
+    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "acceptance", "warning", *JBV1_SUITES), default="all")
     from jbv1_profile_options import SELECTABLE_KEYS
     parser.add_argument("--jbv1-profile-option", choices=SELECTABLE_KEYS, action="append",
                         help="selected generated-profile checkbox for jbv1-profiles run (default: laser)")
@@ -2224,7 +2155,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     args = parser.parse_args(argv)
     if evidence_only and (args.command != "run" or args.cycles != 1):
         parser.error("evidence_only requires a single run")
-    args.evidence_only = evidence_only or (args.command == "run" and args.suite in (*AUDIO_SUITES, "laser-count"))
+    args.evidence_only = evidence_only or (args.command == "run" and args.suite in AUDIO_SUITES)
     args.check_cancelled = check_cancelled
     if shared_session is not None:
         if args.command != "run" or args.cycles != 1 or held_lease is not shared_session.lease:
@@ -2266,15 +2197,6 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         parser.error("cycles is a run-only selection")
     if args.release_package and (args.command != "run" or args.candidate_manifest or args.firmware):
         parser.error("--release-package is a separate run-only candidate selection")
-    if args.laser_mixed_only and (args.command != "run" or args.suite != "laser-count"):
-        parser.error("--laser-mixed-only requires a laser-count run")
-    if args.laser_count_firmware and (args.command != "run" or args.suite != "laser-count"):
-        parser.error("--laser-count-firmware requires a laser-count run")
-    if args.command == "run" and args.suite == "laser-count":
-        if not args.laser_count_firmware or not args.microphone or not args.real_v1_off:
-            parser.error("laser-count requires --laser-count-firmware, --microphone and --real-v1-off")
-        from laser_count_recipe import image_identity
-        args.laser_count_identity = image_identity(args.laser_count_firmware, args.git, args.image)
     if args.command == "run" and args.suite in AUDIO_SUITES:
         if not (args.release_package or args.candidate_manifest or args.firmware):
             parser.error(args.suite + " requires a retained qualified candidate manifest or firmware")
@@ -2335,7 +2257,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
             plan = json.loads((directory / "observations.json").read_text())
             if not isinstance(plan, dict):
                 raise Incomplete("Recorded observations must contain a JSON object")
-            if plan.get("suite") in ("audio", "k-volume", "laser-count"):
+            if plan.get("suite") == "audio":
                 raise Incomplete("Review the original recordings independently")
             if plan.get("suite") in ("profiles", "acceptance"):
                 raise Incomplete("This command cannot requalify an acceptance/profile run")
@@ -2347,13 +2269,13 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "k-volume": 8, "laser-count": 1, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
+            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
             require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
             if args.suite in REPLAY_SUITES and not Path(args.replay_executable).is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.release_package or args.candidate_manifest or args.firmware:
                 qualify_candidate(args, directory)
-            if args.suite in (*AUDIO_SUITES, "laser-count"):
+            if args.suite in AUDIO_SUITES:
                 from behavior_audio import prepare_microphone_recorder
                 prepare_microphone_recorder()
         def stop(_signal, _frame):

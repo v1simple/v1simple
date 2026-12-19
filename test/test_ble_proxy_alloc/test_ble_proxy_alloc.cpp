@@ -757,10 +757,9 @@ void test_proxy_advertising_downshifts_from_fast_to_slow_cadence() {
 
     TEST_ASSERT_TRUE(g_mock_nimble_state.advertising);
     TEST_ASSERT_FALSE(client.proxyAdvertisingFastCadence_);
-    TEST_ASSERT_EQUAL_UINT16(V1BLEClient::PROXY_ADV_SLOW_MIN_INTERVAL,
-                             g_mock_nimble_state.minInterval);
-    TEST_ASSERT_EQUAL_UINT16(V1BLEClient::PROXY_ADV_SLOW_MAX_INTERVAL,
-                             g_mock_nimble_state.maxInterval);
+    // NimBLE advertising intervals use 0.625 ms units.
+    TEST_ASSERT_EQUAL_UINT16(800, g_mock_nimble_state.minInterval);  // 500 ms
+    TEST_ASSERT_EQUAL_UINT16(1600, g_mock_nimble_state.maxInterval); // 1 second
     TEST_ASSERT_EQUAL_UINT32(startsBeforeDownshift + 1, g_mock_nimble_state.startAdvertisingCalls);
     TEST_ASSERT_EQUAL_UINT32(stopsBeforeDownshift + 1, g_mock_nimble_state.stopAdvertisingCalls);
 }

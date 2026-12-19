@@ -956,8 +956,8 @@ class V1BLEClient {
     static constexpr uint32_t PROXY_FAST_RECONNECT_WINDOW_MS = 30000; // 30 seconds
     static constexpr uint16_t PROXY_ADV_FAST_MIN_INTERVAL = 0x50;     // ~50 ms
     static constexpr uint16_t PROXY_ADV_FAST_MAX_INTERVAL = 0xA0;     // ~100 ms
-    static constexpr uint16_t PROXY_ADV_SLOW_MIN_INTERVAL = 0x0640;   // ~1 second
-    static constexpr uint16_t PROXY_ADV_SLOW_MAX_INTERVAL = 0x0C80;   // ~2 seconds
+    static constexpr uint16_t PROXY_ADV_SLOW_MIN_INTERVAL = 0x0320;   // ~500 ms
+    static constexpr uint16_t PROXY_ADV_SLOW_MAX_INTERVAL = 0x0640;   // ~1 second
     uint64_t proxyFastAdvertisingUntilMs_ = 0;
     bool proxyFastStartWindowArmed_ = false;
     friend class HostAdvertising;

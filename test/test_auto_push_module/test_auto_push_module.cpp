@@ -2792,6 +2792,49 @@ void test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_all
     TEST_ASSERT_FALSE(ble.consumeVerifyPushMatchEdge());
 }
 
+void test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume() {
+    VolumeFadeModule fade;
+    quiet.beginDetectorVolumeSession("AA:BB:CC:DD:EE:01", &fade);
+    configureVolumeOnlyApplyWithFade(fade);
+    SpeedMuteModule speed;
+    speed.begin(true, 25, 3, 0);
+    speed.state_.muteActive = true;
+    quiet.processSpeedVolume(10, speed, &fade);
+    observeCurrentVolume(6, 1);
+    quiet.processSpeedVolume(120, speed, &fade);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+
+    ble.setSessionGeneration(ble.sessionGeneration() + 1);
+    quiet.beginDetectorVolumeSession("AA:BB:CC:DD:EE:01", &fade);
+    parser.resetVolumeState();
+    auto snapshot = makeSnapshot();
+    snapshot.currentMainVolume = 6;
+    snapshot.currentMutedVolume = 1;
+    stageSnapshot(snapshot);
+    quiet.processSpeedVolume(150, speed, &fade);
+    TEST_ASSERT_EQUAL_INT(AutoPushModule::QueueResult::QUEUED, module.queueConnectionPush(0));
+    TEST_ASSERT_EQUAL_INT(0, settings.setActiveSlotCalls);
+    TEST_ASSERT_EQUAL_INT(0, profilePresentationCalls);
+    at(300); // WaitReady
+    at(300); // LoadProfile
+    at(300); // Preflight
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
+    TEST_ASSERT_FALSE(componentStatus(ApplyComponent::Volume).requested);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(7, profiles.loadableProfile.detector.mainVolume);
+
+    stageSnapshot(snapshot);
+    queueAndPreflight(500);
+    at(500);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+    at(530);
+    observeAllVolume(7, 3, 4, 1);
+    at(530);
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
+}
+
 void test_speed_volume_owner_blocks_whole_plan_before_any_detector_write() {
     configureProfile();
     stageSnapshot(makeSnapshot());
@@ -4185,6 +4228,7 @@ int main() {
     RUN_TEST(test_unrelated_display_apply_does_not_require_sweeps_when_custom_was_already_enabled);
     RUN_TEST(test_advanced_logic_in_existing_euro_mode_is_rejected_before_writes);
     RUN_TEST(test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_allows_fresh_apply);
+    RUN_TEST(test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume);
     RUN_TEST(test_speed_volume_owner_blocks_whole_plan_before_any_detector_write);
     RUN_TEST(test_active_volume_fade_owner_blocks_whole_plan_before_writes);
     RUN_TEST(test_fade_delay_blocks_apply_before_any_detector_write);

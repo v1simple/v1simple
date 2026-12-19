@@ -63,6 +63,7 @@ class AutoPushModule {
     // is never loaded from durable storage and must match the live BLE session.
     void setPreApplySnapshot(const V1DetectorSnapshot& snapshot);
 
+    QueueResult queueConnectionPush(int slotIndex);
     QueueResult queueSlotPush(int slotIndex, bool activateSlot = false, bool updateProfileIndicator = true);
     QueueResult queuePushNow(const PushNowRequest& request);
     static V1SettingsOperationStore::Reason durableReasonForQueueResult(QueueResult result);
@@ -204,6 +205,7 @@ class AutoPushModule {
         bool profileOwned = false;
         bool applySlotModifiers = true;
         bool updateProfileIndicator = true;
+        bool connectionPush = false;
         V1DetectorSnapshot before;
         uint32_t firmwareVersion = 0;
         std::array<uint8_t, 6> effectiveUserBytes{{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}};

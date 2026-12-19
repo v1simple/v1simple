@@ -82,6 +82,7 @@ class QuietCoordinatorModule {
         return !speedVolActive_ && pendingSpeedVolRestoreVol_ == 0xFF && !pendingFadeAction_ &&
                presentation_.activeVolumeOwner != QuietOwner::VolumeFade;
     }
+    bool hasDriverVolume() const { return driverVolumeChosen_; }
     // Hold competing volume writes between the profile write and its canonical
     // 0x3D all-volume readback. Other owners receive NOT_YET and retain their existing
     // retry behavior rather than overwriting the value being verified.
@@ -105,6 +106,7 @@ class QuietCoordinatorModule {
 
   private:
     void reset();
+    bool phoneConnected() const;
     bool phoneTookControl(uint32_t& observedEpoch) const;
     void resetVolumeState();
     void syncCommittedState();
@@ -114,6 +116,8 @@ class QuietCoordinatorModule {
     void recordInTheBoxManualOverride(uint32_t nowMs);
     InTheBoxDecision observeInTheBoxTable(uint32_t nowMs);
     bool consumeFadeAlertEnd();
+    void beginSpeedDropObservation(uint32_t ingress);
+    bool speedVolumeChangedByDriver();
     void setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume);
     void noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary);
     void reconcilePendingSpeedRestore(bool allowConfirmation = true);
@@ -132,6 +136,11 @@ class QuietCoordinatorModule {
     uint32_t muteProxyEpoch_ = 0;
 
     bool speedVolActive_ = false;
+    bool driverVolumeChosen_ = false;
+    std::optional<uint32_t> manualSpeedTransition_;
+    uint32_t speedDropIngress_ = 0;
+    uint8_t speedDropPriorVolume_ = 0xFF;
+    uint8_t speedDropPriorMuteVolume_ = 0;
     uint8_t speedVolSavedOriginal_ = 0xFF;
     uint8_t speedVolSavedMuteVol_ = 0;
     bool speedVolBaselineUpdated_ = false; // A newer AutoPush pair supersedes the captured fade baseline.

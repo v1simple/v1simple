@@ -1182,7 +1182,7 @@ void DriveRuntime::processStableDetector(bool requireLiveAddress) {
         return;
     }
     display_.setProfileIndicatorSlot(selectedSlot, static_cast<uint32_t>(millis()));
-    (void)autoPush_.queueSlotPush(selectedSlot, false, false);
+    (void)autoPush_.queueConnectionPush(selectedSlot);
 }
 
 void DriveRuntime::observeAlertTable(const AlertData* alerts, size_t count, uint8_t priorityIndex,

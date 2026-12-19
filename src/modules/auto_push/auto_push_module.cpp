@@ -241,6 +241,12 @@ AutoPushModule::QueueResult AutoPushModule::queuePreparedSlot(int slotIndex, con
     return QueueResult::QUEUED;
 }
 
+AutoPushModule::QueueResult AutoPushModule::queueConnectionPush(int slotIndex) {
+    const QueueResult result = queueSlotPush(slotIndex, false, false);
+    if (result == QueueResult::QUEUED) state_.connectionPush = true;
+    return result;
+}
+
 AutoPushModule::QueueResult AutoPushModule::queueSlotPush(int slotIndex, bool activateSlot,
                                                           bool updateProfileIndicator) {
     if (!settings_ || !profiles_ || !bleClient_ || !parser_ || !presentProfile_ || !quiet_) {
@@ -432,6 +438,10 @@ bool AutoPushModule::configurePlan() {
             else status_.desiredUserBytes[0] |= 0x10;
         }
     }
+
+    // A reconnect can reapply the other settings without undoing this drive's
+    // knob choice. Explicit profile selections still apply their volume.
+    if (state_.connectionPush && quiet_->hasDriverVolume()) status_.volume.requested = false;
 
     ComponentStatus* components[] = {&status_.userSettings, &status_.display, &status_.mode, &status_.volume,
                                      &status_.customFrequencies};

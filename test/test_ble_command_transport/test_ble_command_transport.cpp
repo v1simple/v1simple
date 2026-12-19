@@ -823,6 +823,22 @@ void test_unreadable_capture_boot_blocks_speed_volume_and_preserves_alert_and_ph
     TEST_ASSERT_FALSE(recovered.requiresReadOnlyDetectorBoot());
 }
 
+void test_knob_before_drop_ack_keeps_connection_without_another_write() {
+    SpeedTransport f;
+    f.volume(4,0,10000);
+    f.tick(10000,20);
+    f.finishWorker(10001);
+    f.volume(0,0,10010);
+    f.tick(10010,20);
+    f.volume(6,0,10040);
+    f.tick(10040,20);
+    f.tick(10075,20);
+    f.tick(12000,30);
+    TEST_ASSERT_TRUE(f.transport.client.isConnected());
+    TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
+    TEST_ASSERT_EQUAL_UINT32(1,f.transport.command.writeValueCalls());
+}
+
 void test_restore_echo_before_retry_keeps_connection() {
     SpeedTransport f;
     f.initialRestore();
@@ -2192,6 +2208,7 @@ int main() {
     RUN_TEST(test_v1_missing_key_removes_bond_and_requests_backup);
     RUN_TEST(test_v1_missing_key_deletion_waits_for_bond_recovery);
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
+    RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
     RUN_TEST(test_restore_echo_before_retry_keeps_connection);
     RUN_TEST(test_restore_echo_after_retry_harvest_keeps_connection);
     RUN_TEST(test_target_echo_with_pending_identical_retry_keeps_connection);

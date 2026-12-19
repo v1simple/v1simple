@@ -141,12 +141,11 @@ class DriveRuntime {
     struct AutoPush {
         V1DetectorSnapshot before;
         int queuedSlot = -1;
-        bool activate = true, immediate = true;
         void setPreApplySnapshot(const V1DetectorSnapshot& snapshot) {
             events.push_back("preapply"); before = snapshot;
         }
-        bool queueSlotPush(int slot, bool activateSlot, bool now) {
-            events.push_back("queue"); queuedSlot = slot; activate = activateSlot; immediate = now;
+        bool queueConnectionPush(int slot) {
+            events.push_back("queue"); queuedSlot = slot;
             return true;
         }
     } autoPush_;
@@ -264,7 +263,6 @@ static void test_complete_mapping_and_connection_handoff() {
     TEST_ASSERT_EQUAL_UINT(29, r.quiet_.generation);
     TEST_ASSERT_EQUAL_STRING("AA:BB:CC:DD:EE:FF", r.devices_.recordedAddress.c_str());
     TEST_ASSERT_EQUAL_INT(1, r.autoPush_.queuedSlot);
-    TEST_ASSERT_FALSE(r.autoPush_.activate); TEST_ASSERT_FALSE(r.autoPush_.immediate);
     eventsAre({"app-settings", "quiet", "operation-admission", "lookup", "touch", "last-address",
                "capture", "preapply", "record", "slot", "display", "queue"});
 }

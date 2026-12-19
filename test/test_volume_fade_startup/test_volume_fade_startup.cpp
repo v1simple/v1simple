@@ -715,6 +715,7 @@ void test_confirmed_autopush_does_not_replace_a_later_observed_manual_pair() {
     TEST_ASSERT_FALSE(quiet.getDesiredState().volumePending);
     feed(PACKET_ID_RESP_ALL_VOLUME, {7, 4, 7, 4}, 14900);
     runtime.step(15000, 0, true);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(4, ble.lastMuteVolume);
     runtime.step(15100, 0, false);
@@ -927,6 +928,7 @@ void test_speed_drop_not_yet_retries_and_restores_original_pair() {
     ble.nextVolumeSendResult = SendResult::NOT_YET;
     runtime.step(11000, 0, false, false);
     TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    volume(6, 2, 11050); // The unchanged pair before delivery still needs a retry.
     runtime.step(11050, 0, false, false);
     TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
     runtime.step(11100, 0, false);
@@ -1729,11 +1731,15 @@ void test_reconnect_exit_with_reduced_pair_recovers_original() {
 void test_reconnect_continued_low_speed_then_restores_new_manual_baseline() {
     SpeedFadeRuntime runtime;
     activeReductionThenReconnect(runtime);
+    const int before = ble.setVolumeCalls;
     volume(3, 4, 15100);
     runtime.step(15100, 0, false);
+    runtime.step(15500, 50, false);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls, "Reconnect is not a new speed transition");
+    runtime.step(17500, 0, false);
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(4, ble.lastMuteVolume);
-    runtime.step(15500, 50, false);
+    runtime.step(19500, 50, false);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(4, ble.lastMuteVolume);
 }
@@ -1823,15 +1829,51 @@ void test_stale_baseline_does_not_acknowledge_pending_restore_control() {
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
 }
-void test_low_speed_standing_choice_continues_control() {
+void test_manual_panel_volume_wins_until_next_speed_cycle() {
     SpeedFadeRuntime runtime;
-    volume(6, 2, 9500);
-    runtime.step(10000, 0, false);
-    volume(3, 2, 11000);
-    runtime.step(11000, 0, false, false);
-    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume); // Active speed choice still applies.
+    volume(4, 0, 9500);
+    runtime.step(10000, 10, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+    runtime.step(10100, 10, true);
+
+    // A knob turn changes current volume on the display, without a saved-volume write.
+    feed(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x3f, 0xa6, 0x24, 0x8c, 0xc8, 0x60}, 14678);
+    TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({14678, true, false}));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, ble.setVolumeCalls, "Do not reissue zero after the driver selects six");
+    TEST_ASSERT_FALSE(quiet.getPresentationState().speedVolZeroActive);
+    runtime.step(19000, 10, true);
+    runtime.step(20000, 60, false);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, ble.setVolumeCalls, "Do not restore the old four");
+    TEST_ASSERT_EQUAL_UINT8(6, parser.getDisplayState().mainVolume);
+
+    runtime.step(23000, 10, false);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+    runtime.step(26000, 60, false);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastMuteVolume);
+
+    // Once zero was confirmed, turning back to the starting pair also wins.
+    runtime.step(29000, 10, false);
+    runtime.step(29100, 10, false);
+    manualDisplayVolume(6, 0, 30000);
+    runtime.step(30000, 10, false);
+    runtime.step(32000, 60, false);
+    TEST_ASSERT_EQUAL_INT(4, ble.setVolumeCalls);
 }
 
+void test_manual_pair_on_release_frame_retires_speed_and_fade_together() {
+    SpeedFadeRuntime runtime;
+    runtime.dropDuringFade();
+    const int before = ble.setVolumeCalls;
+    feed(PACKET_ID_RESP_CURRENT_VOLUME, {7, 3}, 18000);
+    runtime.step(18000, 50, false);
+    runtime.step(19000, 50, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
 
 void test_pre_restore_manual_packet_parsed_late_does_not_retire_speed_recovery() {
     SpeedFadeRuntime runtime;
@@ -1987,7 +2029,8 @@ int main() {
     RUN_TEST(test_speed_and_fade_reconnect_clear_yields_to_new_driver_pair);
     RUN_TEST(test_same_detector_reconnect_preserves_recovery_control);
     RUN_TEST(test_stale_baseline_does_not_acknowledge_pending_restore_control);
-    RUN_TEST(test_low_speed_standing_choice_continues_control);
+    RUN_TEST(test_manual_panel_volume_wins_until_next_speed_cycle);
+    RUN_TEST(test_manual_pair_on_release_frame_retires_speed_and_fade_together);
     RUN_TEST(test_manual_pair_retires_fade_across_the_complete_restore_lifecycle);
     RUN_TEST(test_manual_pair_becomes_the_next_threats_baseline_without_old_restore);
     RUN_TEST(test_new_writer_retires_fade_authority_before_its_volume_echo);

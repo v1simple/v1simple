@@ -58,10 +58,15 @@ void QuietCoordinatorModule::reset() {
     committed_ = QuietCommittedState{};
     presentation_ = QuietPresentationState{};
 
+    driverVolumeChosen_ = false;
     resetVolumeState();
     resetInTheBoxSession();
 
     syncCommittedState();
+}
+
+bool QuietCoordinatorModule::phoneConnected() const {
+    return ble_ && (ble_->isProxyClientConnected() || ble_->hasActiveProxyPhoneSession());
 }
 
 bool QuietCoordinatorModule::phoneTookControl(uint32_t& observedEpoch) const {
@@ -70,7 +75,7 @@ bool QuietCoordinatorModule::phoneTookControl(uint32_t& observedEpoch) const {
     const uint32_t epoch = ble_->proxyConnectionEpoch();
     const bool changed = epoch != observedEpoch;
     observedEpoch = epoch;
-    return changed || ble_->isProxyClientConnected() || ble_->hasActiveProxyPhoneSession();
+    return changed || phoneConnected();
 }
 
 void QuietCoordinatorModule::resetVolumeState() {
@@ -86,6 +91,7 @@ void QuietCoordinatorModule::resetVolumeState() {
     presentation_.speedVolZeroActive = false;
 
     speedVolActive_ = false;
+    manualSpeedTransition_.reset();
     speedVolSavedOriginal_ = 0xFF;
     speedVolSavedMuteVol_ = 0;
     speedVolBaselineUpdated_ = false;
@@ -169,6 +175,7 @@ bool QuietCoordinatorModule::sendMute(QuietOwner owner, bool muted) {
 }
 
 SendResult QuietCoordinatorModule::sendMuteResult(QuietOwner owner, bool muted) {
+    if (phoneConnected()) return SendResult::FAILED;
     syncCommittedState();
 
     desired_.muteOwner = owner;
@@ -420,6 +427,7 @@ bool QuietCoordinatorModule::sendVolume(QuietOwner owner, uint8_t volume, uint8_
 }
 
 SendResult QuietCoordinatorModule::sendVolumeResult(QuietOwner owner, uint8_t volume, uint8_t muteVolume) {
+    if (phoneConnected()) return SendResult::FAILED;
     syncCommittedState();
 
     if (autoPushVolumeTransactionActive_ && owner != QuietOwner::AutoPush) {
@@ -445,7 +453,7 @@ SendResult QuietCoordinatorModule::sendVolumeResult(QuietOwner owner, uint8_t vo
 }
 
 bool QuietCoordinatorModule::beginAutoPushVolumeTransaction() {
-    if (autoPushVolumeTransactionActive_ || !canApplyAutoPushVolumeExactly()) return false;
+    if (phoneConnected() || autoPushVolumeTransactionActive_ || !canApplyAutoPushVolumeExactly()) return false;
     autoPushVolumeTransactionActive_ = true;
     return true;
 }
@@ -459,6 +467,7 @@ bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muteVolu
 }
 
 SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint8_t muteVolume, uint8_t aux0) {
+    if (phoneConnected()) return SendResult::FAILED;
     if (volume > 9 || muteVolume > 9) {
         return SendResult::FAILED;
     }
@@ -483,6 +492,7 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
             noteSpeedRestoreSent(session, ingress);
             speedVolBaselineUpdated_ = true;
         }
+        driverVolumeChosen_ = false;
         desired_.volumeOwner = QuietOwner::AutoPush;
         desired_.volume = volume;
         desired_.muteVolume = muteVolume;
@@ -499,6 +509,7 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
         return result;
     }
 
+    beginSpeedDropObservation(ble_->commandIngressBoundary(V1CommandOwner::AutoPush));
     speedVolSavedOriginal_ = volume;
     speedVolSavedMuteVol_ = muteVolume;
     speedVolBaselineUpdated_ = true;
@@ -509,6 +520,29 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
         !committed_.hasDisplayState || committed_.mainVolume != temporaryVolume || committed_.muteVolume != muteVolume;
     presentation_.activeVolumeOwner = QuietOwner::SpeedVolume;
     return SendResult::SENT;
+}
+
+void QuietCoordinatorModule::beginSpeedDropObservation(uint32_t ingress) {
+    speedDropIngress_ = ingress;
+    speedDropPriorVolume_ = committed_.mainVolume;
+    speedDropPriorMuteVolume_ = committed_.muteVolume;
+}
+
+bool QuietCoordinatorModule::speedVolumeChangedByDriver() {
+    uint8_t main = 0, muted = 0;
+    uint32_t ingress = 0;
+    if (!parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) ||
+        static_cast<int32_t>(ingress - speedDropIngress_) <= 0) return false;
+
+    // Until the reduction is observed, repeated reports of the starting pair
+    // can be delayed feedback. Afterward even a turn back to that pair wins.
+    if (main == desired_.volume && muted == desired_.muteVolume) {
+        speedDropPriorVolume_ = 0xFF;
+    } else if (main != speedDropPriorVolume_ || muted != speedDropPriorMuteVolume_) {
+        return true;
+    }
+    speedDropIngress_ = ingress;
+    return false;
 }
 
 bool QuietCoordinatorModule::speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute) {
@@ -612,6 +646,7 @@ void QuietCoordinatorModule::reconcilePendingSpeedRestore(bool allowConfirmation
     if (ble_->commandInFlight(V1CommandOwner::SpeedVolume)) ble_->cancelCommand(V1CommandOwner::SpeedVolume);
     pendingSpeedVolRestoreVol_ = 0xFF;
     speedRestoreSent_ = false;
+    if (manualPair && !newerWriter) driverVolumeChosen_ = true;
     speedRestoreHintInvalidated_ = newerWriter || manualPair;
     if ((newerWriter || manualPair) && (desired_.volumeOwner == QuietOwner::SpeedVolume ||
         (!newerWriter && desired_.volumeOwner == QuietOwner::AutoPush))) {

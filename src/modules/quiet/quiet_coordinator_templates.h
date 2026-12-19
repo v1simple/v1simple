@@ -10,16 +10,15 @@ void QuietCoordinatorModule::beginDetectorVolumeSession(const char* canonicalAdd
     // Same-detector reconnects retain recovery. A different/unknown target may
     // never receive the old detector's baseline or deferred volume command.
     if (!known || std::strcmp(volumeDetectorAddress_, canonicalAddress) != 0) {
+        driverVolumeChosen_ = false;
         inTheBoxMuteInFlight_ = false;
         inTheBoxRecoveryPending_ = false;
         resetVolumeState();
         if (volumeFade) volumeFade->reset();
     } else if (speedVolActive_) {
-        // Re-evaluate a carried reduction against this connection's first
-        // canonical pair before either restoring it or starting a new drop.
-        setPendingSpeedRestore(speedVolSavedOriginal_, speedVolSavedMuteVol_);
-        speedVolActive_ = false;
-        speedVolSavedOriginal_ = 0xFF;
+        // Same speed episode. The parser clears the previous pair at open,
+        // so wait for this connection's report before retrying or restoring.
+        speedDropIngress_ = ble_->latestV1NotificationIngressSequence();
     }
     if (known) std::memcpy(volumeDetectorAddress_, canonicalAddress, sizeof(volumeDetectorAddress_));
     else volumeDetectorAddress_[0] = '\0';
@@ -57,6 +56,13 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // that lease; the speed owner retains its current desired state meanwhile.
     if (autoPushVolumeTransactionActive_) return false;
 
+    // A confirmed profile write no longer owns a later knob change.
+    if (desired_.volumeOwner == QuietOwner::AutoPush && !desired_.volumePending &&
+        parser_->getDisplayState().hasVolumeData &&
+        (committed_.mainVolume != desired_.volume || committed_.muteVolume != desired_.muteVolume)) {
+        driverVolumeChosen_ = true;
+    }
+
     // Retire a superseded restore before a new low-speed episode can inherit
     // its baseline, and before fade can consume its old pre-echo hint.
     // A confirmed speed target may still be fade's reduced pair. Let the
@@ -72,6 +78,28 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
 
     speedReleaseWaitMs_.reset();
     const bool wantsActive = smState.muteActive;
+    if (speedVolActive_ && !parser_->getDisplayState().hasVolumeData) return true;
+
+    // Resolve the knob before either a retry or a same-frame speed release.
+    // The detector already has the driver's pair. Retire both old restores
+    // and let the next low-speed episode capture the then-current pair.
+    if (speedVolActive_ && speedVolumeChangedByDriver()) {
+        // Poll an already-started drop with its original arguments. Cancelling
+        // a completed write before collecting its result closes the link.
+        if (ble_->commandInFlight(V1CommandOwner::SpeedVolume) &&
+            ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume) != 0 &&
+            sendVolumeResult(QuietOwner::SpeedVolume, desired_.volume, desired_.muteVolume) == SendResult::IN_FLIGHT)
+            return true;
+        resetVolumeState();
+        if (volumeFade) volumeFade->reset();
+        driverVolumeChosen_ = true;
+        manualSpeedTransition_ = smState.lastTransitionMs;
+    }
+    if (manualSpeedTransition_) {
+        if (wantsActive && *manualSpeedTransition_ == smState.lastTransitionMs) return true;
+        manualSpeedTransition_.reset();
+    }
+
     bool startingSpeedVolume = false;
 
     if (wantsActive && !speedVolActive_) {
@@ -149,6 +177,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     }
 
     if (startingSpeedVolume) {
+        beginSpeedDropObservation(ble_->latestV1NotificationIngressSequence());
         sendVolume(QuietOwner::SpeedVolume, smSettings.v1Volume, speedVolSavedMuteVol_);
         Serial.printf("[SpeedVol] DROP: %d -> %d\n", speedVolSavedOriginal_, smSettings.v1Volume);
         updateSpeedVolPresentation(&speedMute);

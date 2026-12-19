@@ -132,10 +132,6 @@ inline void reset() {
     readResults().clear();
 }
 
-inline void set_stats(const nvs_stats_t& value) {
-    stats() = value;
-}
-
 inline void set_namespace_open_result(const char* name, esp_err_t result) {
     if (!name) return;
     namespaceOpenResults()[name] = {result, false};

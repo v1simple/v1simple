@@ -154,12 +154,12 @@ bool DisplayFontManager::getTopCounterBounds(char, bool, int& xMin, int& xMax) {
 
 #include "../support/presentation_inputs_fixture.h"
 #include "../../src/modules/alp/alp_runtime_module.cpp"
-#include "../../src/display_presentation.cpp"
-#include "../../src/display_top_counter.cpp"
-#include "../../src/display_cards.cpp"
-#include "../../src/display_bands.cpp"
-#include "../../src/display_arrow.cpp"
-#include "../../src/display_update.cpp"
+#include "../../src/modules/display/display_presentation.cpp"
+#include "../../src/modules/display/display_top_counter.cpp"
+#include "../../src/modules/display/display_cards.cpp"
+#include "../../src/modules/display/display_bands.cpp"
+#include "../../src/modules/display/display_arrow.cpp"
+#include "../../src/modules/display/display_update.cpp"
 #include "../../src/packet_parser.cpp"
 #include "../../src/packet_parser_alerts.cpp"
 #include "../../include/display_mode.h"
@@ -1607,12 +1607,12 @@ void test_connect_settle_suppression_evolves_actual_cards_then_reveals_and_clear
     RenderFrame prepared;
     TEST_ASSERT_TRUE(runtime.pipeline.prepareParsed(10000, prepared));
     TEST_ASSERT_EQUAL_UINT8(1, prepared.cardCount);
-    runtime.pipeline.presentPrepared(prepared, 10000);
+    runtime.pipeline.presentPrepared(prepared);
     TEST_ASSERT_EQUAL_INT(0, display.ut_elementCaches().cards.lastDrawnCount);
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(1, prepared.cardCount, "painting does not mutate the frame admitted to voice");
     runtime.ble.setConnectBurstSettling(false);
     mockMillis = 10100;
-    runtime.pipeline.presentPrepared(prepared, 10100);
+    runtime.pipeline.presentPrepared(prepared);
     TEST_ASSERT_EQUAL_INT(1, display.ut_elementCaches().cards.lastDrawnCount);
     TEST_ASSERT_EQUAL_UINT32(24150, display.ut_elementCaches().cards.lastDrawnPositions[0].frequency);
     clearObservations();

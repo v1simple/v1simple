@@ -91,21 +91,7 @@ WifiAutoPushApiService::Runtime WiFiManager::makeAutoPushRuntime() {
             V1Profile profile;
             const ProfileOperationResult result =
                 static_cast<WiFiManager*>(ctx)->profiles_.loadProfileResult(profileName, profile, 0);
-            switch (result.status) {
-            case ProfileStorageStatus::Success:
-                return WifiAutoPushApiService::ProfileAssignmentStatus::Success;
-            case ProfileStorageStatus::NotFound:
-                return WifiAutoPushApiService::ProfileAssignmentStatus::NotFound;
-            case ProfileStorageStatus::Busy:
-                return WifiAutoPushApiService::ProfileAssignmentStatus::Busy;
-            case ProfileStorageStatus::Corrupt:
-                return WifiAutoPushApiService::ProfileAssignmentStatus::Corrupt;
-            case ProfileStorageStatus::InvalidName:
-                return WifiAutoPushApiService::ProfileAssignmentStatus::InvalidName;
-            case ProfileStorageStatus::IoError:
-                return WifiAutoPushApiService::ProfileAssignmentStatus::IoError;
-            }
-            return WifiAutoPushApiService::ProfileAssignmentStatus::IoError;
+            return result.status;
         },
         this,
         [](WifiAutoPushApiService::SlotsSnapshot& snapshot, void* ctx) {
@@ -460,41 +446,13 @@ WifiV1ProfileApiService::Runtime WiFiManager::makeV1ProfileRuntime() {
             if (result.success() && !profileManager.profileToJson(profile, json, &editRevision)) {
                 return WifiV1ProfileApiService::CatalogStatus::IoError;
             }
-            switch (result.status) {
-            case ProfileStorageStatus::Success:
-                return WifiV1ProfileApiService::CatalogStatus::Success;
-            case ProfileStorageStatus::NotFound:
-                return WifiV1ProfileApiService::CatalogStatus::NotFound;
-            case ProfileStorageStatus::Busy:
-                return WifiV1ProfileApiService::CatalogStatus::Busy;
-            case ProfileStorageStatus::Corrupt:
-                return WifiV1ProfileApiService::CatalogStatus::Corrupt;
-            case ProfileStorageStatus::InvalidName:
-                return WifiV1ProfileApiService::CatalogStatus::InvalidName;
-            case ProfileStorageStatus::IoError:
-                return WifiV1ProfileApiService::CatalogStatus::IoError;
-            }
-            return WifiV1ProfileApiService::CatalogStatus::IoError;
+            return result.status;
         },
         this,
         [](const String& name, void* ctx) {
             auto* self = static_cast<WiFiManager*>(ctx);
             const ProfileOperationResult result = self->settings_.deleteProfileAndReferences(name);
-            switch (result.status) {
-            case ProfileStorageStatus::Success:
-                return WifiV1ProfileApiService::CatalogStatus::Success;
-            case ProfileStorageStatus::NotFound:
-                return WifiV1ProfileApiService::CatalogStatus::NotFound;
-            case ProfileStorageStatus::Busy:
-                return WifiV1ProfileApiService::CatalogStatus::Busy;
-            case ProfileStorageStatus::Corrupt:
-                return WifiV1ProfileApiService::CatalogStatus::Corrupt;
-            case ProfileStorageStatus::InvalidName:
-                return WifiV1ProfileApiService::CatalogStatus::InvalidName;
-            case ProfileStorageStatus::IoError:
-                return WifiV1ProfileApiService::CatalogStatus::IoError;
-            }
-            return WifiV1ProfileApiService::CatalogStatus::IoError;
+            return result.status;
         },
         this,
         [](V1DeviceRecord& device, void* ctx) {

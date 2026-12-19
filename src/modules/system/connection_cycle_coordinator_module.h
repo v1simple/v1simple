@@ -41,7 +41,6 @@ struct CycleContext {
     ObdConnectionState obdState = ObdConnectionState::IDLE;
     bool obdHasValidSpeedSample = false;
     bool proxyEnabled = false;
-    bool proxyAdvertising = false;
     bool proxyClientConnected = false;
     bool proxyClientConnectedOnceThisBoot = false;
     uint32_t obdScanWindowMs = 0;
@@ -73,8 +72,6 @@ class ConnectionCycleCoordinatorModule {
 
     CycleState state() const { return state_; }
     uint32_t totalTransitionCount() const { return totalTransitionCount_; }
-    uint32_t lastTeardownDurationMs() const { return lastTeardownDurationMs_; }
-    uint32_t totalObdRetryAttempts() const { return totalObdRetryAttempts_; }
     void recordObdRetryAttempt(uint32_t nowMs);
 
   private:
@@ -100,12 +97,9 @@ class ConnectionCycleCoordinatorModule {
     TeardownStep teardownStep_ = TeardownStep::Idle;
     bool wasV1Connected_ = false;
     bool lastProxyClientConnected_ = false;
-    bool lastV1Connected_ = false;
     bool recoveredSettingsAdmissionPending_ = false;
     bool v1VerifyPushMatched_ = false;
     uint32_t v1VerifyPushMatchedAtMs_ = 0;
-    uint32_t lastTeardownDurationMs_ = 0;
-    uint32_t totalObdRetryAttempts_ = 0;
     uint32_t obdScanWindowMs_ = 0;
     uint32_t obdRetryIntervalMs_ = 0;
     uint32_t proxyOpenWindowMs_ = 0;

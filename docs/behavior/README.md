@@ -1,19 +1,21 @@
-# Behavior traces for maintenance
+# How V1Simple works
 
-Use a trace to find the code that owns a behavior and the test that exercises it. [Repository guidance](../../AGENTS.md) sets the working rules. [Valentine’s philosophy](../VALENTINE_PHILOSOPHY.md) explains the display priorities.
+[Startup](../../src/main.cpp) connects storage, settings and the two operating modes.
+Only one mode runs at a time.
 
-## Choose the behavior
+- **[Drive](../../src/drive_runtime.cpp)** receives detector reports, selects speed, applies audio rules and updates the display.
+- **[Maintenance](../../src/maintenance_runtime.cpp)** serves the [web interface](../../interface/src/routes) and handles settings and profile changes.
 
-| What you see or want to change | Where to start |
-|---|---|
-| Frequency-box controls, automatic mute, or a manual audio choice | [In-the-Box audio controls](IN_THE_BOX.md) |
-| A USB profile import or slot edit changes volume or dark-mode overrides | [USB profile format, replacement and reload](USB_PROFILES.md) |
-| An older Gen2 drops a detailed alert before or after version discovery | [Detailed alert reception](V1_PROTOCOL.md#1-older-gen2-detailed-alert-reception) |
-| A custom-sweep Apply times out although its reply arrived during the send | [AutoPush response freshness](V1_PROTOCOL.md#2-autopush-responses-arriving-before-write-completion) |
-| An unidentified ALP engagement shows the previous gun name | [ALP session identity and display ownership](ALP_SESSIONS.md) |
-| A camera shift or scale change makes correct screen fields fail verification | [Camera registration and field readers](CAMERA_FIELDS.md) |
-| Check saved colors after reboot, alert/card clearing, JBV1 settings or proxy handoff | [Unattended bench scenarios and restoration](UNATTENDED_BENCH.md) |
-| Sliders, recovered auto-off, power input, shutdown snapshots or storage retries | [Runtime and recovery boundaries](RUNTIME_RECOVERY.md) |
+## Follow a change
+
+| Task | Start here | Check with |
+| --- | --- | --- |
+| Follow a detector packet through Bluetooth, parsing and Apply | [V1 protocol](V1_PROTOCOL.md) | [Alert reception](../../test/test_ble_queue_alert_integration) and [Auto-Push](../../test/test_auto_push_module) |
+| Change what appears or sounds during an alert | [Display and speaker rules](../VALENTINE_PHILOSOPHY.md) and [display code](../../src/modules/display) | [Display pipeline](../../test/test_display_pipeline_module) and [voice playback](../../test/test_voice_playback_coordinator) |
+| Track laser direction and gun identity | [ALP sessions](ALP_SESSIONS.md) | [ALP display](../../test/test_alp_display_session) |
+| Change frequency-based muting | [In-the-Box controls](IN_THE_BOX.md) | [Audio policy](../../test/test_in_the_box_runtime) |
+| Edit, import or restore profiles | [USB profiles](../USB_PROFILES.md) | [Host commands](../../scripts/test_usb_profiles.py) and [stored documents](../../test/test_usb_profile_document) |
+| Trace power, shutdown or a settings retry | [Runtime and recovery](RUNTIME_RECOVERY.md) | [Drive policy](../../scripts/test_drive_runtime_policies.py) and [recovery](../../scripts/test_settings_runtime_recovery.py) |
 
 ## Maintenance transfer and log lifecycles
 
@@ -25,28 +27,8 @@ Use a trace to find the code that owns a behavior and the test that exercises it
 | Bond schema migration | [BLE startup](../../src/ble_client.cpp) requires the original SD archive to resume a pending migration. A legacy marker without archive identity requires manual review. [Bootstrap tests](../../scripts/test_ble_bond_bootstrap.py) |
 | An OBD adapter appears in settings recovered after the V1 cycle | [Drive settings recovery](../../src/drive_recovered_settings.cpp) returns an eligible adapter to the ordinary settling phase. [Runtime recovery fixture](../../scripts/test_settings_runtime_recovery.py) exercises admission with scripted peers. |
 
-## Where the proof ends
+## Checking the result
 
-Host fixtures check parser decisions, reply timing, storage recovery and display state with supplied inputs. To verify detector programming, read the result from the detector. To verify a visible or audible alert, observe the panel or speaker during that input. A recording of continuing packets cannot establish how a held alert expires when packets stop.
-
-## Focused verification
-
-From the repository root, choose the relevant host checks. Run PlatformIO suites serially.
-
-```sh
-python3 scripts/run_native_tests_serial.py --env native-sanitized \
-  test_usb_profile_document test_usb_profile_protocol \
-  test_ble_queue_alert_integration test_auto_push_module test_alp_display_session
-python3 scripts/test_usb_profiles.py
-V1_BEHAVIOR_PYTHON="$(./scripts/bench_python.sh --visual)"
-PYTHONPATH=scripts "$V1_BEHAVIOR_PYTHON" -m unittest scripts.test_read_replay_fields
-"$V1_BEHAVIOR_PYTHON" scripts/test_camera_preflight.py
-```
-
-### Verification while writing this guide
-
-At `daf32ed` on 2026-09-25, the five native suites passed 164 cases. USB host, field-reader and camera-preflight checks passed 26, 9 and 10 cases respectively. The pre-fix parser failed three D6 cases. Five retained video frames matched 20 primary fields. Cards were absent from those samples.
-
-## Bounded agent assignment
-
-Name the behavior to design, verify or repair, its expected outcome and the allowed edits. Assign one owner per shared file. Include the matching trace and focused check. For a repair, reproduce the observed failure through the usual entrypoint, then rerun it after the change. Report the result at the final consumer, the controls and any hardware or storage substitutes. Scope device work explicitly and keep private evidence outside the repository.
+[Build and test](../DEVELOPMENT.md) explains how to run the host checks.
+Read back the detector to confirm programming. Use [bench scenarios](UNATTENDED_BENCH.md)
+and [camera fields](CAMERA_FIELDS.md) to compare the visible output with a recorded input.

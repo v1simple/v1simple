@@ -1,4 +1,4 @@
-#include "display.h"
+#include "../../display.h"
 #include "display_layout.h"
 #include "display_palette.h"
 #include "display_flush.h"

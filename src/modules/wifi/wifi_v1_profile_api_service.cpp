@@ -18,6 +18,32 @@ namespace WifiV1ProfileApiService {
 
 namespace {
 
+bool readProfileBody(WebServer& server, const uint8_t* body, size_t size, size_t limit, PsramJson::Document& doc) {
+    if (!body && size != 0) {
+        server.send(400, "application/json", "{\"error\":\"Missing request body\"}");
+        return false;
+    }
+    if (size > limit) {
+        server.send(400, "application/json", "{\"error\":\"Payload too large\"}");
+        return false;
+    }
+
+    const char* data = reinterpret_cast<const char*>(body);
+    const auto exact = ExactJsonInput::validate(data, size);
+    bool outOfMemory = exact == ExactJsonInput::Status::MemoryUnavailable;
+    if (exact == ExactJsonInput::Status::Ok) {
+        const auto error = deserializeJson(doc, data, size);
+        outOfMemory = doc.overflowed() || error == DeserializationError::NoMemory;
+        if (!error && !outOfMemory) return true;
+    }
+    if (outOfMemory) {
+        server.send(503, "application/json", "{\"error\":\"Profile parse memory unavailable\",\"retryable\":true}");
+    } else {
+        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    }
+    return false;
+}
+
 bool parseProfileEditRevision(JsonVariantConst value, uint64_t& output) {
     const JsonString text = value.as<JsonString>();
     if (!text.c_str() || text.size() != 16) return false;
@@ -436,40 +462,8 @@ void handleApiProfileSaveBody(WebServer& server, const Runtime& runtime, const u
         return;
     }
 
-    if (!body && bodySize != 0) {
-        server.send(400, "application/json", "{\"error\":\"Missing request body\"}");
-        return;
-    }
-
-    // A complete 64-entry profile needs more than the old 4 KiB cap, but a
-    // single profile does not justify the transport-wide 128 KiB envelope.
-    if (bodySize > V1_PROFILE_HTTP_SAVE_MAX_BYTES) {
-        server.send(400, "application/json", "{\"error\":\"Payload too large\"}");
-        return;
-    }
-    Serial.printf("[V1Settings] Save request body accepted (%u bytes)\n", static_cast<unsigned>(bodySize));
-
-    const char* bodyData = reinterpret_cast<const char*>(body);
-    const ExactJsonInput::Status exact = ExactJsonInput::validate(bodyData, bodySize);
-    if (exact == ExactJsonInput::Status::MemoryUnavailable) {
-        server.send(503, "application/json", "{\"error\":\"Profile parse memory unavailable\",\"retryable\":true}");
-        return;
-    }
-    if (exact != ExactJsonInput::Status::Ok) {
-        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
-        return;
-    }
     PsramJson::Document doc;
-    DeserializationError err = deserializeJson(doc, bodyData, bodySize);
-
-    if (doc.overflowed() || err == DeserializationError::NoMemory) {
-        server.send(503, "application/json", "{\"error\":\"Profile parse memory unavailable\",\"retryable\":true}");
-        return;
-    }
-    if (err) {
-        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
-        return;
-    }
+    if (!readProfileBody(server, body, bodySize, V1_PROFILE_HTTP_SAVE_MAX_BYTES, doc)) return;
 
     static constexpr const char* ROOT_KEYS[] = {
         "schemaVersion", "name", "description", "detector", "settings", "createOnly", "inTheBox", "editRevision",
@@ -648,36 +642,8 @@ void handleApiProfileDeleteBody(WebServer& server, const Runtime& runtime, const
                                 void* rateLimitCtx) {
     if (checkRateLimit && !checkRateLimit(rateLimitCtx))
         return;
-    if (!body && bodySize != 0) {
-        server.send(400, "application/json", "{\"error\":\"Missing request body\"}");
-        return;
-    }
-
-    // Keep a tighter semantic limit than the transport-wide ingress cap.
-    if (bodySize > V1_PROFILE_HTTP_DELETE_MAX_BYTES) {
-        server.send(400, "application/json", "{\"error\":\"Payload too large\"}");
-        return;
-    }
-    const char* bodyData = reinterpret_cast<const char*>(body);
-    const ExactJsonInput::Status exact = ExactJsonInput::validate(bodyData, bodySize);
-    if (exact == ExactJsonInput::Status::MemoryUnavailable) {
-        server.send(503, "application/json", "{\"error\":\"Profile parse memory unavailable\",\"retryable\":true}");
-        return;
-    }
-    if (exact != ExactJsonInput::Status::Ok) {
-        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
-        return;
-    }
     PsramJson::Document doc;
-    DeserializationError err = deserializeJson(doc, bodyData, bodySize);
-    if (doc.overflowed() || err == DeserializationError::NoMemory) {
-        server.send(503, "application/json", "{\"error\":\"Profile parse memory unavailable\",\"retryable\":true}");
-        return;
-    }
-    if (err) {
-        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
-        return;
-    }
+    if (!readProfileBody(server, body, bodySize, V1_PROFILE_HTTP_DELETE_MAX_BYTES, doc)) return;
 
     String requestedName;
     if (!doc.is<JsonObjectConst>() || doc.size() != 1u ||

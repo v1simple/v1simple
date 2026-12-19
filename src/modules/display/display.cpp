@@ -1,12 +1,12 @@
 #include "settings_types.h"
-#include "display.h"
+#include "../../display.h"
 #include "config.h"
 #include "display_layout.h"
 #include "color_themes.h"
 #include "band_utils.h"
 #include "display_segments.h" // 7/14-segment data tables
 #include "display_ble_freshness.h"
-#include "storage_manager.h"
+#include "../../storage_manager.h"
 #include "waveshare_349_hardware.h"
 #include <esp_heap_caps.h>
 #include <cstring>
@@ -78,14 +78,7 @@ V1Display* g_displayInstance = nullptr;
 
 using namespace DisplaySegments;
 
-using DisplayLayout::TOP_COUNTER_FALLBACK_WIDTH;
-using DisplayLayout::TOP_COUNTER_FIELD_H;
-using DisplayLayout::TOP_COUNTER_FIELD_W;
-using DisplayLayout::TOP_COUNTER_FIELD_X;
-using DisplayLayout::TOP_COUNTER_FIELD_Y;
 using DisplayLayout::TOP_COUNTER_FONT_SIZE;
-using DisplayLayout::TOP_COUNTER_PAD_RIGHT;
-using DisplayLayout::TOP_COUNTER_TEXT_Y;
 
 V1Display::V1Display() : fontMgr_{} {
     currentPalette_ = ColorThemes::STANDARD();

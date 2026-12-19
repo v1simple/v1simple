@@ -30,14 +30,14 @@ class WiFiManager {
 #include "../../src/modules/display/display_pipeline_module.cpp"
 #include "../support/display_pipeline_fixture.h"
 #include "../../src/runtime_presentation_source.cpp"
-#include "../../src/display_presentation.cpp"
-#include "../../src/display_indicators.cpp"
-#include "../../src/display_top_counter.cpp"
-#include "../../src/display_cards.cpp"
-#include "../../src/display_bands.cpp"
-#include "../../src/display_arrow.cpp"
-#include "../../src/display_update.cpp"
-#include "../../src/display_screens.cpp"
+#include "../../src/modules/display/display_presentation.cpp"
+#include "../../src/modules/display/display_indicators.cpp"
+#include "../../src/modules/display/display_top_counter.cpp"
+#include "../../src/modules/display/display_cards.cpp"
+#include "../../src/modules/display/display_bands.cpp"
+#include "../../src/modules/display/display_arrow.cpp"
+#include "../../src/modules/display/display_update.cpp"
+#include "../../src/modules/display/display_screens.cpp"
 
 SerialClass Serial;
 unsigned long mockMillis = 0;

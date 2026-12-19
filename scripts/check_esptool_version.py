@@ -4,25 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 import sys
 
 import host_tools
-
-
-def parse_version(raw: str) -> tuple[int, ...] | None:
-    match = re.search(
-        r"(?<![0-9A-Za-z])(\d+)\.(\d+)\.(\d+)(?![0-9A-Za-z.+-])",
-        raw,
-    )
-    if match is None:
-        return None
-    return tuple(int(part) for part in match.groups())
-
-
-def format_version(version: tuple[int, ...]) -> str:
-    return ".".join(str(part) for part in version)
+from host_tools import format_version, parse_version
 
 
 def parse_args() -> argparse.Namespace:

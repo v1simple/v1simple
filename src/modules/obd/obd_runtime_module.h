@@ -143,7 +143,6 @@ struct ObdBleContext {
     bool bootReady = false;
     bool v1Connected = false;
     bool bleScanIdle = false;
-    bool v1ConnectBurstSettling = false;
     bool proxyAdvertising = false;
     bool proxyClientConnected = false;
     bool v1ConnectInProgress = false;

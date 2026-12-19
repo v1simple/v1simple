@@ -1585,6 +1585,42 @@ void V1DeviceStore::acceptDriveSave(const DriveSave& save) {
     if (driveEditRevision_ == save.editRevision_) dirty_ = false;
 }
 
+V1DeviceRecord* V1DeviceStore::stageDeviceEdit(std::vector<V1DeviceRecord>& candidate, String&& address) const {
+    if (!copyDeviceRecordsChecked(devices_, candidate, MAX_DEVICES)) return nullptr;
+    for (auto& device : candidate) {
+        if (device.address.equalsIgnoreCase(address)) return &device;
+    }
+
+    V1DeviceRecord device;
+    device.address = std::move(address);
+    if (device.address.length() != 17u) return nullptr;
+    device.lastSeenMs = millis();
+    if (candidate.size() == MAX_DEVICES) candidate.pop_back();
+    try {
+        candidate.insert(candidate.begin(), std::move(device));
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+    return &candidate.front();
+}
+
+// A primary commit owns the edit even if its mirror still needs a retry.
+V1DeviceMutationResult V1DeviceStore::commitCandidate(std::vector<V1DeviceRecord>& candidate) {
+    const uint32_t generationBefore = generation_;
+    const bool dirtyBefore = dirty_;
+    const bool mirrorDirtyBefore = mirrorDirty_;
+    devices_.swap(candidate);
+    dirty_ = true;
+    const V1DeviceMutationResult result = saveToStoreResult();
+    if (!result.committed()) {
+        devices_.swap(candidate);
+        generation_ = generationBefore;
+        dirty_ = dirtyBefore;
+        mirrorDirty_ = mirrorDirtyBefore;
+    }
+    return result;
+}
+
 V1DeviceMutationResult V1DeviceStore::setDeviceName(const String& address, const String& name) {
     if (!ready_ || !catalogReadable()) {
         return {V1DeviceMutationStatus::Unavailable};
@@ -1605,47 +1641,10 @@ V1DeviceMutationResult V1DeviceStore::setDeviceName(const String& address, const
         return {V1DeviceMutationStatus::Unavailable};
     }
     std::vector<V1DeviceRecord> candidate;
-    if (!copyDeviceRecordsChecked(devices_, candidate, MAX_DEVICES)) {
-        return {V1DeviceMutationStatus::Unavailable};
-    }
-    int index = -1;
-    for (size_t position = 0; position < candidate.size(); ++position) {
-        if (candidate[position].address.equalsIgnoreCase(normalizedAddress)) {
-            index = static_cast<int>(position);
-            break;
-        }
-    }
-    if (index < 0) {
-        V1DeviceRecord device;
-        device.address = std::move(normalizedAddress);
-        if (device.address.length() != 17u) {
-            return {V1DeviceMutationStatus::Unavailable};
-        }
-        device.name = std::move(safeName);
-        device.lastSeenMs = millis();
-        if (candidate.size() == MAX_DEVICES) candidate.pop_back();
-        try {
-            candidate.insert(candidate.begin(), std::move(device));
-        } catch (const std::bad_alloc&) {
-            return {V1DeviceMutationStatus::Unavailable};
-        }
-    } else {
-        candidate[static_cast<size_t>(index)].name = std::move(safeName);
-    }
-
-    const uint32_t generationBefore = generation_;
-    const bool dirtyBefore = dirty_;
-    const bool mirrorDirtyBefore = mirrorDirty_;
-    devices_.swap(candidate);
-    dirty_ = true;
-    const V1DeviceMutationResult result = saveToStoreResult();
-    if (!result.committed()) {
-        devices_.swap(candidate);
-        generation_ = generationBefore;
-        dirty_ = dirtyBefore;
-        mirrorDirty_ = mirrorDirtyBefore;
-    }
-    return result;
+    auto* device = stageDeviceEdit(candidate, std::move(normalizedAddress));
+    if (!device) return {V1DeviceMutationStatus::Unavailable};
+    device->name = std::move(safeName);
+    return commitCandidate(candidate);
 }
 
 V1DeviceMutationResult V1DeviceStore::setDeviceDefaultProfile(const String& address,
@@ -1663,47 +1662,10 @@ V1DeviceMutationResult V1DeviceStore::setDeviceDefaultProfile(const String& addr
     }
 
     std::vector<V1DeviceRecord> candidate;
-    if (!copyDeviceRecordsChecked(devices_, candidate, MAX_DEVICES)) {
-        return {V1DeviceMutationStatus::Unavailable};
-    }
-    int index = -1;
-    for (size_t position = 0; position < candidate.size(); ++position) {
-        if (candidate[position].address.equalsIgnoreCase(normalizedAddress)) {
-            index = static_cast<int>(position);
-            break;
-        }
-    }
-    if (index < 0) {
-        V1DeviceRecord device;
-        device.address = std::move(normalizedAddress);
-        if (device.address.length() != 17u) {
-            return {V1DeviceMutationStatus::Unavailable};
-        }
-        device.defaultProfile = defaultProfile;
-        device.lastSeenMs = millis();
-        if (candidate.size() == MAX_DEVICES) candidate.pop_back();
-        try {
-            candidate.insert(candidate.begin(), std::move(device));
-        } catch (const std::bad_alloc&) {
-            return {V1DeviceMutationStatus::Unavailable};
-        }
-    } else {
-        candidate[static_cast<size_t>(index)].defaultProfile = defaultProfile;
-    }
-
-    const uint32_t generationBefore = generation_;
-    const bool dirtyBefore = dirty_;
-    const bool mirrorDirtyBefore = mirrorDirty_;
-    devices_.swap(candidate);
-    dirty_ = true;
-    const V1DeviceMutationResult result = saveToStoreResult();
-    if (!result.committed()) {
-        devices_.swap(candidate);
-        generation_ = generationBefore;
-        dirty_ = dirtyBefore;
-        mirrorDirty_ = mirrorDirtyBefore;
-    }
-    return result;
+    auto* device = stageDeviceEdit(candidate, std::move(normalizedAddress));
+    if (!device) return {V1DeviceMutationStatus::Unavailable};
+    device->defaultProfile = defaultProfile;
+    return commitCandidate(candidate);
 }
 
 V1DeviceMutationResult V1DeviceStore::setDeviceInTheBox(const String& address,
@@ -1730,47 +1692,10 @@ V1DeviceMutationResult V1DeviceStore::setDeviceInTheBox(const String& address,
     }
 
     std::vector<V1DeviceRecord> candidate;
-    if (!copyDeviceRecordsChecked(devices_, candidate, MAX_DEVICES)) {
-        return {V1DeviceMutationStatus::Unavailable};
-    }
-    int index = -1;
-    for (size_t position = 0; position < candidate.size(); ++position) {
-        if (candidate[position].address.equalsIgnoreCase(normalizedAddress)) {
-            index = static_cast<int>(position);
-            break;
-        }
-    }
-    if (index < 0) {
-        V1DeviceRecord device;
-        device.address = std::move(normalizedAddress);
-        if (device.address.length() != 17u) {
-            return {V1DeviceMutationStatus::Unavailable};
-        }
-        device.inTheBox = settings;
-        device.lastSeenMs = millis();
-        if (candidate.size() == MAX_DEVICES) candidate.pop_back();
-        try {
-            candidate.insert(candidate.begin(), std::move(device));
-        } catch (const std::bad_alloc&) {
-            return {V1DeviceMutationStatus::Unavailable};
-        }
-    } else {
-        candidate[static_cast<size_t>(index)].inTheBox = settings;
-    }
-
-    const uint32_t generationBefore = generation_;
-    const bool dirtyBefore = dirty_;
-    const bool mirrorDirtyBefore = mirrorDirty_;
-    devices_.swap(candidate);
-    dirty_ = true;
-    const V1DeviceMutationResult result = saveToStoreResult();
-    if (!result.committed()) {
-        devices_.swap(candidate);
-        generation_ = generationBefore;
-        dirty_ = dirtyBefore;
-        mirrorDirty_ = mirrorDirtyBefore;
-    }
-    return result;
+    auto* device = stageDeviceEdit(candidate, std::move(normalizedAddress));
+    if (!device) return {V1DeviceMutationStatus::Unavailable};
+    device->inTheBox = settings;
+    return commitCandidate(candidate);
 }
 
 V1DeviceMutationResult V1DeviceStore::removeDevice(const String& address) {
@@ -1800,19 +1725,7 @@ V1DeviceMutationResult V1DeviceStore::removeDevice(const String& address) {
     }
 
     candidate.erase(it, candidate.end());
-    const uint32_t generationBefore = generation_;
-    const bool dirtyBefore = dirty_;
-    const bool mirrorDirtyBefore = mirrorDirty_;
-    devices_.swap(candidate);
-    dirty_ = true;
-    const V1DeviceMutationResult result = saveToStoreResult();
-    if (!result.committed()) {
-        devices_.swap(candidate);
-        generation_ = generationBefore;
-        dirty_ = dirtyBefore;
-        mirrorDirty_ = mirrorDirtyBefore;
-    }
-    return result;
+    return commitCandidate(candidate);
 }
 
 V1DeviceDefaultProfileResult

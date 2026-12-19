@@ -13,7 +13,6 @@ class ObdSettingsSyncModule {
 
 #ifdef UNIT_TEST
     bool hasPendingSnapshotForTest() const { return pendingValid_; }
-    uint32_t getPendingChangedAtMsForTest() const { return pendingChangedAtMs_; }
 #endif
 
   private:

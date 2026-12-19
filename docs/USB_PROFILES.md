@@ -43,3 +43,23 @@ Update firmware and client together. The client validates v1–5 and sends v5. O
 A bundle holds **10 profiles, 128 KiB**. UTF-8 byte limits are 64 for profile names, 4096 for descriptions and 20 for slot display names. SD case comparison applies on both stores (`École` and `école` collide). Keep both stores connected for case-only replacements. Conflicts block recovery and preserve both copies.
 
 Above ten profiles, delete unused entries in Maintenance and restart. Existing Auto-Push slots remain available. New saves, full export/import, migration and live Apply require the catalog to fit.
+
+## How a replacement works
+
+The [host](../scripts/usb_profiles.py) edits a complete export. A persistence
+change touches only `slots[n].alertPersist`. The [protocol](../src/usb_profile_protocol.cpp)
+accepts bulk writes in Maintenance, checks sequential offsets, length and CRC,
+and replays the last identical reply so a commit retry applies once.
+
+The [document reader](../src/usb_profile_document.cpp) checks the whole catalog
+and all three slots before [restore](../src/settings_backup_doc.cpp) replaces
+them together. Compare all fields after reload, keeping slot order. The catalog
+can arrive in a different order.
+
+An enabled volume override needs both values in 0–9. Disabled uses 255/255.
+[Auto-Push](../src/modules/auto_push/auto_push_module.cpp) uses these values
+only when the profile requests temporary or saved volume. Enabled dark-mode
+override with `darkMode=false` turns the display on. Disabled also stores false.
+Direct Apply uses the profile’s own values.
+
+[Compatibility fixtures](../test/fixtures/usb_profiles/README.md) · [Storage recovery](behavior/RUNTIME_RECOVERY.md) · [Host tests](../scripts/test_usb_profiles.py)

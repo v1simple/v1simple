@@ -66,7 +66,7 @@ bool DisplayFontManager::getTopCounterBounds(char symbol, bool showDot, int& xMi
     return true;
 }
 
-#include "../../src/display_top_counter.cpp"
+#include "../../src/modules/display/display_top_counter.cpp"
 
 static Arduino_Canvas* canvas() { return display.testCanvas(); }
 

@@ -14,6 +14,21 @@ extern const char* SETTINGS_BACKUP_TMP_PATH;
 extern const char* SETTINGS_BACKUP_PREV_PATH;
 inline constexpr int SD_BACKUP_VERSION = 24;
 inline constexpr int SD_EXACT_BACKUP_MIN_VERSION = 21;
+
+// Unversioned backups predate the version field. Zero denotes a rejected claim.
+inline int checkedBackupVersion(const JsonDocument& doc) {
+    const JsonVariantConst current = doc["_version"];
+    const JsonVariantConst legacy = doc["version"];
+    const auto valid = [](JsonVariantConst field) {
+        return field.isUnbound() ||
+               (field.is<int>() && field.as<int>() >= 1 && field.as<int>() <= SD_BACKUP_VERSION);
+    };
+    if (!valid(current) || !valid(legacy)) return 0;
+    if (current.isUnbound()) return legacy.isUnbound() ? 1 : legacy.as<int>();
+    const int version = current.as<int>();
+    return legacy.isUnbound() || legacy.as<int>() == version ? version : 0;
+}
+
 extern const size_t SETTINGS_BACKUP_MAX_BYTES;
 extern const char* WIFI_CLIENT_NS;
 extern const char* WIFI_CLIENT_SD_SECRET_PATH;

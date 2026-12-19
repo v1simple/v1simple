@@ -42,7 +42,7 @@ V1Display::~V1Display() = default;
 
 void V1Display::drawBatteryIndicator(const ResolvedPaintStatus& paint) {}
 
-#include "../../src/display_arrow.cpp"
+#include "../../src/modules/display/display_arrow.cpp"
 #include "../../src/packet_parser.cpp"
 #include "../../src/packet_parser_alerts.cpp"
 

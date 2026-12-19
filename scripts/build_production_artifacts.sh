@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Build and validate the production firmware and LittleFS inputs.
 #
-# Callers install the pinned npm and Python dependencies first. This script is
-# intentionally shared by full CI and Release so both paths package artifacts
-# through the same frontend, firmware, memory, size, and filesystem checks.
+# Callers install the pinned npm and Python dependencies first. Candidate CI
+# builds the package once. Release publishes the verified CI artifact.
 
 set -euo pipefail
 

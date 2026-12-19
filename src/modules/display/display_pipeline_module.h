@@ -43,7 +43,7 @@ class DisplayPipelineModule {
     // Compose once at the admitted parsed position; voice and paint consume
     // this same filtered frame. Painting samples its own current entry time.
     bool prepareParsed(uint32_t nowMs, RenderFrame& out);
-    void presentPrepared(const RenderFrame& frame, uint32_t paintNowMs);
+    void presentPrepared(const RenderFrame& frame);
     // Re-renders the current owner without voice side effects when a blink or
     // V1 persistence deadline needs a display update.
     void refreshBlinkTick(uint32_t nowMs);
@@ -85,5 +85,5 @@ class DisplayPipelineModule {
     RenderFrame buildRenderFrame(uint32_t nowMs, const V1Settings& settingsRef);
     AlpLaserEvent buildPresentedAlpEvent(const AlpLaserEvent& rawAlpEvent, uint32_t nowMs);
     void updateAlpLatch(const AlpLaserEvent& alpEvent, uint32_t nowMs, uint8_t persistSec);
-    void renderComposedFrame(uint32_t nowMs, const RenderFrame& frame, bool forceRedraw = false);
+    void renderComposedFrame(const RenderFrame& frame, bool forceRedraw = false);
 };

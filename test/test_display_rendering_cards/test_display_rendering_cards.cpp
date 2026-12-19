@@ -83,11 +83,11 @@ void V1Display::drawGpsIndicator(const ResolvedPaintStatus& paint) {
     dirty_.gpsIndicator = false;
 }
 
-#include "../../src/display_cards.cpp"
-#include "../../src/display_top_counter.cpp"
-#include "../../src/display_frequency.cpp"
-#include "../../src/display_frequency_digit_atlas.cpp"
-#include "../../src/display_frequency_raster_cache.cpp"
+#include "../../src/modules/display/display_cards.cpp"
+#include "../../src/modules/display/display_top_counter.cpp"
+#include "../../src/modules/display/display_frequency.cpp"
+#include "../../src/modules/display/display_frequency_digit_atlas.cpp"
+#include "../../src/modules/display/display_frequency_raster_cache.cpp"
 #include "../../src/packet_parser.cpp"
 #include "../../src/packet_parser_alerts.cpp"
 

@@ -1,6 +1,6 @@
 #pragma once
 #include "presentation_inputs_fixture.h"
-#include "../../src/display_presentation.cpp"
+#include "../../src/modules/display/display_presentation.cpp"
 
 // These isolated leaf suites provide no ALP event. Session tests execute the
 // real parser and real label lookup through their complete renderer fixture.

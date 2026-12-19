@@ -1,6 +1,6 @@
 #include "settings_types.h"
 
-#include "display.h"
+#include "../../display.h"
 #include "config.h"
 #include "display_layout.h"
 #include "display_draw.h"

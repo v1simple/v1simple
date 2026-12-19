@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 
+#include "../../src/profile_storage_status.h"
 #include "../../src/v1_custom_frequency_definitions.h"
 
 struct V1UserSettings {
@@ -85,8 +86,6 @@ struct V1Profile {
     uint8_t mainVolume = 0xFF;
     uint8_t mutedVolume = 0xFF;
 };
-
-enum class ProfileStorageStatus : uint8_t { Success = 0, NotFound, Busy, IoError, Corrupt, InvalidName };
 
 struct ProfileOperationResult {
     ProfileStorageStatus status = ProfileStorageStatus::IoError;

@@ -6,18 +6,12 @@
 
 #include <cstdint>
 
+#include "../../profile_storage_status.h"
 #include "../../v1_settings_operation.h"
 
 namespace WifiAutoPushApiService {
 
-enum class ProfileAssignmentStatus : uint8_t {
-    Success = 0,
-    NotFound,
-    Busy,
-    IoError,
-    Corrupt,
-    InvalidName,
-};
+using ProfileAssignmentStatus = ProfileStorageStatus;
 
 enum class OperationTargetStatus : uint8_t {
     Allowed = 0,

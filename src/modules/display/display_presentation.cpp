@@ -1,5 +1,5 @@
 #include "settings_types.h"
-#include "display.h"
+#include "../../display.h"
 #include "display_ble_freshness.h"
 #include "display_draw.h"
 #include "display_palette.h"

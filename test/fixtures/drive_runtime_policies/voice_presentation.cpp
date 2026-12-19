@@ -75,10 +75,10 @@ struct ObservedPipeline : DisplayPipelineModule {
         composedAt = now;
         return DisplayPipelineModule::prepareParsed(now, frame);
     }
-    void presentPrepared(const RenderFrame& frame, uint32_t now) {
+    void presentPrepared(const RenderFrame& frame) {
         order.push_back(4);
-        paintedAt = now;
-        DisplayPipelineModule::presentPrepared(frame, now);
+        paintedAt = millis();
+        DisplayPipelineModule::presentPrepared(frame);
     }
 };
 struct Runtime {

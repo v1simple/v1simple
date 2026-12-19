@@ -181,7 +181,7 @@ export function parseColorInput(input) {
 }
 
 // Linear blend a→b by num/den in RGB565 space. Exact port of lerpRgb565 in
-// src/display_bands.cpp (C++ integer division truncates toward zero).
+// src/modules/display/display_bands.cpp (C++ integer division truncates toward zero).
 function lerpRgb565(a, b, num, den) {
     const ar = (a >> 11) & 0x1f,
         ag = (a >> 5) & 0x3f,
@@ -201,7 +201,7 @@ function lerpRgb565(a, b, num, den) {
  *
  * Each segment is individually addressable and stored, so this is a plain read
  * rather than a sampling of stops. The firmware paints the same array with no
- * draw-time interpolation (src/display_bands.cpp, src/display_cards.cpp).
+ * draw-time interpolation (src/modules/display/display_bands.cpp, src/modules/display/display_cards.cpp).
  *
  * @param {Record<string, number>} colors  Object with bar1..bar6 RGB565 values
  * @returns {number[]}  6 RGB565 values, index 0 = weakest (bottom bar)

@@ -184,7 +184,7 @@ struct Runtime {
         const auto& settings = settings_.get();
         voicePlayback_.onParsedPresentation(makeV1VoiceObservation(frame, parser_.alertLifetime(), client.isProxyClientConnected()),
             {settings.voiceAlertMode, settings.voiceDirectionEnabled, settings.announceBogeyCount}, now);
-        displayPipeline_.presentPrepared(frame, millis());
+        displayPipeline_.presentPrepared(frame);
     }
     bool active() { return true; }
     DriveLoopTiming beginDriveLoop() {

@@ -22,15 +22,6 @@ enum class QuietOwner : uint8_t {
 
 const char* quietOwnerName(QuietOwner owner);
 
-struct QuietIntent {
-    QuietOwner owner = QuietOwner::None;
-    bool hasMute = false;
-    bool mute = false;
-    bool hasVolume = false;
-    uint8_t volume = 0xFF;
-    uint8_t muteVolume = 0;
-};
-
 struct QuietDesiredState {
     QuietOwner muteOwner = QuietOwner::None;
     bool mutePending = false;

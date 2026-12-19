@@ -35,7 +35,7 @@ V1Display::~V1Display() = default;
 
 V1Display display;
 
-#include "../../src/display_bands.cpp"
+#include "../../src/modules/display/display_bands.cpp"
 
 static Arduino_Canvas* canvas() { return display.testCanvas(); }
 

@@ -57,10 +57,26 @@
         return 'standalone';
     }
 
+    const operatingModes = [
+        {
+            id: 'standalone',
+            label: 'Display only',
+            detail: 'V1 Simple owns the local display. OBD speed and phone proxy are off.'
+        },
+        {
+            id: 'obd',
+            label: 'OBD',
+            detail: 'V1 Simple owns local speed mute, quiet controls, and V1 writes. OBD speed is used when configured. Phone proxy is off.'
+        },
+        {
+            id: 'proxy',
+            label: 'Proxy / App',
+            detail: 'The phone app manages muting. V1 Simple relays raw V1 data. OBD is off, and local V1 writes stop while the app is connected.'
+        }
+    ];
+
     function modeLabel(mode) {
-        if (mode === 'proxy') return 'Proxy / App';
-        if (mode === 'obd') return 'OBD';
-        return 'Display only';
+        return operatingModes.find(({ id }) => id === mode)?.label ?? 'Display only';
     }
 
     function modeIsDirty() {
@@ -350,8 +366,7 @@
                     <div class="copy-mini-title">Operating mode</div>
                     <h2 class="card-title">Choose who controls V1 features</h2>
                     <p class="copy-subtle">
-                        OBD and proxy are mutually exclusive to keep V1 BLE stable. Display and
-                        Wi-Fi stay the same in both modes.
+                        Choose one mode. The display and Wi-Fi work in all three.
                     </p>
                 </div>
                 {#if modeLoading || modeSaving}
@@ -374,91 +389,26 @@
             {/if}
 
             <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
-                <button
-                    type="button"
-                    class="surface-panel text-left transition hover:border-primary"
-                    class:border-primary={pendingMode === 'standalone'}
-                    class:bg-base-200={pendingMode === 'standalone'}
-                    aria-pressed={pendingMode === 'standalone'}
-                    onclick={() => selectOperatingMode('standalone')}
-                    disabled={!modeLoaded || modeLoading || modeSaving}
-                >
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="font-semibold">Display only</div>
-                        <span
-                            class="badge {pendingMode === 'standalone'
-                                ? 'badge-primary'
-                                : 'badge-outline'}"
-                        >
-                            {pendingMode === 'standalone'
-                                ? modeIsDirty()
-                                    ? 'Pending'
-                                    : 'Selected'
-                                : 'Choose'}
-                        </span>
-                    </div>
-                    <p class="copy-subtle mt-2">
-                        TL;DR: V1 Simple owns the local display. OBD speed and phone proxy are off.
-                    </p>
-                </button>
-
-                <button
-                    type="button"
-                    class="surface-panel text-left transition hover:border-primary"
-                    class:border-primary={pendingMode === 'obd'}
-                    class:bg-base-200={pendingMode === 'obd'}
-                    aria-pressed={pendingMode === 'obd'}
-                    onclick={() => selectOperatingMode('obd')}
-                    disabled={!modeLoaded || modeLoading || modeSaving}
-                >
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="font-semibold">OBD</div>
-                        <span
-                            class="badge {pendingMode === 'obd'
-                                ? 'badge-primary'
-                                : 'badge-outline'}"
-                        >
-                            {pendingMode === 'obd'
-                                ? modeIsDirty()
-                                    ? 'Pending'
-                                    : 'Selected'
-                                : 'Choose'}
-                        </span>
-                    </div>
-                    <p class="copy-subtle mt-2">
-                        TL;DR: V1 Simple owns local speed mute, quiet controls, and V1 writes. OBD
-                        speed is used when configured; phone proxy is off.
-                    </p>
-                </button>
-
-                <button
-                    type="button"
-                    class="surface-panel text-left transition hover:border-primary"
-                    class:border-primary={pendingMode === 'proxy'}
-                    class:bg-base-200={pendingMode === 'proxy'}
-                    aria-pressed={pendingMode === 'proxy'}
-                    onclick={() => selectOperatingMode('proxy')}
-                    disabled={!modeLoaded || modeLoading || modeSaving}
-                >
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="font-semibold">Proxy / App</div>
-                        <span
-                            class="badge {pendingMode === 'proxy'
-                                ? 'badge-primary'
-                                : 'badge-outline'}"
-                        >
-                            {pendingMode === 'proxy'
-                                ? modeIsDirty()
-                                    ? 'Pending'
-                                    : 'Selected'
-                                : 'Choose'}
-                        </span>
-                    </div>
-                    <p class="copy-subtle mt-2">
-                        TL;DR: the phone app is trusted to manage muting. V1 Simple relays raw V1
-                        data; OBD is off, and local V1 writes stop while the app is connected.
-                    </p>
-                </button>
+                {#each operatingModes as mode (mode.id)}
+                    {@const selected = pendingMode === mode.id}
+                    <button
+                        type="button"
+                        class="surface-panel text-left transition hover:border-primary"
+                        class:border-primary={selected}
+                        class:bg-base-200={selected}
+                        aria-pressed={selected}
+                        onclick={() => selectOperatingMode(mode.id)}
+                        disabled={!modeLoaded || modeLoading || modeSaving}
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="font-semibold">{mode.label}</div>
+                            <span class="badge {selected ? 'badge-primary' : 'badge-outline'}">
+                                {selected ? (modeIsDirty() ? 'Pending' : 'Selected') : 'Choose'}
+                            </span>
+                        </div>
+                        <p class="copy-subtle mt-2">{mode.detail}</p>
+                    </button>
+                {/each}
             </div>
             <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <button

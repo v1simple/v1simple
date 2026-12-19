@@ -16,6 +16,7 @@
 
 #include "json_exact_input.h"
 #include "profile_name.h"
+#include "profile_storage_status.h"
 #include "v1_custom_frequency_definitions.h"
 #include "v1_detector_configuration.h"
 #include "v1_profile_limits.h"
@@ -88,8 +89,7 @@ inline ExactV1JsonStringStatus exactV1JsonStringChecked(
     size_t maxBytes = std::numeric_limits<size_t>::max()) {
     if (!value.is<const char*>()) return ExactV1JsonStringStatus::Invalid;
     const JsonString text = value.as<JsonString>();
-    if (!text.c_str() || text.size() > maxBytes || std::strlen(text.c_str()) != text.size() ||
-        !validV1Utf8(text.c_str(), text.size()) ||
+    if (!text.c_str() || text.size() > maxBytes ||
         !ExactJsonInput::validSemanticString(text.c_str(), text.size())) {
         return ExactV1JsonStringStatus::Invalid;
     }
@@ -380,15 +380,6 @@ inline bool parseV1DetectorConfiguration(JsonObjectConst source, V1DetectorConfi
 inline __attribute__((always_inline)) bool validateV1DetectorConfiguration(JsonObjectConst source) {
     return V1ProfileDetail::decodeCurrentV1DetectorConfiguration(source, nullptr);
 }
-
-enum class ProfileStorageStatus : uint8_t {
-    Success = 0,
-    NotFound,
-    Busy,
-    IoError,
-    Corrupt,
-    InvalidName,
-};
 
 #ifdef UNIT_TEST
 enum class V1ProfileAllocationFailurePoint : uint8_t {

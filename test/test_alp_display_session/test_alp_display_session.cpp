@@ -18,7 +18,7 @@ V1Display::~V1Display() = default;
 #include "../mocks/ble_client.h"
 #include "../../src/packet_parser.cpp"
 #include "../../src/packet_parser_alerts.cpp"
-#include "../../src/display_presentation.cpp"
+#include "../../src/modules/display/display_presentation.cpp"
 #include "../../src/modules/alert_persistence/alert_persistence_module.cpp"
 #include "../../src/modules/alp/alp_event_latch.cpp"
 #include "../../src/modules/display/render_frame_composer.cpp"

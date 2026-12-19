@@ -87,12 +87,9 @@ void ConnectionCycleCoordinatorModule::reset() {
     teardownStep_ = TeardownStep::Idle;
     wasV1Connected_ = false;
     lastProxyClientConnected_ = false;
-    lastV1Connected_ = false;
     recoveredSettingsAdmissionPending_ = false;
     v1VerifyPushMatched_ = false;
     v1VerifyPushMatchedAtMs_ = 0;
-    lastTeardownDurationMs_ = 0;
-    totalObdRetryAttempts_ = 0;
     obdScanWindowMs_ = kConnectionCycleObdScanWindowMsDefault;
     obdRetryIntervalMs_ = kConnectionCycleObdRetryIntervalMsDefault;
     proxyOpenWindowMs_ = kConnectionCycleProxyOpenWindowMsDefault;
@@ -118,7 +115,6 @@ void ConnectionCycleCoordinatorModule::update(const CycleContext& ctx) {
         enterTeardown(ctx.nowMs, ctx.obdPollingLinkEstablished && !ctx.proxyClientConnected);
         wasV1Connected_ = ctx.v1GattConnected;
         lastProxyClientConnected_ = ctx.proxyClientConnected;
-        lastV1Connected_ = ctx.v1GattConnected;
         return;
     }
 
@@ -224,7 +220,6 @@ void ConnectionCycleCoordinatorModule::update(const CycleContext& ctx) {
 
     wasV1Connected_ = ctx.v1GattConnected;
     lastProxyClientConnected_ = ctx.proxyClientConnected;
-    lastV1Connected_ = ctx.v1GattConnected;
 }
 
 bool ConnectionCycleCoordinatorModule::obdScanAllowed() const {
@@ -239,7 +234,7 @@ bool ConnectionCycleCoordinatorModule::obdRetryAllowed(const uint32_t nowMs) con
     // Auto-retry only makes sense after this cycle has actually attempted OBD.
     // A mid-session OBD re-enable restores WAIT_BOOT/IDLE in the OBD runtime,
     // but does not seed retry cadence until the next coordinator-owned attempt.
-    return (state_ == CycleState::PROXY_OPEN || state_ == CycleState::STEADY) && lastV1Connected_ &&
+    return (state_ == CycleState::PROXY_OPEN || state_ == CycleState::STEADY) && wasV1Connected_ &&
            !lastProxyClientConnected_ && obdAttemptRecorded_ &&
            hasElapsed(nowMs, lastObdAttemptMs_, obdRetryIntervalMs_);
 }
@@ -272,7 +267,6 @@ ObdBleArbitrationRequest ConnectionCycleCoordinatorModule::arbitrationRequest(bo
 void ConnectionCycleCoordinatorModule::recordObdRetryAttempt(const uint32_t nowMs) {
     lastObdAttemptMs_ = nowMs;
     obdAttemptRecorded_ = true;
-    totalObdRetryAttempts_++;
 }
 
 void ConnectionCycleCoordinatorModule::updateTimingConfig(const CycleContext& ctx) {
@@ -297,10 +291,6 @@ void ConnectionCycleCoordinatorModule::updateTimingConfig(const CycleContext& ct
 void ConnectionCycleCoordinatorModule::transitionTo(const CycleState newState, const uint32_t nowMs) {
     if (state_ == newState) {
         return;
-    }
-
-    if (state_ == CycleState::TEARDOWN && newState != CycleState::TEARDOWN && stateEnteredMsValid_) {
-        lastTeardownDurationMs_ = nowMs - stateEnteredMs_;
     }
 
     state_ = newState;

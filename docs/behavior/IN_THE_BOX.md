@@ -5,7 +5,7 @@ detector-wide mute/unmute commands. Boxes do not program detector scan ranges,
 remove alert rows, or change visual priority. Saving a profile alone changes
 no running policy; **Apply** activates its settings for the connected detector.
 
-## Reference and explicit product choices
+## When the detector mutes
 
 The six default inclusive boxes, in MHz, are X 10500–10550, Ku 13400–13500,
 K 24050–24250, and Ka 33700–33900 / 34600–34800 / 35400–35600. These come from
@@ -86,28 +86,7 @@ migrate with audio actions off. Applied copies belong to the device catalog,
 separate from observed detector settings. Portable profile backups retain the
 definitions, not the per-detector catalog.
 
-## Regression boundaries
-
-`test_in_the_box` covers ranges, mixed alerts, unknown/laser/photo rows, jitter,
-order changes, duplicate frequencies and all 15 rows. `test_in_the_box_runtime`
-uses the production quiet coordinator with parser/BLE substitutes to cover
-transport deferral/failure, confirmation, ownership and episode transitions.
-`test_packet_parser_stream` exercises real packet parsing, freshness and gaps.
-`test_ble_command_transport` carries indexed queue overflow through the real
-callback, parser, quiet policy and command worker, including lost-tail input,
-post-loss partial/complete tables, split frames, session and sequence wrap,
-pending-write invalidation, and preserved manual mute/owned-unmute commands.
-`test_auto_push_module` verifies activation after detector success and app commit,
-and preservation of the old policy when either fails. Profile/device/USB/backup
-suites exercise production serialization and reload using filesystem/NVS
-substitutes. Frontend tests cover all controls, hidden groups, copy/reset, range
-validation, concurrent edits during save, and partial-result reporting.
-
-These checks do not establish physical BLE/audio timing, button intent or flash
-durability. A device check should back up first, apply one explicit policy,
-exercise outside → mixed inside/outside → laser → clear/reappearance, manual
-override and reconnect, then read back and restore the original settings.
-Keep that observed result separate from host-test results.
+[Frequency rules](../../test/test_in_the_box) · [Mute ownership](../../test/test_in_the_box_runtime) · [Stream gaps](../../test/test_packet_parser_stream) · [Command delivery](../../test/test_ble_command_transport)
 
 ## Focused DUT bench
 

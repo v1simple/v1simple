@@ -86,13 +86,6 @@ constexpr DisplayRect kFrequencyZoneRect{
     static_cast<int16_t>(CONTENT_LEFT_MARGIN), static_cast<int16_t>(PRIMARY_ZONE_Y),
     static_cast<int16_t>(CONTENT_AVAILABLE_WIDTH), static_cast<int16_t>(PRIMARY_ZONE_HEIGHT)};
 
-constexpr DisplayRect kBandsColumnRect{0, static_cast<int16_t>(PRIMARY_ZONE_Y), static_cast<int16_t>(BAND_COLUMN_WIDTH),
-                                       static_cast<int16_t>(PRIMARY_ZONE_HEIGHT)};
-
-// Covers the whole signal column; the six-bar stack extends below the primary zone.
-constexpr DisplayRect kSignalBarsRect{static_cast<int16_t>(SCREEN_WIDTH - SIGNAL_COLUMN_WIDTH), 18,
-                                      static_cast<int16_t>(SIGNAL_COLUMN_WIDTH), 134};
-
 // Covers both card slots regardless of occupancy.
 constexpr DisplayRect kSecondaryCardsRect{0, static_cast<int16_t>(SECONDARY_ROW_Y), static_cast<int16_t>(SCREEN_WIDTH),
                                           static_cast<int16_t>(SECONDARY_ROW_HEIGHT)};

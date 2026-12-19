@@ -209,10 +209,6 @@ class VoiceModule {
 
 #ifdef UNIT_TEST
   public:
-    using AlertHistoryArray = decltype(alertHistories_);
-    AlertHistoryArray& getAlertHistories() { return alertHistories_; }
-    uint8_t& getAlertHistoryCount() { return alertHistoryCount_; }
-    static constexpr int TEST_MAX_ALERT_HISTORIES = MAX_ALERT_HISTORIES;
     void testUpdateAlertHistory(Band band, uint16_t freq, uint8_t bars, unsigned long now) {
         updateAlertHistory(makeAlertId(band, freq), bars, now);
     }

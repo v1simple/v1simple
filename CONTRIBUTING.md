@@ -20,5 +20,4 @@ diagnostic excerpts needed to explain the problem, with private values removed.
    against `v1simple/v1simple:main`. Explain what changed, why, and how you
    checked it. For hardware changes, include the board revision and what you observed.
 
-The project’s [CI workflow](.github/workflows/ci.yml) runs on pushes to `main`
-and on manual dispatch.
+The project’s [CI workflow](.github/workflows/ci.yml) runs on pushes to `main` and `release-candidate` and on manual dispatch.

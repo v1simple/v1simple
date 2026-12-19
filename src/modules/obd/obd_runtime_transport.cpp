@@ -87,7 +87,6 @@ struct ObdTransportRuntime {
     bool requestQueueInPsram = false;
     bool controlQueueInPsram = false;
     bool resultQueueInPsram = false;
-    bool taskStackInPsram = false;
     ObdTransportRequestEpoch requestEpoch;
     ObdTransportControlDispatch<ObdTransportRequest> controlDispatch;
     ObdTransportContext context = {};

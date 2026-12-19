@@ -27,21 +27,7 @@ portMUX_TYPE pendingAddrMux = portMUX_INITIALIZER_UNLOCKED;
 // Transport setup, connection observation, clock, locks and NimBLE are doubles.
 // The phone callbacks, deferred consumer, flow control and final command send
 // (including the newer local unmute) are the production owners.
-V1BLEClient::V1BLEClient()
-    : pClient_(nullptr), pRemoteService_(nullptr), pDisplayDataChar_(nullptr),
-      pCommandChar_(nullptr), pCommandCharLong_(nullptr), pServer_(nullptr),
-      pProxyService_(nullptr), pProxyNotifyChar_(nullptr),
-      pProxyNotifyLongChar_(nullptr), pProxyWriteChar_(nullptr),
-      proxyEnabled_(false), proxyServerInitialized_(false),
-      proxyServerInitAttempted_(false), proxyName_("V1-Proxy"),
-      proxyQueue_(nullptr), phone2v1Queue_(nullptr), proxyQueuesInPsram_(false),
-      dataCallback_(nullptr), connectImmediateCallback_(nullptr),
-      sessionOpenedCallback_(nullptr), sessionClosedCallback_(nullptr),
-      connectStableCallback_(nullptr), targetAddress_(), lastScanStart_(0),
-      pScanCallbacks_(nullptr), pClientCallbacks_(nullptr),
-      pProxyServerCallbacks_(nullptr), pProxyWriteCallbacks_(nullptr) {}
-
-V1BLEClient::~V1BLEClient() { releaseProxyQueues(); }
+#include "../../src/modules/ble/ble_client_lifecycle.cpp"
 
 void V1BLEClient::setProxyClientConnected(bool connectedState) {
   proxyClientConnected_ = connectedState;
@@ -63,7 +49,6 @@ bool V1BLEClient::isConnectBurstSettling() const {
 void V1BLEClient::beginClientQuiesce(bool) { connected_.store(false); bleState_ = BLEState::QUIESCING; sessionPublicationGate_.close(); }
 
 #include "../../src/ble_commands.cpp"
-V1BLEClient* instancePtr = nullptr;
 #include "../mocks/proxy_radio_host.h"
 #include "../../src/ble_proxy.cpp"
 

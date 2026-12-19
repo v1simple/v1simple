@@ -22,12 +22,6 @@ unsigned long mockMicros = 0;
 
 #include "../../src/modules/alert_persistence/alert_persistence_module.cpp"
 
-static AudioPlaybackResult g_voicePlaybackResult = AudioPlaybackResult::Accepted;
-static int g_voicePlaybackAttempts = 0;
-static int g_escalationPlaybackAttempts = 0;
-static uint16_t g_lastVoiceFrequency = 0;
-static AlertBand g_lastVoiceBand = AlertBand::KA;
-
 // ALP module stubs — pipeline calls alpGunAbbrev() and uses AlpRuntimeModule pointer
 #include "../../src/modules/alp/alp_runtime_module.h"
 #include "../../src/modules/alp/alp_event_latch.h"
@@ -60,36 +54,7 @@ AlpGunType alpLookupGunDetect(uint8_t, uint8_t) { return AlpGunType::UNKNOWN; }
 #include "../../src/modules/display/render_frame_composer.cpp"
 #include "../../src/modules/display/display_pipeline_module.cpp"
 
-void play_frequency_voice(AlertBand,
-                          uint16_t,
-                          AlertDirection,
-                          VoiceAlertMode,
-                          bool,
-                          uint8_t) {}
-void play_direction_only(AlertDirection, uint8_t) {}
-void play_threat_escalation(AlertBand, uint16_t, AlertDirection, uint8_t, uint8_t, uint8_t, uint8_t) {}
-AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t freq, AlertDirection, VoiceAlertMode, bool,
-                                             uint8_t, AudioPlaybackReceipt* receipt) {
-    if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    ++g_voicePlaybackAttempts;
-    g_lastVoiceBand = band;
-    g_lastVoiceFrequency = freq;
-    return g_voicePlaybackResult;
-}
-AudioPlaybackResult try_play_direction_only(AlertDirection, uint8_t, AudioPlaybackReceipt* receipt) {
-    if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    ++g_voicePlaybackAttempts;
-    return g_voicePlaybackResult;
-}
-AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t freq, AlertDirection, uint8_t, uint8_t, uint8_t,
-                                               uint8_t, VoiceAlertMode, bool, bool, AudioPlaybackReceipt* receipt) {
-    if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    ++g_voicePlaybackAttempts;
-    ++g_escalationPlaybackAttempts;
-    g_lastVoiceBand = band;
-    g_lastVoiceFrequency = freq;
-    return g_voicePlaybackResult;
-}
+#include "../support/voice_playback_stub.h"
 
 static DisplayMode displayMode = DisplayMode::IDLE;
 static V1Display display;
@@ -128,11 +93,6 @@ static AlertData makeKaAlert(uint16_t freq = 34520) {
 static void configureAlpActiveWithGun(AlpGunType gun,
                                       AlpLaserDirection direction);
 
-static void enableSpeedMute(uint8_t targetVolume) {
-    speedMute.begin(true, 25, 3, targetVolume);
-    speedMute.update(10.0f, true, 2000);
-}
-
 static void beginModule() {
     DisplayPipelineDependencies dependencies;
     dependencies.displayMode = &displayMode;
@@ -156,7 +116,7 @@ static void presentWithVoice(uint32_t nowMs) {
     TEST_ASSERT_TRUE(module.prepareParsed(nowMs, frame));
     coordinator.onParsedPresentation(makeV1VoiceObservation(frame, parser.alertLifetime(), ble.isProxyClientConnected()),
         {settings.get().voiceAlertMode, settings.get().voiceDirectionEnabled, settings.get().announceBogeyCount}, nowMs);
-    module.presentPrepared(frame, nowMs);
+    module.presentPrepared(frame);
 }
 
 void setUp() {
@@ -175,11 +135,7 @@ void setUp() {
     settings = SettingsManager{};
     presentation.status = {};
     presentation.captures = 0;
-    g_voicePlaybackResult = AudioPlaybackResult::Accepted;
-    g_voicePlaybackAttempts = 0;
-    g_escalationPlaybackAttempts = 0;
-    g_lastVoiceFrequency = 0;
-    g_lastVoiceBand = AlertBand::KA;
+    resetVoicePlayback();
     quiet.begin(&ble, &parser);
     voice.begin(&settings);
     coordinator.begin(parser.alertLifetime());

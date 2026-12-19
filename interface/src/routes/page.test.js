@@ -310,7 +310,7 @@ describe('dashboard route page', () => {
         unmount();
     });
 
-    it('shows explicit display-only, OBD, and proxy mode choices with TLDR copy', async () => {
+    it('shows all three operating modes and explains who controls muting', async () => {
         installDefaultFetch([
             {
                 method: 'GET',

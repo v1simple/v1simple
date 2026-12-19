@@ -17,7 +17,7 @@ AudioPlaybackResult try_play_direction_only(AlertDirection, uint8_t, AudioPlayba
 AudioPlaybackResult try_play_threat_escalation(AlertBand, uint16_t, AlertDirection, uint8_t, uint8_t, uint8_t, uint8_t, VoiceAlertMode, bool, bool, AudioPlaybackReceipt*) {
     TEST_FAIL_MESSAGE("unexpected voice in display scheduler scenario"); return AudioPlaybackResult::Unavailable;
 }
-#include "src/display_status_bar.cpp"
+#include "src/modules/display/display_status_bar.cpp"
 #include "include/display_ble_freshness.h"
 #include "src/runtime_coordinator.h"
 #include "src/modules/ble/connection_runtime_module.h"

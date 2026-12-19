@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import host_tools
+from host_tools import format_version, parse_version
 
 REQUIRED_DISTRIBUTION = host_tools.load().get("pio_distribution")
 
@@ -25,20 +26,6 @@ def parse_args() -> argparse.Namespace:
         help="Exact required PlatformIO Core version",
     )
     return parser.parse_args()
-
-
-def parse_version(raw: str) -> tuple[int, ...] | None:
-    match = re.search(
-        r"(?<![0-9A-Za-z])(\d+)\.(\d+)\.(\d+)(?![0-9A-Za-z.+-])",
-        raw,
-    )
-    if match is None:
-        return None
-    return tuple(int(part) for part in match.groups())
-
-
-def format_version(version: tuple[int, ...]) -> str:
-    return ".".join(str(part) for part in version)
 
 
 def pio_interpreter(pio: str) -> str | None:

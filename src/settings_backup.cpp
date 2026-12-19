@@ -520,21 +520,11 @@ bool parseBackupFile(fs::FS* fs, const char* path, JsonDocument& doc, bool verbo
             return false;
         }
     }
-    const JsonVariantConst currentVersion = doc["_version"];
-    const JsonVariantConst legacyVersion = doc["version"];
-    if ((!currentVersion.isUnbound() &&
-         (!currentVersion.is<int>() || currentVersion.as<int>() < 1 ||
-          currentVersion.as<int>() > SD_BACKUP_VERSION)) ||
-        (!legacyVersion.isUnbound() &&
-         (!legacyVersion.is<int>() || legacyVersion.as<int>() < 1 ||
-          legacyVersion.as<int>() > SD_BACKUP_VERSION)) ||
-        (!currentVersion.isUnbound() && !legacyVersion.isUnbound() &&
-         currentVersion.as<int>() != legacyVersion.as<int>())) return false;
-    const bool claimsCurrentVersion =
-        (currentVersion.is<int>() && currentVersion.as<int>() >= SD_EXACT_BACKUP_MIN_VERSION) ||
-        (legacyVersion.is<int>() && legacyVersion.as<int>() >= SD_EXACT_BACKUP_MIN_VERSION);
-    if (claimsCurrentVersion &&
-        (currentVersion.isUnbound() || !validateCurrentBackupDocumentShape(doc))) return false;
+    const int version = checkedBackupVersion(doc);
+    if (!version) return false;
+    // Exact-schema writers must use _version, even when the legacy alias agrees.
+    if (version >= SD_EXACT_BACKUP_MIN_VERSION &&
+        (doc["_version"].isUnbound() || !validateCurrentBackupDocumentShape(doc))) return false;
 
     if (outStatus) *outStatus = BackupDocumentLoadStatus::Success;
     return true;

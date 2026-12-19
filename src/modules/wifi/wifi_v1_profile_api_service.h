@@ -11,7 +11,7 @@
 
 namespace WifiV1ProfileApiService {
 
-enum class CatalogStatus : uint8_t { Success = 0, NotFound, Busy, IoError, Corrupt, InvalidName };
+using CatalogStatus = ProfileStorageStatus;
 
 struct ProfileSummary {
     String name;

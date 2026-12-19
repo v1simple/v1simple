@@ -106,7 +106,6 @@ inline constexpr const char* kNvsHideBle = "hideBle";
 inline constexpr const char* kNvsHideVolume = "hideVol";
 inline constexpr const char* kNvsHideRssi = "hideRssi";
 
-inline constexpr const char* kNvsVoiceAlertsLegacy = "voiceAlerts"; // migration key only
 inline constexpr const char* kNvsVoiceMode = "voiceMode";
 inline constexpr const char* kNvsVoiceDirection = "voiceDir";
 inline constexpr const char* kNvsVoiceBogeys = "voiceBogeys";

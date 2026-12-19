@@ -650,7 +650,7 @@ bool DriveRuntime::presentParsedDisplay(uint32_t nowMs) {
         return false;
     }
     admitPreparedVoice(frame, nowMs);
-    displayPipeline_.presentPrepared(frame, millis());
+    displayPipeline_.presentPrepared(frame);
     return true;
 }
 

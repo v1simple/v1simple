@@ -3,7 +3,7 @@
 This is the short version of changes users and integrators may notice. Git and
 GitHub Releases retain the complete commit history.
 
-## v2.5.0 — pending
+## v2.5.0
 
 - See and tap to mute radar warnings from the detector's lamps before detailed
   frequencies arrive; keep that manual mute when matching alert details follow.

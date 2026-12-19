@@ -13,42 +13,7 @@ SettingsManager settings;
 #include "../../src/modules/quiet/quiet_coordinator_module.cpp"
 #include "../../src/modules/voice/voice_module.cpp"
 #include "../../src/modules/voice/voice_playback_coordinator.cpp"
-static AudioPlaybackResult g_voicePlaybackResult = AudioPlaybackResult::Accepted;
-static int g_voicePlaybackAttempts = 0;
-static int g_escalationPlaybackAttempts = 0;
-static uint16_t g_lastVoiceFrequency = 0;
-static AlertBand g_lastVoiceBand = AlertBand::KA;
-
-void play_frequency_voice(AlertBand,
-                          uint16_t,
-                          AlertDirection,
-                          VoiceAlertMode,
-                          bool,
-                          uint8_t) {}
-void play_direction_only(AlertDirection, uint8_t) {}
-void play_threat_escalation(AlertBand, uint16_t, AlertDirection, uint8_t, uint8_t, uint8_t, uint8_t) {}
-AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t freq, AlertDirection, VoiceAlertMode, bool,
-                                             uint8_t, AudioPlaybackReceipt* receipt) {
-    if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    ++g_voicePlaybackAttempts;
-    g_lastVoiceBand = band;
-    g_lastVoiceFrequency = freq;
-    return g_voicePlaybackResult;
-}
-AudioPlaybackResult try_play_direction_only(AlertDirection, uint8_t, AudioPlaybackReceipt* receipt) {
-    if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    ++g_voicePlaybackAttempts;
-    return g_voicePlaybackResult;
-}
-AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t freq, AlertDirection, uint8_t, uint8_t, uint8_t,
-                                               uint8_t, VoiceAlertMode, bool, bool, AudioPlaybackReceipt* receipt) {
-    if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Started);
-    ++g_voicePlaybackAttempts;
-    ++g_escalationPlaybackAttempts;
-    g_lastVoiceBand = band;
-    g_lastVoiceFrequency = freq;
-    return g_voicePlaybackResult;
-}
+#include "../support/voice_playback_stub.h"
 
 static PacketParser parser;
 static V1BLEClient ble;
@@ -57,8 +22,7 @@ static SpeedMuteModule speedMute;
 static VoiceModule voice;
 static VoicePlaybackCoordinator coordinator{voice, parser, ble, &quiet, &speedMute};
 static V1VoiceObservation observation;
-// Selection inputs are literal bounded values in this suite. Parser state is
-// retained only for the coordinator's independent pending-cancellation inputs.
+// Supply rows directly. The parser provides the episode, mute and volume state.
 static void setAlerts(std::initializer_list<AlertData> rows) {
     parser.setAlerts(rows);
     observation.count = 0;
@@ -105,10 +69,7 @@ void setUp() {
     speedMute = SpeedMuteModule{};
     voice = VoiceModule{};
     settings = SettingsManager{};
-    g_voicePlaybackResult = AudioPlaybackResult::Accepted;
-    g_voicePlaybackAttempts = g_escalationPlaybackAttempts = 0;
-    g_lastVoiceFrequency = 0;
-    g_lastVoiceBand = AlertBand::KA;
+    resetVoicePlayback();
     quiet.begin(&ble, &parser);
     voice.begin(&settings);
     coordinator.begin(parser.alertLifetime());

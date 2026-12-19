@@ -212,26 +212,7 @@ class AlpRuntimeModule {
         return heartbeatTimeoutArmed_ && nowMs - lastHeartbeatMs_ <= HEARTBEAT_TIMEOUT_MS;
     }
 
-    /**
-     * millis() timestamp of the last raw byte read from the ALP UART.
-     * 0 if no byte has ever been received since module begin(). Used by
-     * PowerModule's car-mode UART-silence shutdown path to distinguish
-     * "ALP never spoke" (never arm) from "ALP was alive and has now
-     * gone quiet" (arm timer).
-     *
-     * This is raw byte reception, NOT valid-frame reception. A checksum-
-     * failing byte still counts as "ALP is alive" because ignition loss
-     * drops the UART line entirely, producing zero bytes — not malformed
-     * frames.
-     */
-    uint32_t lastUartByteMs() const { return lastUartByteMs_; }
-
-    /**
-     * millis() timestamp of the last checksum-valid ALP protocol frame.
-     * 0 if no valid frame has ever been parsed since module begin().
-     * PowerModule's car-mode ALP silence shutdown uses this, not raw
-     * bytes, so a floating/noisy RX line cannot keep the unit awake.
-     */
+    // Last decoded frame. Drive uses hasRecentValidFrame() for the power signal.
     uint32_t lastValidFrameMs() const { return lastFrameMs_; }
 
     /** Is an alert currently active (laser event in progress)? */
@@ -294,7 +275,6 @@ class AlpRuntimeModule {
     }
     void testInjectBytes(const uint8_t* data, size_t len);
     void testSetLastUartByteMs(uint32_t ms);
-    uint32_t testGetLastUartByteMs() const { return lastUartByteMs_; }
     uint32_t testGetLastFrameMs() const { return lastFrameMs_; }
     void testSetState(AlpState s, uint32_t nowMs = 0) {
         state_ = s;
@@ -305,7 +285,6 @@ class AlpRuntimeModule {
         lastHeartbeatMs_ = ms;
         heartbeatTimeoutArmed_ = true;
     }
-    AlpState testGetState() const { return state_; }
     uint8_t testGetLastHbByte1() const { return lastHbByte1_; }
     bool testGetAlertDetectedViaHb() const { return alertDetectedViaHb_; }
     const uint8_t* testGetRingBuf() const { return ringBuf_; }

@@ -61,17 +61,10 @@ class PowerModule {
     bool consumeDisplayBrightnessRestoreRequest();
 
 #ifdef UNIT_TEST
-    using ShutdownHandoffObserver = void (*)(void*);
-
-    bool lowBatteryWarningShownForTest() const { return criticalBatteryPresentationActive_; }
     uint32_t autoPowerOffTimerStartForTest() const { return autoPowerOffTimerStart_; }
     bool autoPowerOffTimerRunningForTest() const { return autoPowerOffTimerRunning_; }
     bool autoPowerOffArmedForTest() const { return autoPowerOffArmed_; }
     void performShutdownRequestForTest() { performShutdownRequest(); }
-    void setShutdownHandoffObserverForTest(ShutdownHandoffObserver observer, void* context) {
-        shutdownHandoffObserverForTest_ = observer;
-        shutdownHandoffObserverContextForTest_ = context;
-    }
 #endif
 
   private:
@@ -85,10 +78,6 @@ class PowerModule {
     RuntimePresentationSource* presentation_ = nullptr;
     SettingsManager* settings_ = nullptr;
     PowerLifecycle* lifecycle_ = nullptr;
-#ifdef UNIT_TEST
-    ShutdownHandoffObserver shutdownHandoffObserverForTest_ = nullptr;
-    void* shutdownHandoffObserverContextForTest_ = nullptr;
-#endif
 
     bool criticalBatteryPresentationActive_ = false;
     bool criticalBatteryWarningVisible_ = false;

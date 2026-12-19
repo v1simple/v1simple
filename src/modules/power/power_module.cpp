@@ -32,11 +32,6 @@ void PowerModule::performShutdown() {
 
     if (battery_) {
         Serial.printf("[Power] Shutdown handoff: source=%s\n", battery_source_policy::sourceName(battery_->powerSource()));
-#ifdef UNIT_TEST
-        if (shutdownHandoffObserverForTest_) {
-            shutdownHandoffObserverForTest_(shutdownHandoffObserverContextForTest_);
-        }
-#endif
         const bool shutdownCompleted = battery_->powerOff();
         if (!shutdownCompleted) {
             Serial.println("[Power] ERROR: shutdown hardware tail returned; device remains awake");

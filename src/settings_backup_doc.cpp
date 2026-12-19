@@ -1506,24 +1506,11 @@ bool validateBackupDocumentForApply(const JsonDocument& doc, const V1Settings& c
             return false;
         }
     }
-    const JsonVariantConst currentVersion = doc["_version"];
-    const JsonVariantConst legacyVersion = doc["version"];
-    if ((!currentVersion.isUnbound() &&
-         (!currentVersion.is<int>() || currentVersion.as<int>() < 1 ||
-          currentVersion.as<int>() > SD_BACKUP_VERSION)) ||
-        (!legacyVersion.isUnbound() &&
-         (!legacyVersion.is<int>() || legacyVersion.as<int>() < 1 ||
-          legacyVersion.as<int>() > SD_BACKUP_VERSION)) ||
-        (!currentVersion.isUnbound() && !legacyVersion.isUnbound() &&
-         currentVersion.as<int>() != legacyVersion.as<int>())) return false;
-    const bool claimsCurrentVersion =
-        (currentVersion.is<int>() && currentVersion.as<int>() >= SD_EXACT_BACKUP_MIN_VERSION) ||
-        (legacyVersion.is<int>() && legacyVersion.as<int>() >= SD_EXACT_BACKUP_MIN_VERSION);
-    // Version 21 is the first exact-schema backup. Its writer marker is
-    // `_version`; accepting the historical alias here would let a v21 claim
-    // retain legacy open-ended semantics.
-    if (claimsCurrentVersion &&
-        (currentVersion.isUnbound() || !validateCurrentBackupSchema(doc))) return false;
+    const int version = checkedBackupVersion(doc);
+    if (!version) return false;
+    // Exact-schema writers must use _version, even when the legacy alias agrees.
+    if (version >= SD_EXACT_BACKUP_MIN_VERSION &&
+        (doc["_version"].isUnbound() || !validateCurrentBackupSchema(doc))) return false;
     if ((replaceProfiles && !doc["profiles"].is<JsonArrayConst>()) ||
         (!doc["profiles"].isNull() && !doc["profiles"].is<JsonArrayConst>())) {
         return false;
@@ -1613,8 +1600,7 @@ bool validateBackupDocumentForApply(const JsonDocument& doc, const V1Settings& c
             // bundle; it does not claim the full-backup envelope. Full restores
             // still require the exact backup version that introduced modifiers.
             const bool modifiersAllowed =
-                (scope == SettingsBackupScope::ProfilesOnly ||
-                 (currentVersion.is<int>() && currentVersion.as<int>() >= 22)) &&
+                (scope == SettingsBackupScope::ProfilesOnly || version >= 22) &&
                 profileSchemaMarker.as<int>() >= V1_PROFILE_V3_SCHEMA_VERSION;
             if ((!doc[modeKey].isUnbound() && (!doc[modeKey].is<int>() || doc[modeKey].as<int>() != 0)) ||
                 ((volumeOverride || darkOverride) && !modifiersAllowed) ||

@@ -182,6 +182,8 @@ class V1DeviceStore {
     uint64_t driveSaveAcceptanceRevision_ = 0;
     std::vector<V1DeviceRecord> devices_;
 
+    V1DeviceRecord* stageDeviceEdit(std::vector<V1DeviceRecord>& candidate, String&& address) const;
+    V1DeviceMutationResult commitCandidate(std::vector<V1DeviceRecord>& candidate);
     bool loadFromStore();
     bool saveToStore();
     struct DriveMirrorPolicy {

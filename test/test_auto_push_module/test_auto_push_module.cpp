@@ -271,7 +271,6 @@ void deliverProtocolReply(const std::vector<uint8_t>& wire) {
 }
 void injectMatchingDisplayDuringSend() { observeDisplay(ble.lastDisplayOnValue, 1); }
 void injectMatchingModeDuringSend() { observeDisplay(true, ble.lastModeValue); }
-void injectMatchingVolumeDuringSend() { observeCurrentVolume(ble.lastVolume, ble.lastMuteVolume); }
 
 using ApplyResult = AutoPushModule::PublicResult;
 using ApplyComponent = V1SettingsOperationStore::Component;

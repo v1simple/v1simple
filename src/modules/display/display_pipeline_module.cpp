@@ -299,7 +299,7 @@ RenderFrame DisplayPipelineModule::buildRenderFrame(uint32_t nowMs, const V1Sett
 // Callers inject stealth fields after buildRenderFrame() returns to keep the
 // composer pure.
 
-void DisplayPipelineModule::renderComposedFrame(uint32_t nowMs, const RenderFrame& frame, bool forceRedraw) {
+void DisplayPipelineModule::renderComposedFrame(const RenderFrame& frame, bool forceRedraw) {
     const bool deferSecondaryCards =
         ble_->isConnectBurstSettling() && isLivePrimaryKind(frame.primaryKind) && frame.cardCount > 0;
 
@@ -344,8 +344,8 @@ bool DisplayPipelineModule::prepareParsed(uint32_t nowMs, RenderFrame& frame) {
     return true;
 }
 
-void DisplayPipelineModule::presentPrepared(const RenderFrame& frame, uint32_t paintNowMs) {
-    renderComposedFrame(paintNowMs, frame);
+void DisplayPipelineModule::presentPrepared(const RenderFrame& frame) {
+    renderComposedFrame(frame);
 }
 
 // Recompose without voice; persistence follows the same live source and expiry
@@ -370,24 +370,13 @@ void DisplayPipelineModule::refreshBlinkTick(uint32_t nowMs) {
         frame.stealthSpeedMph = spd.speedMph;
         frame.stealthSpeedValid = spd.valid;
     }
-    renderComposedFrame(nowMs, frame);
+    renderComposedFrame(frame);
 }
 
 bool DisplayPipelineModule::restoreCurrentOwner(uint32_t nowMs) {
-    if (!display_ || !presentation_ || !parser_ || !settings_ || !ble_ || !alertPersistence_ || !displayMode_) {
-        return false;
-    }
-
-    const V1Settings& settingsRef = settings_->get();
-    RenderFrame frame = buildRenderFrame(nowMs, settingsRef);
-    if (ble_->isConnected() && frame.primaryKind == RenderFramePrimaryKind::IDLE &&
-        settingsRef.stealthEnabled && speedSelector_) {
-        const SpeedSelection spd = speedSelector_->selectedSpeed();
-        frame.stealthMode = true;
-        frame.stealthSpeedMph = spd.speedMph;
-        frame.stealthSpeedValid = spd.valid;
-    }
-    renderComposedFrame(nowMs, frame, true);
+    RenderFrame frame;
+    if (!prepareParsed(nowMs, frame)) return false;
+    renderComposedFrame(frame, true);
     return true;
 }
 

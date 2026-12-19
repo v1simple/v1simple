@@ -1,5 +1,5 @@
 #include "settings_types.h"
-#include "display.h"
+#include "../../display.h"
 #include "display_layout.h"
 #include "display_draw.h"
 #include "display_element_caches.h"
@@ -7,7 +7,7 @@
 #include "display_text.h"
 #include "display_visual_contract.h"
 #include "FreeSansBold24pt7b.h"
-#include "packet_parser.h"
+#include "../../packet_parser.h"
 #include <algorithm> // std::max
 #include <cstring>
 

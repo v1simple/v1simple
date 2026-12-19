@@ -1,4 +1,4 @@
-#include "display.h"
+#include "../../display.h"
 #include <cstring>
 #include "display_draw.h"
 #include "display_dirty_flags.h"

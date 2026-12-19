@@ -21,7 +21,6 @@
 // 16-bit short UUIDs extracted from the V1 128-bit UUIDs above (bytes 4-5 of the string form)
 #define V1_SHORT_UUID_DISPLAY_LONG ((uint16_t)0xB4E0) // Short UUID for V1_DISPLAY_DATA_LONG_UUID
 #define V1_SHORT_UUID_COMMAND_LONG ((uint16_t)0xB8D2) // Short UUID for V1_COMMAND_WRITE_LONG_UUID
-#define V1_CCCD_DESCRIPTOR_UUID ((uint16_t)0x2902)    // Client Characteristic Configuration Descriptor UUID
 #define SCAN_DURATION 10000                           // 10-second scan in milliseconds (stops early when V1 found)
 #define RECONNECT_DELAY 100                           // 100ms delay between scan attempts
 

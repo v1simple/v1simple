@@ -2,7 +2,7 @@
 // Mode transitions invalidate element caches through prepareFullRedrawNoClear(paint).
 // Changed live, resting and persisted frames use full-panel transfers; cache hits skip them.
 
-#include "display.h"
+#include "../../display.h"
 #include "display_layout.h"
 #include "display_draw.h"
 #include "display_dirty_flags.h"
@@ -14,7 +14,7 @@
 #include "display_visual_contract.h"
 #include "display_vol_warn.h"
 #include "modules/alp/alp_runtime_module.h"
-#include "packet_parser.h"
+#include "../../packet_parser.h"
 
 #include <array>
 using DisplayLayout::PRIMARY_ZONE_HEIGHT;

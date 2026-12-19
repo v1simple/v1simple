@@ -153,16 +153,7 @@ static void handleRestoreBody(WebServer& server, const BackupRuntime& runtime, c
         server.send(400, "application/json", "{\"success\":false,\"error\":\"Backup checksum mismatch\"}");
         return;
     }
-    const JsonVariantConst currentVersion = doc["_version"];
-    const JsonVariantConst legacyVersion = doc["version"];
-    if ((!currentVersion.isUnbound() &&
-         (!currentVersion.is<int>() || currentVersion.as<int>() < 1 ||
-          currentVersion.as<int>() > SD_BACKUP_VERSION)) ||
-        (!legacyVersion.isUnbound() &&
-         (!legacyVersion.is<int>() || legacyVersion.as<int>() < 1 ||
-          legacyVersion.as<int>() > SD_BACKUP_VERSION)) ||
-        (!currentVersion.isUnbound() && !legacyVersion.isUnbound() &&
-         currentVersion.as<int>() != legacyVersion.as<int>())) {
+    if (!checkedBackupVersion(doc)) {
         server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid backup version\"}");
         return;
     }

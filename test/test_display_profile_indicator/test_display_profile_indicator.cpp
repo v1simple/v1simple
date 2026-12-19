@@ -31,7 +31,7 @@ V1Display::V1Display() {
 }
 V1Display::~V1Display() = default;
 #include "../support/presentation_leaf_fixture.h"
-#include "../../src/display_status_bar.cpp"
+#include "../../src/modules/display/display_status_bar.cpp"
 
 class ProfileCanvas : public Arduino_Canvas {
   public:

@@ -1,11 +1,11 @@
 #include "settings_types.h"
-#include "display.h"
+#include "../../display.h"
 #include "display_layout.h"
 #include "display_draw.h"
 #include "display_dirty_flags.h"
 #include "display_element_caches.h"
 #include "display_palette.h"
-#include "packet_parser.h"                  // Direction enum, DIR_FRONT/SIDE/REAR
+#include "../../packet_parser.h"                  // Direction enum, DIR_FRONT/SIDE/REAR
 #include "modules/alp/alp_runtime_module.h" // AlpLaserDirection enum (for laser-color override)
 
 // Must cover every arrow draw and clear path; under-reporting leaves stale pixels.

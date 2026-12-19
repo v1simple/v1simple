@@ -5,14 +5,11 @@ Complete drive power and maintenance tick methods are extracted unchanged.
 GPIO, ADC, display, storage, WiFi and rail effects are adapters; no hardware runs.
 """
 from pathlib import Path
-import os
-import shlex
-import shutil
 import subprocess
 import tempfile
 
+from native_fixture import cxx, function
 from test_battery_input_lifecycle import write_owners
-from test_drive_runtime_policies import function
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/power_runtime_lifecycle/confirmation.cpp"
@@ -26,7 +23,7 @@ def build_and_run(build: Path, source_root: Path = ROOT) -> None:
         function(drive, "void DriveRuntime::processPower(") + "\n" +
         function(maintenance, "bool MaintenanceRuntime::pollExitButton(") + "\n" +
         function(maintenance, "void MaintenanceRuntime::tick("))
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     deps = ROOT / ".pio/libdeps/native-sanitized"
     includes = [build, source_root, source_root / "include", ROOT, ROOT / "include",
                 ROOT / "test/mocks", deps / "Unity/src"]

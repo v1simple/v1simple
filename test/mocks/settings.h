@@ -319,12 +319,6 @@ public:
         }
         return SettingsPersistResult{true, changed, persistMode == SettingsPersistMode::ImmediateNvsDeferredBackup};
     }
-    void setAutoPushEnabled(bool enabled) { settings.autoPushEnabled = enabled; }
-    void setSlot(int slotNum, const String& profile, V1Mode mode) {
-        if (slotNum < 0 || slotNum > 2) return;
-        slotConfigs[slotNum].profileName = profile;
-        slotConfigs[slotNum].mode = mode;
-    }
     const AutoPushSlot& getSlot(int slotNum) const {
         static AutoPushSlot fallback;
         if (slotNum < 0 || slotNum > 2) return fallback;
@@ -351,20 +345,7 @@ public:
     bool getSlotPriorityArrowOnly(int slotNum) const {
         return (slotNum >= 0 && slotNum < 3) ? slotPriorityArrowOnly[slotNum] : false;
     }
-    void setSlotVolumes(int slotNum, uint8_t volume, uint8_t muteVolume) {
-        if (slotNum < 0 || slotNum > 2) return;
-        slotVolumes[slotNum] = volume;
-        slotMuteVolumes[slotNum] = muteVolume;
-    }
-    void setSlotDarkMode(int slotNum, bool darkMode) {
-        if (slotNum < 0 || slotNum > 2) return;
-        slotDarkModes[slotNum] = darkMode;
-    }
-    void setSlotMuteToZero(int slotNum, bool enabled) {
-        if (slotNum < 0 || slotNum > 2) return;
-        slotMuteToZero[slotNum] = enabled;
-    }
-    
+
     const V1Settings& get() const { return settings; }
     V1Settings& getMutable() { return settings; }
     V1Settings& mutableSettings() { return settings; }
@@ -473,13 +454,6 @@ public:
     uint8_t alpAlertPersistSec = 0;
     uint8_t getAlpAlertPersistSec() const { return alpAlertPersistSec; }
     
-    // Convenience helpers used by some tests
-    uint8_t getBrightness() const { return settings.brightness; }
-    void setBrightness(uint8_t b) { settings.brightness = b; }
-
-    bool isDisplayOn() const { return settings.displayOn; }
-    void setDisplayOn(bool on) { settings.displayOn = on; }
-
     SettingsPersistResult setStealthEnabled(bool enabled,
                                             SettingsPersistMode persistMode = SettingsPersistMode::Immediate) {
         const bool changed = settings.stealthEnabled != enabled;

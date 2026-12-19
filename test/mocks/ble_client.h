@@ -345,8 +345,6 @@ public:
     void setBootReady(bool ready) { bootReadyFlag = ready; }
     int getConnectionRssi() const { return connectionRssi; }
     int getProxyClientRssi() const { return proxyRssi; }
-    void setConnectionRssi(int rssi) { connectionRssi = rssi; }
-    void setProxyRssi(int rssi) { proxyRssi = rssi; }
     
     // BLE commands (tracked)
     SendResult setMuteResult(bool mute) {

@@ -453,10 +453,6 @@ public:
         return static_cast<uint8_t>(mock_preferences::getUnsigned(namespaceName_.c_str(), key, defaultValue));
     }
 
-    int16_t getShort(const char* key, int16_t defaultValue = 0) const {
-        return static_cast<int16_t>(mock_preferences::getSigned(namespaceName_.c_str(), key, defaultValue));
-    }
-
     uint16_t getUShort(const char* key, uint16_t defaultValue = 0) const {
         return static_cast<uint16_t>(mock_preferences::getUnsigned(namespaceName_.c_str(), key, defaultValue));
     }
@@ -468,10 +464,6 @@ public:
     uint32_t getUInt(const char* key, uint32_t defaultValue = 0) const {
         if (mock_preferences::scalarReadError(namespaceName_.c_str(), key, PT_U32)) return defaultValue;
         return static_cast<uint32_t>(mock_preferences::getUnsigned(namespaceName_.c_str(), key, defaultValue));
-    }
-
-    long getLong(const char* key, long defaultValue = 0) const {
-        return static_cast<long>(mock_preferences::getSigned(namespaceName_.c_str(), key, defaultValue));
     }
 
     unsigned long getULong(const char* key, unsigned long defaultValue = 0) const {
@@ -500,18 +492,6 @@ public:
         return std::get<std::string>(entry->value).size() + 1u;
     }
 
-    size_t getBytes(const char* key, void* buffer, size_t maxLen) const {
-        if (!started_ || !key || !buffer) {
-            return 0;
-        }
-        const std::vector<uint8_t> blob = mock_preferences::getBlob(namespaceName_.c_str(), key);
-        const size_t copyLen = std::min(maxLen, blob.size());
-        if (copyLen > 0) {
-            std::memcpy(buffer, blob.data(), copyLen);
-        }
-        return copyLen;
-    }
-
     size_t putBool(const char* key, bool value) {
         return storeScalar(key, PT_BOOL, value, 1);
     }
@@ -524,10 +504,6 @@ public:
         return storeScalar(key, PT_U8, static_cast<uint64_t>(value), sizeof(value));
     }
 
-    size_t putShort(const char* key, int16_t value) {
-        return storeScalar(key, PT_I16, static_cast<int64_t>(value), sizeof(value));
-    }
-
     size_t putUShort(const char* key, uint16_t value) {
         return storeScalar(key, PT_U16, static_cast<uint64_t>(value), sizeof(value));
     }
@@ -537,14 +513,6 @@ public:
     }
 
     size_t putUInt(const char* key, uint32_t value) {
-        return storeScalar(key, PT_U32, static_cast<uint64_t>(value), sizeof(value));
-    }
-
-    size_t putLong(const char* key, long value) {
-        return storeScalar(key, PT_I32, static_cast<int64_t>(value), sizeof(value));
-    }
-
-    size_t putULong(const char* key, unsigned long value) {
         return storeScalar(key, PT_U32, static_cast<uint64_t>(value), sizeof(value));
     }
 

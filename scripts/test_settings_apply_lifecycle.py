@@ -9,22 +9,13 @@ callback with recording adapters for their hardware and persistence consumers.
 """
 from pathlib import Path
 import os
-import shlex
-import shutil
 import subprocess
 import tempfile
 
+from native_fixture import between, cxx
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/settings_apply_lifecycle"
-
-
-def between(source: str, start: str, end: str) -> str:
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise AssertionError(f"Owner boundary missing or ambiguous: {start!r}, {end!r}")
-    first, last = source.index(start), source.index(end)
-    if first >= last:
-        raise AssertionError(f"Owner boundaries reversed: {start!r}, {end!r}")
-    return source[first:last]
 
 
 def build_and_run(build: Path) -> None:
@@ -42,7 +33,7 @@ def build_and_run(build: Path) -> None:
     declarations = between(header, "    enum class SnapshotPurpose",
                            "    SettingsOperationCoordinator::Effects makeSettingsOperationEffects();")
     (build / "snapshot_declarations.inc").write_text(declarations, encoding="utf-8")
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     deps = ROOT / ".pio/libdeps/native-sanitized"
     includes = [build, ROOT, ROOT / "test/mocks", ROOT / "include", ROOT / "src",
                 deps / "Unity/src", deps / "ArduinoJson/src"]

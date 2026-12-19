@@ -89,10 +89,6 @@ public:
         args_[name.c_str()] = value.c_str();
     }
 
-    void clearArgs() {
-        args_.clear();
-    }
-
     bool hasHeader(const String& name) const {
         return requestHeaders_.find(name.c_str()) != requestHeaders_.end();
     }
@@ -124,20 +120,8 @@ public:
         clientMaxWriteSize_ = bytes;
     }
 
-    void clearClientMaxWriteSize() {
-        clientMaxWriteSize_ = kUnlimitedClientBytes;
-    }
-
     void setClientDisconnectAfterBytes(size_t bytes) {
         clientDisconnectAfterBytes_ = bytes;
-    }
-
-    void clearClientDisconnectAfterBytes() {
-        clientDisconnectAfterBytes_ = kUnlimitedClientBytes;
-    }
-
-    size_t clientBytesWritten() const {
-        return clientBytesWritten_;
     }
 
     size_t clientWriteCalls() const {

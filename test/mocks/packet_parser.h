@@ -102,7 +102,6 @@ public:
         }
     }
 
-    void setMuted(bool m)              { state.muted = m; }
     void setActiveBands(uint8_t bands) {
         const bool hadAlerts = hasAlerts();
         const bool hadManualMuteTarget = hasManualMuteTarget();

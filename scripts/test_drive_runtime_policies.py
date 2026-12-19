@@ -9,30 +9,14 @@ No radio, display panel, physical volume or power cutoff is exercised.
 """
 from pathlib import Path
 import os
-import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 
+from native_fixture import cxx, function
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test/fixtures/drive_runtime_policies"
-
-
-def function(source: str, signature: str) -> str:
-    if source.count(signature) != 1:
-        raise AssertionError(f"Missing or ambiguous runtime boundary: {signature}")
-    start = source.index(signature)
-    brace = source.index("{", start)
-    depth = 0
-    for end in range(brace, len(source)):
-        if source[end] == "{":
-            depth += 1
-        elif source[end] == "}":
-            depth -= 1
-            if depth == 0:
-                return source[start:end + 1]
-    raise AssertionError(signature)
 
 
 def run(build: Path, names: list[str], source_root: Path = ROOT) -> None:
@@ -64,7 +48,7 @@ def run(build: Path, names: list[str], source_root: Path = ROOT) -> None:
     (build / "shutdown_persistence.inc").write_text(persistence)
     (build / "shutdown_drive.inc").write_text(function(source, "bool DriveRuntime::flushDetectorCatalog(") + "\n" +
                                               function(source, "bool DriveRuntime::preparePersistenceForShutdownPhase("))
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     deps = ROOT / ".pio/libdeps/native-sanitized"
     flags = ["-std=c++17", "-DUNIT_TEST", f'-DPROJECT_DIR="{ROOT}"',
              "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-g",

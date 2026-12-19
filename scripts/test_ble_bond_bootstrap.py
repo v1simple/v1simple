@@ -7,28 +7,13 @@ flash errors. Extracted owners are unmodified, including their failure paths.
 """
 from pathlib import Path
 import hashlib
-import os
 import runpy
-import shlex
-import shutil
 import subprocess
 import tempfile
 
+from native_fixture import cxx, function
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def function(source: str, signature: str) -> str:
-    if source.count(signature) != 1:
-        raise AssertionError(f"Owner boundary missing or ambiguous: {signature}")
-    start = source.index(signature)
-    opening = source.index("{", start)
-    depth, end = 1, opening + 1
-    while depth and end < len(source):
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    if depth:
-        raise AssertionError(f"Unclosed owner: {signature}")
-    return source[start:end]
 
 
 def build_and_run(build: Path) -> None:
@@ -64,7 +49,7 @@ def build_and_run(build: Path) -> None:
     (build / "pinned_loader.inc").write_text(loader, encoding="utf-8")
     client = (ROOT / "src/ble_client.cpp").read_text(encoding="utf-8")
     (build / "ble_init.inc").write_text(function(client, "bool V1BLEClient::initBLE("), encoding="utf-8")
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     deps = ROOT / ".pio/libdeps/native-sanitized"
     includes = [build, ROOT, ROOT / "test/mocks", ROOT / "include", ROOT / "src", deps / "Unity/src"]
     executable = build / "bootstrap"

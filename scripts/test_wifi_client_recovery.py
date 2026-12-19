@@ -7,24 +7,15 @@ translation unit; no station implementation or private state is reconstructed.
 """
 
 from pathlib import Path
-import os
-import shlex
 import shutil
 import subprocess
 import tempfile
 
+from native_fixture import between, cxx
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/wifi_client_recovery"
-
-
-def between(source: str, start: str, end: str) -> str:
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise AssertionError(f"Owner boundary missing or ambiguous: {start!r}, {end!r}")
-    first, last = source.index(start), source.index(end)
-    if first >= last:
-        raise AssertionError(f"Owner boundaries reversed: {start!r}, {end!r}")
-    return source[first:last]
 
 
 def render(name: str, replacements: dict[str, str]) -> str:
@@ -85,7 +76,7 @@ def build_and_run(build: Path) -> None:
     for name in ("wifi_sta_slot_policy.h", "wifi_sta_slot_policy.cpp"):
         shutil.copyfile(ROOT / "src/modules/wifi" / name, policy_dir / name)
 
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     command = compiler + [
         "-std=c++17", "-DUNIT_TEST", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g",
         "-I" + str(build), "-I" + str(FIXTURE), "-I" + str(ROOT / "test/mocks"), "-I" + str(ROOT / "src"),

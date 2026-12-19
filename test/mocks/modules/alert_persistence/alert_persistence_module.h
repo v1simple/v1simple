@@ -11,7 +11,6 @@ public:
     
     // Call tracking
     int setPersistedAlertCalls = 0;
-    int clearAllAlertStateCalls = 0;
     int clearPersistenceCalls = 0;
     int startPersistenceCalls = 0;
     int shouldShowPersistedCalls = 0;
@@ -21,7 +20,6 @@ public:
         persistenceStartMs = 0;
         persistenceActive = false;
         setPersistedAlertCalls = 0;
-        clearAllAlertStateCalls = 0;
         clearPersistenceCalls = 0;
         startPersistenceCalls = 0;
         shouldShowPersistedCalls = 0;
@@ -42,10 +40,6 @@ public:
     
     const AlertData& getPersistedAlert() const {
         return persistedAlert;
-    }
-    
-    void clearAllAlertState() {
-        clearAllAlertStateCalls++;
     }
     
     void clearPersistence() {

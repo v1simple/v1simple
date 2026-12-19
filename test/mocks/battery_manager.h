@@ -30,12 +30,8 @@ public:
     }
     bool isOnBattery() const { return onBattery_; }
     bool hasBattery() const { return hasBattery_; }
-    int getBatteryPercent() const { return percent_; }
     uint8_t getPercentage() const { return static_cast<uint8_t>(percent_); }
     uint16_t getVoltageMillivolts() const { return static_cast<uint16_t>(voltage_ * 1000.0f); }
-    float getBatteryVoltage() const { return voltage_; }
-    bool isCharging() const { return charging_; }
-    bool isLow() const { return percent_ < 20; }
     bool isCritical() const { return criticalOverrideEnabled_ ? criticalOverrideValue_ : percent_ < 5; }
     bool criticalProtectionRequired() const { return onBattery_ && isCritical(); }
     void update() { ++updateCalls; }
@@ -79,7 +75,6 @@ public:
         criticalOverrideEnabled_ = false;
     }
     void setVoltage(float v) { voltage_ = v; }
-    void setCharging(bool c) { charging_ = c; }
     void setCritical(bool critical) {
         criticalOverrideEnabled_ = true;
         criticalOverrideValue_ = critical;
@@ -95,7 +90,6 @@ public:
         hasBattery_ = false;
         percent_ = 100;
         voltage_ = 4.2f;
-        charging_ = false;
         criticalOverrideEnabled_ = false;
         criticalOverrideValue_ = false;
         updateCalls = 0;
@@ -137,7 +131,6 @@ private:
     bool hasBattery_ = false;
     int percent_ = 100;
     float voltage_ = 4.2f;
-    bool charging_ = false;
     bool criticalOverrideEnabled_ = false;
     bool criticalOverrideValue_ = false;
     bool criticalAfterRefreshEnabled_ = false;

@@ -36,7 +36,6 @@ struct VolumeFadeAction {
 
 class VolumeFadeModule {
 public:
-    bool tracking = false;
     int processCalls = 0;
     int setBaselineHintCalls = 0;
     VolumeFadeContext lastContext{};
@@ -47,7 +46,6 @@ public:
     bool activeVolumeOverride = false;
     
     void reset() {
-        tracking = false;
         processCalls = 0;
         setBaselineHintCalls = 0;
         lastContext = VolumeFadeContext{};
@@ -61,12 +59,10 @@ public:
     void noteRestoreSent(uint32_t, uint32_t) {}
     bool observeVolumeOwnership(const VolumeFadeContext&) { return false; }
 
-    bool isTracking() const { return tracking; }
     bool hasActiveVolumeOverride() const { return activeVolumeOverride; }
 
     bool releasesForPriority(uint16_t, bool) const { return false; }
     VolumeFadeAction releaseToSpeed(bool) {
-        tracking = false;
         return {};
     }
 

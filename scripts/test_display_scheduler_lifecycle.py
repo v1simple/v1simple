@@ -7,23 +7,13 @@ painters are real. Hardware observations, persistence admission and unrelated
 loop phases are scripted; this proves transfer requests, not physical pixels.
 """
 from pathlib import Path
-import os
-import shlex
-import shutil
 import subprocess
 import tempfile
 
+from native_fixture import between, cxx
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/display_scheduler/scheduler.cpp"
-
-
-def between(source: str, start: str, end: str) -> str:
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise AssertionError(f"Missing or ambiguous boundary: {start!r}, {end!r}")
-    first, last = source.index(start), source.index(end)
-    if first >= last:
-        raise AssertionError("Source boundaries reversed")
-    return source[first:last]
 
 
 def build_and_run(build: Path, orchestration_source: str | None = None) -> None:
@@ -51,7 +41,7 @@ def build_and_run(build: Path, orchestration_source: str | None = None) -> None:
     # Keep the actual acquisition/scheduling gates; quiet effects remain scripted.
     orchestration += source[source.index("void DisplayOrchestrationModule::processEarly("):]
     (build / "orchestration.inc").write_text(orchestration, encoding="utf-8")
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     deps = ROOT / ".pio/libdeps/native-sanitized"
     includes = [build, ROOT, ROOT / "src", ROOT / "include", ROOT / "test/mocks",
                 deps / "Unity/src", deps / "ArduinoJson/src"]

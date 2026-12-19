@@ -24,20 +24,10 @@ import shutil
 import subprocess
 import tempfile
 
+from native_fixture import function
+
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def function(source: str, marker: str) -> str:
-    if source.count(marker) != 1:
-        raise AssertionError(f"expected one production owner: {marker}")
-    begin = source.index(marker)
-    end = source.index("{", begin) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[begin:end]
 
 
 @lru_cache(maxsize=None)

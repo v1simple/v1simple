@@ -12,22 +12,13 @@ store, then carry unavailable-password metadata through the browser editor.
 """
 from pathlib import Path
 import os
-import shlex
-import shutil
 import subprocess
 import tempfile
 
+from native_fixture import between, cxx
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/settings_runtime_recovery"
-
-
-def between(source: str, start: str, end: str) -> str:
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise AssertionError(f"Missing or ambiguous runtime boundary: {start!r}, {end!r}")
-    first, last = source.index(start), source.index(end)
-    if first >= last:
-        raise AssertionError("Runtime boundaries reversed")
-    return source[first:last]
 
 
 def build_and_run(build: Path) -> None:
@@ -64,7 +55,7 @@ def build_and_run(build: Path) -> None:
     bootstrap += between(maintenance, "void MaintenanceRuntime::initializeStorageAndProfiles()",
                          "void MaintenanceRuntime::start(")
     (build / "persistent_bootstrap_adapters.inc").write_text(bootstrap, encoding="utf-8")
-    compiler = shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    compiler = cxx()
     deps = ROOT / ".pio/libdeps/native-sanitized"
     includes = [build, ROOT, ROOT / "src", ROOT / "include", ROOT / "test/mocks",
                 deps / "Unity/src", deps / "ArduinoJson/src"]

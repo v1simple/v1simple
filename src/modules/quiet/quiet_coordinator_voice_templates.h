@@ -4,26 +4,13 @@
 
 template <typename SpeedMuteLike>
 void QuietCoordinatorModule::applyVoicePresentation(VoiceContext& voiceCtx, const SpeedMuteLike* speedMute,
-                                                    const bool hasRenderablePriority, const uint8_t priorityBand) {
+                                                    bool hasAlert) {
     syncCommittedState();
-
-    presentation_.voiceSuppressed = false;
+    // Speed suppression applies to every band, including an accepted job
+    // whose original alert has already cleared from the display.
+    const bool speedSuppressed = hasAlert && speedMute && speedMute->getSettings().voice &&
+                                 speedMute->getState().muteActive;
+    voiceCtx.isSuppressed = inTheBoxSuppressVoice_ || speedSuppressed;
+    presentation_.voiceSuppressed = voiceCtx.isSuppressed;
     presentation_.voiceAllowVolZeroBypass = false;
-    voiceCtx.isSuppressed = false;
-
-    if (inTheBoxSuppressVoice_) {
-        voiceCtx.isSuppressed = true;
-        presentation_.voiceSuppressed = true;
-    }
-
-    if (!voiceCtx.isSuppressed && speedMute) {
-        const auto& smSettings = speedMute->getSettings();
-        const auto& smState = speedMute->getState();
-        if (smSettings.voice && smState.muteActive && hasRenderablePriority) {
-            voiceCtx.isSuppressed = true;
-            presentation_.voiceSuppressed = true;
-        }
-    }
-
-    (void)priorityBand;
 }

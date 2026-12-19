@@ -7,6 +7,9 @@
 #include "modules/speed_mute/speed_mute_module.h"
 
 namespace {
+constexpr uint32_t kRetryUnheardMs = 100;
+constexpr uint32_t kRetryUnavailableMs = 1000;
+
 bool pendingVoiceActionStillCurrent(const VoiceAction& action, const V1VoiceObservation& alerts) {
     const auto matches = [&](const AlertData& alert) {
         const bool isPhoto = alert.band == BAND_K && alert.photoType != 0;
@@ -67,41 +70,63 @@ AudioPlaybackResult submitVoicePlayback(const VoiceAction& action, const VoiceSe
 void VoicePlaybackCoordinator::begin(uint32_t currentEpisode) {
     voiceAlertLifetime_ = currentEpisode;
     awaitingDirectionTable_ = false;
-    pendingVoiceAction_ = VoiceAction{};
-    pendingVoicePriorityId_ = 0;
-    hasPendingVoiceAction_ = false;
-    awaitingVoicePlayback_ = false;
-    voiceRetryScheduled_ = false;
-    nextVoiceAttemptMs_ = 0;
+    phase_ = PlaybackPhase::Idle;
 }
 
-// Admission only reserves the worker. Voice dedup is committed once PCM can
-// have started (or a missing asset is known terminal).
-// Startup failure leaves this exact action unheard; current-frame validation
-// below decides whether it is still eligible for another attempt.
 bool VoicePlaybackCoordinator::settleVoicePlayback(uint32_t nowMs) {
-    // A clear/new episode may discard selection while the worker still owns
-    // this receipt. Cancellation is not acknowledged until cleanup finishes.
+    // Even after an encounter clears, wait for worker cleanup before reusing
+    // the receipt. A late completion cannot commit history to a new encounter.
     if (voicePlaybackReceipt_.isOwned()) return false;
-    if (!awaitingVoicePlayback_) return true;
+    if (phase_ != PlaybackPhase::AwaitingReceipt) return true;
+
     const auto state = voicePlaybackReceipt_.state.load();
-    awaitingVoicePlayback_ = false;
-    if (state == AudioPlaybackReceipt::State::CancelledBeforeStart) {
-        // Unheard, not terminally missing: select from current policy/alerts
-        // when suppression lifts, without committing stale content or dedup.
-        hasPendingVoiceAction_ = false;
-        voiceRetryScheduled_ = false;
-        nextVoiceAttemptMs_ = 0;
-    } else if (state == AudioPlaybackReceipt::State::FailedBeforeStart) {
-        voiceRetryScheduled_ = true;
-        nextVoiceAttemptMs_ = nowMs + VOICE_RETRY_INTERVAL_MS;
+    if (state == AudioPlaybackReceipt::State::FailedBeforeStart) {
+        phase_ = PlaybackPhase::RetryAction;
+        nextVoiceAttemptMs_ = nowMs + kRetryUnheardMs;
     } else {
-        voice_->commitAction(pendingVoiceAction_, voiceAcceptedAtMs_);
-        hasPendingVoiceAction_ = false;
-        voiceRetryScheduled_ = false;
-        nextVoiceAttemptMs_ = 0;
+        // Started or a confirmed missing clip settles the action. Cancellation
+        // leaves it unheard and eligible for selection when suppression lifts.
+        if (state != AudioPlaybackReceipt::State::CancelledBeforeStart) {
+            voice_->commitAction(pendingVoiceAction_, voiceAcceptedAtMs_);
+        }
+        phase_ = PlaybackPhase::Idle;
     }
     return true;
+}
+
+bool VoicePlaybackCoordinator::retryDue(const V1VoiceObservation& alerts, uint32_t priorityId, uint32_t nowMs) {
+    if (phase_ == PlaybackPhase::Idle) return true;
+    // Busy/startup failure tracks a particular row. An unavailable submission
+    // backs off the priority as a whole. Neither should delay a new priority.
+    const bool sameTarget = pendingVoicePriorityId_ == priorityId &&
+        (phase_ == PlaybackPhase::RetryPriority || pendingVoiceActionStillCurrent(pendingVoiceAction_, alerts));
+    if (sameTarget && static_cast<int32_t>(nowMs - nextVoiceAttemptMs_) < 0) return false;
+
+    // Re-select from the live frame, including current mute, count and direction.
+    phase_ = PlaybackPhase::Idle;
+    return true;
+}
+
+void VoicePlaybackCoordinator::submit(const VoiceAction& action, const VoiceSettings& settings,
+                                      uint32_t priorityId, uint32_t nowMs) {
+    pendingVoicePriorityId_ = priorityId;
+    switch (playback_.submit(action, settings, voicePlaybackReceipt_)) {
+    case AudioPlaybackResult::Accepted:
+        pendingVoiceAction_ = action;
+        phase_ = PlaybackPhase::AwaitingReceipt;
+        voiceAcceptedAtMs_ = nowMs;
+        (void)settleVoicePlayback(nowMs); // The worker may already have finished.
+        break;
+    case AudioPlaybackResult::Busy:
+        pendingVoiceAction_ = action;
+        phase_ = PlaybackPhase::RetryAction;
+        nextVoiceAttemptMs_ = nowMs + kRetryUnheardMs;
+        break;
+    case AudioPlaybackResult::Unavailable:
+        phase_ = PlaybackPhase::RetryPriority;
+        nextVoiceAttemptMs_ = nowMs + kRetryUnavailableMs;
+        break;
+    }
 }
 
 void VoicePlaybackCoordinator::servicePendingCancellation() {
@@ -115,31 +140,28 @@ void VoicePlaybackCoordinator::servicePendingCancellation() {
     if (quiet_) {
         // The accepted job itself supplies alert content, even after the live
         // table clears. Speed suppression must still apply to that job.
-        quiet_->applyVoicePresentation(ctx, speedMute_, true, pendingVoiceAction_.sourceBand);
+        quiet_->applyVoicePresentation(ctx, speedMute_, /*hasAlert=*/true);
     }
     if (voice_->isContextSuppressed(ctx)) {
         (void)voicePlaybackReceipt_.requestCancellation();
     }
 }
 
-void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& observation, const VoiceSettings& settingsRef, uint32_t nowMs) {
+void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& observation,
+                                                    const VoiceSettings& settings, uint32_t nowMs) {
     servicePendingCancellation();
-    const V1VoiceObservation& v1Alerts = observation;
     // A queue drain can clear and reopen an encounter before we see its idle
     // frame. Re-arm voice from the parser's episode boundary, including an
     // identical frequency, without resetting cooldown on ordinary row updates.
     const uint32_t lifetime = observation.episode;
     const bool episodeChanged = lifetime != voiceAlertLifetime_;
     voiceAlertLifetime_ = lifetime;
-    if (episodeChanged || v1Alerts.count == 0) {
+    if (episodeChanged || observation.count == 0) {
         awaitingDirectionTable_ = false;
-        awaitingVoicePlayback_ = false;
-        hasPendingVoiceAction_ = false;
-        voiceRetryScheduled_ = false;
-        nextVoiceAttemptMs_ = 0;
+        phase_ = PlaybackPhase::Idle;
         voice_->clearAllState();
     }
-    if (v1Alerts.count == 0) {
+    if (observation.count == 0) {
         return;
     }
 
@@ -153,9 +175,9 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     }
 
     VoiceContext voiceCtx;
-    voiceCtx.alerts = v1Alerts.alerts.data();
-    voiceCtx.alertCount = v1Alerts.count;
-    voiceCtx.priority = v1Alerts.hasPriority ? &v1Alerts.priority : nullptr;
+    voiceCtx.alerts = observation.alerts.data();
+    voiceCtx.alertCount = observation.count;
+    voiceCtx.priority = observation.hasPriority ? &observation.priority : nullptr;
     voiceCtx.isMuted = observation.muted;
     voiceCtx.isSoftMuted = observation.softMuted;
     voiceCtx.isProxyConnected = observation.proxyConnected;
@@ -167,65 +189,18 @@ void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& ob
     if (!settleVoicePlayback(nowMs)) return;
 
     if (quiet_) {
-        quiet_->applyVoicePresentation(voiceCtx, speedMute_, v1Alerts.hasPriority,
-                                       v1Alerts.hasPriority ? v1Alerts.priority.band : BAND_NONE);
+        quiet_->applyVoicePresentation(voiceCtx, speedMute_, observation.hasPriority);
     }
 
-    const uint32_t priorityId =
-        v1Alerts.hasPriority ? VoiceModule::makeAlertId(
-                                  v1Alerts.priority.band, static_cast<uint16_t>(v1Alerts.priority.frequency),
-                                  v1Alerts.priority.band == BAND_K && v1Alerts.priority.photoType != 0)
-                            : 0;
-    // Retry delays belong to the priority that triggered the attempt. A brief
-    // new priority (such as laser over radar) can end before that delay expires.
-    if ((voiceRetryScheduled_ && pendingVoicePriorityId_ != priorityId) ||
-        (hasPendingVoiceAction_ && !pendingVoiceActionStillCurrent(pendingVoiceAction_, v1Alerts))) {
-        hasPendingVoiceAction_ = false;
-        voiceRetryScheduled_ = false;
-        nextVoiceAttemptMs_ = 0;
-    }
-    // Zero is a valid retry deadline at millis() wrap, not an unarmed timer.
-    if (voiceRetryScheduled_ && static_cast<int32_t>(nowMs - nextVoiceAttemptMs_) < 0) {
-        return;
-    }
-    voiceRetryScheduled_ = false;
+    const auto& priority = observation.priority;
+    const uint32_t priorityId = observation.hasPriority
+        ? VoiceModule::makeAlertId(priority.band, static_cast<uint16_t>(priority.frequency),
+                                   priority.band == BAND_K && priority.photoType != 0)
+        : 0;
+    if (!retryDue(observation, priorityId, nowMs)) return;
 
-    if (hasPendingVoiceAction_ && !voice_->canAnnounceContext(voiceCtx)) {
-        return; // Keep the unheard action eligible when current suppression lifts.
-    }
-
-    // Busy and FailedBeforeStart have not consumed voice state. Select again
-    // from this admission frame so counts, direction breakdowns and eligibility
-    // reflect the current table. Once Started, settleVoicePlayback commits the
-    // accepted action instead, so already-heard speech is never replayed.
-    hasPendingVoiceAction_ = false;
-    const VoiceAction voiceAction = voice_->selectObservedAction(voiceCtx);
-
-    if (awaitingDirectionTable_ && voiceAction.type == VoiceAction::Type::ANNOUNCE_DIRECTION) return;
-    if (!voiceAction.hasAction()) {
-        return;
-    }
-
-    const AudioPlaybackResult playbackResult = playback_.submit(voiceAction, settingsRef, voicePlaybackReceipt_);
-
-    pendingVoicePriorityId_ = priorityId;
-    if (playbackResult == AudioPlaybackResult::Accepted) {
-        pendingVoiceAction_ = voiceAction;
-        hasPendingVoiceAction_ = true;
-        awaitingVoicePlayback_ = true;
-        voiceAcceptedAtMs_ = nowMs;
-        (void)settleVoicePlayback(nowMs); // Also handles a worker that already finished.
-    } else if (playbackResult == AudioPlaybackResult::Busy) {
-        pendingVoiceAction_ = voiceAction;
-        hasPendingVoiceAction_ = true;
-        voiceRetryScheduled_ = true;
-        nextVoiceAttemptMs_ = nowMs + VOICE_RETRY_INTERVAL_MS;
-    } else {
-        // Missing/disabled audio is terminal for this attempt. Do not commit
-        // dedup state, but also do not let one unavailable clip starve newer
-        // current-frame decisions forever.
-        hasPendingVoiceAction_ = false;
-        voiceRetryScheduled_ = true;
-        nextVoiceAttemptMs_ = nowMs + 1000;
-    }
+    const VoiceAction action = voice_->selectObservedAction(voiceCtx);
+    if (!action.hasAction()) return;
+    if (awaitingDirectionTable_ && action.type == VoiceAction::Type::ANNOUNCE_DIRECTION) return;
+    submit(action, settings, priorityId, nowMs);
 }

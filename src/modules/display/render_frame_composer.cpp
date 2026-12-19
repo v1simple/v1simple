@@ -5,10 +5,6 @@
 
 namespace {
 
-bool isRenderableAlert(const AlertData& alert) {
-    return alert.isValid && alert.band != BAND_NONE && (alert.band == BAND_LASER || alert.frequency != 0);
-}
-
 bool alertsEquivalent(const AlertData& lhs, const AlertData& rhs) {
     return lhs.isValid == rhs.isValid && lhs.band == rhs.band && lhs.direction == rhs.direction &&
            lhs.frontStrength == rhs.frontStrength && lhs.rearStrength == rhs.rearStrength &&
@@ -62,7 +58,7 @@ AlertData firstRenderableFilteredAlert(const V1Snapshot& v1, bool suppressLaser)
         if (suppressLaser && alert.band == BAND_LASER) {
             continue;
         }
-        if (isRenderableAlert(alert)) {
+        if (alert.canPresentDetail()) {
             return alert;
         }
     }
@@ -109,7 +105,7 @@ RenderFrame RenderFrameComposer::compose(const V1Snapshot& v1, const AlpSnapshot
         (v1.hasRenderablePriority && (!suppressV1Laser || v1.priority.band != BAND_LASER))
             ? v1.priority
             : firstRenderableFilteredAlert(v1, suppressV1Laser);
-    const bool hasFilteredPriority = isRenderableAlert(filteredPriority);
+    const bool hasFilteredPriority = filteredPriority.canPresentDetail();
 
     if (hasAlpLive) {
         frame.primaryKind = RenderFramePrimaryKind::ALP_LIVE;

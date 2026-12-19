@@ -1,6 +1,4 @@
 #include "../support/audio_worker_harness.h"
-#include "../../src/modules/display/render_frame_composer.cpp"
-#include "../../src/modules/voice/runtime_voice_observation.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>

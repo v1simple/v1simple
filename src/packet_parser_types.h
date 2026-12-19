@@ -41,6 +41,12 @@ struct AlertData {
           frontStrength(0), rearStrength(0), frequency(0), isValid(false), isPriority(false), isJunk(false),
           photoType(0), rawBandBits(0), isKu(false) {}
 
+    // Laser carries no frequency. A radar row without one may still be a
+    // secondary observation, but cannot supply the primary alert detail.
+    bool canPresentDetail() const {
+        return isValid && band != BAND_NONE && (band == BAND_LASER || frequency != 0);
+    }
+
     static AlertData create(Band b, Direction d, uint8_t front, uint8_t rear, uint32_t freq, bool valid = true,
                             bool priority = false) {
         AlertData a;

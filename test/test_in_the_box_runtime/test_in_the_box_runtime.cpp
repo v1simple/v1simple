@@ -458,7 +458,7 @@ void test_box_audio_actions_preserve_speed_volume_and_never_bypass_real_mute() {
     VoiceContext voice;
     voice.isSoftMuted = true;
     voice.mainVolume = 0;
-    module.applyVoicePresentation(voice, &speedMute, true, BAND_K);
+    module.applyVoicePresentation(voice, &speedMute, true);
     TEST_ASSERT_TRUE(voice.isSuppressed);
     TEST_ASSERT_TRUE(voice.isSoftMuted);
     TEST_ASSERT_EQUAL_UINT8(0, voice.mainVolume);
@@ -468,7 +468,7 @@ void test_box_audio_actions_preserve_speed_volume_and_never_bypass_real_mute() {
     TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
     TEST_ASSERT_TRUE(module.getPresentationState().speedVolZeroActive);
-    module.applyVoicePresentation(voice, &speedMute, true, BAND_K);
+    module.applyVoicePresentation(voice, &speedMute, true);
     TEST_ASSERT_TRUE(voice.isSuppressed);
     TEST_ASSERT_TRUE(voice.isSoftMuted);
     TEST_ASSERT_FALSE(module.getPresentationState().voiceAllowVolZeroBypass);

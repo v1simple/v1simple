@@ -619,38 +619,13 @@ bool PacketParser::parseAlertData(const uint8_t* payload, size_t length, uint32_
         // 1) Per-row aux0 bit7 (matches AndroidESPLibrary2 AlertData::isPriority())
         // 2) First usable alert
         // 3) Entry 0 as last-resort safety fallback
-        auto isUsableAlert = [this](int idx) -> bool {
-            if (idx < 0 || idx >= static_cast<int>(alertCount_))
-                return false;
-            const AlertData& a = alerts_[static_cast<size_t>(idx)];
-            if (!a.isValid || a.band == BAND_NONE)
-                return false;
-            if (a.band != BAND_LASER && a.frequency == 0)
-                return false;
-            return true;
-        };
-
-        int priorityFromRowFlag = -1;
-        for (size_t i = 0; i < alertCount_; ++i) {
-            if (alerts_[i].isPriority) {
-                priorityFromRowFlag = static_cast<int>(i);
-                break;
-            }
+        const auto first = alerts_.begin();
+        const auto end = first + alertCount_;
+        auto priority = std::find_if(first, end, [](const AlertData& row) { return row.isPriority; });
+        if (priority == end || !priority->canPresentDetail()) {
+            priority = std::find_if(first, end, [](const AlertData& row) { return row.canPresentDetail(); });
         }
-        int priorityIdx = priorityFromRowFlag;
-        if (!isUsableAlert(priorityIdx)) {
-            priorityIdx = -1;
-            for (size_t i = 0; i < alertCount_; ++i) {
-                if (isUsableAlert(static_cast<int>(i))) {
-                    priorityIdx = static_cast<int>(i);
-                    break;
-                }
-            }
-        }
-        if (priorityIdx < 0) {
-            priorityIdx = 0;
-        }
-
+        const auto priorityIdx = priority == end ? 0 : static_cast<int>(priority - first);
         displayState_.v1PriorityIndex = priorityIdx;
         displayState_.priorityArrow = alerts_[priorityIdx].direction;
     }
@@ -705,21 +680,14 @@ AlertData PacketParser::getPriorityAlert() const {
 bool PacketParser::getRenderablePriorityAlert(AlertData& out) const {
     out = AlertData();
 
-    auto isRenderable = [](const AlertData& a) -> bool {
-        if (!a.isValid || a.band == BAND_NONE) {
-            return false;
-        }
-        return (a.band == BAND_LASER) || (a.frequency != 0);
-    };
-
     const AlertData priority = getPriorityAlert();
-    if (isRenderable(priority)) {
+    if (priority.canPresentDetail()) {
         out = priority;
         return true;
     }
 
     for (size_t i = 0; i < alertCount_; ++i) {
-        if (isRenderable(alerts_[i])) {
+        if (alerts_[i].canPresentDetail()) {
             out = alerts_[i];
             return true;
         }

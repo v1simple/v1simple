@@ -106,8 +106,7 @@ class QuietCoordinatorModule {
     template <typename VolumeFadeLike> bool executeVolumeFade(uint32_t nowMs, VolumeFadeLike* volumeFade);
 
     template <typename SpeedMuteLike>
-    void applyVoicePresentation(VoiceContext& voiceCtx, const SpeedMuteLike* speedMute, bool hasRenderablePriority,
-                                uint8_t priorityBand);
+    void applyVoicePresentation(VoiceContext& voiceCtx, const SpeedMuteLike* speedMute, bool hasAlert);
 
     const QuietDesiredState& getDesiredState() const { return desired_; }
     QuietCommittedState getCommittedState();

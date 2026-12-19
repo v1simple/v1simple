@@ -57,15 +57,17 @@ class VoicePlaybackCoordinator {
     uint32_t voiceAlertLifetime_ = 0;
     uint32_t mutedTableRevision_ = 0;
     bool awaitingDirectionTable_ = false;
+    // This phase belongs to the encounter. Only the worker receipt determines
+    // whether a previous encounter still owns the audio device.
+    enum class PlaybackPhase : uint8_t { Idle, AwaitingReceipt, RetryAction, RetryPriority };
+    PlaybackPhase phase_ = PlaybackPhase::Idle;
+    AudioPlaybackReceipt voicePlaybackReceipt_;
     VoiceAction pendingVoiceAction_{};
     uint32_t pendingVoicePriorityId_ = 0;
-    bool hasPendingVoiceAction_ = false;
-    AudioPlaybackReceipt voicePlaybackReceipt_;
-    bool awaitingVoicePlayback_ = false;
     uint32_t voiceAcceptedAtMs_ = 0;
-    bool voiceRetryScheduled_ = false;
     uint32_t nextVoiceAttemptMs_ = 0;
-    static constexpr uint32_t VOICE_RETRY_INTERVAL_MS = 100;
 
     bool settleVoicePlayback(uint32_t nowMs);
+    bool retryDue(const V1VoiceObservation& alerts, uint32_t priorityId, uint32_t nowMs);
+    void submit(const VoiceAction& action, const VoiceSettings& settings, uint32_t priorityId, uint32_t nowMs);
 };

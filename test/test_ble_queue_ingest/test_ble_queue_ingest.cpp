@@ -875,6 +875,34 @@ void test_parser_packet_queued_beyond_first_drain_retains_pre_command_ingress() 
     TEST_ASSERT_EQUAL_UINT32(commandBoundary, parser.parseIngressSequences[16]);
 }
 
+void test_user_settings_consume_budget_without_publishing_live_frames() {
+    beginQueue();
+    preview.running = true;
+    parser.hasAlertsFlag = true;
+    // Nine packets fit in the short stream. The eight settings replies use
+    // this pass's budget but must not wake the display or dismiss preview.
+    std::vector<uint8_t> batch;
+    for (uint8_t value = 1; value <= 8; ++value) {
+        const auto settings = makeCanonicalUserBytesFrame(value);
+        batch.insert(batch.end(), settings.begin(), settings.end());
+    }
+    const auto display = makeFrame(PACKET_ID_DISPLAY_DATA, 8, 0x00);
+    batch.insert(batch.end(), display.begin(), display.end());
+    TEST_ASSERT_TRUE(deliverRawNotify(batch.data(), batch.size(), kCharacteristic, kSession, 400));
+    queue.process();
+    TEST_ASSERT_EQUAL_INT(8, client.onUserBytesReceivedCalls);
+    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+    TEST_ASSERT_EQUAL_INT(0, power.onV1DataReceivedCalls);
+    TEST_ASSERT_TRUE(preview.running);
+
+    queue.process();
+    assertParsedPacket(0, display);
+    TEST_ASSERT_TRUE(queue.consumeParsedFlag());
+    TEST_ASSERT_EQUAL_INT(1, power.onV1DataReceivedCalls);
+    TEST_ASSERT_EQUAL_INT(1, preview.cancelCalls);
+    TEST_ASSERT_EQUAL_INT(8, client.onUserBytesReceivedCalls);
+}
+
 void test_user_response_queued_beyond_first_drain_retains_pre_request_ingress() {
     beginQueue();
     preview.running = true;
@@ -1053,6 +1081,7 @@ int main(int, char**) {
     RUN_TEST(test_session_reset_clears_notification_continuity_baseline);
     RUN_TEST(test_rejected_alert_frame_marks_stream_discontinuous);
     RUN_TEST(test_parser_packet_queued_beyond_first_drain_retains_pre_command_ingress);
+    RUN_TEST(test_user_settings_consume_budget_without_publishing_live_frames);
     RUN_TEST(test_user_response_queued_beyond_first_drain_retains_pre_request_ingress);
     RUN_TEST(test_sweep_capture_completion_is_response_order_independent);
     RUN_TEST(test_sweep_response_after_common_boundary_but_before_its_specific_request_is_ineligible);

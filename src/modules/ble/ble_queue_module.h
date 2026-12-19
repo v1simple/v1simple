@@ -131,10 +131,17 @@ class BleQueueModule {
     bool backpressureActive_ = false;
     uint32_t lastDequeuedIngressSequence_ = 0;
     bool pendingStreamDiscontinuity_ = false;
-    BleLogRateLimitState tooLargeWarningLog_;
     BleLogRateLimitState missingEndWarningLog_;
 
     Config config_;
+    static constexpr size_t BASE_PACKETS_PER_CYCLE = 8;
+    bool stageNotifications(uint32_t activeSessionGeneration);
+    size_t packetBudget(size_t availableBytes, size_t queueDepthSnapshot, bool previewActive) const;
+    bool parseStagedPackets(uint32_t activeSessionGeneration, size_t maxPacketsPerCycle, bool previewActive);
+    bool dispatchPacket(const uint8_t* packet, size_t size, uint32_t timestampMs,
+                        uint32_t ingressSequence, uint32_t activeSessionGeneration);
+    void reportSweepResponse(uint8_t packetId, bool parseOk);
+    bool freshSweepDefinitionsComplete() const;
     void refreshBackpressureState();
     bool appendRxBytes(const uint8_t* data, size_t length, uint32_t ingressSequence, uint32_t timestampMs,
                        bool beginsAfterDiscontinuity = false);

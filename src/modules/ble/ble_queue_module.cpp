@@ -45,7 +45,6 @@ bool BleQueueModule::begin(V1BLEClient* bleClient, PacketParser* parserPtr,
     backpressureActive_ = false;
     lastDequeuedIngressSequence_ = 0;
     pendingStreamDiscontinuity_ = false;
-    tooLargeWarningLog_ = BleLogRateLimitState{};
     missingEndWarningLog_ = BleLogRateLimitState{};
     sessionGeneration_.store(0, std::memory_order_relaxed);
     acceptNotifications_.store(false, std::memory_order_release);
@@ -412,19 +411,46 @@ void BleQueueModule::refreshBackpressureState() {
 }
 
 void BleQueueModule::process() {
-    bool previewActive = preview_ && preview_->isRunning();
-    UBaseType_t queueDepthBeforeDrain = 0;
+    const bool previewActive = preview_ && preview_->isRunning();
+    const uint32_t generation = sessionGeneration_.load(std::memory_order_acquire);
+    const size_t queueDepth = queueHandle_ ? uxQueueMessagesWaiting(queueHandle_) : 0;
+    const bool blockedOnCompleteLong = stageNotifications(generation);
+    if (ble_) ble_->processProxyQueue();
 
+    bool waitingForShortCompletion = false;
+    if (rxReadPos_ < rxBuffer_.size()) {
+        const size_t budget = packetBudget(rxBuffer_.size() - rxReadPos_, queueDepth, previewActive);
+        waitingForShortCompletion = parseStagedPackets(generation, budget, previewActive);
+    }
+
+    if (blockedOnCompleteLong && longRxComplete() && waitingForShortCompletion) {
+        // The short tail may be queued behind the next long notification.
+        // Abandon only this unfinished frame to break that circular wait;
+        // complete frames and parse-budget exhaustion never take this path.
+        markAlertStreamDiscontinuous();
+        clearRxState();
+        HealthCounters::recordInputDrop();
+    }
+
+    if (rxReadPos_ >= rxBuffer_.size()) {
+        clearRxState();
+        applyPendingDiscontinuityIfStreamDrained();
+    } else if (rxReadPos_ >= RX_COMPACT_THRESHOLD) {
+        compactRxState();
+    }
+
+    refreshBackpressureState();
+}
+
+// True only when a completed long frame prevents draining the next notification.
+bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
     BLEDataPacket pkt;
     // A valid notification can arrive exactly at millis rollover.
     const auto noteReceipt = [this](uint32_t timestamp) {
         receivedInSession_ = true;
         lastRxMillis_ = timestamp;
     };
-    bool blockedOnCompleteLong = false;
-    const uint32_t activeSessionGeneration = sessionGeneration_.load(std::memory_order_acquire);
     const bool sessionOpen = acceptNotifications_.load(std::memory_order_acquire);
-    queueDepthBeforeDrain = queueHandle_ ? uxQueueMessagesWaiting(queueHandle_) : 0;
 
     // A completed long packet may have been held while an older partial B2CE
     // stream was parsed. Once that stream is empty, publish the assembled ESP
@@ -451,8 +477,7 @@ void BleQueueModule::process() {
             // Consume staged short work first; an incomplete-frame circular
             // wait is resolved below before the next process() call resumes.
             if (longRxComplete()) {
-                blockedOnCompleteLong = true;
-                break;
+                return true;
             }
             bool beginsAfterDiscontinuity = ingressWouldBeDiscontinuous(pkt.ingressSequence) ||
                                             pendingStreamDiscontinuity_;
@@ -487,42 +512,19 @@ void BleQueueModule::process() {
         (void)xQueueReceive(queueHandle_, &pkt, 0);
         noteReceipt(pkt.tsMs);
     }
+    return false;
+}
 
-    if (ble_) {
-        ble_->processProxyQueue();
-    }
-
-    const uint32_t parseTimestampMs = lastRxMillis_;
-
-    if (rxReadPos_ >= rxBuffer_.size()) {
-        clearRxState();
-        applyPendingDiscontinuityIfStreamDrained();
-        refreshBackpressureState();
-        return;
-    }
-
-    size_t availableBytes = rxBuffer_.size() - rxReadPos_;
-    if (availableBytes == 0) {
-        refreshBackpressureState();
-        return;
-    }
-
-    const size_t MIN_HEADER_SIZE = 6;
-    const size_t MAX_PACKET_SIZE = 512;
-
+size_t BleQueueModule::packetBudget(size_t availableBytes, size_t queueDepthSnapshot, bool previewActive) const {
     // Adaptive drain budget: keep a low-latency baseline but accelerate when
     // queue/backlog indicates BLE ingest is falling behind.
-    static constexpr size_t BASE_PACKETS_PER_CYCLE = 8;
     static constexpr size_t MID_PACKETS_PER_CYCLE = 16;
     static constexpr size_t HIGH_PACKETS_PER_CYCLE = 24;
     static constexpr size_t MAX_PACKETS_PER_CYCLE = 32;
-    static constexpr uint32_t BASE_PARSE_BUDGET_US = 2500;
-    static constexpr uint32_t BURST_PARSE_BUDGET_US = 7000;
     static constexpr size_t MID_BACKLOG_BYTES = 192;
     static constexpr size_t HIGH_BACKLOG_BYTES = 320;
     static constexpr size_t MAX_BACKLOG_BYTES = 448;
 
-    const size_t queueDepthSnapshot = static_cast<size_t>(queueDepthBeforeDrain);
     const size_t queueHalfThreshold = std::max<size_t>(4, config_.queueDepth / 2);
     const size_t queueHighThreshold = std::max<size_t>(6, (config_.queueDepth * 3) / 4);
 
@@ -540,13 +542,21 @@ void BleQueueModule::process() {
         maxPacketsPerCycle = MID_PACKETS_PER_CYCLE;
     }
 
+    return maxPacketsPerCycle;
+}
+
+// True only when a partial short frame needs more bytes. Budget exhaustion
+// keeps all staged work for the next pass, even with a blocked long frame.
+bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t maxPacketsPerCycle, bool previewActive) {
+    constexpr size_t MIN_HEADER_SIZE = 6;
+    constexpr uint32_t BASE_PARSE_BUDGET_US = 2500;
+    constexpr uint32_t BURST_PARSE_BUDGET_US = 7000;
+    const uint32_t parseTimestampMs = lastRxMillis_;
     const uint32_t parseCycleStartUs = micros();
     const uint32_t parseBudgetUs =
         (maxPacketsPerCycle > BASE_PACKETS_PER_CYCLE) ? BURST_PARSE_BUDGET_US : BASE_PARSE_BUDGET_US;
     size_t packetsProcessedThisCycle = 0;
-    bool loggedTooLargeWarning = false;
     bool loggedMissingEndWarning = false;
-    bool waitingForShortCompletion = false;
     std::array<uint8_t, MAX_LONG_CHUNKS * MAX_LONG_CHUNK_PAYLOAD> longFrame;
 
     while (true) {
@@ -562,7 +572,7 @@ void BleQueueModule::process() {
         // before any newer short frame. Both sources share this loop's budget
         // and callbacks; no extra RX-buffer capacity is needed for the long one.
         const bool dispatchLong = longRxComplete() && rxReadPos_ >= longRx_.shortStreamEnd;
-        availableBytes = rxBuffer_.size() - rxReadPos_;
+        size_t availableBytes = rxBuffer_.size() - rxReadPos_;
         const uint8_t* dataBegin = rxBuffer_.data() + rxReadPos_;
         if (dispatchLong) {
             availableBytes = 0;
@@ -609,37 +619,25 @@ void BleQueueModule::process() {
             }
         }
         if (availableBytes < MIN_HEADER_SIZE) {
-            waitingForShortCompletion = true;
-            break;
+            return true;
         }
 
-        uint8_t lenField = dataBegin[4];
+        const uint8_t lenField = dataBegin[4];
         if (lenField == 0) {
             markAlertStreamDiscontinuous();
             rxReadPos_++;
             continue;
         }
 
-        size_t packetSize = 6 + lenField;
-        if (packetSize > MAX_PACKET_SIZE) {
-            if (!loggedTooLargeWarning) {
-                if (shouldLogBleConnectionEvent(tooLargeWarningLog_, parseTimestampMs, kBleResyncLogMinIntervalMs)) {
-                    Serial.printf("[BLE] WARN: BLE packet too large (%u bytes) - resyncing\n", (unsigned)packetSize);
-                }
-                loggedTooLargeWarning = true;
-            }
-            markAlertStreamDiscontinuous();
-            rxReadPos_++;
-            continue;
-        }
+        // The single-byte length bounds a frame to 261 bytes including framing.
+        const size_t packetSize = MIN_HEADER_SIZE + lenField;
         if (nextDiscontinuity < packetSize) {
             markAlertStreamDiscontinuous();
             rxReadPos_ += nextDiscontinuity;
             continue;
         }
         if (availableBytes < packetSize) {
-            waitingForShortCompletion = true;
-            break;
+            return true;
         }
         if (dataBegin[packetSize - 1] != ESP_PACKET_END) {
             if (!loggedMissingEndWarning) {
@@ -654,132 +652,23 @@ void BleQueueModule::process() {
         }
 
         const uint8_t* packetPtr = dataBegin;
-        const uint8_t packetId = packetPtr[3];
         const uint32_t packetIngressSequence =
             dispatchLong ? longRx_.firstIngressSequence : rxIngressSequences_[rxReadPos_];
         const uint32_t packetTimestampMs = dispatchLong ? longRx_.firstTimestampMs : rxTimestamps_[rxReadPos_];
         if (dispatchLong) {
             if (longRx_.streamDiscontinuity || pendingStreamDiscontinuity_) markAlertStreamDiscontinuous();
         }
-        const auto consumePacket = [&]() {
-            if (dispatchLong) {
-                pendingStreamDiscontinuity_ = false;
-                clearLongRxState();
-            } else {
-                rxReadPos_ += packetSize;
-            }
-            packetsProcessedThisCycle++;
-        };
-
-        // RESP_USER_BYTES has six settings bytes. Checksum-originator EAh uses
-        // PL=7; no-checksum E9h uses PL=6. Origin-qualified width validation
-        // prevents a truncated EAh frame's checksum from becoming byte six.
-        if (packetPtr[3] == PACKET_ID_RESP_USER_BYTES && ble_ &&
-            V1PacketFraming::hasCanonicalResponseEvidenceForDestination(packetPtr, packetSize, 6, 0xD6)) {
-            uint8_t userBytes[6];
-            memcpy(userBytes, &packetPtr[5], 6);
-            ble_->onUserBytesReceived(userBytes, packetIngressSequence);
-            consumePacket();
-            continue;
+        const bool parseOk = dispatchPacket(packetPtr, packetSize, packetTimestampMs,
+                                            packetIngressSequence, activeSessionGeneration);
+        // Every complete frame spends exactly one slot, including settings
+        // responses consumed outside the live parser and rejected replies.
+        if (dispatchLong) {
+            pendingStreamDiscontinuity_ = false;
+            clearLongRxState();
+        } else {
+            rxReadPos_ += packetSize;
         }
-
-        const bool sweepResponse = packetId == PACKET_ID_RESP_SWEEP_SECTIONS ||
-                                   packetId == PACKET_ID_RESP_MAX_SWEEP_INDEX ||
-                                   packetId == PACKET_ID_RESP_SWEEP_DEFINITION;
-        const bool eligibleSweepResponse = sweepResponse && ble_ &&
-            ble_->sessionSweepResponseEligible(packetId, packetIngressSequence);
-        if (sweepResponse && ble_ && ble_->sessionSweepIngressBoundary(packetId) != 0 &&
-            !eligibleSweepResponse) {
-            // A delayed pre-request frame must not mutate the current collector,
-            // even after its first fresh reply consumed the reset. Before a
-            // request exists for this response kind, retain passive parsing.
-            consumePacket();
-            continue;
-        }
-        if (eligibleSweepResponse && ble_->consumeSessionSweepParserReset(packetId)) {
-            if (packetId == PACKET_ID_RESP_SWEEP_SECTIONS) parser_->resetSweepSectionsObservation();
-            else if (packetId == PACKET_ID_RESP_MAX_SWEEP_INDEX) parser_->resetSweepMaxObservation();
-            else {
-                parser_->resetSweepDefinitionsObservation();
-                // Definitions are allowed to arrive before the response to
-                // the already-sent max request. Do not let a prior session's
-                // max collector constrain those fresh entries; the fresh max
-                // response will later validate the exact present set.
-                if (!ble_->hasSessionSweepMaxCapture()) parser_->resetSweepMaxObservation();
-            }
-        }
-        const uint32_t previousTable = parser_->alertTableRevision();
-        bool parseOk = parser_->parse(packetPtr, packetSize, packetTimestampMs, packetIngressSequence,
-                                      ble_ && ble_->receivedAfterPhoneAlertStop(packetIngressSequence));
-        if (parseOk && packetId == PACKET_ID_ALERT_DATA && ble_ && parser_->alertTableRevision() != previousTable)
-            ble_->onCompleteAlertTable(packetIngressSequence);
-        if (!parseOk && packetId == PACKET_ID_ALERT_DATA) {
-            markAlertStreamDiscontinuous();
-        }
-        if (parseOk && packetId == PACKET_ID_ALERT_DATA && ble_ &&
-            parser_->hasFreshAlertTable(packetTimestampMs)) {
-            // Gap handling above clears every partial table before post-loss
-            // rows enter the parser. Older queued publications remain visible,
-            // but cannot cross the callback's loss boundary and rearm audio.
-            ble_->qualifyV1AlertInput(activeSessionGeneration, packetIngressSequence);
-        }
-
-        if (parseOk && packetId == PACKET_ID_DISPLAY_DATA && ble_) {
-            ble_->onV1DisplayFlowControl(parser_->getDisplayState().timeSliceHoldoff);
-        }
-
-        if (parseOk && packetId == PACKET_ID_RESP_REQUEST_NOT_PROCESSED && ble_) {
-            ble_->onV1RequestNotProcessed(packetPtr[5], packetIngressSequence);
-        }
-        if (parseOk && packetId == PACKET_ID_INF_V1_BUSY && ble_) {
-            const size_t checksumBytes = packetPtr[2] == 0xEA ? 1u : 0u;
-            if (static_cast<size_t>(packetPtr[4]) >= checksumBytes) {
-                const size_t busyCount = static_cast<size_t>(packetPtr[4]) - checksumBytes;
-                ble_->onV1Busy(&packetPtr[5], busyCount);
-            }
-        }
-
-        if (parseOk && packetId == PACKET_ID_RESP_VERSION && ble_) {
-            const DisplayState& state = parser_->getDisplayState();
-            if (state.hasV1Version) {
-                ble_->onV1FirmwareVersionReceived(state.v1FirmwareVersion);
-            }
-        }
-        if (parseOk && packetId == PACKET_ID_RESP_ALL_VOLUME && ble_ && parser_->getDisplayState().hasSavedVolume) {
-            ble_->onAllVolumeReceived(packetIngressSequence);
-        }
-        if (eligibleSweepResponse) {
-            const auto freshDefinitionsComplete = [this]() {
-                const auto& maximum = parser_->sweepMaxObservation();
-                if (!ble_->hasSessionSweepMaxCapture() || !maximum.available ||
-                    maximum.poisoned || maximum.maxIndex >= 64) return false;
-                const uint64_t required = maximum.maxIndex == 63
-                    ? UINT64_MAX : ((uint64_t{1} << (maximum.maxIndex + 1u)) - 1u);
-                const auto& definitions = parser_->sweepDefinitionsObservation();
-                if (definitions.poisoned || definitions.presentMask != required) return false;
-                // A definitions retry keeps the old parser table until its
-                // first fresh row arrives. A queued fresh max response must
-                // not requalify that table and release the stable callback.
-                for (uint8_t index = 0; index <= maximum.maxIndex; ++index) {
-                    if (!ble_->sessionSweepResponseEligible(
-                            PACKET_ID_RESP_SWEEP_DEFINITION, definitions.ingressSequences[index])) return false;
-                }
-                return true;
-            };
-            if (packetId == PACKET_ID_RESP_SWEEP_SECTIONS) {
-                const auto& sections = parser_->sweepSectionsObservation();
-                ble_->onSweepSectionsReceived(parseOk && !sections.poisoned && sections.complete);
-            } else if (packetId == PACKET_ID_RESP_MAX_SWEEP_INDEX) {
-                const auto& maximum = parser_->sweepMaxObservation();
-                const bool captured = parseOk && maximum.available && !maximum.poisoned;
-                ble_->onSweepMaxReceived(captured);
-                ble_->onSweepDefinitionsReceived(captured && freshDefinitionsComplete());
-            } else if (packetId == PACKET_ID_RESP_SWEEP_DEFINITION) {
-                ble_->onSweepDefinitionsReceived(parseOk && freshDefinitionsComplete());
-            }
-        }
-
-        consumePacket();
+        ++packetsProcessedThisCycle;
 
         if (parseOk) {
             if (power_) {
@@ -796,22 +685,121 @@ void BleQueueModule::process() {
             hadSuccessfulParse_ = true;
         }
     }
+    return false;
+}
 
-    if (blockedOnCompleteLong && longRxComplete() && waitingForShortCompletion) {
-        // The short tail may be queued behind the next long notification.
-        // Abandon only this unfinished frame to break that circular wait;
-        // complete frames and parse-budget exhaustion never take this path.
+// A true result authorizes power, preview and display effects. A settings-only
+// reply can complete its own capture without authorizing those effects.
+bool BleQueueModule::dispatchPacket(const uint8_t* packetPtr, size_t packetSize, uint32_t packetTimestampMs,
+                                    uint32_t packetIngressSequence, uint32_t activeSessionGeneration) {
+    const uint8_t packetId = packetPtr[3];
+    // RESP_USER_BYTES has six settings bytes. Checksum-originator EAh uses
+    // PL=7; no-checksum E9h uses PL=6. Origin-qualified width validation
+    // prevents a truncated EAh frame's checksum from becoming byte six.
+    if (packetId == PACKET_ID_RESP_USER_BYTES && ble_ &&
+        V1PacketFraming::hasCanonicalResponseEvidenceForDestination(packetPtr, packetSize, 6, 0xD6)) {
+        uint8_t userBytes[6];
+        memcpy(userBytes, &packetPtr[5], 6);
+        ble_->onUserBytesReceived(userBytes, packetIngressSequence);
+        return false;
+    }
+
+    const bool sweepResponse = packetId == PACKET_ID_RESP_SWEEP_SECTIONS ||
+                               packetId == PACKET_ID_RESP_MAX_SWEEP_INDEX ||
+                               packetId == PACKET_ID_RESP_SWEEP_DEFINITION;
+    const bool eligibleSweepResponse = sweepResponse && ble_ &&
+        ble_->sessionSweepResponseEligible(packetId, packetIngressSequence);
+    if (sweepResponse && ble_ && ble_->sessionSweepIngressBoundary(packetId) != 0 &&
+        !eligibleSweepResponse) {
+        // A delayed pre-request frame must not mutate the current collector,
+        // even after its first fresh reply consumed the reset. Before a
+        // request exists for this response kind, retain passive parsing.
+        return false;
+    }
+    if (eligibleSweepResponse && ble_->consumeSessionSweepParserReset(packetId)) {
+        if (packetId == PACKET_ID_RESP_SWEEP_SECTIONS) parser_->resetSweepSectionsObservation();
+        else if (packetId == PACKET_ID_RESP_MAX_SWEEP_INDEX) parser_->resetSweepMaxObservation();
+        else {
+            parser_->resetSweepDefinitionsObservation();
+            // Definitions are allowed to arrive before the response to
+            // the already-sent max request. Do not let a prior session's
+            // max collector constrain those fresh entries; the fresh max
+            // response will later validate the exact present set.
+            if (!ble_->hasSessionSweepMaxCapture()) parser_->resetSweepMaxObservation();
+        }
+    }
+    const uint32_t previousTable = parser_->alertTableRevision();
+    const bool parseOk = parser_->parse(packetPtr, packetSize, packetTimestampMs, packetIngressSequence,
+                                  ble_ && ble_->receivedAfterPhoneAlertStop(packetIngressSequence));
+    if (parseOk && packetId == PACKET_ID_ALERT_DATA && ble_ && parser_->alertTableRevision() != previousTable)
+        ble_->onCompleteAlertTable(packetIngressSequence);
+    if (!parseOk && packetId == PACKET_ID_ALERT_DATA) {
         markAlertStreamDiscontinuous();
-        clearRxState();
-        HealthCounters::recordInputDrop();
+    }
+    if (parseOk && packetId == PACKET_ID_ALERT_DATA && ble_ &&
+        parser_->hasFreshAlertTable(packetTimestampMs)) {
+        // Gap handling above clears every partial table before post-loss
+        // rows enter the parser. Older queued publications remain visible,
+        // but cannot cross the callback's loss boundary and rearm audio.
+        ble_->qualifyV1AlertInput(activeSessionGeneration, packetIngressSequence);
     }
 
-    if (rxReadPos_ >= rxBuffer_.size()) {
-        clearRxState();
-        applyPendingDiscontinuityIfStreamDrained();
-    } else if (rxReadPos_ >= RX_COMPACT_THRESHOLD) {
-        compactRxState();
+    if (parseOk && packetId == PACKET_ID_DISPLAY_DATA && ble_) {
+        ble_->onV1DisplayFlowControl(parser_->getDisplayState().timeSliceHoldoff);
     }
 
-    refreshBackpressureState();
+    if (parseOk && packetId == PACKET_ID_RESP_REQUEST_NOT_PROCESSED && ble_) {
+        ble_->onV1RequestNotProcessed(packetPtr[5], packetIngressSequence);
+    }
+    if (parseOk && packetId == PACKET_ID_INF_V1_BUSY && ble_) {
+        const size_t checksumBytes = packetPtr[2] == 0xEA ? 1u : 0u;
+        if (static_cast<size_t>(packetPtr[4]) >= checksumBytes) {
+            const size_t busyCount = static_cast<size_t>(packetPtr[4]) - checksumBytes;
+            ble_->onV1Busy(&packetPtr[5], busyCount);
+        }
+    }
+
+    if (parseOk && packetId == PACKET_ID_RESP_VERSION && ble_) {
+        const DisplayState& state = parser_->getDisplayState();
+        if (state.hasV1Version) {
+            ble_->onV1FirmwareVersionReceived(state.v1FirmwareVersion);
+        }
+    }
+    if (parseOk && packetId == PACKET_ID_RESP_ALL_VOLUME && ble_ && parser_->getDisplayState().hasSavedVolume) {
+        ble_->onAllVolumeReceived(packetIngressSequence);
+    }
+    if (eligibleSweepResponse) reportSweepResponse(packetId, parseOk);
+    return parseOk;
+}
+
+void BleQueueModule::reportSweepResponse(uint8_t packetId, bool parseOk) {
+    if (packetId == PACKET_ID_RESP_SWEEP_SECTIONS) {
+        const auto& sections = parser_->sweepSectionsObservation();
+        ble_->onSweepSectionsReceived(parseOk && !sections.poisoned && sections.complete);
+    } else if (packetId == PACKET_ID_RESP_MAX_SWEEP_INDEX) {
+        const auto& maximum = parser_->sweepMaxObservation();
+        const bool captured = parseOk && maximum.available && !maximum.poisoned;
+        ble_->onSweepMaxReceived(captured);
+        ble_->onSweepDefinitionsReceived(captured && freshSweepDefinitionsComplete());
+    } else if (packetId == PACKET_ID_RESP_SWEEP_DEFINITION) {
+        ble_->onSweepDefinitionsReceived(parseOk && freshSweepDefinitionsComplete());
+    }
+}
+
+bool BleQueueModule::freshSweepDefinitionsComplete() const {
+    const auto& maximum = parser_->sweepMaxObservation();
+    if (!ble_->hasSessionSweepMaxCapture() || !maximum.available ||
+        maximum.poisoned || maximum.maxIndex >= 64) return false;
+    const uint64_t required = maximum.maxIndex == 63
+        ? UINT64_MAX : ((uint64_t{1} << (maximum.maxIndex + 1u)) - 1u);
+    const auto& definitions = parser_->sweepDefinitionsObservation();
+    if (definitions.poisoned || definitions.presentMask != required) return false;
+    // A definitions retry keeps the old parser table until its
+    // first fresh row arrives. A queued fresh max response must
+    // not requalify that table and release the stable callback.
+    for (uint8_t index = 0; index <= maximum.maxIndex; ++index) {
+        if (!ble_->sessionSweepResponseEligible(
+                PACKET_ID_RESP_SWEEP_DEFINITION, definitions.ingressSequences[index])) return false;
+    }
+    return true;
 }

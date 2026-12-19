@@ -121,7 +121,7 @@ void test_speed_volume_and_voice_honor_user_setting_for_ka() {
 
     VoiceContext ctx;
     ctx.mainVolume = 0;
-    module.applyVoicePresentation(ctx, &speedMute, true, BAND_KA);
+    module.applyVoicePresentation(ctx, &speedMute, true);
 
     TEST_ASSERT_TRUE(ctx.isSuppressed);
     TEST_ASSERT_TRUE(module.getPresentationState().voiceSuppressed);
@@ -177,7 +177,7 @@ void test_voice_presentation_does_not_bypass_real_mute_for_speed_override_withou
     ctx.isSoftMuted = true;
     ctx.mainVolume = 0;
 
-    module.applyVoicePresentation(ctx, &speedMute, true, BAND_KA);
+    module.applyVoicePresentation(ctx, &speedMute, true);
 
     TEST_ASSERT_TRUE(ctx.isMuted);
     TEST_ASSERT_TRUE(ctx.isSoftMuted);

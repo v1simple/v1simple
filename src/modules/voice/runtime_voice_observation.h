@@ -7,10 +7,6 @@
 // rebuild its V1 rows independently from parser state (notably during ALP).
 static_assert(RenderFrame::MAX_CARDS + 1 == 16, "voice observation matches the bounded presentation rows");
 
-inline bool isRenderableVoiceAlert(const AlertData& alert) {
-    return alert.isValid && alert.band != BAND_NONE && (alert.band == BAND_LASER || alert.frequency != 0);
-}
-
 inline V1VoiceObservation makeV1VoiceObservation(const RenderFrame& frame, uint32_t episode, bool proxyConnected) {
     V1VoiceObservation result;
     result.episode = episode;
@@ -33,7 +29,7 @@ inline V1VoiceObservation makeV1VoiceObservation(const RenderFrame& frame, uint3
             break;
         }
         result.alerts[result.count++] = card.v1Alert;
-        if (!result.hasPriority && isRenderableVoiceAlert(card.v1Alert)) {
+        if (!result.hasPriority && card.v1Alert.canPresentDetail()) {
             result.hasPriority = true;
             result.priority = card.v1Alert;
         }
@@ -41,7 +37,7 @@ inline V1VoiceObservation makeV1VoiceObservation(const RenderFrame& frame, uint3
         // speaker decision. Keep card order; use the first renderable fallback
         // only when no flagged renderable row exists.
         if (!frameCarriesV1Primary && !foundFlaggedRenderablePriority && card.v1Alert.isPriority &&
-            isRenderableVoiceAlert(card.v1Alert)) {
+            card.v1Alert.canPresentDetail()) {
             result.hasPriority = true;
             result.priority = card.v1Alert;
             foundFlaggedRenderablePriority = true;

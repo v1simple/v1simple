@@ -6,6 +6,8 @@ Only one mode runs at a time.
 - **[Drive](../../src/drive_runtime.cpp)** receives detector reports, selects speed, applies audio rules and updates the display.
 - **[Maintenance](../../src/maintenance_runtime.cpp)** serves the [web interface](../../interface/src/routes) and handles settings and profile changes.
 
+When a phone connects, the Dashboard’s **Proxy display label** replaces **PROXY**. Disconnect to see the profile name.
+
 ## Follow a change
 
 | Task | Start here | Check with |

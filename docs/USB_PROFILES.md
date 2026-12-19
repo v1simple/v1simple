@@ -1,65 +1,44 @@
 # USB profile backup and restore
 
-USB backup and restore cover v1simple’s profiles and three Auto-Push slots. Save changes local data. Apply and Auto-Push program the detector.
+Back up the profiles and three Auto-Push slots stored on V1Simple. USB excludes credentials, other settings and detector records. **Save** edits the local profile. **Apply** and **Auto-Push** can program the detector.
+
+## Back up
+
+Close serial monitors. Use firmware with `V1USB1` and bench Python or Python 3 with `pyserial==3.5`. For multiple boards, put `--port DEVICE` before the command.
 
 ```sh
 ./profiles.sh status
 ./profiles.sh backup .artifacts/usb-profiles/original.json
-./profiles.sh set-slot 1 --persistence 2
+```
+
+Keep the export private. Choose a new filename each time. Bulk transfers use Maintenance and return to the starting mode. **Alerts stop during Maintenance and reboots.** Use `--stay-maintenance` before the command to stay parked. Run `./profiles.sh normal` to return to Drive.
+
+## Restore or edit
+
+**Restore replaces all profiles and slots. Profiles missing from the file are removed.** The tool saves a backup first and prints its path. `load` does the same as `restore`.
+
+```sh
 ./profiles.sh restore .artifacts/usb-profiles/original.json
 ```
 
-CLI slots **0, 1, 2** match WebUI slots **1, 2, 3**. The example changes only Slot 2’s persistence (2 seconds, range **0–5**).
+CLI slots **0, 1, 2** match dashboard slots **1, 2, 3**. For example, `./profiles.sh set-slot 1 --persistence 2` sets dashboard slot 2 to two seconds (range 0–5). It also backs up before editing.
 
-| Command | Result |
+| Result | Meaning |
 | --- | --- |
-| `backup FILE` | Creates a private (0600), byte-exact export. |
-| `load FILE` or `restore FILE` | Replaces the catalog and all slots, removing profiles absent from the file. |
-| `set-slot`, `load`, `restore` | Backs up under `.artifacts/usb-profiles/` and prints the path first. Override with `--backup-before FILE`. Existing files and symlinks are protected. |
-| `maintenance` / `normal` | Maintenance ends Drive alerts through reboot and parked work. Older firmware waits for idle. `normal` resumes Drive. |
-
-Bulk commands return to the starting mode. Busy Drive work can delay or refuse automatic Maintenance entry. To stay parked, put `--stay-maintenance` before the command. Mode changes verify new boot and firmware identity. Current Drive also requires `driveReady`.
-
-Close serial monitors. With multiple devices use `./profiles.sh --port DEVICE status`. Requires `V1USB1` firmware and bench Python or Python 3 with `pyserial==3.5`.
-
-## Reading the result
-
-Transfers verify offsets and CRC. `readback_verified` confirms the entire stored bundle. `normal_consumer_verified` checks active slot, persistence and Auto-Push enabled after return to Drive. It stays false in Maintenance. `backup_pending` means the storage commit succeeded with SD backup deferred.
+| `readback_verified` | The complete stored bundle matches. |
+| `normal_consumer_verified` | Drive confirmed active slot, persistence and Auto-Push state. This stays false in Maintenance. |
+| `backup_pending` | Storage committed. SD backup is still pending. |
 
 ## Upgrading existing device data
 
-Keep existing profiles. Boot migrates schemas 1–3 to 4, preserving profiles, slot presentation, Auto-Push state and explicit detector choices. Distinct legacy slot choices get separate profiles. Interrupted migration recovers or retries.
+Update client and firmware together. Boot migrates profile schemas 1–3 to 4, separating distinct legacy slot choices. The client reads USB v1–5 and writes v5.
 
-| USB bundle | Restore behavior |
-| --- | --- |
-| v1 | Moves slot-owned detector choices into profiles. |
-| v2–3 | Use the imported profiles’ volume and dark-mode policies. These bundles omitted slot overrides. |
-| v4–5 | Preserve each override flag and value, including zero volume and explicit dark-mode off. |
-| v1–4 | Use standard In-the-Box frequency edges with every mute/unmute action off. |
-| v5 (current) | Carries schema-4 profiles with independent `inTheBox` app audio policy, with per-band actions and six independent, inclusive MHz boxes. Detector settings retain their schema-3 meaning. Detector custom sweeps are separate. |
+- **v1** moves detector choices from slots into profiles.
+- **v2–3** use profile volume and dark mode. **v4–5** keep explicit slot overrides, including zero volume and dark mode off.
+- **v5** includes [In-the-Box audio rules](behavior/IN_THE_BOX.md). Older bundles default those actions off. Applied detector policies stay separate. Apply a profile with actions off to disable them.
 
-Update firmware and client together. The client validates v1–5 and sends v5. Older clients reject v5 exports, older firmware rejects v5 replacements. USB excludes credentials, unrelated settings and detector records. HTTP/SD v24 adds the proxy display label, v23 preserves profile definitions and v21–22 restore complete catalogs with inactive In-the-Box defaults. Detector addresses retain their last successfully applied policy. Applying all actions off disables it.
+**Limits** — 10 profiles, 128 KiB per bundle. Names, descriptions and slot labels allow 64, 4096 and 20 UTF-8 bytes respectively. Above ten profiles, remove unused entries in Maintenance and restart. Existing slots remain available.
 
-A bundle holds **10 profiles, 128 KiB**. UTF-8 byte limits are 64 for profile names, 4096 for descriptions and 20 for slot display names. SD case comparison applies on both stores (`École` and `école` collide). Keep both stores connected for case-only replacements. Conflicts block recovery and preserve both copies.
+Names differing only in case can collide. Keep both stores connected for case-only replacements. Conflicts preserve both copies and block recovery.
 
-Above ten profiles, delete unused entries in Maintenance and restart. Existing Auto-Push slots remain available. New saves, full export/import, migration and live Apply require the catalog to fit.
-
-## How a replacement works
-
-The [host](../scripts/usb_profiles.py) edits a complete export. A persistence
-change touches only `slots[n].alertPersist`. The [protocol](../src/usb_profile_protocol.cpp)
-accepts bulk writes in Maintenance, checks sequential offsets, length and CRC,
-and replays the last identical reply so a commit retry applies once.
-
-The [document reader](../src/usb_profile_document.cpp) checks the whole catalog
-and all three slots before [restore](../src/settings_backup_doc.cpp) replaces
-them together. Compare all fields after reload, keeping slot order. The catalog
-can arrive in a different order.
-
-An enabled volume override needs both values in 0–9. Disabled uses 255/255.
-[Auto-Push](../src/modules/auto_push/auto_push_module.cpp) uses these values
-only when the profile requests temporary or saved volume. Enabled dark-mode
-override with `darkMode=false` turns the display on. Disabled also stores false.
-Direct Apply uses the profile’s own values.
-
-[Compatibility fixtures](../test/fixtures/usb_profiles/README.md) · [Storage recovery](behavior/RUNTIME_RECOVERY.md) · [Host tests](../scripts/test_usb_profiles.py)
+[Host commands](../scripts/usb_profiles.py) · [USB protocol](../src/usb_profile_protocol.cpp) · [Bundle validation](../src/usb_profile_document.cpp) · [Compatibility fixtures](../test/fixtures/usb_profiles/README.md) · [Recovery](behavior/RUNTIME_RECOVERY.md)

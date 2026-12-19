@@ -98,6 +98,14 @@ deletion after recovery. [Bond startup](../../scripts/test_ble_bond_bootstrap.py
 
 Save sends edited settings only. An incomplete response keeps the draft.
 **Retry settings** reads current values without repeating a write.
+If a save or deletion loses its reply, read the current state before trying again.
+
+| Page | How to recover |
+| --- | --- |
+| Display | **Reload saved display settings** keeps later edits. |
+| Auto-Push | **Reload saved slots** before saving, changing the default or applying. |
+| Profiles | After an uncertain deletion, choose **Reload saved profiles**. For a changed profile, review the saved copy before editing again. |
+
 GPS, OBD and ALP use [independent readback state](../../interface/src/lib/features/settings/immediateConfig.svelte.js).
 The OBD adapter list has its own readiness check for rename and forget.
 

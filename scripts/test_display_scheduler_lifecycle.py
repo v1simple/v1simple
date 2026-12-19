@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from native_fixture import between, cxx
+from native_fixture import between, cxx, function
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/display_scheduler/scheduler.cpp"
@@ -31,9 +31,8 @@ def build_and_run(build: Path, orchestration_source: str | None = None) -> None:
     selection += between(source, "void DriveRuntime::processTapGesture(",
                          "void DriveRuntime::openBootReadyGate(")
     (build / "profile_cycle.inc").write_text(selection, encoding="utf-8")
-    first = source.index("void DriveRuntime::presentProfileIndicator(")
-    last = source.index("\n}\n", first) + 3
-    (build / "profile_presentation.inc").write_text(source[first:last], encoding="utf-8")
+    presentation = function(source, "void DriveRuntime::presentProfileIndicator(")
+    (build / "profile_presentation.inc").write_text(presentation + "\n", encoding="utf-8")
     source = orchestration_source or (ROOT / "src/modules/display/display_orchestration_module.cpp").read_text(
         encoding="utf-8")
     orchestration = between(source, "void DisplayOrchestrationModule::begin(",

@@ -19,12 +19,10 @@ import os
 from pathlib import Path
 import re
 import runpy
-import shlex
-import shutil
 import subprocess
 import tempfile
 
-from native_fixture import function
+from native_fixture import cxx, function
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1053,9 +1051,7 @@ def main() -> None:
                         help="exercise original network/idle behavior; expected to fail regression checks")
     args = parser.parse_args()
     replacements = production_sources(args.framework, args.baseline)
-    compiler = shlex.split(os.environ["CXX"]) if os.environ.get("CXX") else [
-        shutil.which("clang++") or shutil.which("c++") or "c++"
-    ]
+    compiler = cxx()
     source = HARNESS
     for name, value in replacements.items():
         source = source.replace(f"@{name}@", value)

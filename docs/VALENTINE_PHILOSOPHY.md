@@ -33,10 +33,14 @@ skips unchanged frames and forces a redraw on mode changes.
 startup traffic. A gun ID, LID deployment or eligible heartbeat can confirm a
 session. The runtime checks the boot window and mode before accepting a heartbeat.
 
-**Volume belongs to the driver.** Speed mute and volume fade respect the selected
-levels, including zero. A distinct new priority alert releases fade mute.
-Speed mute still applies below the configured threshold. [In-the-Box](behavior/IN_THE_BOX.md)
-can change detector mute while preserving alert visibility and volume settings.
+**Volume belongs to the driver.** Turning the detector volume during speed mute
+takes effect immediately. V1Simple keeps the new level when speed rises.
+A new priority alert releases a volume fade. [In-the-Box](behavior/IN_THE_BOX.md)
+can mute detector audio while keeping alerts visible.
+
+**Phone control.** While a phone app is connected through the proxy,
+V1Simple leaves mute and volume automation to the app and stops local
+announcements. Disconnect to return control to V1Simple.
 
 ## Sources
 

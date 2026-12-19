@@ -5,7 +5,8 @@ import shutil
 
 
 def cxx() -> list[str]:
-    return shlex.split(os.environ.get("CXX", "clang++" if shutil.which("clang++") else "c++"))
+    override = os.environ.get("CXX", "").strip()
+    return shlex.split(override) if override else [shutil.which("clang++") or "c++"]
 
 
 def function(source: str, signature: str) -> str:

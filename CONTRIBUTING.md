@@ -3,7 +3,7 @@
 Bug reports, documentation improvements, and code changes are welcome.
 
 - For setup or recovery, start with the [installation guide](docs/INSTALLATION.md).
-- For bugs and questions, use [GitHub Issues](https://github.com/v1simple/v1simple/issues).
+- [Report a bug or ask a question](https://github.com/v1simple/v1simple/issues). Include the Dashboard firmware version and board revision if known.
 - For vulnerabilities, use the [private security report form](https://github.com/v1simple/v1simple/security/advisories/new). See the [security policy](SECURITY.md).
 - Follow the [code of conduct](CODE_OF_CONDUCT.md).
 

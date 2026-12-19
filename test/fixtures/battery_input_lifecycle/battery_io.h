@@ -63,10 +63,6 @@ Hardware& hardware() { static Hardware h; return h; }
 }
 constexpr uint16_t kShutdownReadbackTimeoutMs = 50;
 constexpr uint32_t kPowerButtonReleaseWaitMs = 1500, kBootButtonReleaseWaitMs = 250;
-#ifdef LEGACY_GPIO_CLASSIFIER
-constexpr battery_source_policy::Config kSourcePolicy{};
-constexpr uint8_t kBootClassificationRounds = 2;
-#endif
 bool BatteryManager::initADC() { adc1_handle = adcAvailable ? reinterpret_cast<void*>(1) : nullptr; return adcAvailable; }
 bool BatteryManager::initTCA9554() { return true; }
 bool BatteryManager::latchPowerOn() { latchIsLow = !bootLatchVerified; return bootLatchVerified; }

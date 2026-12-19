@@ -4,13 +4,11 @@
 from pathlib import Path
 import ast
 import re
-import os
-import shlex
-import shutil
 import subprocess
 import tempfile
 import unittest
 
+from native_fixture import between, cxx
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTES = ROOT / "src" / "wifi_routes.cpp"
@@ -27,16 +25,14 @@ def write_boundary_sources(root: Path, out: Path) -> None:
     manager = (root / "src/wifi_manager.h").read_text(encoding="utf-8")
     routes = (root / "src/wifi_routes.cpp").read_text(encoding="utf-8")
     lifecycle = (root / "src/wifi_manager_lifecycle.cpp").read_text(encoding="utf-8")
-    declaration_start = manager.index("    template <MaintenanceWriteRoutes::Id id, typename Handler>")
-    declaration_end = manager.index("    static const char* maintenanceApiWriteHeader();", declaration_start)
-    (out / "registration_declarations.inc").write_text(manager[declaration_start:declaration_end], encoding="utf-8")
-    implementation_start = routes.index("const char* WiFiManager::maintenanceApiWriteHeader()")
-    implementation_end = routes.index("bool WiFiManager::setupWebServer()", implementation_start)
-    rate_start = lifecycle.index("bool WiFiManager::checkRateLimit()")
-    rate_end = lifecycle.index("// Web activity tracking", rate_start)
-    (out / "registration_implementations.inc").write_text(
-        routes[implementation_start:implementation_end] + lifecycle[rate_start:rate_end], encoding="utf-8")
-    setup = routes[implementation_end:]
+    declarations = between(manager, "    template <MaintenanceWriteRoutes::Id id, typename Handler>",
+                           "    static const char* maintenanceApiWriteHeader();")
+    (out / "registration_declarations.inc").write_text(declarations, encoding="utf-8")
+    setup_signature = "bool WiFiManager::setupWebServer()"
+    wrappers = between(routes, "const char* WiFiManager::maintenanceApiWriteHeader()", setup_signature)
+    rate_limit = between(lifecycle, "bool WiFiManager::checkRateLimit()", "// Web activity tracking")
+    (out / "registration_implementations.inc").write_text(wrappers + rate_limit, encoding="utf-8")
+    setup = routes[routes.index(setup_signature):]
     if re.search(r"server_\.on\([^;]*HTTP_POST", setup, re.DOTALL):
         raise AssertionError("maintenance POST bypasses its typed registration boundary")
     calls = []
@@ -60,7 +56,7 @@ def write_boundary_sources(root: Path, out: Path) -> None:
 
 class MaintenanceIngressContractTest(unittest.TestCase):
     def test_actual_registration_and_socket_boundary(self) -> None:
-        compiler = shlex.split(os.environ.get("CXX", shutil.which("clang++") or "c++"))
+        compiler = cxx()
         fixture = ROOT / "test" / "fixtures" / "maintenance_ingress"
         with tempfile.TemporaryDirectory(prefix="maintenance-ingress-") as temporary:
             out = Path(temporary)

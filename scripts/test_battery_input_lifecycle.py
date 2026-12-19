@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/battery_input_lifecycle"
 
 
-def write_owners(build: Path, source_root: Path = ROOT) -> bool:
+def write_owners(build: Path, source_root: Path = ROOT) -> None:
     source = (source_root / "src/battery_manager.cpp").read_text()
     signatures = [
         "BatteryManager::BatteryManager()", "bool BatteryManager::begin()",
@@ -27,26 +27,15 @@ def write_owners(build: Path, source_root: Path = ROOT) -> bool:
         "void releaseBacklightSleepHoldAfterAbort()", "bool BatteryManager::enterDeepSleep(",
         "bool BatteryManager::powerOff()",
     ]
-    # Allows the identical input regression to run against the earlier source
-    # without changing the checkout or replacing the owning method under test.
-    previous_blanking = "static void blankPanelBacklightForSleepOrPowerOff()"
-    if previous_blanking in source:
-        signatures.insert(0, previous_blanking)
-    old_classifier = "battery_source_policy::Result BatteryManager::observeSourceRound("
-    if old_classifier in source:
-        signatures.append(old_classifier)
     (build / "battery_owners.inc").write_text("\n\n".join(function(source, s) for s in signatures))
-    return old_classifier in source
 
 
 def build_and_run(build: Path, source_root: Path = ROOT) -> None:
-    legacy_classifier = write_owners(build, source_root)
+    write_owners(build, source_root)
     compiler = cxx()
     includes = [build, source_root, source_root / "include", ROOT / "include", ROOT / "test/mocks"]
     flags = ["-std=c++17", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
              "-fno-omit-frame-pointer", "-g", *["-I" + str(p) for p in includes]]
-    if legacy_classifier:
-        flags.append("-DLEGACY_GPIO_CLASSIFIER")
     executable = build / "battery-input"
     subprocess.run(compiler + flags + [str(FIXTURE / "input.cpp"), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

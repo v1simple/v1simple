@@ -99,6 +99,7 @@ void QuietCoordinatorModule::resetVolumeState() {
     pendingSpeedVolRestoreMuteVol_ = 0;
     pendingSpeedVolRestoreLastRetryMs_ = 0;
     speedRestoreSent_ = false;
+    immediateRestoreSent_ = false;
     speedRestoreHintInvalidated_ = false;
     speedReleaseWaitMs_.reset();
     speedVolLastRetryMs_ = 0;
@@ -489,6 +490,7 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
             // canonical observation. Only subsequent choices may retire it.
             speedRestoreObservationSession_ = session;
             speedRestoreObservationIngress_ = ingress;
+            immediateRestoreSent_ = false;
             noteSpeedRestoreSent(session, ingress);
             speedVolBaselineUpdated_ = true;
         }
@@ -566,15 +568,22 @@ bool QuietCoordinatorModule::retryPendingSpeedVolRestore(const uint32_t nowMs) {
     // A deferred or accepted write is still owed until the canonical pair
     // converges. Time spent in protocol holdoff cannot release that ownership.
     if (!parser_->getDisplayState().hasVolumeData || !committed_.connected) return true;
-    if ((nowMs - pendingSpeedVolRestoreLastRetryMs_) < SPEED_VOL_RETRY_INTERVAL_MS) {
-        return true;
-    }
+    // A short write without response can finish before the next panel arrives.
+    // Keep the normal cadence for worker completion, rejection and failed sends.
+    const bool awaitingPanel = immediateRestoreSent_ && speedRestoreSent_ &&
+        speedRestoreSentSession_ == ble_->sessionGeneration() && !ble_->volumeWriteRejected(speedRestoreWriteRevision_);
+    const uint32_t interval = awaitingPanel ? SPEED_RESTORE_FEEDBACK_MS : SPEED_VOL_RETRY_INTERVAL_MS;
+    if (nowMs - pendingSpeedVolRestoreLastRetryMs_ >= interval) submitPendingSpeedRestore(nowMs);
+    return true;
+}
 
+void QuietCoordinatorModule::submitPendingSpeedRestore(uint32_t nowMs) {
     pendingSpeedVolRestoreLastRetryMs_ = nowMs;
     const uint32_t session = ble_->sessionGeneration();
-    if (sendVolume(QuietOwner::SpeedVolume, pendingSpeedVolRestoreVol_, pendingSpeedVolRestoreMuteVol_))
-        noteSpeedRestoreSent(session, ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume));
-    return true;
+    const bool harvesting = ble_->commandInFlight(V1CommandOwner::SpeedVolume);
+    const bool sent = sendVolume(QuietOwner::SpeedVolume, pendingSpeedVolRestoreVol_, pendingSpeedVolRestoreMuteVol_);
+    immediateRestoreSent_ = sent && !harvesting;
+    if (sent) noteSpeedRestoreSent(session, ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume));
 }
 
 void QuietCoordinatorModule::setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume) {

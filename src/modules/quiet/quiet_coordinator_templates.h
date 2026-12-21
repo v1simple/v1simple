@@ -186,13 +186,10 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
 
     if (!wantsActive && speedVolActive_) {
         setPendingSpeedRestore(speedVolSavedOriginal_, speedVolSavedMuteVol_);
-        const uint32_t session = ble_->sessionGeneration();
-        if (sendVolume(QuietOwner::SpeedVolume, speedVolSavedOriginal_, speedVolSavedMuteVol_))
-            noteSpeedRestoreSent(session, ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume));
+        submitPendingSpeedRestore(nowMs);
         if (volumeFade) {
             volumeFade->setBaselineHint(speedVolSavedOriginal_, speedVolSavedMuteVol_, nowMs);
         }
-        pendingSpeedVolRestoreLastRetryMs_ = nowMs;
         Serial.printf("[SpeedVol] RESTORE: -> %d\n", speedVolSavedOriginal_);
         speedVolActive_ = false;
         speedVolSavedOriginal_ = 0xFF;

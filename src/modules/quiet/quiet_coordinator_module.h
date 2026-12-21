@@ -120,6 +120,7 @@ class QuietCoordinatorModule {
     bool speedVolumeChangedByDriver();
     void setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume);
     void noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary);
+    void submitPendingSpeedRestore(uint32_t nowMs);
     void reconcilePendingSpeedRestore(bool allowConfirmation = true);
 
     template <typename SpeedMuteLike> void updateSpeedVolPresentation(const SpeedMuteLike* speedMute);
@@ -148,6 +149,7 @@ class QuietCoordinatorModule {
     uint8_t pendingSpeedVolRestoreMuteVol_ = 0;
     uint32_t pendingSpeedVolRestoreLastRetryMs_ = 0;
     bool speedRestoreSent_ = false;
+    bool immediateRestoreSent_ = false;
     uint32_t speedRestoreSentSession_ = 0;
     uint32_t speedRestoreSentIngress_ = 0;
     uint32_t speedRestoreObservationSession_ = 0;
@@ -204,4 +206,5 @@ class QuietCoordinatorModule {
     static constexpr uint32_t IN_THE_BOX_RETRY_MS = 100;
     static constexpr uint32_t FADE_RETRY_INTERVAL_MS = 25;
     static constexpr uint32_t SPEED_VOL_RETRY_INTERVAL_MS = 75;
+    static constexpr uint32_t SPEED_RESTORE_FEEDBACK_MS = 100;
 };

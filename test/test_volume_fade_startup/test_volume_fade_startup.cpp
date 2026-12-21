@@ -1550,6 +1550,24 @@ void pendingSpeedRestore() {
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
     TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
 }
+
+void test_same_detector_reconnect_keeps_normal_speed_restore_retry_interval() {
+    pendingSpeedRestore();
+    closeSession(2, 12010);
+    openSession(3, 12040);
+    volume(0, 2, 12050);
+    const int before = ble.setVolumeCalls;
+    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12074));
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12075));
+    TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    volume(6, 2, 12090);
+    TEST_ASSERT_FALSE(quiet.retryPendingSpeedVolRestore(12090));
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
 void test_speed_restore_respects_new_manual_zero() {
     pendingSpeedRestore();
     manualDisplayVolume(0, 4, 12100);
@@ -2005,6 +2023,7 @@ int main() {
     RUN_TEST(test_new_app_baseline_ignores_preceding_manual_observation_then_honors_later_choice);
     RUN_TEST(test_manual_speed_restore_retirement_discards_old_fade_hint_for_next_alert);
     RUN_TEST(test_speed_restore_accepts_fresh_canonical_pair_arriving_inside_send);
+    RUN_TEST(test_same_detector_reconnect_keeps_normal_speed_restore_retry_interval);
     RUN_TEST(test_speed_restore_respects_new_manual_zero);
     RUN_TEST(test_speed_restore_respects_new_manual_current_volume);
     RUN_TEST(test_speed_restore_respects_new_manual_all_volume);

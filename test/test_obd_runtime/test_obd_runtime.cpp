@@ -413,6 +413,33 @@ void test_disconnect_clears_speed_and_next_admitted_update_reconnects() {
     TEST_ASSERT_EQUAL_UINT32(2, fixture.runtime.getConnectCallCountForTest());
 }
 
+void test_saved_retry_waits_for_boot_and_detector_radio() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    fixture.runtime.setTestBleConnected(false);
+    fixture.runtime.onBleDisconnect(520);
+    fixture.advance();
+
+    // Even a due retry must yield until the detector has the radio settled.
+    auto expectBlocked = [&](bool& flag, bool blockedValue) {
+        const bool original = flag;
+        flag = blockedValue;
+        fixture.advance();
+        TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
+        TEST_ASSERT_EQUAL_UINT32(1, fixture.runtime.getConnectCallCountForTest());
+        flag = original;
+    };
+    expectBlocked(fixture.context.bootReady, false);
+    expectBlocked(fixture.context.v1Connected, false);
+    expectBlocked(fixture.context.bleScanIdle, false);
+    expectBlocked(fixture.context.v1ConnectInProgress, true);
+
+    fixture.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+    fixture.advance();
+    TEST_ASSERT_EQUAL_UINT32(2, fixture.runtime.getConnectCallCountForTest());
+}
+
 void test_old_session_response_queued_with_disconnect_cannot_seed_reconnect() {
     Fixture fixture;
     fixture.bootToPolling();
@@ -1140,8 +1167,77 @@ void test_cycle_valid_speed_and_later_no_data_recovery_controls() {
     TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.now).speedValid);
 }
 
+
+void test_saved_obd_returns_in_first_settled_window_after_both_links_drop() {
+    for (int order : {0, 1, 2}) {
+        CycleFixture f;
+        f.validSpeed = true;
+        f.runTo(10000);
+        TEST_ASSERT_TRUE(f.runtime.snapshot(f.now).speedValid);
+        if (order != 1) f.v1Connected = false;
+        if (order == 0) f.runTo(10100);
+        f.runtime.setTestBleConnected(false);
+        f.runtime.onBleDisconnect(520);
+        if (order == 1) f.runTo(10100);
+        f.v1Connected = false;
+        f.runTo(20000);
+        TEST_ASSERT_EQUAL_UINT32(1, f.runtime.getConnectCallCountForTest());
+        f.v1Connected = true;
+        f.step();
+        TEST_ASSERT_EQUAL(CycleState::V1_SETTLING, f.coordinator.state());
+        TEST_ASSERT_EQUAL_UINT32(1, f.runtime.getConnectCallCountForTest());
+        f.runTo(24000);
+        TEST_ASSERT_TRUE(f.runtime.snapshot(f.now).speedValid);
+        TEST_ASSERT_EQUAL_UINT32(2, f.runtime.getConnectCallCountForTest());
+        TEST_ASSERT_EQUAL_UINT32(0, f.runtime.getStartScanCallCountForTest());
+    }
+}
+
+void test_disconnect_event_is_retired_only_before_new_dispatch() {
+    Fixture f;
+    f.bootToPolling();
+    f.runtime.cancelPendingConnect();
+    f.runtime.transportDisconnectPending_ = true;
+    f.runtime.onBleDisconnect(534);
+    f.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, f.runtime.getState());
+    TEST_ASSERT_EQUAL_UINT32(1, f.runtime.getConnectCallCountForTest());
+    f.runtime.transportDisconnectPending_ = false;
+    f.advance();
+    f.advance();
+    TEST_ASSERT_EQUAL_UINT32(2, f.runtime.getConnectCallCountForTest());
+    TEST_ASSERT_EQUAL_UINT32(0, f.runtime.snapshot(f.nowMs).connectFailures);
+    f.runtime.onBleDisconnect(520);
+    f.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, f.runtime.getState());
+    TEST_ASSERT_EQUAL_UINT32(1, f.runtime.snapshot(f.nowMs).connectFailures);
+}
+
+void test_link_lost_on_settling_boundary_still_gets_one_saved_attempt() {
+    CycleFixture f;
+    f.validSpeed = true;
+    f.runTo(10000);
+    f.v1Connected = false;
+    f.runTo(20000);
+    f.v1Connected = true;
+    f.step();
+    TEST_ASSERT_EQUAL(CycleState::V1_SETTLING, f.coordinator.state());
+    // The coordinator snapshots POLLING before the runtime drains the loss.
+    f.runtime.setTestBleConnected(false);
+    f.runtime.onBleDisconnect(520);
+    f.step();
+    TEST_ASSERT_EQUAL(CycleState::OBD_SCAN, f.coordinator.state());
+    TEST_ASSERT_FALSE(f.runtime.snapshot(f.now).speedValid);
+    f.runTo(23000);
+    TEST_ASSERT_EQUAL_UINT32(2, f.runtime.getConnectCallCountForTest());
+    TEST_ASSERT_TRUE(f.runtime.snapshot(f.now).speedValid);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_saved_obd_returns_in_first_settled_window_after_both_links_drop);
+    RUN_TEST(test_disconnect_event_is_retired_only_before_new_dispatch);
+    RUN_TEST(test_link_lost_on_settling_boundary_still_gets_one_saved_attempt);
     RUN_TEST(test_cancelled_pair_candidate_cannot_reconnect_or_qualify_after_late_completion);
     RUN_TEST(test_initial_no_data_recovers_without_cancelling_established_obd);
     RUN_TEST(test_initial_no_data_recovers_after_ecu_idle_under_cycle_retry_policy);
@@ -1164,6 +1260,7 @@ int main() {
     RUN_TEST(test_write_completion_at_exact_rollover_enters_bounded_response_timeout);
     RUN_TEST(test_partial_response_has_no_separate_parse_deadline_and_uses_response_timeout);
     RUN_TEST(test_disconnect_clears_speed_and_next_admitted_update_reconnects);
+    RUN_TEST(test_saved_retry_waits_for_boot_and_detector_radio);
     RUN_TEST(test_old_session_response_queued_with_disconnect_cannot_seed_reconnect);
     RUN_TEST(test_poll_due_at_millis_zero_waits_for_full_interval);
     RUN_TEST(test_obd_expiry_hands_off_to_valid_gps_only_and_reacquires_obd);

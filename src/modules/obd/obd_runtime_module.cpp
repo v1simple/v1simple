@@ -290,6 +290,9 @@ bool ObdRuntimeModule::reconcileProxyOwnership(uint32_t nowMs, bool proxyClientC
 }
 
 void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
+    // The previous link's disconnect fence has drained. Until dispatch
+    // there is no new CONNECT whose failure this callback could describe.
+    if (justEntered) bleDisconnected_ = false;
     if (bleDisconnected_) {
         handleConnectFailure(nowMs, ObdFailureReason::CONNECT_START, bleDisconnectReason_);
         return;
@@ -622,7 +625,9 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
         break;
 
     case ObdConnectionState::DISCONNECTED: {
-        updateDisconnected(nowMs, justEntered, bleScanIdle, v1ConnectInProgress, obdScanAllowed, obdRetryAllowed);
+        const bool retry = obdRetryAllowed && bootReady && v1Connected && bleScanIdle &&
+                           !v1ConnectInProgress && !manualScanPending_ && !scanRequested_;
+        updateDisconnected(nowMs, justEntered, bleScanIdle, v1ConnectInProgress, obdScanAllowed, retry);
         break;
     }
 

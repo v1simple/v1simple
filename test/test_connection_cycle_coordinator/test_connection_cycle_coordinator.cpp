@@ -382,8 +382,105 @@ void test_early_recovery_preserves_existing_verify_quiet_anchor() {
     TEST_ASSERT_TRUE(module.obdConnectAllowed());
 }
 
+
+void test_v1_return_respects_only_remaining_failed_attempt_delay() {
+    for (uint32_t backAt : {10000u, 30000u, 60000u}) {
+        ProviderProbe probe;
+        ConnectionCycleCoordinatorModule module;
+        module.begin(probe);
+        CycleContext ctx = connectedContext(0);
+        ctx.obdEnabled = ctx.obdSavedAddressValid = true;
+        enterPostV1Phase(module, ctx);
+        ctx.obdState = ObdConnectionState::CONNECTING;
+        ctx.nowMs = 601;
+        module.update(ctx);
+        ctx.obdState = ObdConnectionState::DISCONNECTED;
+        ctx.nowMs = 5601;
+        module.update(ctx);
+        ctx.v1GattConnected = false;
+        for (ctx.nowMs = 5700; ctx.nowMs < 5705; ++ctx.nowMs) module.update(ctx);
+        ctx.v1GattConnected = true;
+        ctx.v1LastEventMs = ctx.nowMs = backAt;
+        module.update(ctx);
+        ctx.nowMs += 500;
+        module.update(ctx);
+        TEST_ASSERT_EQUAL(CycleState::OBD_SCAN, module.state());
+        if (ctx.nowMs < 30601) {
+            TEST_ASSERT_FALSE(module.obdRetryAllowed(ctx.nowMs));
+            ctx.nowMs = 30600;
+            module.update(ctx);
+            TEST_ASSERT_FALSE(module.obdRetryAllowed(ctx.nowMs));
+            ctx.nowMs++;
+            module.update(ctx);
+        }
+        TEST_ASSERT_TRUE(module.obdRetryAllowed(ctx.nowMs));
+        module.recordObdRetryAttempt(ctx.nowMs);
+        TEST_ASSERT_FALSE(module.obdRetryAllowed(ctx.nowMs + 1));
+    }
+}
+
+
+void test_only_interrupted_polling_retry_gets_one_fresh_window() {
+    for (bool timedOut : {false, true}) {
+        ProviderProbe probe;
+        ConnectionCycleCoordinatorModule m;
+        m.begin(probe);
+        auto c = connectedContext(0);
+        c.obdEnabled = c.obdSavedAddressValid = true;
+        enterPostV1Phase(m, c);
+        c.obdState = ObdConnectionState::POLLING;
+        c.obdConnected = c.obdPollingLinkEstablished = c.obdHasValidSpeedSample = true;
+        for (c.nowMs = 601; c.nowMs <= 602; ++c.nowMs) m.update(c);
+        c.obdConnected = c.obdPollingLinkEstablished = c.obdHasValidSpeedSample = false;
+        c.obdState = ObdConnectionState::DISCONNECTED;
+        c.nowMs = 180000;
+        m.update(c);
+        TEST_ASSERT_TRUE(m.obdRetryAllowed(c.nowMs));
+        m.recordObdRetryAttempt(c.nowMs);
+        c.obdState = ObdConnectionState::CONNECTING;
+        m.update(c);
+        if (timedOut) {
+            c.nowMs += 5001;
+            c.obdState = ObdConnectionState::DISCONNECTED;
+            m.update(c);
+        }
+
+        auto stopAndReturn = [&]() {
+            c.v1GattConnected = false;
+            c.nowMs += 100;
+            m.update(c);
+            c.obdState = ObdConnectionState::DISCONNECTED;
+            for (int tick = 0; tick < 4; ++tick) {
+                ++c.nowMs;
+                m.update(c);
+                TEST_ASSERT_FALSE(m.obdRetryAllowed(c.nowMs));
+            }
+            c.v1GattConnected = true;
+            c.nowMs += 13000;
+            c.v1LastEventMs = c.nowMs;
+            m.update(c);
+            TEST_ASSERT_FALSE(m.obdRetryAllowed(c.nowMs));
+            c.nowMs += 500;
+            m.update(c);
+            TEST_ASSERT_EQUAL(CycleState::OBD_SCAN, m.state());
+        };
+        stopAndReturn();
+        TEST_ASSERT_EQUAL(!timedOut, m.obdRetryAllowed(c.nowMs));
+        if (!timedOut) {
+            m.recordObdRetryAttempt(c.nowMs);
+            c.obdState = ObdConnectionState::CONNECTING;
+            ++c.nowMs;
+            m.update(c);
+            stopAndReturn();
+            TEST_ASSERT_FALSE(m.obdRetryAllowed(c.nowMs));
+        }
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_only_interrupted_polling_retry_gets_one_fresh_window);
+    RUN_TEST(test_v1_return_respects_only_remaining_failed_attempt_delay);
     RUN_TEST(test_proxy_window_exits_directly_to_steady_without_wifi_dwell);
     RUN_TEST(test_obd_failure_reaches_steady_and_retry_keeps_original_attempt_anchor);
     RUN_TEST(test_obd_attempt_at_millis_zero_still_enables_bounded_retry);

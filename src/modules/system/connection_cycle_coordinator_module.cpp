@@ -83,6 +83,9 @@ void ConnectionCycleCoordinatorModule::reset() {
     totalTransitionCount_ = 0;
     lastObdAttemptMs_ = 0;
     obdAttemptRecorded_ = false;
+    previousObdPolling_ = false;
+    savedObdReturnWindow_ = false;
+    pollingRetryInProgress_ = false;
     teardownStepStartedMs_ = 0;
     teardownStep_ = TeardownStep::Idle;
     wasV1Connected_ = false;
@@ -109,9 +112,30 @@ void ConnectionCycleCoordinatorModule::update(const CycleContext& ctx) {
     const bool recoveredSettingsAdmission = recoveredSettingsAdmissionPending_;
     recoveredSettingsAdmissionPending_ = false;
 
+    // Only a previously established saved link earns a prompt return.
+    // A real attempt consumes it. Manual pairing and phone ownership supersede it.
+    const bool saved = ctx.obdEnabled && ctx.obdSavedAddressValid && !ctx.manualObdScanPending &&
+                       !ctx.proxyClientConnected;
+    if (!saved || ctx.obdState == ObdConnectionState::IDLE || ctx.obdState == ObdConnectionState::ECU_IDLE ||
+        ctx.obdState == ObdConnectionState::WAIT_BOOT || isObdConnectingState(ctx.obdState)) {
+        previousObdPolling_ = false;
+    } else if (ctx.obdPollingLinkEstablished) {
+        previousObdPolling_ = true;
+    }
+    if (!saved || ctx.obdState != ObdConnectionState::DISCONNECTED) savedObdReturnWindow_ = false;
+
+    // Retire the interrupted-retry opportunity on failure, success or a change of owner.
+    if (!saved || ctx.obdState != ObdConnectionState::CONNECTING) pollingRetryInProgress_ = false;
+
     const bool v1Connected = !wasV1Connected_ && ctx.v1GattConnected;
     const bool v1Dropped = wasV1Connected_ && !ctx.v1GattConnected;
     if (v1Dropped && state_ != CycleState::TEARDOWN && state_ != CycleState::SCAN_V1) {
+        // If V1 teardown cancels an ordinary reconnect, the adapter has
+        // not yet failed. Give it one attempt after V1 settles again.
+        if (pollingRetryInProgress_) {
+            previousObdPolling_ = true;
+            pollingRetryInProgress_ = false;
+        }
         enterTeardown(ctx.nowMs, ctx.obdPollingLinkEstablished && !ctx.proxyClientConnected);
         wasV1Connected_ = ctx.v1GattConnected;
         lastProxyClientConnected_ = ctx.proxyClientConnected;
@@ -163,6 +187,10 @@ void ConnectionCycleCoordinatorModule::update(const CycleContext& ctx) {
 
     case CycleState::V1_SETTLING:
         if (v1Settled) {
+            // Snapshot precedes callback drain. A polling link can already be
+            // down on this tick but only show DISCONNECTED on the next tick.
+            savedObdReturnWindow_ = saved && (ctx.obdState == ObdConnectionState::DISCONNECTED ||
+                (ctx.obdState == ObdConnectionState::POLLING && previousObdPolling_ && !ctx.obdPollingLinkEstablished));
             transitionTo(ctx.obdEnabled ? CycleState::OBD_SCAN : nextPostObdState(ctx), ctx.nowMs);
         }
         break;
@@ -234,9 +262,10 @@ bool ConnectionCycleCoordinatorModule::obdRetryAllowed(const uint32_t nowMs) con
     // Auto-retry only makes sense after this cycle has actually attempted OBD.
     // A mid-session OBD re-enable restores WAIT_BOOT/IDLE in the OBD runtime,
     // but does not seed retry cadence until the next coordinator-owned attempt.
-    return (state_ == CycleState::PROXY_OPEN || state_ == CycleState::STEADY) && wasV1Connected_ &&
-           !lastProxyClientConnected_ && obdAttemptRecorded_ &&
-           hasElapsed(nowMs, lastObdAttemptMs_, obdRetryIntervalMs_);
+    if (!wasV1Connected_ || lastProxyClientConnected_) return false;
+    const bool due = obdAttemptRecorded_ && hasElapsed(nowMs, lastObdAttemptMs_, obdRetryIntervalMs_);
+    if (state_ == CycleState::OBD_SCAN && savedObdReturnWindow_) return previousObdPolling_ || due;
+    return (state_ == CycleState::PROXY_OPEN || state_ == CycleState::STEADY) && due;
 }
 
 bool ConnectionCycleCoordinatorModule::proxyAdvertisingAllowed() const {
@@ -265,6 +294,10 @@ ObdBleArbitrationRequest ConnectionCycleCoordinatorModule::arbitrationRequest(bo
 }
 
 void ConnectionCycleCoordinatorModule::recordObdRetryAttempt(const uint32_t nowMs) {
+    // A return-window attempt must not grant itself another early retry.
+    pollingRetryInProgress_ = previousObdPolling_ && state_ == CycleState::STEADY;
+    previousObdPolling_ = false;
+    savedObdReturnWindow_ = false;
     lastObdAttemptMs_ = nowMs;
     obdAttemptRecorded_ = true;
 }
@@ -305,6 +338,9 @@ void ConnectionCycleCoordinatorModule::transitionTo(const CycleState newState, c
         break;
 
     case CycleState::OBD_SCAN:
+        // Reopening the window is not another attempted connection.
+        if (savedObdReturnWindow_ && obdAttemptRecorded_) break;
+        [[fallthrough]];
     case CycleState::OBD_CONNECT:
         lastObdAttemptMs_ = nowMs;
         obdAttemptRecorded_ = true;

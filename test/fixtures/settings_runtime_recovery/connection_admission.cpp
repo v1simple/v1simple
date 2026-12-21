@@ -139,8 +139,12 @@ void test_lost_obd_does_not_compete_with_v1_reconnection() {
     drive.ble_.connected = true;
     fixture.step();
     TEST_ASSERT_EQUAL(CycleState::V1_SETTLING, drive.connectionCycle_.state());
-    fixture.runTo(61000);
+    fixture.runTo(70000);
     TEST_ASSERT_EQUAL_UINT32(1, drive.obd_.getConnectCallCountForTest());
+    fixture.runTo(70002);
+    TEST_ASSERT_EQUAL_UINT32(2, drive.obd_.getConnectCallCountForTest());
+    fixture.runTo(72000);
+    TEST_ASSERT_TRUE(drive.obd_.snapshot(fixture.now).speedValid);
     TEST_ASSERT_EQUAL_UINT32(0, drive.obd_.getStartScanCallCountForTest());
 }
 

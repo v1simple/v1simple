@@ -28,6 +28,7 @@ void ObdRuntimeModule::transitionTo(ObdConnectionState newState, uint32_t nowMs)
         commitManualScanCandidate();
     }
     if (newState!=ObdConnectionState::CONNECTING) {
+        savedBootConnect_ = false;
         obdClientGrant().abandon(connectGrant_); connectGrant_={};
     }
     if (newState!=ObdConnectionState::SCANNING) {

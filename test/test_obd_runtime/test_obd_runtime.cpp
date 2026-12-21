@@ -278,6 +278,97 @@ void test_manual_scan_honors_persisted_minus_100_dbm_threshold() {
     TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
 }
 
+void test_saved_boot_does_not_start_after_radio_deadline() {
+    Fixture fixture;
+    fixture.begin();
+    fixture.update(10);
+    fixture.advance(5000);
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.runtime.getConnectCallCountForTest());
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
+    TEST_ASSERT_EQUAL(ObdFailureReason::CONNECT_START, fixture.runtime.snapshot(fixture.nowMs).lastFailure);
+}
+
+void test_saved_boot_accepts_late_link_without_another_attempt() {
+    Fixture fixture;
+    fixture.begin();
+    const uint32_t start = UINT32_MAX - 3000;
+    fixture.update(start);
+    fixture.runtime.deferNextTransportResultForTest();
+    fixture.advance();
+    TEST_ASSERT_EQUAL_UINT32(11999, fixture.runtime.pendingTransportTimeoutMs_);
+    fixture.runtime.completePendingTransportForTest(true, false);
+    fixture.advance();
+    fixture.update(start + 5000);
+    TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+    fixture.runtime.setTestBleConnected(true);
+    fixture.update(start + 11999);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCOVERING, fixture.runtime.getState());
+    TEST_ASSERT_EQUAL_UINT32(1, fixture.runtime.getConnectCallCountForTest());
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.runtime.snapshot(fixture.nowMs).connectFailures);
+}
+
+void test_saved_boot_timeout_is_bounded_and_does_not_extend_retry() {
+    Fixture fixture;
+    fixture.begin();
+    fixture.update(10);
+    fixture.advance();
+    fixture.advance();
+    fixture.update(10 + 11999);
+    TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+    fixture.update(10 + 12000);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
+    TEST_ASSERT_EQUAL(ObdFailureReason::CONNECT_TIMEOUT, fixture.runtime.snapshot(fixture.nowMs).lastFailure);
+    fixture.context.obdRetryAllowed = false;
+    fixture.advance(30000);
+    TEST_ASSERT_EQUAL_UINT32(1, fixture.runtime.getConnectCallCountForTest());
+    fixture.context.obdRetryAllowed = true;
+    fixture.advance();
+    const uint32_t retry = fixture.nowMs;
+    fixture.advance();
+    fixture.advance();
+    TEST_ASSERT_EQUAL_UINT32(2, fixture.runtime.getConnectCallCountForTest());
+    fixture.update(retry + 5000);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
+}
+
+void test_manual_pair_and_reenable_keep_normal_connect_deadline() {
+    for (bool manual : {true, false}) {
+        Fixture fixture;
+        fixture.begin();
+        if (manual) {
+            TEST_ASSERT_TRUE(fixture.runtime.requestManualPairScan(fixture.nowMs));
+            fixture.advance();
+            fixture.foundDuringScan(obd::DEVICE_NAME_CX, "A4:C1:38:00:33:44", -55);
+        } else {
+            fixture.runtime.setEnabled(false);
+            fixture.runtime.setEnabled(true);
+        }
+        fixture.advance();
+        const uint32_t start = fixture.nowMs;
+        fixture.advance();
+        fixture.advance();
+        TEST_ASSERT_EQUAL_UINT32(1, fixture.runtime.getConnectCallCountForTest());
+        fixture.update(start + 5000);
+        TEST_ASSERT_EQUAL(ObdFailureReason::CONNECT_TIMEOUT, fixture.runtime.snapshot(fixture.nowMs).lastFailure);
+        TEST_ASSERT_EQUAL(manual ? ObdConnectionState::IDLE : ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
+    }
+}
+
+void test_proxy_takes_ownership_during_saved_boot_connection() {
+    Fixture fixture;
+    fixture.begin();
+    fixture.update(10);
+    fixture.advance();
+    fixture.advance();
+    fixture.update(10 + 5500);
+    TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+    fixture.context.proxyClientConnected = true;
+    fixture.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, fixture.runtime.getState());
+    TEST_ASSERT_EQUAL_UINT32(1, fixture.runtime.getDisconnectCallCountForTest());
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.runtime.snapshot(fixture.nowMs).connectFailures);
+}
+
 void test_connection_timeout_disconnects_and_enters_retry_state() {
     Fixture fixture;
     fixture.begin();
@@ -1254,6 +1345,11 @@ int main() {
     RUN_TEST(test_previous_scan_or_controller_cannot_select_a_device);
     RUN_TEST(test_manual_scan_honors_persisted_minus_100_dbm_threshold);
     RUN_TEST(test_connection_timeout_disconnects_and_enters_retry_state);
+    RUN_TEST(test_saved_boot_does_not_start_after_radio_deadline);
+    RUN_TEST(test_saved_boot_accepts_late_link_without_another_attempt);
+    RUN_TEST(test_saved_boot_timeout_is_bounded_and_does_not_extend_retry);
+    RUN_TEST(test_manual_pair_and_reenable_keep_normal_connect_deadline);
+    RUN_TEST(test_proxy_takes_ownership_during_saved_boot_connection);
     RUN_TEST(test_discovery_transport_timeout_is_classified_as_discovery_failure);
     RUN_TEST(test_speed_command_transport_timeout_is_not_misreported_as_parse_failure);
     RUN_TEST(test_empty_response_retries_alternate_write_mode_then_times_out);

@@ -35,6 +35,7 @@ using ObdStringUtils::copyString;
 using ObdStringUtils::stringContainsCI;
 
 void ObdRuntimeModule::resetForBegin() {
+    savedBootConnect_ = false;
     state_ = ObdConnectionState::IDLE;
     stateEnteredMs_ = 0;
     stateEntryPending_ = false;
@@ -133,6 +134,7 @@ void ObdRuntimeModule::begin(ObdBleClient* bleClient, bool enabled, const char* 
     // transport task. Enable/manual-scan paths provision them when needed.
     if (savedAddress_[0] != '\0') {
         ensureRuntimeResources();
+        savedBootConnect_ = true;
         state_ = ObdConnectionState::WAIT_BOOT;
     }
 }
@@ -184,6 +186,7 @@ void ObdRuntimeModule::setEnabled(bool enabled) {
         readyTransportResult_ = {};
         bleDisconnected_ = false;
         clearSpeedState();
+        savedBootConnect_ = false;
         state_ = ObdConnectionState::IDLE;
         stateEnteredMs_ = 0;
         stateEntryPending_ = false;
@@ -306,13 +309,20 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
         return;
     }
 
+    const uint32_t elapsed = nowMs - stateEnteredMs_;
+    const uint32_t deadline = savedBootConnect_ ? obd::BOOT_CONNECT_TIMEOUT_MS : obd::CONNECT_TIMEOUT_MS;
     if (justEntered) {
+        // Waiting for the radio must not consume the extra time reserved for a live BLE attempt.
+        if (savedBootConnect_ && elapsed >= obd::CONNECT_TIMEOUT_MS) {
+            handleConnectFailure(nowMs, ObdFailureReason::CONNECT_START);
+            return;
+        }
         bleDisconnectReason_ = 0;
 #if !defined(UNIT_TEST) || defined(V1_LINKED_TEST_OBD_BLE_CLIENT)
         const auto ready=obdClientGrant().prepare(connectGrant_,RadioOwner::ObdDirect,connectAddress_[0]?connectAddress_:savedAddress_,connectAddress_[0]?connectAddrType_:savedAddrType_);
         obdClientGrant().pump();
         if (ready!=ClientScanGrant::Ready::Yes) {
-            if (ready==ClientScanGrant::Ready::Waiting && (nowMs-stateEnteredMs_)<obd::CONNECT_TIMEOUT_MS)
+            if (ready == ClientScanGrant::Ready::Waiting && elapsed < obd::CONNECT_TIMEOUT_MS)
                 stateEntryPending_=true;
             else handleConnectFailure(nowMs,ObdFailureReason::CONNECT_START);
             return;
@@ -320,7 +330,8 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
 #endif
         lastConnectStartMs_ = nowMs;
         const bool preferCachedAttributes = preferWarmReconnect_ && savedAddress_[0] != '\0';
-        if (!beginTransportRequest(ObdTransportOp::CONNECT, nowMs, obd::CONNECT_TIMEOUT_MS, nullptr, false,
+        const uint32_t timeoutMs = savedBootConnect_ ? deadline - elapsed : obd::CONNECT_TIMEOUT_MS;
+        if (!beginTransportRequest(ObdTransportOp::CONNECT, nowMs, timeoutMs, nullptr, false,
                                    preferCachedAttributes)) {
             handleConnectFailure(nowMs, ObdFailureReason::CONNECT_START);
             return;
@@ -339,7 +350,8 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
         return;
     }
 
-    if ((nowMs - stateEnteredMs_) >= obd::CONNECT_TIMEOUT_MS) {
+    // A stalled transport worker still has the ordinary five-second bound.
+    if (elapsed >= deadline || (transportRequestActive_ && elapsed >= obd::CONNECT_TIMEOUT_MS)) {
         clearTransportRequest();
         readyTransportResult_ = {};
         disconnectBle();
@@ -754,6 +766,7 @@ bool ObdRuntimeModule::requestManualPairScan(uint32_t nowMs) {
     clearManualScanState();
     manualScanPending_ = true;
     scanRequested_ = true;
+    savedBootConnect_ = false;
     state_ = ObdConnectionState::IDLE;
     stateEnteredMs_ = nowMs;
     stateEntryPending_ = false;
@@ -819,6 +832,7 @@ void ObdRuntimeModule::forgetDevice() {
     resetCommandState();
     bleDisconnected_ = false;
     repairedBondAddress_[0] = '\0';
+    savedBootConnect_ = false;
     state_ = ObdConnectionState::IDLE;
     stateEnteredMs_ = 0;
     stateEntryPending_ = false;

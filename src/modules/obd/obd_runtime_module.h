@@ -322,6 +322,7 @@ class ObdRuntimeModule {
     ObdConnectionState state_ = ObdConnectionState::IDLE;
     uint32_t stateEnteredMs_ = 0;
     bool stateEntryPending_ = false;
+    bool savedBootConnect_ = false;
     bool lastProxyAdvertising_ = false;
     bool lastProxyClientConnected_ = false;
     bool lastObdRetryAllowed_ = true;

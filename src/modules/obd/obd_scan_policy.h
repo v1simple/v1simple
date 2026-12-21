@@ -10,6 +10,8 @@ static constexpr const char* DEVICE_NAME_CX = "OBDLink CX";
 
 // ── Direct-connect (saved address) ──────────────────────────────
 static constexpr uint32_t CONNECT_TIMEOUT_MS = 5000;
+// Allow a saved adapter to finish powering up during the first automatic connection.
+static constexpr uint32_t BOOT_CONNECT_TIMEOUT_MS = 12000;
 static constexpr uint8_t MAX_DIRECT_CONNECT_FAILURES = 3;
 
 // ── Post-connect settle (DA14531 BLE 4.2 needs time before GATT) ─

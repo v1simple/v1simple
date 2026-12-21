@@ -969,6 +969,86 @@ void test_speed_restore_survives_long_holdoff_and_requires_complete_pair() {
     TEST_ASSERT_EQUAL_INT(0, ble.setMuteCalls);
 }
 
+void test_late_restore_on_low_reentry_preserves_the_pair_through_fade_clear() {
+    for (int clear : {0, 1, 2}) {
+        const bool fading = clear != 0;
+        for (bool stale : {false, true}) {
+            setUp();
+            SpeedFadeRuntime runtime;
+            if (fading) {
+                runtime.dropDuringFade();
+            } else {
+                volume(4, 0, 9500);
+                runtime.step(15000, 0, false);
+            }
+            const uint8_t muted = fading ? 2 : 0;
+            runtime.step(21000, 50, fading, false);
+            runtime.step(22480, 50, fading, false);
+            TEST_ASSERT_EQUAL_UINT8(fading ? 1 : 4, ble.lastVolume);
+            if (clear == 2) runtime.step(22490, 50, false, false); // Fade clear before low.
+            const int before = ble.setVolumeCalls;
+            runtime.step(22500, 0, false, false);
+            if (stale) {
+                volume(0, muted, 22505);
+                runtime.step(22505, 0, false, false);
+            }
+            TEST_ASSERT_TRUE(quiet.getPresentationState().speedVolZeroActive);
+            TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+            volume(fading ? 1 : 4, muted, 22510);
+            runtime.step(22510, 0, false);
+            TEST_ASSERT_FALSE(quiet.hasDriverVolume());
+            TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
+            TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+            runtime.step(22520, 0, false);
+            runtime.step(25000, 50, false);
+            TEST_ASSERT_EQUAL_UINT8(fading ? 6 : 4, parser.getDisplayState().mainVolume);
+            TEST_ASSERT_EQUAL_UINT8(muted, parser.getDisplayState().muteVolume);
+        }
+    }
+}
+
+void test_low_reentry_accepts_a_knob_change_and_recovers_a_lost_restore() {
+    for (int choice : {0, 1, 2}) {
+        const bool knob = choice != 0;
+        setUp();
+        SpeedFadeRuntime runtime;
+        volume(4, 0, 9500);
+        runtime.step(10000, 0, false);
+        runtime.step(12000, 50, false, false);
+        runtime.step(13480, 50, false, false);
+        const int before = ble.setVolumeCalls;
+        runtime.step(13500, 0, false);
+        // A fresh reduced panel after the feedback window retires the
+        // exception. Even a later turn to the old baseline must win.
+        volume(0, 0, choice == 1 ? 13520 : 13600);
+        runtime.step(choice == 1 ? 13520 : 13600, 0, false);
+        if (knob) volume(4, choice == 1 ? 2 : 0, 13700);
+        runtime.step(13700, 0, false);
+        TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+        runtime.step(16000, 50, false);
+        TEST_ASSERT_EQUAL_INT(before + (knob ? 0 : 1), ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(4, parser.getDisplayState().mainVolume);
+        TEST_ASSERT_EQUAL_UINT8(choice == 1 ? 2 : 0, parser.getDisplayState().muteVolume);
+    }
+}
+
+void test_manual_pair_before_late_feedback_retires_both_speed_writes() {
+    SpeedFadeRuntime runtime;
+    volume(4, 0, 9500);
+    runtime.step(10000, 0, false);
+    runtime.step(12000, 50, false, false);
+    runtime.step(13480, 50, false, false);
+    const int before = ble.setVolumeCalls;
+    runtime.step(13500, 0, false);
+    volume(7, 0, 13520);
+    runtime.step(13520, 0, false);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+    volume(4, 0, 13560);
+    runtime.step(13560, 0, false);
+    runtime.step(16000, 50, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+}
+
 void test_speed_reentry_preserves_unconfirmed_restore_pair() {
     SpeedFadeRuntime runtime;
     volume(6, 2, 10000);
@@ -2218,6 +2298,9 @@ int main() {
     RUN_TEST(test_restore_acknowledgement_survives_retry_and_ingress_rollover);
     RUN_TEST(test_restore_accepts_volume_feedback_received_inside_the_send);
     RUN_TEST(test_speed_restore_survives_long_holdoff_and_requires_complete_pair);
+    RUN_TEST(test_late_restore_on_low_reentry_preserves_the_pair_through_fade_clear);
+    RUN_TEST(test_low_reentry_accepts_a_knob_change_and_recovers_a_lost_restore);
+    RUN_TEST(test_manual_pair_before_late_feedback_retires_both_speed_writes);
     RUN_TEST(test_speed_reentry_preserves_unconfirmed_restore_pair);
     RUN_TEST(test_live_new_threat_restore_retries_until_complete_pair_after_long_holdoff);
     RUN_TEST(test_invalid_speed_restore_survives_same_detector_reconnect_without_default_confirmation);

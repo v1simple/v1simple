@@ -91,6 +91,8 @@ void QuietCoordinatorModule::resetVolumeState() {
     presentation_.speedVolZeroActive = false;
 
     speedVolActive_ = false;
+    awaitingLateRestore_ = false;
+    immediateZeroSent_ = false;
     speedVolumeEpisode_.reset();
     speedChoice_ = SpeedVolumeChoice::Automatic;
     speedVolSavedOriginal_ = 0xFF;
@@ -543,12 +545,40 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
 }
 
 void QuietCoordinatorModule::beginSpeedDropObservation(uint32_t ingress) {
+    awaitingLateRestore_ = false;
+    immediateZeroSent_ = false;
     speedDropIngress_ = ingress;
     speedDropPriorVolume_ = committed_.mainVolume;
     speedDropPriorMuteVolume_ = committed_.muteVolume;
 }
 
-bool QuietCoordinatorModule::speedVolumeChangedByDriver() {
+void QuietCoordinatorModule::submitSpeedDrop(uint32_t nowMs, uint8_t volume) {
+    speedVolLastRetryMs_ = nowMs;
+    awaitingLateRestore_ = false;
+    const bool harvesting = ble_->commandInFlight(V1CommandOwner::SpeedVolume);
+    speedDropSession_ = ble_->sessionGeneration();
+    const bool sent = sendVolume(QuietOwner::SpeedVolume, volume, speedVolSavedMuteVol_);
+    immediateZeroSent_ = sent && !harvesting && volume == 0;
+    speedDropWriteRevision_ = ble_->volumeWriteRevision();
+}
+
+bool QuietCoordinatorModule::speedDropDue(uint32_t nowMs) const {
+    // Only a successful immediate zero needs extra time for the next panel.
+    const bool awaitingPanel = immediateZeroSent_ && speedDropSession_ == ble_->sessionGeneration() &&
+        speedDropWriteRevision_ == ble_->volumeWriteRevision() && !ble_->volumeWriteRejected(speedDropWriteRevision_);
+    return nowMs - speedVolLastRetryMs_ >= (awaitingPanel ? SPEED_VOL_FEEDBACK_MS : SPEED_VOL_RETRY_INTERVAL_MS);
+}
+
+bool QuietCoordinatorModule::speedRestoreWriteCurrent() const {
+    return speedRestoreSentSession_ == ble_->sessionGeneration() &&
+        speedRestoreWriteRevision_ == ble_->volumeWriteRevision() && !ble_->volumeWriteRejected(speedRestoreWriteRevision_);
+}
+
+bool QuietCoordinatorModule::speedVolumeChangedByDriver(uint32_t nowMs) {
+    if (awaitingLateRestore_ && !speedRestoreWriteCurrent()) {
+        awaitingLateRestore_ = false;
+        speedDropPriorVolume_ = 0xFF;
+    }
     uint8_t main = 0, muted = 0;
     uint32_t ingress = 0;
     if (!parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) ||
@@ -557,7 +587,9 @@ bool QuietCoordinatorModule::speedVolumeChangedByDriver() {
     // Until the reduction is observed, repeated reports of the starting pair
     // can be delayed feedback. Afterward even a turn back to that pair wins.
     if (main == desired_.volume && muted == desired_.muteVolume) {
-        speedDropPriorVolume_ = 0xFF;
+        // On re-entry these may still be panels from the preceding drop.
+        if (nowMs - speedVolLastRetryMs_ >= SPEED_VOL_FEEDBACK_MS) awaitingLateRestore_ = false;
+        if (!awaitingLateRestore_) speedDropPriorVolume_ = 0xFF;
     } else if (main != speedDropPriorVolume_ || muted != speedDropPriorMuteVolume_) {
         return true;
     }
@@ -605,9 +637,8 @@ bool QuietCoordinatorModule::retryPendingSpeedVolRestore(const uint32_t nowMs) {
     if (!parser_->getDisplayState().hasVolumeData || !committed_.connected) return true;
     // A short write without response can finish before the next panel arrives.
     // Keep the normal cadence for worker completion, rejection and failed sends.
-    const bool awaitingPanel = immediateRestoreSent_ && speedRestoreSent_ &&
-        speedRestoreSentSession_ == ble_->sessionGeneration() && !ble_->volumeWriteRejected(speedRestoreWriteRevision_);
-    const uint32_t interval = awaitingPanel ? SPEED_RESTORE_FEEDBACK_MS : SPEED_VOL_RETRY_INTERVAL_MS;
+    const bool awaitingPanel = immediateRestoreSent_ && speedRestoreSent_ && speedRestoreWriteCurrent();
+    const uint32_t interval = awaitingPanel ? SPEED_VOL_FEEDBACK_MS : SPEED_VOL_RETRY_INTERVAL_MS;
     if (nowMs - pendingSpeedVolRestoreLastRetryMs_ >= interval) submitPendingSpeedRestore(nowMs);
     return true;
 }
@@ -628,7 +659,9 @@ void QuietCoordinatorModule::setPendingSpeedRestore(uint8_t volume, uint8_t mute
         // pair belongs to the driver, even when restoration was deferred.
         speedRestoreReducedVolume_ = desired_.volume;
         speedRestoreReducedMuteVolume_ = desired_.muteVolume;
-        speedRestorePreviousVolume_ = 0xFF;
+        speedRestorePreviousVolume_ = awaitingLateRestore_ ? speedDropPriorVolume_ : 0xFF;
+        speedRestorePreviousMuteVolume_ = speedDropPriorMuteVolume_;
+        awaitingLateRestore_ = false;
         speedRestoreObservationSession_ = ble_->sessionGeneration();
         speedRestoreObservationIngress_ = ble_->latestV1NotificationIngressSequence();
     }

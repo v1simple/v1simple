@@ -852,6 +852,79 @@ static void beginImmediateSpeedRestore(SpeedTransport& f) {
     TEST_ASSERT_EQUAL_UINT8(4, f.transport.command.lastWriteValue()[5]);
 }
 
+void test_immediate_zero_waits_for_feedback_but_retries_loss() {
+    for (uint8_t reported : {0, 4, 6}) {
+        setUp();
+        SpeedTransport f;
+        auto& command = f.transport.command;
+        command.setCanWrite(false);
+        command.setCanWriteNoResponse(true);
+        f.volume(4, 0, 9500);
+        f.tick(10000, 10);
+        f.tick(10075, 10);
+        f.volume(reported, 0, 10087);
+        f.tick(10087, 10);
+        f.tick(10099, 10);
+        TEST_ASSERT_EQUAL_UINT32(1, command.writeValueCalls());
+        f.tick(10100, 10);
+        TEST_ASSERT_EQUAL_UINT32(reported == 4 ? 2 : 1, command.writeValueCalls());
+        TEST_ASSERT_EQUAL_UINT8(0, command.lastWriteValue()[5]);
+        TEST_ASSERT_EQUAL(reported == 6, f.quiet.hasDriverVolume());
+        if (reported == 4) {
+            f.volume(0, 0, 10185);
+            f.tick(10185, 10);
+        }
+        f.tick(12000, 34);
+        TEST_ASSERT_EQUAL_UINT32(reported == 6 ? 1 : reported == 4 ? 3 : 2, command.writeValueCalls());
+        if (reported != 6) TEST_ASSERT_EQUAL_UINT8(4, command.lastWriteValue()[5]);
+    }
+}
+
+void test_rejected_and_failed_zero_keep_original_retry_cadence() {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& command = f.transport.command;
+    command.setCanWrite(false);
+    command.setCanWriteNoResponse(true);
+    f.volume(4, 0, 9500);
+    f.tick(10000, 10);
+    client.onV1RequestNotProcessed(PACKET_ID_REQ_WRITE_VOLUME, client.noteV1NotificationIngress());
+    TEST_ASSERT_TRUE(client.volumeWriteRejected(client.volumeWriteRevision()));
+    client.onV1DisplayFlowControl(false);
+    command.setWriteValueResult(false);
+    f.tick(10074, 10);
+    TEST_ASSERT_EQUAL_UINT32(1, command.writeValueCalls());
+    f.tick(10075, 10);
+    TEST_ASSERT_EQUAL_UINT32(2, command.writeValueCalls());
+    command.setWriteValueResult(true);
+    f.tick(10150, 10);
+    TEST_ASSERT_EQUAL_UINT32(3, command.writeValueCalls());
+}
+
+void test_reentry_collects_restore_worker_before_handling_late_panel() {
+    SpeedTransport f;
+    f.initialRestore();
+    f.tick(13490, 30);
+    f.finishWorker(13491);
+    f.tick(13500, 10);
+    TEST_ASSERT_TRUE(f.transport.client.isConnected());
+    TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
+    f.volume(0, 2, 13510);
+    f.tick(13510, 10);
+    f.volume(6, 2, 13520);
+    f.tick(13520, 10);
+    TEST_ASSERT_TRUE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
+    f.finishWorker(13521);
+    f.volume(0, 2, 13540);
+    f.tick(13600, 10);
+    TEST_ASSERT_EQUAL_UINT8(0, f.transport.command.lastWriteValue()[5]);
+    f.tick(15500, 30);
+    f.finishWorker(15501);
+    f.tick(15575, 30);
+    TEST_ASSERT_EQUAL_UINT8(6, f.transport.command.lastWriteValue()[5]);
+    TEST_ASSERT_TRUE(f.transport.client.isConnected());
+}
+
 void test_immediate_speed_restore_waits_for_feedback_but_retries_loss() {
     for (uint8_t reported : {4, 6, 0}) {
         setUp();
@@ -2265,6 +2338,9 @@ int main() {
     RUN_TEST(test_v1_missing_key_deletion_waits_for_bond_recovery);
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
     RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
+    RUN_TEST(test_immediate_zero_waits_for_feedback_but_retries_loss);
+    RUN_TEST(test_rejected_and_failed_zero_keep_original_retry_cadence);
+    RUN_TEST(test_reentry_collects_restore_worker_before_handling_late_panel);
     RUN_TEST(test_immediate_speed_restore_waits_for_feedback_but_retries_loss);
     RUN_TEST(test_immediate_restore_rejection_and_failed_retry_keep_original_cadence);
     RUN_TEST(test_restore_echo_before_retry_keeps_connection);

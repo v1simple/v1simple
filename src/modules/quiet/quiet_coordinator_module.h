@@ -117,7 +117,10 @@ class QuietCoordinatorModule {
     InTheBoxDecision observeInTheBoxTable(uint32_t nowMs);
     bool consumeFadeAlertEnd();
     void beginSpeedDropObservation(uint32_t ingress);
-    bool speedVolumeChangedByDriver();
+    bool speedRestoreWriteCurrent() const;
+    bool speedVolumeChangedByDriver(uint32_t nowMs);
+    void submitSpeedDrop(uint32_t nowMs, uint8_t volume);
+    bool speedDropDue(uint32_t nowMs) const;
     bool changedAfterSpeedRestore();
     void setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume);
     void noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary);
@@ -147,6 +150,10 @@ class QuietCoordinatorModule {
     uint32_t speedDropIngress_ = 0;
     uint8_t speedDropPriorVolume_ = 0xFF;
     uint8_t speedDropPriorMuteVolume_ = 0;
+    bool awaitingLateRestore_ = false;
+    bool immediateZeroSent_ = false;
+    uint32_t speedDropSession_ = 0;
+    uint32_t speedDropWriteRevision_ = 0;
     uint8_t speedVolSavedOriginal_ = 0xFF;
     uint8_t speedVolSavedMuteVol_ = 0;
     bool speedVolBaselineUpdated_ = false; // A newer AutoPush pair supersedes the captured fade baseline.
@@ -211,5 +218,5 @@ class QuietCoordinatorModule {
     static constexpr uint32_t IN_THE_BOX_RETRY_MS = 100;
     static constexpr uint32_t FADE_RETRY_INTERVAL_MS = 25;
     static constexpr uint32_t SPEED_VOL_RETRY_INTERVAL_MS = 75;
-    static constexpr uint32_t SPEED_RESTORE_FEEDBACK_MS = 100;
+    static constexpr uint32_t SPEED_VOL_FEEDBACK_MS = 100;
 };

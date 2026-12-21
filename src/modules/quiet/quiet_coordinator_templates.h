@@ -89,7 +89,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // Resolve the knob before either a retry or a same-frame speed release.
     // The detector already has the driver's pair. Retire both old restores
     // and let the next low-speed episode capture the then-current pair.
-    if (driverTookRestore || changedAfterSpeedRestore() || (speedVolActive_ && speedVolumeChangedByDriver())) {
+    if (driverTookRestore || changedAfterSpeedRestore() || (speedVolActive_ && speedVolumeChangedByDriver(nowMs))) {
         // Poll an already-started drop with its original arguments. Cancelling
         // a completed write before collecting its result closes the link.
         if (ble_->commandInFlight(V1CommandOwner::SpeedVolume) &&
@@ -129,6 +129,12 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
             return false;
         }
         const bool restoring = pendingSpeedVolRestoreVol_ != 0xFF;
+        if (restoring && ble_->commandInFlight(V1CommandOwner::SpeedVolume)) {
+            // Collect the outstanding restore with its original arguments.
+            // Cancelling it or polling with the low pair closes the link.
+            submitPendingSpeedRestore(nowMs);
+            if (ble_->commandInFlight(V1CommandOwner::SpeedVolume)) return true;
+        }
         if (!restoring && volumeFade && volumeFade->hasActiveVolumeOverride()) {
             // A manual pair and clear can arrive in the same parsed frame that
             // enters low speed. Retire stale fade authority before handing a
@@ -158,14 +164,25 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
                                   pendingAutoPush ? desired_.volume : ds.mainVolume;
         speedVolSavedMuteVol_ = restoring ? pendingSpeedVolRestoreMuteVol_ :
                                  pendingAutoPush ? desired_.muteVolume : ds.muteVolume;
-        if (ble_->commandInFlight(V1CommandOwner::SpeedVolume)) ble_->cancelCommand(V1CommandOwner::SpeedVolume);
+        beginSpeedDropObservation(ble_->latestV1NotificationIngressSequence());
+        const uint8_t lastMain = speedRestoreSent_ ? pendingSpeedVolRestoreVol_ : speedRestorePreviousVolume_;
+        const uint8_t lastMuted = speedRestoreSent_ ? pendingSpeedVolRestoreMuteVol_ : speedRestorePreviousMuteVolume_;
+        if (restoring && lastMain != 0xFF && speedRestoreWriteCurrent() &&
+            ds.mainVolume == smSettings.v1Volume && ds.muteVolume == speedVolSavedMuteVol_ &&
+            (ds.mainVolume != lastMain || ds.muteVolume != lastMuted)) {
+            // Still reduced. Keep the exact outstanding pair separate from
+            // the underlying baseline, which alert clear can replace below.
+            awaitingLateRestore_ = true;
+            speedVolLastRetryMs_ = nowMs;
+            speedDropPriorVolume_ = lastMain;
+            speedDropPriorMuteVolume_ = lastMuted;
+        }
         if (ble_->commandInFlight(V1CommandOwner::VolumeFade)) ble_->cancelCommand(V1CommandOwner::VolumeFade);
         pendingSpeedVolRestoreVol_ = 0xFF;
         speedRestoreSent_ = false;
         speedVolumeEpisode_ = smState.volumeEpisode;
         speedChoice_ = SpeedVolumeChoice::Automatic;
         speedVolActive_ = true;
-        speedVolLastRetryMs_ = nowMs;
         startingSpeedVolume = true;
     }
 
@@ -197,8 +214,14 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     }
 
     if (startingSpeedVolume) {
-        beginSpeedDropObservation(ble_->latestV1NotificationIngressSequence());
-        sendVolume(QuietOwner::SpeedVolume, smSettings.v1Volume, speedVolSavedMuteVol_);
+        if (awaitingLateRestore_) {
+            desired_.volumeOwner = QuietOwner::SpeedVolume;
+            desired_.volume = smSettings.v1Volume;
+            desired_.muteVolume = speedVolSavedMuteVol_;
+            desired_.volumePending = false;
+        } else {
+            submitSpeedDrop(nowMs, smSettings.v1Volume);
+        }
         Serial.printf("[SpeedVol] DROP: %d -> %d\n", speedVolSavedOriginal_, smSettings.v1Volume);
         updateSpeedVolPresentation(&speedMute);
         return true;
@@ -223,10 +246,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
             updateSpeedVolPresentation(&speedMute);
             return true;
         }
-        if ((nowMs - speedVolLastRetryMs_) >= SPEED_VOL_RETRY_INTERVAL_MS) {
-            speedVolLastRetryMs_ = nowMs;
-            sendVolume(QuietOwner::SpeedVolume, smSettings.v1Volume, speedVolSavedMuteVol_);
-        }
+        if (awaitingLateRestore_ || speedDropDue(nowMs)) submitSpeedDrop(nowMs, smSettings.v1Volume);
         updateSpeedVolPresentation(&speedMute);
         return true;
     }

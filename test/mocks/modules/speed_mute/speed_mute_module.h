@@ -11,6 +11,9 @@ struct SpeedMuteSettings {
 };
 
 struct SpeedMuteState {
+    // A driver choice can span several automatic mutes if speed cuts out.
+    uint32_t volumeEpisode = 0;
+    bool volumeEpisodeOpen = false;
     bool muteActive = false;
     uint32_t lastTransitionMs = 0;
 };

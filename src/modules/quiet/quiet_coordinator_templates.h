@@ -68,13 +68,19 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // A confirmed speed target may still be fade's reduced pair. Let the
     // alert-end handoff below replace that target before completing it.
     reconcilePendingSpeedRestore(false);
+    const auto& smSettings = speedMute.getSettings();
+    const auto& smState = speedMute.getState();
+    const bool episodeOpen = smState.volumeEpisodeOpen || smState.muteActive;
+    if (!episodeOpen || speedVolumeEpisode_ != smState.volumeEpisode) {
+        speedChoice_ = SpeedVolumeChoice::Automatic;
+        speedVolumeEpisode_.reset();
+    }
+
+    const bool driverTookRestore = speedRestoreHintInvalidated_ && speedChoice_ == SpeedVolumeChoice::Driver;
     if (speedRestoreHintInvalidated_ && volumeFade) {
         volumeFade->setBaselineHint(0xFF, 0, nowMs);
         speedRestoreHintInvalidated_ = false;
     }
-
-    const auto& smSettings = speedMute.getSettings();
-    const auto& smState = speedMute.getState();
 
     speedReleaseWaitMs_.reset();
     const bool wantsActive = smState.muteActive;
@@ -83,7 +89,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // Resolve the knob before either a retry or a same-frame speed release.
     // The detector already has the driver's pair. Retire both old restores
     // and let the next low-speed episode capture the then-current pair.
-    if (speedVolActive_ && speedVolumeChangedByDriver()) {
+    if (driverTookRestore || changedAfterSpeedRestore() || (speedVolActive_ && speedVolumeChangedByDriver())) {
         // Poll an already-started drop with its original arguments. Cancelling
         // a completed write before collecting its result closes the link.
         if (ble_->commandInFlight(V1CommandOwner::SpeedVolume) &&
@@ -91,14 +97,26 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
             sendVolumeResult(QuietOwner::SpeedVolume, desired_.volume, desired_.muteVolume) == SendResult::IN_FLIGHT)
             return true;
         resetVolumeState();
-        if (volumeFade) volumeFade->reset();
         driverVolumeChosen_ = true;
-        manualSpeedTransition_ = smState.lastTransitionMs;
+        if (episodeOpen) {
+            speedVolumeEpisode_ = smState.volumeEpisode;
+            speedChoice_ = SpeedVolumeChoice::Driver;
+        }
+        if (volumeFade) {
+            // Retire the old fade for this alert only. Subsequent alerts
+            // still need to run their own fade and restore the driver's pair.
+            VolumeFadeContext choice;
+            choice.volumeOwnerChanged = true;
+            choice.hasAlert = parser_->hasCurrentAlertDetails();
+            AlertData priority;
+            if (choice.hasAlert && parser_->getRenderablePriorityAlert(priority)) {
+                choice.currentFrequency = static_cast<uint16_t>(priority.frequency);
+                choice.priorityIsLaser = priority.band == BAND_LASER;
+            }
+            volumeFade->observeVolumeOwnership(choice);
+        }
     }
-    if (manualSpeedTransition_) {
-        if (wantsActive && *manualSpeedTransition_ == smState.lastTransitionMs) return true;
-        manualSpeedTransition_.reset();
-    }
+    if (speedChoice_ == SpeedVolumeChoice::Driver) return false;
 
     bool startingSpeedVolume = false;
 
@@ -144,6 +162,8 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
         if (ble_->commandInFlight(V1CommandOwner::VolumeFade)) ble_->cancelCommand(V1CommandOwner::VolumeFade);
         pendingSpeedVolRestoreVol_ = 0xFF;
         speedRestoreSent_ = false;
+        speedVolumeEpisode_ = smState.volumeEpisode;
+        speedChoice_ = SpeedVolumeChoice::Automatic;
         speedVolActive_ = true;
         speedVolLastRetryMs_ = nowMs;
         startingSpeedVolume = true;

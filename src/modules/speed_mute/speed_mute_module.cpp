@@ -25,6 +25,7 @@ SpeedMuteDecision evaluateSpeedMute(const SpeedMuteSettings& settings, const Spe
 
     // Lost or malformed speed always releases a mute immediately.
     if (!settings.enabled || !ctx.speedValid || !SpeedValidity::isValidMph(ctx.speedMph)) {
+        if (!settings.enabled) state.volumeEpisodeOpen = false;
         if (state.muteActive) {
             state.muteActive = false;
             state.lastTransitionMs = ctx.nowMs;
@@ -50,6 +51,15 @@ SpeedMuteDecision evaluateSpeedMute(const SpeedMuteSettings& settings, const Spe
         state.muteActive = wantMute;
         state.lastTransitionMs = ctx.nowMs;
         state.debouncing = true;
+    }
+
+    // Only a real release ends the driver's low-speed interval. Track it
+    // here so a crossing between detector frames still re-arms volume.
+    if (state.muteActive && !state.volumeEpisodeOpen) {
+        ++state.volumeEpisode;
+        state.volumeEpisodeOpen = true;
+    } else if (!state.muteActive && ctx.speedMph >= unmuteAbove) {
+        state.volumeEpisodeOpen = false;
     }
 
     decision.shouldMute = state.muteActive;

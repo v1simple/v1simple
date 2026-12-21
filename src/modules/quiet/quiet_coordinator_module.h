@@ -87,7 +87,7 @@ class QuietCoordinatorModule {
     // 0x3D all-volume readback. Other owners receive NOT_YET and retain their existing
     // retry behavior rather than overwriting the value being verified.
     bool beginAutoPushVolumeTransaction();
-    void endAutoPushVolumeTransaction() { autoPushVolumeTransactionActive_ = false; }
+    void endAutoPushVolumeTransaction(bool verified);
 
     bool speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute);
     bool retryPendingSpeedVolRestore(uint32_t nowMs);
@@ -118,6 +118,7 @@ class QuietCoordinatorModule {
     bool consumeFadeAlertEnd();
     void beginSpeedDropObservation(uint32_t ingress);
     bool speedVolumeChangedByDriver();
+    bool changedAfterSpeedRestore();
     void setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume);
     void noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary);
     void submitPendingSpeedRestore(uint32_t nowMs);
@@ -138,7 +139,11 @@ class QuietCoordinatorModule {
 
     bool speedVolActive_ = false;
     bool driverVolumeChosen_ = false;
-    std::optional<uint32_t> manualSpeedTransition_;
+    enum class SpeedVolumeChoice : uint8_t { Automatic, Restored, Driver };
+    SpeedVolumeChoice speedChoice_ = SpeedVolumeChoice::Automatic;
+    std::optional<uint32_t> speedVolumeEpisode_;
+    uint8_t restoredMainVolume_ = 0;
+    uint8_t restoredMuteVolume_ = 0;
     uint32_t speedDropIngress_ = 0;
     uint8_t speedDropPriorVolume_ = 0xFF;
     uint8_t speedDropPriorMuteVolume_ = 0;

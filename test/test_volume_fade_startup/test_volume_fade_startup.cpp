@@ -1118,7 +1118,7 @@ void test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile(
     TEST_ASSERT_TRUE(quiet.beginAutoPushVolumeTransaction());
     TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(0, 3));
     volume(0, 3, 20200);
-    quiet.endAutoPushVolumeTransaction();
+    quiet.endAutoPushVolumeTransaction(true);
     alert(21000);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(21000, &fade));
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(24000, &fade));
@@ -2011,8 +2011,161 @@ void test_speed_release_retries_driver_pair_for_new_priority() { checkSpeedRelea
 void test_speed_release_retries_fade_for_unchanged_priority() { checkSpeedReleasePriority(false, false); }
 void test_speed_release_preserves_new_zero_over_new_priority() { checkSpeedReleasePriority(true, true, true); }
 
+static void loseSpeed(SpeedFadeRuntime& runtime, uint32_t now, bool active = false) {
+    runtime.speed.update(0, false, now);
+    if (active) alert(now);
+    else clearAlert(now);
+    TEST_ASSERT_FALSE(runtime.speed.getState().muteActive);
+    TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({now, true, false}));
+}
+
+enum class KnobTiming { None, BeforeLoss, DuringRestore, AfterRestore };
+
+static void checkSpeedOutage(KnobTiming turn) {
+    SpeedFadeRuntime runtime;
+    runtime.speed.begin(true, 30, 3, 0);
+    volume(4, 0, 9500);
+    runtime.step(10000, 10, false);
+    runtime.step(10100, 10, false);
+    TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+    if (turn == KnobTiming::BeforeLoss) {
+        manualDisplayVolume(6, 0, 11900);
+        runtime.step(11900, 10, false);
+    }
+    loseSpeed(runtime, 15000);
+    if (turn != KnobTiming::BeforeLoss) {
+        TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
+        manualDisplayVolume(turn == KnobTiming::DuringRestore ? 7 : 4, 0, 15060);
+        loseSpeed(runtime, 15060);
+        if (turn == KnobTiming::AfterRestore) manualDisplayVolume(8, 0, 17000);
+    }
+    loseSpeed(runtime, 17000);
+    const int before = ble.setVolumeCalls;
+    TEST_ASSERT_EQUAL_INT(turn == KnobTiming::BeforeLoss ? 1 : 2, before);
+    const bool manual = turn != KnobTiming::None;
+    const uint8_t chosen = parser.getDisplayState().mainVolume;
+    runtime.step(18000, 32.9f, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    runtime.step(20000, 10, false);
+    TEST_ASSERT_TRUE(runtime.speed.getState().muteActive);
+    TEST_ASSERT_EQUAL_INT(before + (manual ? 0 : 1), ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL(manual, quiet.hasDriverVolume());
+    TEST_ASSERT_EQUAL_UINT8(manual ? chosen : 0, parser.getDisplayState().mainVolume);
+    runtime.step(22500, 33, false);
+    TEST_ASSERT_EQUAL_INT(before + (manual ? 0 : 2), ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(chosen, parser.getDisplayState().mainVolume);
+
+    // A real release allows the next low to capture the driver's new level.
+    runtime.step(25000, 10, false);
+    TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+    runtime.step(28000, 33, false);
+    TEST_ASSERT_EQUAL_UINT8(chosen, parser.getDisplayState().mainVolume);
+}
+
+void test_automatic_speed_volume_rearms_after_loss() { checkSpeedOutage(KnobTiming::None); }
+void test_knob_before_loss_survives_low_return() { checkSpeedOutage(KnobTiming::BeforeLoss); }
+void test_knob_during_loss_restore_survives_low_return() { checkSpeedOutage(KnobTiming::DuringRestore); }
+void test_knob_after_loss_restore_survives_low_return() { checkSpeedOutage(KnobTiming::AfterRestore); }
+
+void test_release_without_detector_frame_ends_driver_choice() {
+    for (bool disable : {false, true}) {
+        setUp();
+        SpeedFadeRuntime runtime;
+        volume(4, 0, 9500);
+        runtime.step(10000, 10, false);
+        runtime.step(10100, 10, false);
+        manualDisplayVolume(6, 0, 11900);
+        runtime.step(11900, 10, false);
+        loseSpeed(runtime, 15000);
+        runtime.step(17000, 10, false);
+        TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+        runtime.speed.update(0, false, 20000);
+        runtime.speed.syncSettings(!disable, 25, 3);
+        runtime.speed.update(28, !disable, 20100);
+        runtime.speed.syncSettings(true, 25, 3);
+        runtime.step(22000, 10, false);
+        TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+    }
+}
+
+void test_driver_override_does_not_block_next_alert_fade_on_speed_return() {
+    SpeedFadeRuntime runtime;
+    volume(4, 0, 9500);
+    runtime.step(10000, 10, true);
+    runtime.step(10100, 10, true);
+    manualDisplayVolume(6, 0, 11000);
+    runtime.step(11000, 10, true);
+    loseSpeed(runtime, 12000, true);
+    loseSpeed(runtime, 14500, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls); // Same threat.
+    loseSpeed(runtime, 15000);
+    loseSpeed(runtime, 15500, true);
+    loseSpeed(runtime, 17700, true);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    manualDisplayVolume(1, 0, 17760);
+    runtime.step(18000, 10, false);
+    TEST_ASSERT_EQUAL_UINT8(6, parser.getDisplayState().mainVolume);
+    runtime.step(19000, 10, false);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+}
+
+void test_only_a_new_volume_write_can_displace_observation_after_speed_loss() {
+    for (bool sent : {false, true}) {
+        setUp();
+        SpeedFadeRuntime runtime;
+        volume(4, 0, 9500);
+        runtime.step(10000, 10, false);
+        runtime.step(10100, 10, false);
+        loseSpeed(runtime, 15000);
+        manualDisplayVolume(4, 0, 15060);
+        loseSpeed(runtime, 15060);
+        const uint32_t revision = ble.volumeWriteRevision();
+        if (!sent) ble.nextVolumeSendResult = SendResult::FAILED;
+        TEST_ASSERT_EQUAL(sent, quiet.sendVolume(QuietOwner::WifiCommand, 7, 3));
+        TEST_ASSERT_EQUAL(sent, revision != ble.volumeWriteRevision());
+        const int before = ble.setVolumeCalls;
+        manualDisplayVolume(7, 3, 17000);
+        loseSpeed(runtime, 17000);
+        runtime.step(20000, 10, false);
+        TEST_ASSERT_EQUAL_INT(before + (sent ? 1 : 0), ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL(!sent, quiet.hasDriverVolume());
+        runtime.step(22000, 50, false);
+        TEST_ASSERT_EQUAL_UINT8(7, parser.getDisplayState().mainVolume);
+        TEST_ASSERT_EQUAL_UINT8(3, parser.getDisplayState().muteVolume);
+    }
+}
+
+void test_deferred_fade_does_not_hide_a_later_knob_turn_during_loss() {
+    SpeedFadeRuntime runtime;
+    volume(4, 0, 9500);
+    runtime.step(10000, 10, false);
+    runtime.step(10100, 10, false);
+    loseSpeed(runtime, 15000);
+    manualDisplayVolume(4, 0, 15060);
+    loseSpeed(runtime, 15060);
+    loseSpeed(runtime, 16000, true);
+    ble.nextVolumeSendResult = SendResult::NOT_YET;
+    loseSpeed(runtime, 18100, true);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    manualDisplayVolume(8, 0, 18150);
+    loseSpeed(runtime, 18150);
+    const int before = ble.setVolumeCalls;
+    runtime.step(20000, 10, false);
+    TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(8, parser.getDisplayState().mainVolume);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_only_a_new_volume_write_can_displace_observation_after_speed_loss);
+    RUN_TEST(test_deferred_fade_does_not_hide_a_later_knob_turn_during_loss);
+    RUN_TEST(test_automatic_speed_volume_rearms_after_loss);
+    RUN_TEST(test_knob_before_loss_survives_low_return);
+    RUN_TEST(test_knob_during_loss_restore_survives_low_return);
+    RUN_TEST(test_knob_after_loss_restore_survives_low_return);
+    RUN_TEST(test_release_without_detector_frame_ends_driver_choice);
+    RUN_TEST(test_driver_override_does_not_block_next_alert_fade_on_speed_return);
     RUN_TEST(test_speed_release_new_priority_restores_first_then_rearms);
     RUN_TEST(test_speed_release_retries_driver_pair_for_new_priority);
     RUN_TEST(test_speed_release_retries_fade_for_unchanged_priority);

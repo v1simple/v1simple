@@ -91,7 +91,8 @@ void QuietCoordinatorModule::resetVolumeState() {
     presentation_.speedVolZeroActive = false;
 
     speedVolActive_ = false;
-    manualSpeedTransition_.reset();
+    speedVolumeEpisode_.reset();
+    speedChoice_ = SpeedVolumeChoice::Automatic;
     speedVolSavedOriginal_ = 0xFF;
     speedVolSavedMuteVol_ = 0;
     speedVolBaselineUpdated_ = false;
@@ -459,6 +460,20 @@ bool QuietCoordinatorModule::beginAutoPushVolumeTransaction() {
     return true;
 }
 
+void QuietCoordinatorModule::endAutoPushVolumeTransaction(bool verified) {
+    autoPushVolumeTransactionActive_ = false;
+    if (verified) {
+        driverVolumeChosen_ = false;
+        speedChoice_ = SpeedVolumeChoice::Automatic;
+    } else if (driverVolumeChosen_ && desired_.volumeOwner == QuietOwner::AutoPush) {
+        // An unverified profile must not replace the driver's restore pair.
+        desired_.volumeOwner = QuietOwner::None;
+        desired_.volumePending = false;
+        if (presentation_.activeVolumeOwner == QuietOwner::AutoPush)
+            presentation_.activeVolumeOwner = QuietOwner::None;
+    }
+}
+
 bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muteVolume) {
     return sendAutoPushVolume(volume, muteVolume, 0);
 }
@@ -494,7 +509,10 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint
             noteSpeedRestoreSent(session, ingress);
             speedVolBaselineUpdated_ = true;
         }
-        driverVolumeChosen_ = false;
+        if (!autoPushVolumeTransactionActive_) {
+            driverVolumeChosen_ = false;
+            speedChoice_ = SpeedVolumeChoice::Automatic;
+        }
         desired_.volumeOwner = QuietOwner::AutoPush;
         desired_.volume = volume;
         desired_.muteVolume = muteVolume;
@@ -545,6 +563,23 @@ bool QuietCoordinatorModule::speedVolumeChangedByDriver() {
     }
     speedDropIngress_ = ingress;
     return false;
+}
+
+bool QuietCoordinatorModule::changedAfterSpeedRestore() {
+    if (speedChoice_ != SpeedVolumeChoice::Restored) return false;
+    // After a confirmed restore, listen only to this detector and this write.
+    // A new app or fade command is not evidence of a knob turn.
+    if (ble_->sessionGeneration() != speedRestoreObservationSession_ ||
+        ble_->volumeWriteRevision() != speedRestoreWriteRevision_ ||
+        ble_->volumeWriteRejected(speedRestoreWriteRevision_)) {
+        speedChoice_ = SpeedVolumeChoice::Automatic;
+        return false;
+    }
+    uint8_t main = 0, muted = 0;
+    uint32_t ingress = 0;
+    return parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) &&
+           static_cast<int32_t>(ingress - speedRestoreObservationIngress_) > 0 &&
+           (main != restoredMainVolume_ || muted != restoredMuteVolume_);
 }
 
 bool QuietCoordinatorModule::speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute) {
@@ -655,7 +690,16 @@ void QuietCoordinatorModule::reconcilePendingSpeedRestore(bool allowConfirmation
     if (ble_->commandInFlight(V1CommandOwner::SpeedVolume)) ble_->cancelCommand(V1CommandOwner::SpeedVolume);
     pendingSpeedVolRestoreVol_ = 0xFF;
     speedRestoreSent_ = false;
-    if (manualPair && !newerWriter) driverVolumeChosen_ = true;
+    if (manualPair && !newerWriter) {
+        driverVolumeChosen_ = true;
+        speedChoice_ = SpeedVolumeChoice::Driver;
+    } else if (confirmed && !newerWriter) {
+        speedChoice_ = SpeedVolumeChoice::Restored;
+        restoredMainVolume_ = mainVolume;
+        restoredMuteVolume_ = muteVolume;
+        speedRestoreObservationSession_ = session;
+        speedRestoreObservationIngress_ = ingress;
+    }
     speedRestoreHintInvalidated_ = newerWriter || manualPair;
     if ((newerWriter || manualPair) && (desired_.volumeOwner == QuietOwner::SpeedVolume ||
         (!newerWriter && desired_.volumeOwner == QuietOwner::AutoPush))) {

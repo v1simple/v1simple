@@ -2835,6 +2835,60 @@ void test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume
     TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
 }
 
+void test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss() {
+    enum class Result { Rejected, Mismatch, Verified };
+    for (Result result : {Result::Rejected, Result::Mismatch, Result::Verified}) {
+        setUp();
+        VolumeFadeModule fade;
+        quiet.beginDetectorVolumeSession("AA:BB:CC:DD:EE:01", &fade);
+        configureVolumeOnlyApplyWithFade(fade);
+        TEST_ASSERT_TRUE(protocolQueue.begin(&ble, &parser, nullptr, nullptr));
+        protocolQueue.openSession(ble.sessionGeneration());
+        SpeedMuteModule speed;
+        speed.begin(true, 30, 3, 0);
+        speed.state_.volumeEpisodeOpen = true;
+        speed.state_.muteActive = true;
+        quiet.processSpeedVolume(10, speed, &fade);
+        observeCurrentVolume(0, 2);
+        quiet.processSpeedVolume(100, speed, &fade);
+        observeCurrentVolume(6, 0);
+        quiet.processSpeedVolume(120, speed, &fade);
+        TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+        speed.state_.muteActive = false;
+        quiet.processSpeedVolume(200, speed, &fade);
+
+        auto snapshot = makeSnapshot();
+        snapshot.currentMainVolume = 6;
+        snapshot.currentMutedVolume = 0;
+        stageSnapshot(snapshot);
+        queueAndPreflight(500);
+        at(500);
+        const bool verified = result == Result::Verified;
+        if (result == Result::Rejected) deliverProtocolReply(makeV1Packet(0x65, {0x39}));
+        at(530);
+        if (result != Result::Rejected) {
+            if (verified) deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 4, 1}));
+            else deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {6, 0, 4, 1}));
+            at(530);
+        }
+        TEST_ASSERT_TRUE(module.executionSummary().result == (verified ? ApplyResult::Succeeded : ApplyResult::Failed));
+        TEST_ASSERT_EQUAL(!verified, quiet.hasDriverVolume());
+        const int before = ble.setVolumeCalls;
+        speed.state_.muteActive = true;
+        quiet.processSpeedVolume(3000, speed, &fade);
+        TEST_ASSERT_EQUAL_INT(before + (verified ? 1 : 0), ble.setVolumeCalls);
+        if (verified) observeCurrentVolume(0, 3);
+        speed.state_.muteActive = false;
+        speed.state_.volumeEpisodeOpen = false;
+        quiet.processSpeedVolume(5200, speed, &fade);
+        TEST_ASSERT_EQUAL_INT(before + (verified ? 2 : 0), ble.setVolumeCalls);
+        if (verified) {
+            TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
+            TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+        }
+    }
+}
+
 void test_speed_volume_owner_blocks_whole_plan_before_any_detector_write() {
     configureProfile();
     stageSnapshot(makeSnapshot());
@@ -4229,6 +4283,7 @@ int main() {
     RUN_TEST(test_advanced_logic_in_existing_euro_mode_is_rejected_before_writes);
     RUN_TEST(test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_allows_fresh_apply);
     RUN_TEST(test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume);
+    RUN_TEST(test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss);
     RUN_TEST(test_speed_volume_owner_blocks_whole_plan_before_any_detector_write);
     RUN_TEST(test_active_volume_fade_owner_blocks_whole_plan_before_writes);
     RUN_TEST(test_fade_delay_blocks_apply_before_any_detector_write);

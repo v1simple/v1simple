@@ -981,7 +981,7 @@ void AutoPushModule::cancelForTimeout() {
 void AutoPushModule::finishOperation() {
     if (bleClient_) bleClient_->cancelCommand(V1CommandOwner::AutoPush);
     if (quiet_ && state_.volumeTransactionActive) {
-        quiet_->endAutoPushVolumeTransaction();
+        quiet_->endAutoPushVolumeTransaction(status_.volume.verified);
     }
     const ComponentStatus* components[] = {&status_.userSettings, &status_.display, &status_.mode, &status_.volume,
                                            &status_.customFrequencies};

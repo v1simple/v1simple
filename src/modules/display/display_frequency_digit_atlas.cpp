@@ -64,8 +64,6 @@ void DisplayFrequencyDigitAtlas::release() {
     slotBytes_ = 0;
     bytes_ = 0;
     storeCount_ = 0;
-    hitCount_ = 0;
-    missCount_ = 0;
     validCellCount_ = 0;
     ready_ = false;
     blendLutValid_ = false;
@@ -81,8 +79,6 @@ void DisplayFrequencyDigitAtlas::invalidate() {
     validCellCount_ = 0;
     ready_ = false;
     storeCount_ = 0;
-    hitCount_ = 0;
-    missCount_ = 0;
     if (pool_) {
         std::memset(pool_, 0, bytes_);
     }
@@ -155,7 +151,6 @@ bool DisplayFrequencyDigitAtlas::storeCell(uint8_t position, char symbol, int16_
 bool DisplayFrequencyDigitAtlas::restoreText(const char* text, uint16_t color, uint16_t bg, uint16_t* framebuffer,
                                              int16_t rawStride) {
     if (!ready() || !framebuffer || !isNumericFrequencyText(text)) {
-        ++missCount_;
         return false;
     }
 
@@ -163,7 +158,6 @@ bool DisplayFrequencyDigitAtlas::restoreText(const char* text, uint16_t color, u
     for (uint8_t pos = 0; pos < kTextPositions; ++pos) {
         const int slot = slotFor(pos, text[pos]);
         if (slot < 0 || !cells_[slot].valid) {
-            ++missCount_;
             return false;
         }
         slots[pos] = static_cast<uint8_t>(slot);
@@ -179,7 +173,6 @@ bool DisplayFrequencyDigitAtlas::restoreText(const char* text, uint16_t color, u
         int16_t physW = 0;
         int16_t physH = 0;
         if (!copyGeometry(cell.x, cell.y, cell.w, cell.h, rawStride, physX, physY, physW, physH)) {
-            ++missCount_;
             return false;
         }
 
@@ -197,7 +190,6 @@ bool DisplayFrequencyDigitAtlas::restoreText(const char* text, uint16_t color, u
         }
     }
 
-    ++hitCount_;
     return true;
 }
 
@@ -268,7 +260,6 @@ bool DisplayFrequencyDigitAtlas::restoreTextInRect(const char* text, uint16_t co
                                                    int16_t rawStride, int16_t rectX, int16_t rectY, int16_t rectW,
                                                    int16_t rectH) {
     if (!ready() || !framebuffer || !isNumericFrequencyText(text) || rectW <= 0 || rectH <= 0) {
-        ++missCount_;
         return false;
     }
 
@@ -276,7 +267,6 @@ bool DisplayFrequencyDigitAtlas::restoreTextInRect(const char* text, uint16_t co
     for (uint8_t pos = 0; pos < kTextPositions; ++pos) {
         const int slot = slotFor(pos, text[pos]);
         if (slot < 0 || !cells_[slot].valid) {
-            ++missCount_;
             return false;
         }
         slots[pos] = static_cast<uint8_t>(slot);
@@ -296,7 +286,6 @@ bool DisplayFrequencyDigitAtlas::restoreTextInRect(const char* text, uint16_t co
         int16_t physW = 0;
         int16_t physH = 0;
         if (!copyGeometry(cell.x, cell.y, cell.w, cell.h, rawStride, physX, physY, physW, physH)) {
-            ++missCount_;
             return false;
         }
 
@@ -315,13 +304,7 @@ bool DisplayFrequencyDigitAtlas::restoreTextInRect(const char* text, uint16_t co
         restoredAny = true;
     }
 
-    if (!restoredAny) {
-        ++missCount_;
-        return false;
-    }
-
-    ++hitCount_;
-    return true;
+    return restoredAny;
 }
 
 int DisplayFrequencyDigitAtlas::slotFor(uint8_t position, char symbol) {

@@ -320,7 +320,7 @@ void DriveRuntime::initializeRuntimeModules() {
     connectionRuntime_.begin(ble_, bleQueue_);
     connectionState_.begin(&ble_, &parser_, &display_, &power_, &bleQueue_, &alertPersistence_, presentation_);
     connectionState_.setDisplayOwnerRestoreCallback(restoreConnectionDisplayOwner, this);
-    connectionDispatch_.begin(connectionCadence_, connectionState_);
+    connectionDispatch_.begin(connectionState_);
     obdSettingsSync_.begin(&settings_, &obd_);
     displayRestore_.begin(preview_, displayPipeline_);
     displayOrchestration_.begin(&display_, &ble_, &preview_, &displayRestore_, &parser_,
@@ -414,11 +414,11 @@ void DriveRuntime::showInitialScanningScreen() {
     }
     presentProfileIndicator(settings_.get().activeSlot);
     state_.initialScanningScreenShown = true;
-    connectionCadence_.onScanningScreenShown(millis());
+    connectionDispatch_.onScanningScreenShown(millis());
 }
 
 void DriveRuntime::resetConnectionCadence() {
-    connectionCadence_.reset();
+    connectionDispatch_.resetCadence();
 }
 
 DriveLoopTiming DriveRuntime::beginDriveLoop() {

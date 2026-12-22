@@ -300,10 +300,6 @@ void V1BLEClient::onV1FirmwareVersionReceived(uint32_t version) {
     }
 }
 
-bool V1BLEClient::requestAllVolume() {
-    return requestAllVolumeResult() == SendResult::SENT;
-}
-
 SendResult V1BLEClient::requestAllVolumeResult() {
     // The empty request returns [main, muted, savedMain, savedMuted].
     uint8_t packet[] = {ESP_PACKET_START,
@@ -329,14 +325,6 @@ bool V1BLEClient::requestCurrentVolume() {
                         ESP_PACKET_END};
     packet[5] = calcV1Checksum(packet, 5);
     return sendCommand(packet, sizeof(packet));
-}
-
-bool V1BLEClient::setDisplayOn(bool on) {
-    return setDisplayOn(on, false);
-}
-
-bool V1BLEClient::setDisplayOn(bool on, bool keepBluetoothIndicatorOn) {
-    return setDisplayOnResult(on, keepBluetoothIndicatorOn) == SendResult::SENT;
 }
 
 SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorOn) {
@@ -385,10 +373,6 @@ SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorO
     }
 }
 
-bool V1BLEClient::setMute(bool muted) {
-    return setMuteResult(muted) == SendResult::SENT;
-}
-
 SendResult V1BLEClient::setMuteResult(bool muted) {
     uint8_t packetId = muted ? PACKET_ID_MUTE_ON : PACKET_ID_MUTE_OFF;
     // Empty-payload commands encode their length as 1.
@@ -407,10 +391,6 @@ SendResult V1BLEClient::setMuteResult(bool muted) {
     return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
-bool V1BLEClient::setMode(uint8_t mode) {
-    return setModeResult(mode) == SendResult::SENT;
-}
-
 SendResult V1BLEClient::setModeResult(uint8_t mode) {
     // Mode: 0x01 = All Bogeys, 0x02 = Logic, 0x03 = Advanced Logic
     uint8_t packet[] = {
@@ -427,10 +407,6 @@ SendResult V1BLEClient::setModeResult(uint8_t mode) {
     packet[6] = calcV1Checksum(packet, 6);
 
     return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
-}
-
-bool V1BLEClient::setVolume(uint8_t mainVolume, uint8_t mutedVolume) {
-    return setVolumeResult(mainVolume, mutedVolume) == SendResult::SENT;
 }
 
 SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume) {
@@ -485,18 +461,6 @@ SendResult sendEmptyV1Request(V1BLEClient& client, uint8_t packetId) {
 }
 }
 
-bool V1BLEClient::requestMaxSweepIndex() {
-    return requestMaxSweepIndexResult() == SendResult::SENT;
-}
-
-bool V1BLEClient::requestSweepSections() {
-    return requestSweepSectionsResult() == SendResult::SENT;
-}
-
-bool V1BLEClient::requestAllSweepDefinitions() {
-    return requestAllSweepDefinitionsResult() == SendResult::SENT;
-}
-
 SendResult V1BLEClient::requestMaxSweepIndexResult() {
     return sendEmptyV1Request(*this, PACKET_ID_REQ_MAX_SWEEP_INDEX);
 }
@@ -547,10 +511,6 @@ SendResult V1BLEClient::factoryResetDetector() {
 }
 
 
-bool V1BLEClient::requestUserBytes() {
-    return requestUserBytesResult() == SendResult::SENT;
-}
-
 SendResult V1BLEClient::requestUserBytesResult() {
     uint8_t packet[] = {ESP_PACKET_START,
                         static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
@@ -563,33 +523,6 @@ SendResult V1BLEClient::requestUserBytesResult() {
     packet[5] = calcV1Checksum(packet, 5);
 
     return sendCommandWithResult(packet, sizeof(packet));
-}
-
-bool V1BLEClient::writeUserBytes(const uint8_t* bytes) {
-    if (!bytes) {
-        return false;
-    }
-
-    const uint32_t firmwareVersion = v1FirmwareVersion();
-    uint8_t preparedBytes[V1FirmwareCompat::kUserByteCount];
-    V1FirmwareCompat::prepareUserBytesForWrite(bytes, preparedBytes, firmwareVersion);
-
-    uint8_t packet[13];
-    packet[0] = ESP_PACKET_START;
-    packet[1] = static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1);
-    packet[2] = static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE);
-    packet[3] = PACKET_ID_WRITE_USER_BYTES;
-    packet[4] = 0x07; // length = 6 bytes + 1
-    memcpy(&packet[5], preparedBytes, 6);
-
-    packet[11] = calcV1Checksum(packet, 11);
-    packet[12] = ESP_PACKET_END;
-
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive) == SendResult::SENT;
-}
-
-bool V1BLEClient::writeUserBytesExact(const uint8_t* bytes) {
-    return writeUserBytesExactResult(bytes) == SendResult::SENT;
 }
 
 SendResult V1BLEClient::writeUserBytesExactResult(const uint8_t* bytes) {

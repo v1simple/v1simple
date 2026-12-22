@@ -36,8 +36,6 @@ class DisplayFrequencyRasterCache {
     bool enabled() const { return pool_ != nullptr && capacity_ > 0; }
     uint8_t capacity() const { return capacity_; }
     size_t bytes() const { return bytes_; }
-    uint32_t hitCount() const { return hitCount_; }
-    uint32_t missCount() const { return missCount_; }
     uint32_t storeCount() const { return storeCount_; }
 
     bool restore(const FrequencyRasterKey& key, uint16_t* framebuffer, int16_t rawStride);
@@ -65,7 +63,5 @@ class DisplayFrequencyRasterCache {
     size_t bytes_ = 0;
     uint8_t capacity_ = 0;
     uint32_t useCounter_ = 0;
-    uint32_t hitCount_ = 0;
-    uint32_t missCount_ = 0;
     uint32_t storeCount_ = 0;
 };

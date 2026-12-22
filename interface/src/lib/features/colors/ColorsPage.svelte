@@ -8,7 +8,6 @@
     import ColorFieldsCard from '#lib/features/colors/ColorFieldsCard.svelte';
     import ColorPickerModal from '#lib/components/ColorPickerModal.svelte';
     import PageHeader from '#lib/components/PageHeader.svelte';
-    import StatusIndicatorsCard from '#lib/features/colors/StatusIndicatorsCard.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
     import ToggleSetting from '#lib/components/ToggleSetting.svelte';
     import {
@@ -511,15 +510,30 @@
 
         <section aria-label="Status settings" hidden={activeSection !== 'status' && activeSection !== 'all'}>
             <div class="page-stack">
-                <StatusIndicatorsCard
+                <ColorFieldsCard
+                    title="Status on the V1Simple screen"
+                    subtitle="Choose what stays visible, then customize its colors. Save display settings to apply these changes."
                     {colors}
                     rows={STATUS_FIELD_ROWS}
-                    toggles={VISIBILITY_TOGGLES}
                     onPick={openPicker}
                     {invalidHex}
                     onHexChange={handleHexInput}
-                    onToggle={updateToggle}
-                />
+                >
+                    <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                        {#each VISIBILITY_TOGGLES as toggle}
+                            <ToggleSetting
+                                title={toggle.title}
+                                description={toggle.description}
+                                checked={toggle.inverted ? !colors[toggle.key] : colors[toggle.key]}
+                                disabled={toggle.disabled?.(colors) ?? false}
+                                onChange={(checked) => updateToggle(toggle.key, toggle.inverted ? !checked : checked)}
+                            />
+                        {/each}
+                    </div>
+
+                    <div class="divider my-2"></div>
+                    <h3 class="copy-subheading">Status colors</h3>
+                </ColorFieldsCard>
 
                 <div class="surface-card">
                     <div class="card-body">

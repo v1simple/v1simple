@@ -17,22 +17,6 @@
 void setUp() {}
 void tearDown() {}
 
-static void initSerialForTests(const char* suiteName) {
-    Serial.begin(115200);
-
-    const unsigned long startMs = millis();
-    while (!Serial && (millis() - startMs) < 5000) {
-        delay(10);
-    }
-
-    delay(250);
-    Serial.printf("\n[%s] serial_ready=%d uptime=%lu ms free_heap=%lu\n",
-                  suiteName,
-                  Serial ? 1 : 0,
-                  (unsigned long)millis(),
-                  (unsigned long)ESP.getFreeHeap());
-}
-
 void test_boot_millis_advancing() {
     unsigned long t1 = millis();
     delay(50);

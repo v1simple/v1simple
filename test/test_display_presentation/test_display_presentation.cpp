@@ -59,16 +59,6 @@ void V1Display::flushRegion(int16_t, int16_t, int16_t, int16_t) {}
 void V1Display::setBrightness(uint8_t) { TEST_FAIL_MESSAGE("unexpected boot splash in status fixture"); }
 void V1Display::clear(const DisplayPaintContext&) { TEST_FAIL_MESSAGE("unexpected shutdown in status fixture"); }
 void V1Display::flush() { TEST_FAIL_MESSAGE("unexpected aborted shutdown in status fixture"); }
-uint16_t V1Display::getBandColor(const ResolvedPaintStatus& paint, Band band) {
-    const auto& s = paint.context.style.settings;
-    switch (band) {
-    case BAND_LASER: return s.colorBandL;
-    case BAND_KA: return s.colorBandKa;
-    case BAND_K: case BAND_KU: return s.colorBandK;
-    case BAND_X: return s.colorBandX;
-    default: return currentPalette_.text;
-    }
-}
 bool DisplayFontManager::getTopCounterBounds(char, bool, int&, int&) { return false; }
 
 static ObdRuntimeStatus obdObservation;

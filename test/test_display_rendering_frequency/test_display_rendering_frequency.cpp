@@ -46,18 +46,6 @@ V1Display::V1Display() {
 }
 V1Display::~V1Display() = default;
 
-uint16_t V1Display::getBandColor(const ResolvedPaintStatus& paint, Band band) {
-    const V1Settings& s = settings.get();
-    switch (band) {
-        case BAND_LASER: return s.colorBandL;
-        case BAND_KA: return s.colorBandKa;
-        case BAND_K:
-        case BAND_KU: return s.colorBandK;
-        case BAND_X: return s.colorBandX;
-        default: return currentPalette_.text;
-    }
-}
-
 #include "../../src/modules/display/display_frequency.cpp"
 #include "../../src/modules/display/display_top_counter.cpp"
 #include "../../src/modules/display/display_frequency_digit_atlas.cpp"
@@ -196,6 +184,21 @@ void test_photo_identity_uses_photo_color_independent_of_numeric_frequency_polic
     mutableSettings.freqUseBandColor = originalUseBandColor;
     mutableSettings.colorFrequency = originalFrequencyColor;
     mutableSettings.colorBandPhoto = originalPhotoColor;
+}
+
+void test_frequency_uses_the_supplied_band_color_after_live_settings_change() {
+    settings.mutableSettings().freqUseBandColor = true;
+    settings.mutableSettings().colorBandK = 0x07E0;
+    // The style view borrows its settings. Keep a separate copy for this paint.
+    const SettingsManager captured = settings;
+    const auto inputs = testDisplayInputs(captured);
+    settings.mutableSettings().colorBandK = 0xF800;
+
+    display.ut_drawFrequency(inputs.context(), 24150, BAND_K);
+    TEST_ASSERT_EQUAL_HEX16(0x07E0, display.ut_elementCaches().frequency.lastColor);
+
+    display.ut_drawFrequency(testDisplayInputs(settings).context(), 24150, BAND_K);
+    TEST_ASSERT_EQUAL_HEX16(0xF800, display.ut_elementCaches().frequency.lastColor);
 }
 
 void test_color_precedence_is_preserved_in_both_font_paths() {
@@ -344,6 +347,7 @@ int main(int, char**) {
     RUN_TEST(test_laser_zero_and_alp_presentations_are_distinct);
     RUN_TEST(test_priority_photo_type_replaces_numeric_frequency_with_its_compact_identity);
     RUN_TEST(test_photo_identity_uses_photo_color_independent_of_numeric_frequency_policy);
+    RUN_TEST(test_frequency_uses_the_supplied_band_color_after_live_settings_change);
     RUN_TEST(test_color_precedence_is_preserved_in_both_font_paths);
     RUN_TEST(test_unknown_photo_type_stays_visible_without_inventing_a_named_identity);
     RUN_TEST(test_photo_metadata_cannot_replace_a_ka_priority_frequency);

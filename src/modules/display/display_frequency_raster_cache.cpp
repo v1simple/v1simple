@@ -51,8 +51,6 @@ void DisplayFrequencyRasterCache::release() {
     maxLogicalW_ = 0;
     maxLogicalH_ = 0;
     useCounter_ = 0;
-    hitCount_ = 0;
-    missCount_ = 0;
     storeCount_ = 0;
     std::fill(std::begin(entries_), std::end(entries_), Entry{});
 }
@@ -72,7 +70,6 @@ bool DisplayFrequencyRasterCache::restore(const FrequencyRasterKey& key, uint16_
 
     const int slot = findEntry(key);
     if (slot < 0) {
-        ++missCount_;
         return false;
     }
 
@@ -93,7 +90,6 @@ bool DisplayFrequencyRasterCache::restore(const FrequencyRasterKey& key, uint16_
     }
 
     entries_[slot].lastUsed = ++useCounter_;
-    ++hitCount_;
     return true;
 }
 

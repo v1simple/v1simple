@@ -2,14 +2,10 @@
 #ifndef STORAGE_MANAGER_H
 #define STORAGE_MANAGER_H
 
-#include <FS.h>
-#include "../../src/storage_path_status.h"
+#include "../../src/storage_access.h"
 #include <atomic>
 
-#include "Arduino.h"
-#include "freertos/semphr.h"
-
-class StorageManager {
+class StorageManager : public StorageAccess {
 public:
     StorageManager() = default;
 
@@ -45,55 +41,6 @@ public:
     fs::FS* getLittleFS() const { return littlefsReady_ ? littlefs_ : nullptr; }
     SemaphoreHandle_t getSDMutex() const { return sdMutex_; }
 
-    static String rollbackPathFor(const char* livePath) {
-        if (!livePath || livePath[0] == '\0') {
-            return String("");
-        }
-        return String(livePath) + ".prev";
-    }
-
-    static bool promoteTempFileWithRollback(fs::FS& fs_, const char* tempPath, const char* livePath,
-                                            const char* backupPath = nullptr) {
-        if (!tempPath || tempPath[0] == '\0' || !livePath || livePath[0] == '\0') {
-            return false;
-        }
-
-        String derivedBackupPath;
-        const char* backupPathToUse = backupPath;
-        if (!backupPathToUse || backupPathToUse[0] == '\0') {
-            derivedBackupPath = rollbackPathFor(livePath);
-            backupPathToUse = derivedBackupPath.c_str();
-        }
-
-        const StoragePathStatus liveStatus = storagePathStatus(fs_, livePath);
-        if (liveStatus == StoragePathStatus::Unavailable) return false;
-        const bool liveExists = liveStatus == StoragePathStatus::Present;
-        if (liveExists) {
-            if (!storageRemoveFileIfPresent(fs_, backupPathToUse)) return false;
-            if (!fs_.rename(livePath, backupPathToUse)) {
-                fs_.remove(tempPath);
-                return false;
-            }
-        }
-
-        if (!fs_.rename(tempPath, livePath)) {
-            if (liveExists && storagePathStatus(fs_, livePath) == StoragePathStatus::Missing) {
-                if (!fs_.rename(backupPathToUse, livePath)) {
-                    Serial.printf("[Storage] promoteTempFileWithRollback: rollback failed %s -> %s\n", backupPathToUse,
-                                  livePath);
-                }
-            }
-            fs_.remove(tempPath);
-            return false;
-        }
-
-        // Promotion is already committed. An unsuccessful cleanup may leave a
-        // recovery copy, but must not report the committed write as a failure.
-        storageRemoveFileIfPresent(fs_, backupPathToUse);
-
-        return true;
-    }
-
     struct MockSdLockState {
         uint32_t blockingAcquireCalls;
         uint32_t tryAcquireCalls;
@@ -110,92 +57,38 @@ public:
     static bool hasDmaHeapForSD() { return true; }
     static void updateDmaHeapCache() {}
 
-    class SDLockBlocking {
+private:
+    static bool allowBlockingLock() {
+        ++mockSdLockState.blockingAcquireCalls;
+        if (!mockSdLockState.failNextBlockingLock) return true;
+        mockSdLockState.failNextBlockingLock = false;
+        return false;
+    }
+
+    static bool allowTryLock() {
+        ++mockSdLockState.tryAcquireCalls;
+        if (!mockSdLockState.failNextTryLockCount) return true;
+        --mockSdLockState.failNextTryLockCount;
+        return false;
+    }
+
+public:
+    class SDLockBlocking : public SDLockGuard {
     public:
-        explicit SDLockBlocking(SemaphoreHandle_t mutex, bool /*checkDmaHeap*/ = false)
-            : mutex_(mutex), acquired_(false) {
-            StorageManager::mockSdLockState.blockingAcquireCalls++;
-            if (StorageManager::mockSdLockState.failNextBlockingLock) {
-                StorageManager::mockSdLockState.failNextBlockingLock = false;
-                acquired_ = false;
-                return;
-            }
-            acquired_ = !mutex_ || xSemaphoreTake(mutex_, portMAX_DELAY) == pdTRUE;
-        }
-
-        ~SDLockBlocking() { release(); }
-
-        bool acquired() const { return acquired_; }
-        operator bool() const { return acquired_; }
-
-        void release() {
-            if (acquired_ && mutex_) {
-                xSemaphoreGive(mutex_);
-                acquired_ = false;
-            }
-        }
-
-    private:
-        SemaphoreHandle_t mutex_ = nullptr;
-        bool acquired_ = false;
+        explicit SDLockBlocking(SemaphoreHandle_t mutex, bool = false)
+            : SDLockGuard(mutex, portMAX_DELAY, allowBlockingLock()) {}
     };
 
-    class SDTryLock {
+    class SDLockTimed : public SDLockGuard {
     public:
-        explicit SDTryLock(SemaphoreHandle_t mutex, bool /*checkDmaHeap*/ = false)
-            : mutex_(mutex), acquired_(false) {
-            StorageManager::mockSdLockState.tryAcquireCalls++;
-            if (StorageManager::mockSdLockState.failNextTryLockCount > 0) {
-                StorageManager::mockSdLockState.failNextTryLockCount--;
-                acquired_ = false;
-                return;
-            }
-            acquired_ = !mutex_ || xSemaphoreTake(mutex_, 0) == pdTRUE;
-        }
-
-        ~SDTryLock() { release(); }
-
-        bool acquired() const { return acquired_; }
-        operator bool() const { return acquired_; }
-
-        void release() {
-            if (acquired_ && mutex_) {
-                xSemaphoreGive(mutex_);
-                acquired_ = false;
-            }
-        }
-
-    private:
-        SemaphoreHandle_t mutex_ = nullptr;
-        bool acquired_ = false;
+        SDLockTimed(SemaphoreHandle_t mutex, uint32_t timeoutMs, bool = false)
+            : SDLockGuard(mutex, pdMS_TO_TICKS(timeoutMs), allowBlockingLock()) {}
     };
 
-    class SDLockTimed {
+    class SDTryLock : public SDLockGuard {
     public:
-        SDLockTimed(SemaphoreHandle_t mutex, uint32_t timeoutMs, bool /*checkDmaHeap*/ = false)
-            : mutex_(mutex), acquired_(false) {
-            StorageManager::mockSdLockState.blockingAcquireCalls++;
-            if (StorageManager::mockSdLockState.failNextBlockingLock) {
-                StorageManager::mockSdLockState.failNextBlockingLock = false;
-                return;
-            }
-            acquired_ = !mutex_ || xSemaphoreTake(mutex_, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
-        }
-
-        ~SDLockTimed() { release(); }
-        bool acquired() const { return acquired_; }
-        operator bool() const { return acquired_; }
-
-        void release() {
-            if (acquired_ && mutex_) {
-                xSemaphoreGive(mutex_);
-                acquired_ = false;
-            }
-        }
-
-    private:
-        SemaphoreHandle_t mutex_ = nullptr;
-        bool acquired_ = false;
+        explicit SDTryLock(SemaphoreHandle_t mutex, bool = false)
+            : SDLockGuard(mutex, 0, allowTryLock()) {}
     };
 
 private:

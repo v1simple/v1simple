@@ -76,7 +76,6 @@ public:
         parsedPackets.clear();
         parseTimestamps.clear();
         parseIngressSequences.clear();
-        resetAlertAssemblyCalls = 0;
         markAlertStreamDiscontinuousCalls = 0;
         resetAlertStateCalls = 0;
         resetV1VersionCalls = 0;
@@ -198,7 +197,6 @@ public:
     }
     uint32_t displayOnObservationRevision() const { return displayOnObservationValue.revision; }
     uint32_t modeObservationRevision() const { return modeObservationValue.revision; }
-    uint32_t currentVolumeObservationRevision() const { return currentVolumeObservationValue.revision; }
     bool copyLatestCanonicalCurrentVolume(uint8_t& main, uint8_t& muted,
                                           uint32_t* ingressSequence = nullptr) const {
         uint32_t latestSequence = 0;
@@ -249,8 +247,6 @@ public:
     bool parse(const uint8_t* data, size_t length) { return parse(data, length, 0); }
 
     // Reset methods
-    int resetAlertAssemblyCalls = 0;
-    void resetAlertAssembly() { resetAlertAssemblyCalls++; }
     int markAlertStreamDiscontinuousCalls = 0;
     void markAlertStreamDiscontinuous() { markAlertStreamDiscontinuousCalls++; }
     int resetAlertStateCalls = 0;

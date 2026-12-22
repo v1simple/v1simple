@@ -2,6 +2,7 @@
 """Regression tests for release-critical local and hosted CI sequencing."""
 
 import re
+import subprocess
 from pathlib import Path
 
 
@@ -184,15 +185,17 @@ def test_hosted_browser_checks_consume_the_production_build() -> None:
         require(requirement in browser_source, f"missing browser gate contract: {requirement}")
 
 
-def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:
+def test_macos_local_and_hosted_gates_run_replay_and_recorder_checks() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     macos_job = workflow.split("  v1replay-swift-oracle:", maxsplit=1)[1].split(
         "\n  test:", maxsplit=1
     )[0]
     require("runs-on: macos-15" in macos_job, "Swift suites require a macOS runner")
     for invocation in (
+        "run: ./tools/v1replay/scripts/build.sh",
         "run: ./scripts/run_macos_replay_tests.sh swift",
         "run: ./scripts/run_macos_replay_tests.sh lifecycle",
+        "run: ./scripts/run_macos_replay_tests.sh recorders",
     ):
         require(macos_job.count(invocation) == 1, f"macOS CI must run {invocation} once")
         step = next(step for step in macos_job.split("      - name:") if invocation in step)
@@ -203,8 +206,9 @@ def test_macos_local_and_hosted_gates_run_both_swift_suites() -> None:
 
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
     host_tools = gate.split('if [[ "$(uname -s)" == "Darwin" ]]', maxsplit=1)[1].split("\nelse", maxsplit=1)[0]
-    require(host_tools.count('./scripts/run_macos_replay_tests.sh') == 1,
-            "local macOS gate must run the shared timing checks once")
+    commands = re.findall(r' (\./scripts/run_macos_replay_tests\.sh.*)$', host_tools, re.MULTILINE)
+    require(commands == ["./scripts/run_macos_replay_tests.sh", "./scripts/run_macos_replay_tests.sh recorders"],
+            "local macOS gate must run the replay and recorder checks once")
     replay = (ROOT / "scripts/run_macos_replay_tests.sh").read_text(encoding="utf-8")
     require('all) swift_tests; lifecycle_tests ;;' in replay
             and 'xcrun swift test --package-path tools/v1replay' in replay
@@ -224,14 +228,30 @@ def test_swift_cache_paths_use_the_physical_checkout() -> None:
                 f"{name} must resolve the checkout before choosing a Swift module cache")
 
 
-def test_hosted_macos_checks_the_native_microphone_recorder() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    macos_job = workflow.split("\n  test:", maxsplit=1)[0]
-    for invocation in (
-        "xcrun swiftc -warnings-as-errors -module-cache-path tools/v1replay/.build/camera-module-cache -typecheck scripts/bench/audio_recorder.swift",
-        "xcrun swift -module-cache-path tools/v1replay/.build/camera-module-cache scripts/bench/audio_recorder.swift --self-test",
+def test_recorder_commands_use_selected_xcode() -> None:
+    # Exercise the shared entrypoint on either host without a compiler or capture device.
+    fixture = r"""
+        uname() { echo Darwin; }
+        mkdir() { :; }
+        xcrun() { printf '%s\n' "$DEVELOPER_DIR" "$@" ''; }
+        source "$0"
+    """
+    output = subprocess.check_output(
+        ["bash", "-c", fixture, "./scripts/run_macos_replay_tests.sh", "recorders"],
+        cwd=ROOT, env={"DEVELOPER_DIR": "selected"}, text=True,
+    )
+    cache = str(ROOT / "tools/v1replay/.build/camera-module-cache")
+    expected = []
+    for recorder, checks in (
+        ("camera", ("--self-test-timing", "--self-test-writer", "--self-test-raw-frames")),
+        ("audio", ("--self-test",)),
     ):
-        require(macos_job.count(invocation) == 1, "hosted recorder checks must match the local macOS gate")
+        path = f"scripts/bench/{recorder}_recorder.swift"
+        expected.append(["selected", "swiftc", "-warnings-as-errors", "-module-cache-path", cache, "-typecheck", path])
+        for check in checks:
+            expected.append(["selected", "swift", "-module-cache-path", cache, path, check])
+    require([row.splitlines() for row in output.strip().split("\n\n")] == expected,
+            "recorders must typecheck both sources and run all four self-tests with the selected Xcode")
 
 
 def main() -> int:
@@ -240,9 +260,9 @@ def main() -> int:
     test_release_publication_is_owned_by_tested_script()
     test_clean_linux_runner_binds_exact_source_and_cold_amd64_image()
     test_hosted_browser_checks_consume_the_production_build()
-    test_macos_local_and_hosted_gates_run_both_swift_suites()
+    test_macos_local_and_hosted_gates_run_replay_and_recorder_checks()
     test_swift_cache_paths_use_the_physical_checkout()
-    test_hosted_macos_checks_the_native_microphone_recorder()
+    test_recorder_commands_use_selected_xcode()
     print("CI gate sequencing tests: PASS")
     return 0
 

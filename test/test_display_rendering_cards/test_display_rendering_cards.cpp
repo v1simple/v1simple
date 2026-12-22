@@ -52,18 +52,6 @@ const char* V1Display::bandToString(Band band) {
     return bandName(band);
 }
 
-uint16_t V1Display::getBandColor(const ResolvedPaintStatus& paint, Band band) {
-    const V1Settings& s = settings.get();
-    switch (band) {
-        case BAND_LASER: return s.colorBandL;
-        case BAND_KA: return s.colorBandKa;
-        case BAND_K: return s.colorBandK;
-        case BAND_KU: return s.colorBandK;
-        case BAND_X: return s.colorBandX;
-        default: return currentPalette_.text;
-    }
-}
-
 bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t bandMask, bool muted, uint8_t) {
     bandIndicatorDrawCount++;
     bandIndicatorDrawOrder = ++drawOrder;

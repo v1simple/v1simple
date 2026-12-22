@@ -2,32 +2,50 @@
 
 #include "modules/ble/connection_state_module.h"
 
-void ConnectionStateDispatchModule::begin(ConnectionStateCadenceModule& cadence,
-                                          ConnectionStateModule& connectionState) {
-    cadence_ = &cadence;
+void ConnectionStateDispatchModule::begin(ConnectionStateModule& connectionState) {
     connectionState_ = &connectionState;
-    reset();
-}
-
-void ConnectionStateDispatchModule::reset() {
     lastProcessRunMs_ = 0;
     hasRunProcess_ = false;
 }
 
-void ConnectionStateDispatchModule::process(const ConnectionStateDispatchContext& ctx) {
-    bool shouldRunConnectionStateProcess = false;
+void ConnectionStateDispatchModule::resetCadence() {
+    lastDisplayUpdateMs_ = 0;
+    scanScreenEnteredMs_ = 0;
+    scanScreenDwellActive_ = false;
+    lastBleConnectedForScanDwell_ = false;
+}
 
-    if (cadence_) {
-        ConnectionStateCadenceContext cadenceCtx;
-        cadenceCtx.nowMs = ctx.nowMs;
-        cadenceCtx.displayUpdateIntervalMs = ctx.displayUpdateIntervalMs;
-        cadenceCtx.scanScreenDwellMs = ctx.scanScreenDwellMs;
-        cadenceCtx.bleConnectedNow = ctx.bleConnectedNow;
-        cadenceCtx.bootSplashHoldActive = ctx.bootSplashHoldActive;
-        cadenceCtx.displayPreviewRunning = ctx.displayPreviewRunning;
-        shouldRunConnectionStateProcess = cadence_->process(cadenceCtx).shouldRunConnectionStateProcess;
+void ConnectionStateDispatchModule::onScanningScreenShown(unsigned long nowMs) {
+    scanScreenEnteredMs_ = nowMs;
+    scanScreenDwellActive_ = true;
+}
+
+bool ConnectionStateDispatchModule::cadenceAllowsProcess(const ConnectionStateDispatchContext& ctx) {
+    if (lastBleConnectedForScanDwell_ && !ctx.bleConnectedNow && !ctx.bootSplashHoldActive) {
+        onScanningScreenShown(ctx.nowMs);
+    }
+    lastBleConnectedForScanDwell_ = ctx.bleConnectedNow;
+
+    if ((ctx.nowMs - lastDisplayUpdateMs_) < ctx.displayUpdateIntervalMs) {
+        return false;
+    }
+    lastDisplayUpdateMs_ = ctx.nowMs;
+
+    if (ctx.displayPreviewRunning || ctx.bootSplashHoldActive) {
+        return false;
     }
 
+    if (ctx.bleConnectedNow) {
+        if (scanScreenDwellActive_ && ctx.nowMs - scanScreenEnteredMs_ < ctx.scanScreenDwellMs) {
+            return false;
+        }
+        scanScreenDwellActive_ = false;
+    }
+    return true;
+}
+
+void ConnectionStateDispatchModule::process(const ConnectionStateDispatchContext& ctx) {
+    bool shouldRunConnectionStateProcess = cadenceAllowsProcess(ctx);
     const bool watchdogEligible = !ctx.bootSplashHoldActive && !ctx.displayPreviewRunning;
     if (!shouldRunConnectionStateProcess && watchdogEligible && hasRunProcess_ && ctx.maxProcessGapMs > 0) {
         const uint32_t elapsedSinceProcessMs = static_cast<uint32_t>(ctx.nowMs - lastProcessRunMs_);
@@ -41,5 +59,4 @@ void ConnectionStateDispatchModule::process(const ConnectionStateDispatchContext
         lastProcessRunMs_ = ctx.nowMs;
         hasRunProcess_ = true;
     }
-
 }

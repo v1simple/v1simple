@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run the native replay timing checks from the local and hosted gates.
+# Run native replay and recorder checks from the local and hosted gates.
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
 
@@ -37,13 +37,29 @@ lifecycle_tests() {
   run_check lifecycle python3 tools/v1replay/Tests/test_peripheral_lifecycle.py
 }
 
-if [[ $# -gt 1 ]]; then
-  echo "Usage: scripts/run_macos_replay_tests.sh [swift|lifecycle]" >&2
+recorder_tests() {
+  local module_cache="$PWD/tools/v1replay/.build/camera-module-cache"
+  local camera="scripts/bench/camera_recorder.swift"
+  local audio="scripts/bench/audio_recorder.swift"
+  mkdir -p "$module_cache"
+  xcrun swiftc -warnings-as-errors -module-cache-path "$module_cache" -typecheck "$camera"
+  xcrun swift -module-cache-path "$module_cache" "$camera" --self-test-timing
+  xcrun swift -module-cache-path "$module_cache" "$camera" --self-test-writer
+  xcrun swift -module-cache-path "$module_cache" "$camera" --self-test-raw-frames
+  xcrun swiftc -warnings-as-errors -module-cache-path "$module_cache" -typecheck "$audio"
+  xcrun swift -module-cache-path "$module_cache" "$audio" --self-test
+}
+
+usage() {
+  echo "Usage: scripts/run_macos_replay_tests.sh [all|swift|lifecycle|recorders]" >&2
   exit 2
-fi
+}
+
+[[ $# -le 1 ]] || usage
 case "${1:-all}" in
   all) swift_tests; lifecycle_tests ;;
   swift) swift_tests ;;
   lifecycle) lifecycle_tests ;;
-  *) echo "Usage: scripts/run_macos_replay_tests.sh [swift|lifecycle]" >&2; exit 2 ;;
+  recorders) recorder_tests ;;
+  *) usage ;;
 esac

@@ -7,9 +7,15 @@
     import PageHeader from '#lib/components/PageHeader.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
 
+    const secondaryBands = [
+        { key: 'secondaryLaser', label: 'Laser' },
+        { key: 'secondaryKa', label: 'Ka Band' },
+        { key: 'secondaryK', label: 'K Band' },
+        { key: 'secondaryX', label: 'X Band' }
+    ];
     const booleanFields = [
         'voiceDirectionEnabled', 'announceBogeyCount', 'muteVoiceIfVolZero', 'announceSecondaryAlerts',
-        'secondaryLaser', 'secondaryKa', 'secondaryK', 'secondaryX', 'alertVolumeFadeEnabled',
+        ...secondaryBands.map((band) => band.key), 'alertVolumeFadeEnabled',
         'speedMuteEnabled', 'speedMuteVoice', 'stealthEnabled'
     ];
     const integerFields = [
@@ -128,6 +134,16 @@
     }
 </script>
 
+{#snippet audioToggle(key, title, description, disabled = false)}
+    <label class="label cursor-pointer">
+        <div>
+            <span class="label-text font-medium">{title}</span>
+            <p class="copy-caption-soft">{description}</p>
+        </div>
+        <input type="checkbox" class="toggle toggle-primary" bind:checked={settings[key]} {disabled} />
+    </label>
+{/snippet}
+
 <div class="page-stack">
     <PageHeader
         title="Audio &amp; Quiet"
@@ -201,37 +217,13 @@
                     </div>
 
                     <div class="form-control">
-                        <label class="label cursor-pointer">
-                            <div>
-                                <span class="label-text font-medium">Include Direction</span>
-                                <p class="copy-caption-soft">
-                                    Append "ahead", "side", or "behind" to announcement
-                                </p>
-                            </div>
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary"
-                                bind:checked={settings.voiceDirectionEnabled}
-                                disabled={settings.voiceAlertMode === 0}
-                            />
-                        </label>
+                        {@render audioToggle('voiceDirectionEnabled', 'Include Direction',
+                            'Append "ahead", "side", or "behind" to announcement', settings.voiceAlertMode === 0)}
                     </div>
 
                     <div class="form-control">
-                        <label class="label cursor-pointer">
-                            <div>
-                                <span class="label-text font-medium">Announce Bogey Count</span>
-                                <p class="copy-caption-soft">
-                                    Append "2 bogeys", "3 bogeys", etc. when multiple alerts active
-                                </p>
-                            </div>
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary"
-                                bind:checked={settings.announceBogeyCount}
-                                disabled={settings.voiceAlertMode === 0}
-                            />
-                        </label>
+                        {@render audioToggle('announceBogeyCount', 'Announce Bogey Count',
+                            'Append "2 bogeys", "3 bogeys", etc. when multiple alerts active', settings.voiceAlertMode === 0)}
                     </div>
 
                     <div class="surface-panel">
@@ -242,20 +234,8 @@
                     <div class="divider my-2"></div>
 
                     <div class="form-control">
-                        <label class="label cursor-pointer">
-                            <div>
-                                <span class="label-text font-medium">Mute Voice at Volume 0</span>
-                                <p class="copy-caption-soft">
-                                    Prevent new alert announcements when V1 volume is 0
-                                </p>
-                            </div>
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary"
-                                bind:checked={settings.muteVoiceIfVolZero}
-                                disabled={settings.voiceAlertMode === 0}
-                            />
-                        </label>
+                        {@render audioToggle('muteVoiceIfVolZero', 'Mute Voice at Volume 0',
+                            'Prevent new alert announcements when V1 volume is 0', settings.voiceAlertMode === 0)}
                     </div>
                 </div>
             </div>
@@ -270,71 +250,26 @@
 
                 <div class="space-y-4">
                     <div class="form-control">
-                        <label class="label cursor-pointer">
-                            <div>
-                                <span class="label-text font-medium">Announce Secondary Alerts</span
-                                >
-                                <p class="copy-caption-soft">
-                                    Speak non-priority alerts once after 1s priority stability +
-                                    1.5s gap
-                                </p>
-                            </div>
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary"
-                                bind:checked={settings.announceSecondaryAlerts}
-                                disabled={settings.voiceAlertMode === 0}
-                            />
-                        </label>
+                        {@render audioToggle('announceSecondaryAlerts', 'Announce Secondary Alerts',
+                            'Speak non-priority alerts once after 1s priority stability + 1.5s gap', settings.voiceAlertMode === 0)}
                     </div>
 
                     {#if settings.announceSecondaryAlerts && settings.voiceAlertMode !== 0}
                         <div class="surface-subsection tight">
                             <p class="copy-caption-soft mb-2">Which bands to announce:</p>
 
-                            <div class="form-control">
-                                <label class="label cursor-pointer py-1">
-                                    <span class="label-text">Laser</span>
-                                    <input
-                                        type="checkbox"
-                                        class="toggle toggle-primary toggle-sm"
-                                        bind:checked={settings.secondaryLaser}
-                                    />
-                                </label>
-                            </div>
-
-                            <div class="form-control">
-                                <label class="label cursor-pointer py-1">
-                                    <span class="label-text">Ka Band</span>
-                                    <input
-                                        type="checkbox"
-                                        class="toggle toggle-primary toggle-sm"
-                                        bind:checked={settings.secondaryKa}
-                                    />
-                                </label>
-                            </div>
-
-                            <div class="form-control">
-                                <label class="label cursor-pointer py-1">
-                                    <span class="label-text">K Band</span>
-                                    <input
-                                        type="checkbox"
-                                        class="toggle toggle-primary toggle-sm"
-                                        bind:checked={settings.secondaryK}
-                                    />
-                                </label>
-                            </div>
-
-                            <div class="form-control">
-                                <label class="label cursor-pointer py-1">
-                                    <span class="label-text">X Band</span>
-                                    <input
-                                        type="checkbox"
-                                        class="toggle toggle-primary toggle-sm"
-                                        bind:checked={settings.secondaryX}
-                                    />
-                                </label>
-                            </div>
+                            {#each secondaryBands as band}
+                                <div class="form-control">
+                                    <label class="label cursor-pointer py-1">
+                                        <span class="label-text">{band.label}</span>
+                                        <input
+                                            type="checkbox"
+                                            class="toggle toggle-primary toggle-sm"
+                                            bind:checked={settings[band.key]}
+                                        />
+                                    </label>
+                                </div>
+                            {/each}
                         </div>
                     {/if}
                 </div>
@@ -350,19 +285,8 @@
 
                 <div class="space-y-4">
                     <div class="form-control">
-                        <label class="label cursor-pointer">
-                            <div>
-                                <span class="label-text font-medium">Enable Volume Fade</span>
-                                <p class="copy-caption-soft">
-                                    Lower V1 volume after delay, restore when alert clears
-                                </p>
-                            </div>
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary"
-                                bind:checked={settings.alertVolumeFadeEnabled}
-                            />
-                        </label>
+                        {@render audioToggle('alertVolumeFadeEnabled', 'Enable Volume Fade',
+                            'Lower V1 volume after delay, restore when alert clears')}
                     </div>
 
                     {#if settings.alertVolumeFadeEnabled}
@@ -428,19 +352,8 @@
 
                 <div class="space-y-4">
                     <div class="form-control">
-                        <label class="label cursor-pointer">
-                            <div>
-                                <span class="label-text font-medium">Enable Speed Mute</span>
-                                <p class="copy-caption-soft">
-                                    Set the detector volume at low speed. Alerts stay visible.
-                                </p>
-                            </div>
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary"
-                                bind:checked={settings.speedMuteEnabled}
-                            />
-                        </label>
+                        {@render audioToggle('speedMuteEnabled', 'Enable Speed Mute',
+                            'Set the detector volume at low speed. Alerts stay visible.')}
                     </div>
 
                     {#if settings.speedMuteEnabled}
@@ -508,20 +421,8 @@
                             </div>
 
                             <div class="form-control mt-4">
-                                <label class="label cursor-pointer">
-                                    <div>
-                                        <span class="label-text font-medium">Mute Voice Alerts</span
-                                        >
-                                        <p class="copy-caption-soft">
-                                            Prevent new voice announcements when speed-muted
-                                        </p>
-                                    </div>
-                                    <input
-                                        type="checkbox"
-                                        class="toggle toggle-primary"
-                                        bind:checked={settings.speedMuteVoice}
-                                    />
-                                </label>
+                                {@render audioToggle('speedMuteVoice', 'Mute Voice Alerts',
+                                    'Prevent new voice announcements when speed-muted')}
                             </div>
 
                             <div class="surface-panel mt-4 text-sm">
@@ -547,19 +448,8 @@
                 />
 
                 <div class="form-control">
-                    <label class="label cursor-pointer">
-                        <div>
-                            <span class="label-text font-medium">Enable Stealth Mode</span>
-                            <p class="copy-caption-soft">
-                                The display shows “-- MPH” when speed is unavailable.
-                            </p>
-                        </div>
-                        <input
-                            type="checkbox"
-                            class="toggle toggle-primary"
-                            bind:checked={settings.stealthEnabled}
-                        />
-                    </label>
+                    {@render audioToggle('stealthEnabled', 'Enable Stealth Mode',
+                        'The display shows “-- MPH” when speed is unavailable.')}
                 </div>
             </div>
         </div>

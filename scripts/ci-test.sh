@@ -64,27 +64,6 @@ run_step() {
   echo -e "${GREEN}[pass] ${label}${NC}"
 }
 
-run_camera_recorder_checks() {
-  local module_cache="$ROOT_DIR/tools/v1replay/.build/camera-module-cache"
-  local recorder="$ROOT_DIR/scripts/bench/camera_recorder.swift"
-  local xcrun_driver=(xcrun)
-
-  if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
-    xcrun_driver=(env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun)
-  fi
-
-  mkdir -p "$module_cache"
-  "${xcrun_driver[@]}" swiftc -warnings-as-errors -module-cache-path "$module_cache" \
-    -typecheck "$recorder"
-  "${xcrun_driver[@]}" swift -module-cache-path "$module_cache" "$recorder" --self-test-timing
-  "${xcrun_driver[@]}" swift -module-cache-path "$module_cache" "$recorder" --self-test-writer
-  "${xcrun_driver[@]}" swift -module-cache-path "$module_cache" "$recorder" --self-test-raw-frames
-  recorder="$ROOT_DIR/scripts/bench/audio_recorder.swift"
-  "${xcrun_driver[@]}" swiftc -warnings-as-errors -module-cache-path "$module_cache" \
-    -typecheck "$recorder"
-  "${xcrun_driver[@]}" swift -module-cache-path "$module_cache" "$recorder" --self-test
-}
-
 run_tracked_shellcheck() {
   local tracked_scripts=()
   local script
@@ -177,8 +156,8 @@ run_step "Unattended behavior bench regression suite" "$VISUAL_PYTHON" \
 run_step "Android bench adapter regression suite" "$BENCH_PYTHON" scripts/test_bench_android.py
 run_step "Offline Android policy regression suites" env PYTHONPATH=scripts/bench:scripts \
   "$VISUAL_PYTHON" scripts/run_android_host_tests.py
-run_step "JBV1 app and proxy evidence regression suite" "$VISUAL_PYTHON" \
-  -m unittest discover -s scripts -p 'test_jbv1_*.py'
+run_step "JBV1 app and proxy evidence regression suite" env PYTHONPATH=scripts/bench:scripts \
+  "$VISUAL_PYTHON" -m unittest discover -s scripts -p 'test_jbv1_*.py'
 run_step "LittleFS compatibility regression suite" python3 scripts/test_check_littlefs_image_compatibility.py
 run_step "Commit metadata regression suite" python3 scripts/test_check_public_commit_metadata.py
 run_step "App-only upload offset regression suite" python3 scripts/test_force_app_upload_offset.py
@@ -201,7 +180,7 @@ section "Host Tools"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   run_step "v1replay bench executable build" ./tools/v1replay/scripts/build.sh
   run_step "v1replay Swift and peripheral lifecycle tests" ./scripts/run_macos_replay_tests.sh
-  run_step "Native camera and microphone recorder checks" run_camera_recorder_checks
+  run_step "Native camera and microphone recorder checks" ./scripts/run_macos_replay_tests.sh recorders
 else
   echo -e "${YELLOW}[skip] v1replay bench executable build requires macOS CoreBluetooth${NC}"
   echo -e "${YELLOW}[skip] v1replay Swift package tests require macOS CoreBluetooth${NC}"

@@ -107,6 +107,37 @@ void setUp() {
 }
 void tearDown() {}
 
+void test_sd_locks_use_the_requested_timeout_and_release_only_once() {
+    mock_reset_semaphore_state();
+    StorageManager storage;
+    auto mutex = storage.getSDMutex();
+    {
+        StorageManager::SDTryLock missing(nullptr);
+        TEST_ASSERT_FALSE(missing);
+        TEST_ASSERT_EQUAL_UINT32(0, g_mock_semaphore_state.takeCalls);
+    }
+    {
+        StorageManager::SDLockBlocking lock(mutex);
+        TEST_ASSERT_TRUE(lock);
+        TEST_ASSERT_EQUAL_UINT32(portMAX_DELAY, g_mock_semaphore_state.lastTakeTimeout);
+        lock.release();
+        TEST_ASSERT_FALSE(lock);
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, g_mock_semaphore_state.giveCalls);
+    {
+        StorageManager::SDLockTimed lock(mutex, 23);
+        TEST_ASSERT_TRUE(lock);
+        TEST_ASSERT_EQUAL_UINT32(pdMS_TO_TICKS(23), g_mock_semaphore_state.lastTakeTimeout);
+    }
+    mock_queue_semaphore_take_result(pdFALSE);
+    {
+        StorageManager::SDTryLock lock(mutex);
+        TEST_ASSERT_FALSE(lock);
+        TEST_ASSERT_EQUAL_UINT32(0, g_mock_semaphore_state.lastTakeTimeout);
+    }
+    TEST_ASSERT_EQUAL_UINT32(2, g_mock_semaphore_state.giveCalls);
+}
+
 void test_start_creates_one_self_owned_writer() {
     fs::FS filesystem(root);
     StorageManager storage = makeStorage(filesystem);
@@ -947,6 +978,7 @@ void test_failed_maintenance_exit_keeps_health_open_and_resumes_writing_before_r
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_sd_locks_use_the_requested_timeout_and_release_only_once);
     RUN_TEST(test_failed_maintenance_exit_keeps_health_open_and_resumes_writing_before_retry);
     RUN_TEST(test_child_open_failure_cannot_hide_retained_bytes);
     RUN_TEST(test_incomplete_retention_scan_closes_admission_then_next_boot_recovers);

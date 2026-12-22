@@ -4,13 +4,9 @@
 #ifndef STORAGE_MANAGER_H
 #define STORAGE_MANAGER_H
 
-#include <Arduino.h>
-#include <FS.h>
-#include "storage_path_status.h"
+#include "storage_access.h"
 #include <LittleFS.h>
 #include <atomic>
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
 #include <esp_heap_caps.h>
 
 // Waveshare 3.49 SD card pins (SDMMC interface)
@@ -24,7 +20,7 @@
 #define SD_MMC_D0_PIN 40
 #endif
 
-class StorageManager {
+class StorageManager : public StorageAccess {
   public:
     StorageManager();
 
@@ -75,151 +71,25 @@ class StorageManager {
         return (dmaCache_.freeDma >= MIN_DMA_FREE_FOR_SD) && (dmaCache_.largestDma >= MIN_DMA_BLOCK_FOR_SD);
     }
 
-    // Blocking locks are limited to Core 0 writers and boot/shutdown. Core 1
-    // uses try-locks and skips or defers; BLE-to-display paths never block on
-    // best-effort SD work.
-
-    // Blocking Core 0 writer lock. When the DMA gate is requested, starvation
-    // fails before acquisition.
-    class SDLockBlocking {
+    // Core 0 writers and boot/shutdown may wait. Core 1 uses SDTryLock
+    // and skips or defers optional work rather than blocking display updates.
+    class SDLockBlocking : public SDLockGuard {
       public:
         explicit SDLockBlocking(SemaphoreHandle_t mutex, bool checkDmaHeap = false)
-            : mutex_(mutex), acquired_(false) {
-            if (checkDmaHeap && !hasDmaHeapForSD()) {
-                return;
-            }
-            if (mutex_) {
-                acquired_ = (xSemaphoreTake(mutex_, portMAX_DELAY) == pdTRUE);
-            }
-        }
-        ~SDLockBlocking() { release(); }
-        bool acquired() const { return acquired_; }
-        operator bool() const { return acquired_; }
-
-        void release() {
-            if (acquired_ && mutex_) {
-                xSemaphoreGive(mutex_);
-                acquired_ = false;
-            }
-        }
-
-      private:
-        SemaphoreHandle_t mutex_;
-        bool acquired_;
+            : SDLockGuard(mutex, portMAX_DELAY, !checkDmaHeap || hasDmaHeapForSD()) {}
     };
 
-    // Bounded lock for best-effort boot, shutdown, and Core 0 writer work.
-    // Unlike SDLockBlocking, failure is observable after the caller-supplied
-    // deadline so optional storage work cannot hold a lifecycle boundary
-    // indefinitely.
-    class SDLockTimed {
+    class SDLockTimed : public SDLockGuard {
       public:
         SDLockTimed(SemaphoreHandle_t mutex, uint32_t timeoutMs, bool checkDmaHeap = false)
-            : mutex_(mutex), acquired_(false) {
-            if (checkDmaHeap && !hasDmaHeapForSD()) {
-                return;
-            }
-            if (mutex_) {
-                acquired_ = (xSemaphoreTake(mutex_, pdMS_TO_TICKS(timeoutMs)) == pdTRUE);
-            }
-        }
-        ~SDLockTimed() { release(); }
-        bool acquired() const { return acquired_; }
-        operator bool() const { return acquired_; }
-
-        void release() {
-            if (acquired_ && mutex_) {
-                xSemaphoreGive(mutex_);
-                acquired_ = false;
-            }
-        }
-
-      private:
-        SemaphoreHandle_t mutex_;
-        bool acquired_;
+            : SDLockGuard(mutex, pdMS_TO_TICKS(timeoutMs), !checkDmaHeap || hasDmaHeapForSD()) {}
     };
 
-    // There is no generic SDLock alias; each caller chooses blocking or
-    // non-blocking semantics explicitly.
-
-    // Non-blocking Core 1 lock. DMA starvation also fails immediately.
-    class SDTryLock {
+    class SDTryLock : public SDLockGuard {
       public:
         explicit SDTryLock(SemaphoreHandle_t mutex, bool checkDmaHeap = false)
-            : mutex_(mutex), acquired_(false) {
-            if (checkDmaHeap && !hasDmaHeapForSD()) {
-                return;
-            }
-            if (mutex_) {
-                acquired_ = (xSemaphoreTake(mutex_, 0) == pdTRUE);
-            }
-        }
-        ~SDTryLock() { release(); }
-        bool acquired() const { return acquired_; }
-        operator bool() const { return acquired_; }
-
-        void release() {
-            if (acquired_ && mutex_) {
-                xSemaphoreGive(mutex_);
-                acquired_ = false;
-            }
-        }
-
-      private:
-        SemaphoreHandle_t mutex_;
-        bool acquired_;
+            : SDLockGuard(mutex, 0, !checkDmaHeap || hasDmaHeapForSD()) {}
     };
-
-    // Promote a temp file to the live path with rollback if promotion fails.
-    // Returns true on success.
-    static String rollbackPathFor(const char* livePath) {
-        if (!livePath || livePath[0] == '\0') {
-            return String("");
-        }
-        return String(livePath) + ".prev";
-    }
-
-    static bool promoteTempFileWithRollback(fs::FS& fs_, const char* tempPath, const char* livePath,
-                                            const char* backupPath = nullptr) {
-        if (!tempPath || tempPath[0] == '\0' || !livePath || livePath[0] == '\0') {
-            return false;
-        }
-
-        String derivedBackupPath;
-        const char* backupPathToUse = backupPath;
-        if (!backupPathToUse || backupPathToUse[0] == '\0') {
-            derivedBackupPath = rollbackPathFor(livePath);
-            backupPathToUse = derivedBackupPath.c_str();
-        }
-
-        const StoragePathStatus liveStatus = storagePathStatus(fs_, livePath);
-        if (liveStatus == StoragePathStatus::Unavailable) return false;
-        const bool liveExists = liveStatus == StoragePathStatus::Present;
-        if (liveExists) {
-            if (!storageRemoveFileIfPresent(fs_, backupPathToUse)) return false;
-            if (!fs_.rename(livePath, backupPathToUse)) {
-                fs_.remove(tempPath);
-                return false;
-            }
-        }
-
-        if (!fs_.rename(tempPath, livePath)) {
-            if (liveExists && storagePathStatus(fs_, livePath) == StoragePathStatus::Missing) {
-                if (!fs_.rename(backupPathToUse, livePath)) {
-                    Serial.printf("[Storage] promoteTempFileWithRollback: rollback failed %s -> %s\n", backupPathToUse,
-                                  livePath);
-                }
-            }
-            fs_.remove(tempPath);
-            return false;
-        }
-
-        // Promotion is already committed. An unsuccessful cleanup may leave a
-        // recovery copy, but must not report the committed write as a failure.
-        storageRemoveFileIfPresent(fs_, backupPathToUse);
-
-        return true;
-    }
 
   private:
     fs::FS* fs_;

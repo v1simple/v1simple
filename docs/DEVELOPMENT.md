@@ -30,8 +30,9 @@ python3 scripts/run_native_tests_serial.py --env native_car
 
 | Check | Command |
 | --- | --- |
-| Clean Linux checkout with Docker | `./scripts/run_clean_linux_ci.sh --engine docker`. Add `--preflight-only` for setup checks. |
+| Committed `HEAD` in a clean Linux checkout | `./scripts/run_clean_linux_ci.sh --engine docker`. Add `--preflight-only` for setup and a subset of tests. |
 | macOS replay | `./scripts/run_macos_replay_tests.sh`. Append `swift` or `lifecycle` for one suite. |
+| macOS recorder self-tests | `./scripts/run_macos_replay_tests.sh recorders` |
 | Offline Android checks, JDK 17+ | `PYTHONPATH=scripts/bench:scripts "$(./scripts/bench_python.sh --visual)" scripts/run_android_host_tests.py` |
 | Full local gate | `./scripts/ci-test.sh` |
 
@@ -75,7 +76,14 @@ Push the reviewed commit with `git push origin HEAD:release-candidate`. CI prepa
 
 ### Local package
 
-Use a clean checkout without untracked or ignored source inputs. Run `python3 scripts/prepare_release.py --prepare` and set `release_version` to `selected` without the leading `v`. Use a new or empty output directory.
+Use a clean checkout without untracked or ignored source inputs. On the [supported Ubuntu image](../config/host_tools.json), `./scripts/bootstrap_linux_validation.sh release` installs the release tools and frontend dependencies. For manual setup, install the release packages in your active Python environment and the interface dependencies with npm.
+
+```sh
+python3 scripts/host_tools.py packages release | xargs python3 -m pip install
+(cd interface && npm ci)
+```
+
+Run `python3 scripts/prepare_release.py --prepare` and set `release_version` to `selected` without the leading `v`. Use a new or empty output directory.
 
 ```sh
 V1_RELEASE_VERSION="${release_version:?Set release_version first}" ./scripts/build_production_artifacts.sh

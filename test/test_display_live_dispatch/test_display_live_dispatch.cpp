@@ -136,16 +136,6 @@ const char* V1Display::bandToString(Band band) {
     default: return "";
     }
 }
-uint16_t V1Display::getBandColor(const ResolvedPaintStatus& paint, Band band) {
-    const auto& s = settings.get();
-    switch (band) {
-    case BAND_KA: return s.colorBandKa;
-    case BAND_K: return s.colorBandK;
-    case BAND_KU: return s.colorBandK;
-    case BAND_X: return s.colorBandX;
-    default: return currentPalette_.text;
-    }
-}
 bool DisplayFontManager::getTopCounterBounds(char, bool, int& xMin, int& xMax) {
     xMin = 0;
     xMax = 20;

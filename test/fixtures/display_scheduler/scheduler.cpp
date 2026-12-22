@@ -25,7 +25,6 @@ AudioPlaybackResult try_play_threat_escalation(AlertBand, uint16_t, AlertDirecti
 #include "test/mocks/modules/power/power_module.h"
 #include "test/mocks/modules/ble/ble_queue_module.h"
 #include "src/modules/ble/connection_state_module.cpp"
-#include "src/modules/ble/connection_state_cadence_module.cpp"
 #include "src/modules/ble/connection_state_dispatch_module.cpp"
 
 // Preview ownership is scripted; its rendering is outside this boundary.
@@ -73,7 +72,6 @@ class DriveRuntime : public Runtime {
     DisplayOrchestrationModule displayOrchestration_;
     BleQueueModule bleQueue_;
     ConnectionStateModule connection_;
-    ConnectionStateCadenceModule cadence_;
     ConnectionStateDispatchModule connectionDispatch_;
     // References let the extracted production methods use their real names.
     V1BLEClient& ble_ = ble;
@@ -115,7 +113,7 @@ class DriveRuntime : public Runtime {
         connection_.setDisplayOwnerRestoreCallback([](void* context, uint32_t now) {
             return static_cast<DriveRuntime*>(context)->pipeline.restoreCurrentOwner(now);
         }, this);
-        connectionDispatch_.begin(cadence_, connection_);
+        connectionDispatch_.begin(connection_);
         settings.mutableSettings().showBatteryPercent = true;
         battery.setHasBattery(true);
         battery.setVoltage(3.9f);

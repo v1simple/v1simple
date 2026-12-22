@@ -140,7 +140,6 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
                 restoreLogEmitted_ = true;
             }
             // Keep state — retry until V1 confirms volume restored.
-            // setVolume() can fail silently due to 5ms BLE pacing gate.
             return action;
         }
         if (originalVolume_ != 0xFF && ctx.currentVolume == originalVolume_ &&

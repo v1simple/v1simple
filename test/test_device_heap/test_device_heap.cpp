@@ -5,22 +5,6 @@
 #include <esp_heap_caps.h>
 #include "../device_test_reset.h"
 
-static void initSerialForTests(const char* suiteName) {
-    Serial.begin(115200);
-
-    const unsigned long startMs = millis();
-    while (!Serial && (millis() - startMs) < 5000) {
-        delay(10);
-    }
-
-    delay(250);
-    Serial.printf("\n[%s] serial_ready=%d uptime=%lu ms free_heap=%lu\n",
-                  suiteName,
-                  Serial ? 1 : 0,
-                  (unsigned long)millis(),
-                  (unsigned long)ESP.getFreeHeap());
-}
-
 static uint32_t internalFree() {
     return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }

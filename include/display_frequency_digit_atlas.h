@@ -28,8 +28,6 @@ class DisplayFrequencyDigitAtlas {
     bool ready() const;
     size_t bytes() const { return bytes_; }
     uint32_t storeCount() const { return storeCount_; }
-    uint32_t hitCount() const { return hitCount_; }
-    uint32_t missCount() const { return missCount_; }
 
     static bool isNumericFrequencyText(const char* text);
 
@@ -74,8 +72,6 @@ class DisplayFrequencyDigitAtlas {
     uint16_t blendLutBg_ = 0;
     uint16_t validCellCount_ = 0;
     uint32_t storeCount_ = 0;
-    uint32_t hitCount_ = 0;
-    uint32_t missCount_ = 0;
     bool ready_ = false;
     bool blendLutValid_ = false;
 };

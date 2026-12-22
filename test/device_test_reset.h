@@ -50,29 +50,6 @@ static inline void deviceTestMetricU32(const char* metric,
     );
 }
 
-static inline void deviceTestMetricI32(const char* metric,
-                                       const char* sample,
-                                       int32_t value,
-                                       const char* unit) {
-    Serial.printf(
-        "{\"schema_version\":1,\"run_id\":\"\",\"git_sha\":\"%s\",\"run_kind\":\"device_suite\","
-        "\"suite_or_profile\":\"%s\",\"metric\":\"%s\",\"sample\":\"%s\",\"value\":%ld,"
-        "\"unit\":\"%s\",\"tags\":{}}\n",
-        deviceTestGitSha(),
-        _deviceTestSuiteName,
-        metric,
-        sample,
-        (long)value,
-        unit
-    );
-}
-
-static inline void deviceTestMetricBool(const char* metric,
-                                        const char* sample,
-                                        bool value) {
-    deviceTestMetricU32(metric, sample, value ? 1U : 0U, "bool");
-}
-
 /**
  * Call at the very start of setup().
  * - On a post-test reboot: initialises serial, prints keepalive msg, returns true.

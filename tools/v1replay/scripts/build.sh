@@ -24,16 +24,15 @@ fi
 module_cache="$PWD/.build/module-cache"
 mkdir -p "$module_cache"
 
-# Prefer the complete Xcode toolchain when it is installed. A macOS update can
+# Default to the complete Xcode toolchain when installed. A macOS update can
 # briefly leave the standalone Command Line Tools compiler and SDK at different
 # patch builds, which makes even a one-file Swift program fail before compiling
 # our sources. xcrun also supplies the matching SDK and Swift runtime paths.
-SWIFT_DRIVER=(xcrun swiftc)
-if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
-    SWIFT_DRIVER=(env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc)
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
-CLANG_MODULE_CACHE_PATH="$module_cache" "${SWIFT_DRIVER[@]}" -O \
+CLANG_MODULE_CACHE_PATH="$module_cache" xcrun swiftc -O \
     -module-cache-path "$module_cache" \
     -framework CoreBluetooth \
     -Xlinker -sectcreate \

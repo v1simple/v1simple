@@ -294,34 +294,23 @@ class V1BLEClient {
 
     // Request the V1's authoritative volume settings
     // (RESPALLVOLUME 0x3D will be received with [main, muted, savedMain, savedMuted]).
-    bool requestAllVolume();
     SendResult requestAllVolumeResult();
 
-    // Request the current [main, muted] pair (0x37 -> 0x38). This focused
-    // response is used to verify temporary-volume Apply transactions.
+    // Request the current [main, muted] pair (0x37 -> 0x38).
     bool requestCurrentVolume();
 
-    // Turn V1 display on/off (dark mode)
-    bool setDisplayOn(bool on);
     // On 4.1032+ an off request may independently keep the Bluetooth
     // indicator active. `on=true` never carries Aux0.
-    bool setDisplayOn(bool on, bool keepBluetoothIndicatorOn);
     SendResult setDisplayOnResult(bool on, bool keepBluetoothIndicatorOn = false);
 
-    bool setMute(bool muted);
     SendResult setMuteResult(bool muted);
 
-    bool setMode(uint8_t mode);
     SendResult setModeResult(uint8_t mode);
 
-    // Volume range is 0..9; 0xFF preserves the current value.
-    bool setVolume(uint8_t mainVolume, uint8_t mutedVolume);
+    // Both volume values must be in the range 0..9.
     SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume);
     SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0);
 
-    bool requestMaxSweepIndex();
-    bool requestSweepSections();
-    bool requestAllSweepDefinitions();
     SendResult requestMaxSweepIndexResult();
     SendResult requestSweepSectionsResult();
     SendResult requestAllSweepDefinitionsResult();
@@ -331,15 +320,11 @@ class V1BLEClient {
     // reset workflow with recapture; ordinary Apply/defaults cannot call it.
     SendResult factoryResetDetector();
 
-    bool requestUserBytes();
     SendResult requestUserBytesResult();
-
-    bool writeUserBytes(const uint8_t* bytes);
 
     // Write all six caller-prepared wire bytes without replacing unsupported
     // positions with defaults. The settings executor prepares this array by
     // overlaying supported masks onto a same-session live response.
-    bool writeUserBytesExact(const uint8_t* bytes);
     SendResult writeUserBytesExactResult(const uint8_t* bytes);
 
     void onUserBytesReceived(const uint8_t* bytes, uint32_t ingressSequence = 0);

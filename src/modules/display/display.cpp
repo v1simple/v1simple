@@ -323,24 +323,6 @@ const char* V1Display::bandToString(Band band) {
     return bandName(band);
 }
 
-uint16_t V1Display::getBandColor(const ResolvedPaintStatus& paint, Band band) {
-    const V1Settings& s = paint.context.style.settings;
-    switch (band) {
-    case BAND_LASER:
-        return s.colorBandL;
-    case BAND_KA:
-        return s.colorBandKa;
-    case BAND_K:
-        return s.colorBandK;
-    case BAND_KU:
-        return s.colorBandK; // No dedicated Ku color; share K's swatch.
-    case BAND_X:
-        return s.colorBandX;
-    default:
-        return PALETTE_TEXT;
-    }
-}
-
 void V1Display::updateColorTheme(const DisplayStyleView& style) {
     // The base palette is fixed; settings provide per-element overrides.
     currentPalette_ = ColorThemes::STANDARD();

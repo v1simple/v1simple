@@ -2,8 +2,6 @@
 
 #include <stdint.h>
 
-#include "connection_state_cadence_module.h"
-
 class ConnectionStateModule;
 
 struct ConnectionStateDispatchContext {
@@ -19,12 +17,19 @@ struct ConnectionStateDispatchContext {
 // Executes the connection-state cadence gate and applies starvation watchdog safety.
 class ConnectionStateDispatchModule {
   public:
-    void begin(ConnectionStateCadenceModule& cadence, ConnectionStateModule& connectionState);
-    void reset();
+    void begin(ConnectionStateModule& connectionState);
+    void resetCadence();
+    void onScanningScreenShown(unsigned long nowMs);
     void process(const ConnectionStateDispatchContext& ctx);
 
   private:
-    ConnectionStateCadenceModule* cadence_ = nullptr;
+    bool cadenceAllowsProcess(const ConnectionStateDispatchContext& ctx);
+
+    unsigned long lastDisplayUpdateMs_ = 0;
+    unsigned long scanScreenEnteredMs_ = 0;
+    bool scanScreenDwellActive_ = false;
+    bool lastBleConnectedForScanDwell_ = false;
+
     ConnectionStateModule* connectionState_ = nullptr;
     uint32_t lastProcessRunMs_ = 0;
     bool hasRunProcess_ = false;

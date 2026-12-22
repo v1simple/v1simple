@@ -100,7 +100,7 @@ void test_v1_busy_holds_only_listed_request_ids_until_a_clean_display() {
 
     mockMillis = 10000;
     TEST_ASSERT_FALSE(harness.client.requestCurrentVolume());
-    TEST_ASSERT_TRUE(harness.client.requestUserBytes());
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.requestUserBytesResult());
     TEST_ASSERT_EQUAL_UINT32(1, harness.command.writeValueCalls());
 
     mockMillis = 10005;
@@ -220,24 +220,24 @@ void test_settings_apply_commands_match_vendor_frames_exactly() {
                                   sizeof(currentVolumeRequest));
 
     mockMillis += 5;
-    TEST_ASSERT_TRUE(harness.client.setDisplayOn(false));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.setDisplayOnResult(false));
     const uint8_t displayOff[] = {0xAA, 0xDA, 0xE6, 0x32, 0x01, 0x9D, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(displayOff, harness.command.lastWriteValue().data(), sizeof(displayOff));
 
     mockMillis += 5;
-    TEST_ASSERT_TRUE(harness.client.setMode(2));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.setModeResult(2));
     const uint8_t modeLogic[] = {0xAA, 0xDA, 0xE6, 0x36, 0x02, 0x02, 0xA4, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(modeLogic, harness.command.lastWriteValue().data(), sizeof(modeLogic));
 
     mockMillis += 5;
-    TEST_ASSERT_TRUE(harness.client.setVolume(7, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.setVolumeResult(7, 3));
     const uint8_t temporaryVolume[] = {0xAA, 0xDA, 0xE6, 0x39, 0x04, 0x07, 0x03, 0x00, 0xB1, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(temporaryVolume, harness.command.lastWriteValue().data(),
                                   sizeof(temporaryVolume));
 
     mockMillis += 5;
     const uint8_t effectiveUserBytes[] = {0xFE, 0xCF, 0x5F, 0xAA, 0xA4, 0x5A};
-    TEST_ASSERT_TRUE(harness.client.writeUserBytesExact(effectiveUserBytes));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.writeUserBytesExactResult(effectiveUserBytes));
     const uint8_t userBytesWrite[] = {0xAA, 0xDA, 0xE6, 0x13, 0x07, 0xFE, 0xCF,
                                       0x5F, 0xAA, 0xA4, 0x5A, 0x58, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(userBytesWrite, harness.command.lastWriteValue().data(),
@@ -248,15 +248,15 @@ void test_phase_four_commands_match_vendor_frames_and_firmware_gates() {
     AlertRequestHarness harness(19);
     mockMillis = 200000;
     harness.client.onV1FirmwareVersionReceived(41031);
-    TEST_ASSERT_FALSE(harness.client.setDisplayOn(false, true));
-    TEST_ASSERT_TRUE(harness.client.setDisplayOn(false, false));
+    TEST_ASSERT_EQUAL_INT(SendResult::FAILED, harness.client.setDisplayOnResult(false, true));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.setDisplayOnResult(false, false));
     const uint8_t legacyDisplayOff[] = {0xAA, 0xDA, 0xE6, 0x32, 0x01, 0x9D, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(legacyDisplayOff, harness.command.lastWriteValue().data(),
                                   sizeof(legacyDisplayOff));
 
     mockMillis += 5;
     harness.client.onV1FirmwareVersionReceived(41032);
-    TEST_ASSERT_TRUE(harness.client.setDisplayOn(false, true));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.setDisplayOnResult(false, true));
     const uint8_t displayOffKeepBt[] = {0xAA, 0xDA, 0xE6, 0x32, 0x02, 0x01, 0x9F, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(displayOffKeepBt, harness.command.lastWriteValue().data(),
                                   sizeof(displayOffKeepBt));
@@ -275,12 +275,12 @@ void test_phase_four_commands_match_vendor_frames_and_firmware_gates() {
     TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.setVolumeResult(1, 0, 0x08));
     TEST_ASSERT_EQUAL_INT(SendResult::FAILED, harness.client.setVolumeResult(1, 0, 0x0C));
     mockMillis += 5;
-    TEST_ASSERT_TRUE(harness.client.requestAllVolume());
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.requestAllVolumeResult());
     const uint8_t allVolume[] = {0xAA, 0xDA, 0xE6, 0x3C, 0x01, 0xA7, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(allVolume, harness.command.lastWriteValue().data(), sizeof(allVolume));
 
     mockMillis += 5;
-    TEST_ASSERT_TRUE(harness.client.requestAllSweepDefinitions());
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, harness.client.requestAllSweepDefinitionsResult());
     const uint8_t allDefinitions[] = {0xAA, 0xDA, 0xE6, 0x16, 0x01, 0x81, 0xAB};
     TEST_ASSERT_EQUAL_UINT8_ARRAY(allDefinitions, harness.command.lastWriteValue().data(),
                                   sizeof(allDefinitions));

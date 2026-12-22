@@ -148,8 +148,47 @@ describe('audio route page', () => {
         expect(screen.getByRole('checkbox', { name: /announce bogey count/i })).toBeDisabled();
         expect(screen.getByRole('checkbox', { name: /mute voice at volume 0/i })).toBeDisabled();
         expect(screen.getByRole('checkbox', { name: /announce secondary alerts/i })).toBeDisabled();
+        expect(screen.queryByRole('checkbox', { name: 'Laser' })).not.toBeInTheDocument();
+
+        await fireEvent.change(screen.getByRole('combobox', { name: 'Voice Content' }), { target: { value: '3' } });
+        expect(screen.getByRole('checkbox', { name: /announce secondary alerts/i })).toBeEnabled();
+        expect(screen.getByRole('checkbox', { name: 'Laser' })).toBeChecked();
 
         unmount();
+    });
+
+    it.each([
+        [/^Include Direction/, 'voiceDirectionEnabled'],
+        [/^Announce Bogey Count/, 'announceBogeyCount'],
+        [/^Mute Voice at Volume 0/, 'muteVoiceIfVolZero'],
+        [/^Announce Secondary Alerts/, 'announceSecondaryAlerts'],
+        ['Laser', 'secondaryLaser'],
+        ['Ka Band', 'secondaryKa'],
+        ['K Band', 'secondaryK'],
+        ['X Band', 'secondaryX'],
+        [/^Enable Volume Fade/, 'alertVolumeFadeEnabled'],
+        [/^Enable Speed Mute/, 'speedMuteEnabled'],
+        [/^Mute Voice Alerts/, 'speedMuteVoice'],
+        [/^Enable Stealth Mode/, 'stealthEnabled']
+    ])('saves only the field controlled by %s', async (name, key) => {
+        const stored = { ...audio };
+        let submitted;
+        installDefaultFetch([
+            { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse(stored) },
+            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => {
+                submitted = [...init.body];
+                stored[key] = init.body.get(key) === 'true';
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await fireEvent.click(await screen.findByRole('checkbox', { name }));
+            await fireEvent.click(screen.getByRole('button', { name: 'Save Audio Settings' }));
+            await screen.findByText('Audio settings saved!');
+            expect(submitted).toEqual([[key, String(!audio[key])]]);
+            expect(screen.getByRole('checkbox', { name }).checked).toBe(!audio[key]);
+        } finally { unmount(); }
     });
 
     it('keeps a Quiet Screen change from another editor when saving speaker volume', async () => {

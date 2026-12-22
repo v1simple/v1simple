@@ -324,7 +324,7 @@ def main() -> int:
         environment = os.environ.copy()
         environment["CLANG_MODULE_CACHE_PATH"] = str(module_cache)
         developer = Path("/Applications/Xcode.app/Contents/Developer")
-        if sys.platform == "darwin" and developer.is_dir():
+        if sys.platform == "darwin" and not environment.get("DEVELOPER_DIR") and developer.is_dir():
             environment["DEVELOPER_DIR"] = str(developer)
 
         compiled_producer = run(

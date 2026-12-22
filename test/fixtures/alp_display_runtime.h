@@ -77,7 +77,6 @@ const char* V1Display::bandToString(Band band) {
     default: return "";
     }
 }
-uint16_t V1Display::getBandColor(const ResolvedPaintStatus&, Band) { return TFT_WHITE; }
 bool DisplayFontManager::getTopCounterBounds(char, bool, int& min, int& max) {
     min = 0; max = 20; return true;
 }

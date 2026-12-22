@@ -17,7 +17,7 @@ Release **BOOT** to select a command.
 | Press | Result |
 | --- | --- |
 | 0.3 to under 4 seconds | Open the brightness and voice-volume sliders. Wait a second and repeat to save and close. |
-| Two short presses, releases less than 0.6 seconds apart | Toggle stealth. |
+| Two short presses, each at least 0.3 seconds, with releases less than 0.6 seconds apart | Toggle stealth. |
 | 4 to under 10 seconds | Enter Maintenance, even during an alert. |
 | 10 seconds or longer | Request OBD pairing. Enable OBD in Maintenance first and wait for an idle Drive display. |
 

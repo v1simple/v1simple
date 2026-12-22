@@ -15,10 +15,6 @@ static constexpr uint32_t kAlertAssemblyTimeoutMs = 1800;
 
 } // namespace
 
-void PacketParser::resetAlertAssembly() {
-    clearAlertCache();
-}
-
 void PacketParser::markAlertStreamDiscontinuous() {
     // With no table-generation field on respAlertData, retained rows cannot be
     // distinguished from rows after a known transport loss. Preserve the last

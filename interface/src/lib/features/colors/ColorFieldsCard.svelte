@@ -14,7 +14,8 @@
         colors,
         invalidHex,
         onPick,
-        onHexChange
+        onHexChange,
+        children
     } = $props();
 
     const fieldRows = $derived(rows ?? [fields]);
@@ -23,6 +24,7 @@
 <div class="surface-card">
     <div class="card-body">
         <CardSectionHead {title} {subtitle} />
+        {@render children?.()}
 
         <div class="space-y-4">
             {#each fieldRows as row}

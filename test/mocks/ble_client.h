@@ -355,7 +355,6 @@ public:
         nextMuteSendResult = SendResult::SENT;
         return recordCommandResult(result);
     }
-    bool setMute(bool mute) { return setMuteResult(mute) == SendResult::SENT; }
     
     SendResult setVolumeResult(uint8_t vol, uint8_t muteVol) {
         return setVolumeResult(vol, muteVol, 0);
@@ -383,38 +382,30 @@ public:
         if (setVolumeSuccess) volumeWriteReceipt_.sent(sessionGeneration(), ingress);
         return recordCommandResult(setVolumeSuccess ? SendResult::SENT : SendResult::FAILED);
     }
-    bool setVolume(uint8_t vol, uint8_t muteVol) { return setVolumeResult(vol, muteVol) == SendResult::SENT; }
 
-    bool writeUserBytes(const uint8_t* bytes) {
-        writeUserBytesCalls++;
+    SendResult writeUserBytesExactResult(const uint8_t* bytes) {
+        beginMockCommand();
+        ++writeUserBytesCalls;
+        if (nextUserBytesWriteSendResult != SendResult::SENT) {
+            const SendResult result = nextUserBytesWriteSendResult;
+            nextUserBytesWriteSendResult = SendResult::SENT;
+            return recordCommandResult(result);
+        }
         commandHistory.push_back("user-write");
         if (bytes) {
             std::memcpy(lastUserBytes, bytes, sizeof(lastUserBytes));
         }
         if (writeUserBytesFailuresRemaining > 0) {
-            writeUserBytesFailuresRemaining--;
-            return false;
+            --writeUserBytesFailuresRemaining;
+            return recordCommandResult(SendResult::FAILED);
         }
-        return writeUserBytesResult;
-    }
-
-    bool writeUserBytesExact(const uint8_t* bytes) { return writeUserBytesExactResult(bytes) == SendResult::SENT; }
-    SendResult writeUserBytesExactResult(const uint8_t* bytes) {
-        beginMockCommand();
-        if (nextUserBytesWriteSendResult != SendResult::SENT) {
-            ++writeUserBytesCalls;
-            const SendResult result = nextUserBytesWriteSendResult;
-            nextUserBytesWriteSendResult = SendResult::SENT;
-            return recordCommandResult(result);
-        }
-        return recordCommandResult(writeUserBytes(bytes) ? SendResult::SENT : SendResult::FAILED);
+        return recordCommandResult(writeUserBytesResult ? SendResult::SENT : SendResult::FAILED);
     }
 
     void onV1FirmwareVersionReceived(uint32_t version) { firmwareVersion = version; }
     uint32_t v1FirmwareVersion() const { return firmwareVersion; }
     bool hasV1FirmwareVersion() const { return firmwareVersion != 0; }
 
-    bool requestUserBytes() { return requestUserBytesResult() == SendResult::SENT; }
     SendResult requestUserBytesResult() {
         beginMockCommand();
         ++requestUserBytesCalls;
@@ -432,7 +423,6 @@ public:
         if (requestCurrentVolumeSendHook) requestCurrentVolumeSendHook();
         return requestCurrentVolumeResult;
     }
-    bool requestAllVolume() { return requestAllVolumeResult() == SendResult::SENT; }
     SendResult requestAllVolumeResult() {
         beginMockCommand();
         ++requestAllVolumeCalls;
@@ -445,9 +435,6 @@ public:
         if (requestAllVolumeSendHook) requestAllVolumeSendHook();
         return recordCommandResult(requestAllVolumeSuccess ? SendResult::SENT : SendResult::FAILED);
     }
-    bool requestAllSweepDefinitions() {
-        return requestAllSweepDefinitionsResult() == SendResult::SENT;
-    }
     SendResult requestAllSweepDefinitionsResult() {
         beginMockCommand();
         ++requestAllSweepDefinitionsCalls;
@@ -455,18 +442,12 @@ public:
         if (requestAllSweepDefinitionsSendHook) requestAllSweepDefinitionsSendHook();
         return recordCommandResult(nextRequestAllSweepDefinitionsResult);
     }
-    bool requestSweepSections() {
-        return requestSweepSectionsResult() == SendResult::SENT;
-    }
     SendResult requestSweepSectionsResult() {
         beginMockCommand();
         ++requestSweepSectionsCalls;
         commandHistory.push_back("sweep-sections-read");
         if (requestSweepSectionsSendHook) requestSweepSectionsSendHook();
         return recordCommandResult(nextRequestSweepSectionsResult);
-    }
-    bool requestMaxSweepIndex() {
-        return requestMaxSweepIndexResult() == SendResult::SENT;
     }
     SendResult requestMaxSweepIndexResult() {
         beginMockCommand();
@@ -535,12 +516,6 @@ public:
     uint32_t alertInputLossIngress = 0;
     bool alertInputContinuous = true;
 
-    bool setDisplayOn(bool displayOn) {
-        return setDisplayOn(displayOn, false);
-    }
-    bool setDisplayOn(bool displayOn, bool keepBluetoothIndicatorOn) {
-        return setDisplayOnResult(displayOn, keepBluetoothIndicatorOn) == SendResult::SENT;
-    }
     SendResult setDisplayOnResult(bool displayOn, bool keepBluetoothIndicatorOn = false) {
         beginMockCommand();
         setDisplayOnCalls++;
@@ -560,7 +535,6 @@ public:
         return recordCommandResult(setDisplayOnSuccess ? SendResult::SENT : SendResult::FAILED);
     }
 
-    bool setMode(uint8_t mode) { return setModeResult(mode) == SendResult::SENT; }
     SendResult setModeResult(uint8_t mode) {
         beginMockCommand();
         setModeCalls++;

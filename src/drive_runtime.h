@@ -14,7 +14,6 @@
 #include "modules/auto_push/auto_push_module.h"
 #include "modules/ble/ble_queue_module.h"
 #include "modules/ble/connection_runtime_module.h"
-#include "modules/ble/connection_state_cadence_module.h"
 #include "modules/ble/connection_state_dispatch_module.h"
 #include "modules/ble/connection_state_module.h"
 #include "modules/display/display_orchestration_module.h"
@@ -201,7 +200,6 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     SpeedSourceSelector speed_;
     AlertPersistenceModule alertPersistence_;
     DisplayPreviewModule preview_;
-    ConnectionStateCadenceModule connectionCadence_;
     DisplayMode displayMode_ = DisplayMode::IDLE;
     VoiceModule voice_;
     VolumeFadeModule volumeFade_;

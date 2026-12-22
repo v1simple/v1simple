@@ -4086,7 +4086,7 @@ void test_new_volume_writer_cannot_verify_an_older_apply_policy() {
     queueAndPreflight();
     at(100);
     const uint32_t original = ble.volumeWriteRevision();
-    TEST_ASSERT_TRUE(ble.setVolume(7, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, ble.setVolumeResult(7, 3));
     TEST_ASSERT_NOT_EQUAL(original, ble.volumeWriteRevision());
     ble.onV1RequestNotProcessed(0x39, ble.noteV1NotificationIngress());
     TEST_ASSERT_FALSE(ble.volumeWriteRejected(original));

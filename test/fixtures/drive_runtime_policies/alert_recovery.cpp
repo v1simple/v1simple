@@ -4,7 +4,6 @@
 #define main existing_proxy_alert_stream_main
 #include "test/test_ble_proxy_alert_stream/test_ble_proxy_alert_stream.cpp"
 #undef main
-#include "src/modules/ble/connection_state_cadence_module.cpp"
 #include "src/modules/ble/connection_state_dispatch_module.cpp"
 #include "src/modules/touch/touch_ui_module.cpp"
 #include "src/touch_handler.cpp"
@@ -28,7 +27,6 @@ struct RecoveryRuntime {
     ConnectionStateModule& connectionState_;
     TouchHandler touch_;
     TouchUiModule touchUi_;
-    ConnectionStateCadenceModule cadence_;
     ConnectionStateDispatchModule connectionDispatch_;
     struct { bool running = false; bool ownsPresentation() const { return running; } } preview_;
     struct { bool bootSplashHoldActive = false; unsigned long activeScanScreenDwellMs = 0; } state_;
@@ -51,7 +49,7 @@ struct RecoveryRuntime {
         : fixture(f), ble_(f.client), settings_(f.settings), connectionState_(f.connection) {
         touch_.begin();
         touchUi_.begin(&f.display, &touch_, &settings_, {}, presentation_);
-        connectionDispatch_.begin(cadence_, connectionState_);
+        connectionDispatch_.begin(connectionState_);
     }
     void selectPresentation(Presentation mode) {
         powerOwned = mode == Presentation::Power;

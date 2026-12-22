@@ -216,6 +216,8 @@ describe('colors route page', () => {
         await fireEvent.click(screen.getByRole('button', { name: 'Status' }));
         expect(brightness).not.toBeVisible();
         await fireEvent.click(screen.getByRole('checkbox', { name: /^Show WiFi status/ }));
+        const proxy = screen.getByRole('textbox', { name: 'Proxy Connected color hex' });
+        await fireEvent.change(proxy, { target: { value: '001F' } });
         await fireEvent.click(screen.getByRole('button', { name: 'Alert colors' }));
         const bogey = screen.getByRole('button', { name: 'Bogey counter color' })
             .closest('.field-control').querySelector('input[type="text"]');
@@ -231,6 +233,7 @@ describe('colors route page', () => {
         }
         expect(screen.getByRole('slider', { name: 'Screen brightness' })).toBe(brightness);
         expect(brightness).toHaveValue('100');
+        expect(proxy).toHaveValue('001F');
         expect(bogey).toHaveValue('07E0');
         expect(obd).toHaveValue('F800');
 
@@ -244,7 +247,7 @@ describe('colors route page', () => {
             expect(saved).toBeDefined();
             expect([...saved.keys()].sort()).toEqual([...COLOR_PARAM_ORDER].sort());
             expect([...saved.keys()]).toHaveLength(39);
-            const expected = { ...savedColors, brightness: 100, hideWifiIcon: true, bogey: 2016, obd: 63488 };
+            const expected = { ...savedColors, brightness: 100, hideWifiIcon: true, bleConnected: 31, bogey: 2016, obd: 63488 };
             for (const key of COLOR_PARAM_ORDER) expect(saved.get(key)).toBe(String(expected[key]));
         });
         unmount();

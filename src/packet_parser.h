@@ -30,8 +30,7 @@ class PacketParser {
     // revision with later tolerant DisplayState data.
     const V1DisplayOnObservation& displayOnObservation() const { return displayOnObservation_; }
     const V1ModeObservation& modeObservation() const { return modeObservation_; }
-    // Dedicated respCurrentVolume (0x38) evidence. A delayed respAllVolume
-    // must not satisfy a post-write 0x37 verification request.
+    // Track respCurrentVolume (0x38) separately. Apply verifies respAllVolume (0x3D).
     const V1CurrentVolumeObservation& currentVolumeObservation() const { return currentVolumeObservation_; }
     const V1AllVolumeObservation& allVolumeObservation() const { return allVolumeObservation_; }
     const V1DisplayVolumeObservation& displayVolumeObservation() const { return displayVolumeObservation_; }
@@ -50,7 +49,6 @@ class PacketParser {
                                           uint32_t* ingressSequence = nullptr) const;
     uint32_t displayOnObservationRevision() const { return displayOnObservation_.revision; }
     uint32_t modeObservationRevision() const { return modeObservation_.revision; }
-    uint32_t currentVolumeObservationRevision() const { return currentVolumeObservation_.revision; }
     void resetSweepSectionsObservation();
     void resetSweepMaxObservation();
     void resetSweepDefinitionsObservation();
@@ -108,8 +106,6 @@ class PacketParser {
     bool supportsVolume() const {
         return displayState_.hasVolumeData || (displayState_.hasV1Version && displayState_.v1FirmwareVersion >= 41028);
     }
-
-    void resetAlertAssembly();
 
     // A known transport gap makes every partial Alert Table ambiguous. Keep the
     // last complete publication, but require a table-start row before collecting

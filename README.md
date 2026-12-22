@@ -16,22 +16,22 @@ Release **BOOT** to select a command.
 
 | Press | Result |
 | --- | --- |
-| 0.3 to under 4 seconds | Open brightness and volume sliders. Repeat to save and close. |
+| 0.3 to under 4 seconds | Open the brightness and voice-volume sliders. Wait a second and repeat to save and close. |
 | Two short presses, releases less than 0.6 seconds apart | Toggle stealth. |
 | 4 to under 10 seconds | Enter Maintenance, even during an alert. |
-| 10 seconds or longer | Request OBD pairing. Check the OBD badge for the result. |
+| 10 seconds or longer | Request OBD pairing. Enable OBD in Maintenance first and wait for an idle Drive display. |
 
-A live alert closes the sliders. Practice the controls in **First use** in Maintenance or the installer.
+A live alert closes the sliders. If the OBD badge says **USE IDLE**, wait for live and retained alerts to clear and try again. Open **First use** in Maintenance or the installer for a walkthrough.
 
 ## Change settings
 
-**You won’t get alerts from V1Simple in Maintenance or while it reboots. No exceptions.**
+**V1Simple stops alerts during Maintenance and reboots.**
 
 1. Hold **BOOT** for 4 seconds and release.
 2. Join **V1-Simple** with password **setupv1simple** or use your saved credentials. Stay connected even without internet.
 3. Open the address on the display, usually [192.168.35.5](http://192.168.35.5). Change the default password in **Settings**.
 4. Choose **Exit** or hold **BOOT** for 4 seconds and release. Drive resumes with fresh detector data.
 
-[Install and recover](docs/INSTALLATION.md) · [Back up profiles](docs/USB_PROFILES.md) · [How it works](docs/behavior/README.md) · [Build and test](docs/DEVELOPMENT.md) · [Get help](CONTRIBUTING.md)
+[Install and recover](docs/INSTALLATION.md) · [Back up profiles](docs/USB_PROFILES.md) · [How it works](docs/behavior/README.md) · [Build and test](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md) · [Get help](CONTRIBUTING.md)
 
 Independent project, unaffiliated with Valentine Research, Inc. [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

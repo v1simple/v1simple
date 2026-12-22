@@ -14,12 +14,13 @@ python3 -m pip install "$(python3 scripts/host_tools.py get pioarduino_requireme
 - `./build.sh --upload` updates the firmware and web interface over USB.
 - **`--all` and `--upload-fs` overwrite LittleFS. `--reset` erases flash.** [Back up profiles](USB_PROFILES.md) first.
 - For filesystem writes, run `pio pkg install` and install the `littlefs-python` version from `python3 scripts/host_tools.py get littlefs-python`. The build checks audio and capacity.
-- `--skip-web` and direct `pio run` reuse a verified frontend. If stale, run `(cd interface && npm run build)`.
+- `--clean` removes `.pio/build`, `interface/build` and `interface/.svelte-kit`. `--reset` includes this cleanup.
+- `--skip-web` and direct `pio run` reuse a verified frontend. Use `--skip-web` only without `--clean` or `--reset`. If the frontend is stale, run `(cd interface && npm run build)`.
 - `PIO_CMD` selects PlatformIO. `--env` selects the edition. Production builds use `PIO_ENV`.
 
 ## Verify a change
 
-Choose the [relevant suite](behavior/README.md). The native runner executes suites serially. Omit the suite name to run the whole environment.
+Choose the [relevant suite](behavior/README.md). The native runner executes suites serially. Without a suite name it runs all eligible suites for that environment. The `native_car` runner selects only `test_car_mode_*`.
 
 ```sh
 python3 scripts/run_native_tests_serial.py --env native-sanitized test_display_pipeline_module
@@ -70,7 +71,7 @@ With the official repository as `origin`, run `./scripts/setup-hooks.sh` once pe
 
 ## Publish a release
 
-Push the reviewed commit with `git push origin HEAD:release-candidate`. CI prepares the standard package. After CI passes, Release advances `main` and publishes the saved package. A failure leaves the candidate on its branch. A direct push to `main` requires the full local gate on the exact commit, including documentation changes.
+Push the reviewed commit with `git push origin HEAD:release-candidate`. CI prepares the standard package. Failed CI leaves `main` unchanged. After CI passes, Release advances `main` before reserving the tag and publishing the saved package. A direct push to `main` requires the full local gate on the exact commit, including documentation changes.
 
 ### Local package
 
@@ -88,7 +89,7 @@ For car-install, build with `PIO_ENV=esp32-s3-car-install`, package with `--env 
 ## Release recovery
 
 - **CI failed** — Inspect the failed job and save its log. For unchanged inputs, rerun the failed job and dependents. Push fixes to `release-candidate` for fresh CI.
-- **Draft interrupted** — Resume the original Release run for the reserved commit. The default version increments the patch. `FIRMWARE_VERSION` can select the next minor or major.
+- **Release interrupted** — Check whether `main` already points to the candidate and whether the tag was reserved. Resume the original Release run for that commit. The default version increments the patch. `FIRMWARE_VERSION` can select the next minor or major.
 - **Already published** — Compare all assets byte for byte. Stop on missing, extra or changed content. Intentional changes need a new version.
 - **Pages interrupted** — Rebuild from verified attachments and the matching checkout. Check tag, commit, latest release and [corresponding source](ARDUINO_ESP32_REBUILD.md).
 

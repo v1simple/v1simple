@@ -33,8 +33,11 @@ skips unchanged frames and forces a redraw on mode changes.
 startup traffic. A gun ID, LID deployment or eligible heartbeat can confirm a
 session. The runtime checks the boot window and mode before accepting a heartbeat.
 
-**Volume belongs to the driver.** Turning the detector volume during speed mute
-takes effect immediately. V1Simple keeps the new level when speed rises.
+**Volume belongs to the driver.** If you turn the detector knob during speed
+mute, V1Simple keeps your choice even if speed data drops out and returns
+at low speed. Without a knob change, low speed can reduce the volume again
+when valid readings resume. [Speed and volume recovery](behavior/RUNTIME_RECOVERY.md#speed-and-volume)
+
 A new priority alert releases a volume fade. [In-the-Box](behavior/IN_THE_BOX.md)
 can mute detector audio while keeping alerts visible.
 

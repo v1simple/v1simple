@@ -175,16 +175,8 @@ void test_display_stream_decodes_junk_counter_char() {
     TEST_ASSERT_TRUE(state.bogeyCounterDot);
 }
 
-// Per ESP Spec 3.003 page 25 + FSD-002 Verdict Reversal: payload[1] (image2)
-// is the blink-off mask companion to payload[0] (image1) of a SINGLE 7-segment
-// LED, not a second physical digit. The parser must capture both bytes; the
-// renderer uses image1 as the steady displayed character.
-//
-// This test exercises the wire-decoding round-trip: any byte values may appear
-// on either image plane (they're both raw 7-segment encodings), and the
-// decoder must produce the same character regardless of which plane the byte
-// arrived on. It does NOT assert that the renderer composes the two values
-// into a side-by-side display — that interpretation was the FSD-002 misread.
+// The bogey counter alternates between two images when blinking.
+// Decode the character and decimal point independently for each image.
 void test_display_stream_decodes_both_bogey_image_planes() {
     PacketParser parser;
 
@@ -193,10 +185,8 @@ void test_display_stream_decodes_both_bogey_image_planes() {
 
     TEST_ASSERT_TRUE(parsePacket(parser, packet));
     const DisplayState& state = parser.getDisplayState();
-    // image1 round-trip
     TEST_ASSERT_EQUAL('1', state.bogeyCounterChar);
     TEST_ASSERT_FALSE(state.bogeyCounterDot);
-    // image2 round-trip — captured for blink-mask use
     TEST_ASSERT_EQUAL('3', state.bogeyCounterChar2);
     TEST_ASSERT_TRUE(state.bogeyCounterDot2);
 }

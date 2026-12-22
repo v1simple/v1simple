@@ -28,8 +28,12 @@ Both keep SD contents. A valid SD backup can restore settings at boot. Boot also
 
 ### Interrupted update
 
-- **Download failed** — Choose **Retry preserving update** to download again.
-- **Write stopped** — There is no automatic rollback. Hold **Power + GEAR** while connecting USB-C. Choose **Retry preserving update** to reuse verified bytes. If you reopened the installer, choose **Update and preserve data**. For car-install, repeat the command below.
+If the web installer shows **Update failed**, check the rest of the message.
+
+- **“The update may be incomplete.”** Disconnect USB-C. Hold **Power + GEAR** while reconnecting, then choose **Retry preserving update** to write the same verified firmware. If you reopened the installer, choose **Update and preserve data**.
+- **No incomplete-update warning.** Choose **Retry preserving update** to retry the download or device selection.
+
+There is no automatic rollback. Avoid **Erase and fresh install** during recovery because it clears internal data. For car-install, repeat the command below.
 
 Restart and check the Dashboard version, settings and profiles.
 

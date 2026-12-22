@@ -18,7 +18,7 @@
 #define V1_COMMAND_WRITE_UUID "92A0B6D4-9E05-11E2-AA59-F23C91AEC05E"      // Client out, V1 in
 #define V1_COMMAND_WRITE_ALT_UUID "92A0BAD4-9E05-11E2-AA59-F23C91AEC05E"  // Alternate writable characteristic
 #define V1_COMMAND_WRITE_LONG_UUID "92A0B8D2-9E05-11E2-AA59-F23C91AEC05E" // Long writable characteristic (optional)
-// 16-bit short UUIDs extracted from the V1 128-bit UUIDs above (bytes 4-5 of the string form)
+// The short IDs use the low 16 bits of the first UUID group.
 #define V1_SHORT_UUID_DISPLAY_LONG ((uint16_t)0xB4E0) // Short UUID for V1_DISPLAY_DATA_LONG_UUID
 #define V1_SHORT_UUID_COMMAND_LONG ((uint16_t)0xB8D2) // Short UUID for V1_COMMAND_WRITE_LONG_UUID
 #define SCAN_DURATION 10000                           // 10-second scan in milliseconds (stops early when V1 found)
@@ -34,7 +34,7 @@
 // Packet IDs
 #define PACKET_ID_DISPLAY_DATA 0x31    // infDisplayData
 #define PACKET_ID_ALERT_DATA 0x43      // respAlertData
-#define PACKET_ID_REQ_START_ALERT 0x41 // reqStartAlertData (matches T4S3 logic)
+#define PACKET_ID_REQ_START_ALERT 0x41 // reqStartAlertData
 #define PACKET_ID_REQ_STOP_ALERT 0x42  // reqStopAlertData
 #define PACKET_ID_VERSION 0x01         // reqVersion (request we send TO the V1)
 #define PACKET_ID_RESP_VERSION                                                                                         \

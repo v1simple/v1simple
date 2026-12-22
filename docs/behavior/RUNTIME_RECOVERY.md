@@ -94,6 +94,20 @@ A partial bond-table load stops BLE startup before advertising or backup.
 Ordinary disconnects preserve the bond. A missing PIN or key schedules
 deletion after recovery. [Bond startup](../../scripts/test_ble_bond_bootstrap.py)
 
+## Speed and volume
+
+After both Bluetooth links drop, V1Simple waits for the detector to reconnect
+and settle before retrying the saved OBD adapter. The first automatic attempt
+at startup allows up to 12 seconds for the link. Manual pairing and later
+attempts use the regular five-second connection timeout.
+[Connection policy](../../src/modules/obd/obd_scan_policy.h) · [OBD tests](../../test/test_obd_runtime)
+
+Losing valid speed releases the automatic reduction. A knob turn during the
+reduction or its restoration takes precedence when low-speed readings return.
+For example, with a 30 mph threshold and 3 mph hysteresis, a reading of 32 mph
+keeps that choice. Reaching 33 mph allows the next drop below 30 mph to reduce
+volume again. [Speed mute](../../src/modules/speed_mute/speed_mute_module.cpp) · [Volume tests](../../test/test_volume_fade_startup)
+
 ## Maintenance
 
 Save sends edited settings only. An incomplete response keeps the draft.

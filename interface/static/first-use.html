@@ -129,10 +129,10 @@
       <dl class="controls">
         <dt>One screen tap</dt><dd>During an active V1 alert, requests mute or unmute. The alert stays visible. This is not an ALP-only mute control.</dd>
         <dt>Three screen taps</dt><dd>When there is no live V1 or ALP alert, cycles to the next of the three Auto-Push slots. Tap in a short sequence. To confirm a profile applied, reopen maintenance and check Profiles or Auto-Push.</dd>
-        <dt>Brief BOOT press</dt><dd>Opens brightness and voice-volume sliders. Press again to close and request a save. A live alert can close the sliders so you can see it.</dd>
-        <dt>Two quick BOOT presses</dt><dd>Toggles stealth: a simple speed view while connected and idle. “-- MPH” means speed is unavailable. Alerts still take the display.</dd>
+        <dt>Hold BOOT for 0.3 to under 4 seconds, then release</dt><dd>Opens the brightness and voice-volume sliders. Pause for a second, then repeat to save and close. A live alert closes the sliders.</dd>
+        <dt>Two short BOOT presses</dt><dd>Hold each for at least 0.3 seconds and release less than 0.6 seconds apart to toggle stealth. Stealth shows speed while connected and idle. “-- MPH” means speed is unavailable. Alerts still take the display.</dd>
         <dt>Hold BOOT for 4 to under 10 seconds, then release</dt><dd>Restarts into maintenance, even during an alert. V1Simple stops alerts until Drive returns.</dd>
-        <dt>Hold BOOT for 10 seconds or longer, then release</dt><dd>Requests OBD pairing and stays in Drive. The OBD badge shows the result.</dd>
+        <dt>Hold BOOT for 10 seconds or longer, then release</dt><dd>Requests OBD pairing. First enable OBD in Maintenance, return to Drive and wait for an idle display. Check the OBD badge for the result.</dd>
       </dl>
       <div class="footer" data-enhanced hidden><button type="button" data-go="0">← Setup</button><button class="primary" type="button" data-go="2">Check the real device →</button></div>
     </section>
@@ -144,7 +144,7 @@
       <ol class="checks">
         <li><strong>Return to normal operation.</strong> Use your browser’s Back button to return to maintenance, then choose Exit at the top of that interface. If you opened this guide from the public installer, open maintenance first. V1Simple restarts and its maintenance WiFi closes.</li>
         <li><strong>Observe the detector connection.</strong> Power on your V1 Gen 2 with Bluetooth enabled. In the basic V1 setup, SCAN should give way to the normal resting display once connected. Stealth can show speed or “-- MPH” instead. A live ALP display can appear without a V1 connection, so it is not V1 connection proof.</li>
-        <li><strong>Try the basic controls.</strong> While parked, briefly press BOOT to open and close the sliders. If you choose to test a profile change with three idle taps, check its actual outcome after returning to maintenance: “Sent, not verified” is different from “Applied and verified.”</li>
+        <li><strong>Try the basic controls.</strong> While parked, hold BOOT for one second and release to open the sliders. Wait a second and repeat to close them. If you change profiles with three taps, check the result in Maintenance. “Sent, not verified” means the detector change still needs confirmation. Look for “Applied and verified.”</li>
         <li><strong>Check only the accessories you use.</strong> Follow the selected mode’s setup in maintenance. GPS needs normal operation and a sky view to acquire a fix. Saved configuration alone does not show that a phone, OBD adapter or GPS has connected.</li>
       </ol>
       <details open>

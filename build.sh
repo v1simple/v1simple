@@ -1,5 +1,5 @@
 #!/bin/bash
-# Complete build script for V1 Simple
+# Build script for V1Simple
 # Builds the embedded web interface, stages audio, builds firmware, and optionally uploads
 
 set -euo pipefail
@@ -152,15 +152,15 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  -c, --clean        Clean build (remove .pio/build/)"
-            echo "  --reset            Factory reset: clean build, erase onboard flash, upload all, monitor"
-            echo "  -f, --upload-fs    Stage audio and upload filesystem after build"
-            echo "  -u, --upload       Upload firmware with embedded web UI; preserve stored data"
+            echo "  -c, --clean        Remove .pio/build, interface/build and interface/.svelte-kit"
+            echo "  --reset            Clean, erase onboard flash, upload everything and monitor"
+            echo "  -f, --upload-fs    Stage audio and overwrite LittleFS"
+            echo "  -u, --upload       Upload firmware and embedded web UI, preserving stored data"
             echo "  -m, --monitor      Open serial monitor after upload"
-            echo "  -a, --all          Upload filesystem, firmware, and monitor"
-            echo "  -s, --skip-web     Skip web interface build"
-            echo "  -e, --env ENV      PlatformIO environment (default: waveshare-349)
-  --car              Build for car-install (CAR_MODE_PWR_SHORT, env: esp32-s3-car-install)"
+            echo "  -a, --all          Overwrite LittleFS, upload firmware and monitor"
+            echo "  -s, --skip-web     Reuse a verified web build. Incompatible with --clean or --reset"
+            echo "  -e, --env ENV      PlatformIO environment (default: waveshare-349)"
+            echo "  --car              Build for car-install (CAR_MODE_PWR_SHORT, env: esp32-s3-car-install)"
             echo "  -j, --jobs N       PlatformIO job count override (default: PlatformIO default)"
             echo "  --upload-port PORT COM port for upload (e.g., COM6)"
             echo "  -h, --help         Show this help"
@@ -260,7 +260,7 @@ if [ -n "$PIO_JOBS" ]; then
     PIO_RUN_ARGS+=(-j "$PIO_JOBS")
 fi
 
-echo -e "${BLUE}== V1 Simple build ==${NC}"
+echo -e "${BLUE}== V1Simple build ==${NC}"
 echo ""
 
 # Clean build artifacts if requested

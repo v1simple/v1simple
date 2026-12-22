@@ -61,14 +61,7 @@
     --v1-laser: oklch(0.78 0.16 145);
     --v1-ka: oklch(0.72 0.17 55);
     --v1-k: oklch(0.78 0.13 220);
-    --v1-x: oklch(0.85 0.14 95);
-    --v1-cyan: var(--v1-k);
     --v1-red: oklch(0.66 0.2 25);
-    --v1-orange: var(--v1-ka);
-    --v1-green: var(--v1-laser);
-    --v1-yellow: var(--v1-x);
-    --v1-steel: #8e97a3;
-    --v1-charcoal: #1f2733;
     --app-radius-md: var(--radius-base);
     --app-radius-lg: var(--radius-container);
     --s50: oklch(0.985 0.002 var(--surface-hue));
@@ -720,10 +713,6 @@ body > div {
         @apply text-xl font-bold text-success;
     }
 
-    .status-heading-warning {
-        @apply text-xl font-bold text-warning;
-    }
-
     .status-heading-info {
         @apply text-xl font-bold text-info;
     }
@@ -734,43 +723,6 @@ body > div {
 
     .section-head {
         @apply flex flex-wrap items-center justify-between gap-3;
-    }
-
-    .nav-link {
-        @apply rounded-md transition-colors duration-150;
-    }
-
-    .nav-link:hover {
-        background: color-mix(in oklab, var(--color-primary) 12%, transparent);
-        color: var(--color-primary);
-    }
-
-    .nav-link.active {
-        background: linear-gradient(
-            180deg,
-            color-mix(in oklab, var(--color-primary) 20%, transparent) 0%,
-            color-mix(in oklab, var(--color-primary) 10%, transparent) 100%
-        );
-        color: var(--color-primary);
-        box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 32%, transparent);
-    }
-
-    .nav-link.advanced {
-        color: var(--color-warning);
-    }
-
-    .nav-link.advanced:hover {
-        background: color-mix(in oklab, var(--color-warning) 14%, transparent);
-        color: var(--color-warning);
-    }
-
-    .nav-link.advanced.active {
-        background: linear-gradient(
-            180deg,
-            color-mix(in oklab, var(--color-warning) 20%, transparent) 0%,
-            color-mix(in oklab, var(--color-warning) 10%, transparent) 100%
-        );
-        box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-warning) 34%, transparent);
     }
 
     .state-loading {
@@ -824,10 +776,6 @@ body > div {
         border-radius: var(--app-radius-md);
     }
 
-    .surface-alert.warning-strong {
-        @apply border-warning/40;
-    }
-
     .surface-alert.banner {
         @apply rounded-none border-y shadow-sm;
     }
@@ -878,12 +826,6 @@ body > div {
         @apply space-y-2;
     }
 
-    .surface-table-wrap {
-        @apply overflow-x-auto rounded-lg p-1;
-        border: 1px solid var(--app-border-color-subtle);
-        background: color-mix(in oklab, var(--color-base-200) 42%, transparent);
-    }
-
     .surface-menu {
         @apply rounded-box p-2;
         border: 1px solid var(--app-border-color-muted);
@@ -904,13 +846,6 @@ body > div {
             color-mix(in oklab, var(--color-base-100) 74%, transparent) 100%
         );
         box-shadow: var(--app-shadow);
-    }
-
-    .surface-stats {
-        @apply stats stats-vertical md:stats-horizontal;
-        border: 1px solid var(--app-border-color-subtle);
-        border-radius: var(--app-radius-md);
-        background: color-mix(in oklab, var(--color-base-200) 42%, transparent);
     }
 
     .surface-collapse {

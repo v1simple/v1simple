@@ -1,10 +1,4 @@
-/**
- * Shared input-sanitization helpers used by both settings.cpp and wifi_manager.cpp.
- *
- * All functions are inline so including this header adds no linkage overhead.
- * Keep only truly-shared logic here; file-specific sanitizers stay in their
- * respective .cpp files.
- */
+// Shared input limits and sanitizers for settings, profiles and device connections.
 
 #pragma once
 

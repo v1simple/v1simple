@@ -14,6 +14,7 @@ When a phone connects, the Dashboard’s **Proxy display label** replaces **PROX
 | --- | --- | --- |
 | Follow a detector packet through Bluetooth, parsing and Apply | [V1 protocol](V1_PROTOCOL.md) | [Alert reception](../../test/test_ble_queue_alert_integration) and [Auto-Push](../../test/test_auto_push_module) |
 | Change what appears or sounds during an alert | [Display and speaker rules](../VALENTINE_PHILOSOPHY.md) and [display code](../../src/modules/display) | [Display pipeline](../../test/test_display_pipeline_module) and [voice playback](../../test/test_voice_playback_coordinator) |
+| Trace a saved OBD connection or a volume change when speed returns | [Speed and volume recovery](RUNTIME_RECOVERY.md#speed-and-volume) | [OBD runtime](../../test/test_obd_runtime) and [volume changes](../../test/test_volume_fade_startup) |
 | Track laser direction and gun identity | [ALP sessions](ALP_SESSIONS.md) | [ALP display](../../test/test_alp_display_session) |
 | Change frequency-based muting | [In-the-Box controls](IN_THE_BOX.md) | [Audio policy](../../test/test_in_the_box_runtime) |
 | Edit, import or restore profiles | [USB profiles](../USB_PROFILES.md) | [Host commands](../../scripts/test_usb_profiles.py) and [stored documents](../../test/test_usb_profile_document) |

@@ -4,7 +4,7 @@
 
 namespace obd {
 
-// ── Scan parameters (web-UI-triggered only) ─────────────────────
+// ── Manual pairing scan ─────────────────────────────────────────
 static constexpr uint32_t SCAN_DURATION_MS = 5000;
 static constexpr const char* DEVICE_NAME_CX = "OBDLink CX";
 

@@ -3,6 +3,18 @@
 This is the short version of changes users and integrators may notice. Git and
 GitHub Releases retain the complete commit history.
 
+## v2.5.2
+
+- The release workflow now tests a candidate before advancing `main` and
+  publishes the same standard package that passed CI.
+
+## v2.5.1
+
+- Read current detector settings into a new profile and preserve custom
+  sweep positions when saving it.
+- Preview the changes a saved profile will make before applying it to the detector.
+- Set the display label shown when a phone connects through the proxy.
+
 ## v2.5.0
 
 - See and tap to mute radar warnings from the detector's lamps before detailed

@@ -5,15 +5,9 @@
 #include <stdint.h>
 #include <cstring>
 #include <vector>
+#include "../../src/ble_command_types.h"
 #include "../../src/ble_volume_write_receipt.h"
 #include "../../src/v1_request_flow_control.h"
-
-enum class SendResult { SENT, NOT_YET, IN_FLIGHT, FAILED };
-enum class V1CommandOwner : uint8_t {
-    Legacy, ConnectedFollowup, AutoPush, SettingsRecapture, FactoryReset, PhoneProxy,
-    AlertStreamRecovery, TapGesture, InTheBox, SpeedVolume, VolumeFade, QuietRestore,
-    DisplayPolicy, WifiCommand
-};
 
 /**
  * Mock V1BLEClient - tracks method calls for verification

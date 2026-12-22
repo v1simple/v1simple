@@ -144,6 +144,15 @@
     </label>
 {/snippet}
 
+{#snippet audioSlider(key, id, min, max, label, readout, caption)}
+    <label class="label" for={id}>
+        <span class="label-text">{label}</span>
+        <span class="label-text-alt">{readout}</span>
+    </label>
+    <input {id} type="range" {min} {max} bind:value={settings[key]} class="range range-primary range-sm" />
+    <p class="copy-caption-soft mt-1">{caption}</p>
+{/snippet}
+
 <div class="page-stack">
     <PageHeader
         title="Audio &amp; Quiet"
@@ -292,41 +301,15 @@
                     {#if settings.alertVolumeFadeEnabled}
                         <div class="surface-subsection">
                             <div class="form-control">
-                                <label class="label" for="fade-delay">
-                                    <span class="label-text">Delay (seconds)</span>
-                                    <span class="label-text-alt"
-                                        >{settings.alertVolumeFadeDelaySec}s</span
-                                    >
-                                </label>
-                                <input
-                                    id="fade-delay"
-                                    type="range"
-                                    min="1"
-                                    max="10"
-                                    bind:value={settings.alertVolumeFadeDelaySec}
-                                    class="range range-primary range-sm"
-                                />
-                                <p class="copy-caption-soft mt-1">
-                                    Time at full volume before reducing
-                                </p>
+                                {@render audioSlider('alertVolumeFadeDelaySec', 'fade-delay', 1, 10,
+                                    'Delay (seconds)', `${settings.alertVolumeFadeDelaySec}s`,
+                                    'Time at full volume before reducing')}
                             </div>
 
                             <div class="form-control">
-                                <label class="label" for="fade-volume">
-                                    <span class="label-text">Reduced Volume</span>
-                                    <span class="label-text-alt"
-                                        >Level {settings.alertVolumeFadeVolume}</span
-                                    >
-                                </label>
-                                <input
-                                    id="fade-volume"
-                                    type="range"
-                                    min="1"
-                                    max="9"
-                                    bind:value={settings.alertVolumeFadeVolume}
-                                    class="range range-primary range-sm"
-                                />
-                                <p class="copy-caption-soft mt-1">V1 volume to fade to (1-9)</p>
+                                {@render audioSlider('alertVolumeFadeVolume', 'fade-volume', 1, 9,
+                                    'Reduced Volume', `Level ${settings.alertVolumeFadeVolume}`,
+                                    'V1 volume to fade to (1-9)')}
                             </div>
 
                             <div class="surface-panel text-sm">
@@ -359,65 +342,21 @@
                     {#if settings.speedMuteEnabled}
                         <div class="surface-subsection">
                             <div class="form-control">
-                                <label class="label" for="speed-mute-threshold">
-                                    <span class="label-text">Mute Below (mph)</span>
-                                    <span class="label-text-alt"
-                                        >{settings.speedMuteThresholdMph} mph</span
-                                    >
-                                </label>
-                                <input
-                                    id="speed-mute-threshold"
-                                    type="range"
-                                    min="5"
-                                    max="60"
-                                    bind:value={settings.speedMuteThresholdMph}
-                                    class="range range-primary range-sm"
-                                />
-                                <p class="copy-caption-soft mt-1">
-                                    Below this speed, use the V1 alert volume selected here.
-                                </p>
+                                {@render audioSlider('speedMuteThresholdMph', 'speed-mute-threshold', 5, 60,
+                                    'Mute Below (mph)', `${settings.speedMuteThresholdMph} mph`,
+                                    'Below this speed, use the V1 alert volume selected here.')}
                             </div>
 
                             <div class="form-control">
-                                <label class="label" for="speed-mute-hysteresis">
-                                    <span class="label-text">Hysteresis (mph)</span>
-                                    <span class="label-text-alt"
-                                        >{settings.speedMuteHysteresisMph} mph</span
-                                    >
-                                </label>
-                                <input
-                                    id="speed-mute-hysteresis"
-                                    type="range"
-                                    min="1"
-                                    max="10"
-                                    bind:value={settings.speedMuteHysteresisMph}
-                                    class="range range-primary range-sm"
-                                />
-                                <p class="copy-caption-soft mt-1">
-                                    Extra speed above the threshold before normal volume returns.
-                                </p>
+                                {@render audioSlider('speedMuteHysteresisMph', 'speed-mute-hysteresis', 1, 10,
+                                    'Hysteresis (mph)', `${settings.speedMuteHysteresisMph} mph`,
+                                    'Extra speed above the threshold before normal volume returns.')}
                             </div>
 
                             <div class="form-control mt-4">
-                                <label class="label" for="speed-mute-volume">
-                                    <span class="label-text">V1 Alert Volume</span>
-                                    <span class="label-text-alt"
-                                        >{settings.speedMuteVolume}{settings.speedMuteVolume === 0
-                                            ? ' (silent)'
-                                            : ''}</span
-                                    >
-                                </label>
-                                <input
-                                    id="speed-mute-volume"
-                                    type="range"
-                                    min="0"
-                                    max="9"
-                                    bind:value={settings.speedMuteVolume}
-                                    class="range range-primary range-sm"
-                                />
-                                <p class="copy-caption-soft mt-1">
-                                    V1 hardware volume when speed-muted (0 = silent)
-                                </p>
+                                {@render audioSlider('speedMuteVolume', 'speed-mute-volume', 0, 9,
+                                    'V1 Alert Volume', settings.speedMuteVolume === 0 ? '0 (silent)' : settings.speedMuteVolume,
+                                    'V1 hardware volume when speed-muted (0 = silent)')}
                             </div>
 
                             <div class="form-control mt-4">

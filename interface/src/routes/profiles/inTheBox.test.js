@@ -1,6 +1,7 @@
 import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLocalStorage } from '../../test/local-storage.js';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import { createDefaultInTheBoxSettings } from '#lib/features/profiles/inTheBoxSettings.js';
 import { DETECTOR_OPERATION_COMPONENTS, DETECTOR_OPERATION_STORAGE_KEY } from '#lib/features/profiles/detectorOperation.js';
@@ -50,15 +51,7 @@ async function beginSaveAs(name) {
 describe('In-the-Box profile editor', () => {
     beforeEach(() => {
         global.confirm = vi.fn(() => true);
-        const values = new Map();
-        Object.defineProperty(window, 'localStorage', {
-            configurable: true,
-            value: {
-                getItem: (key) => values.get(key) ?? null,
-                setItem: (key, value) => values.set(key, String(value)),
-                removeItem: (key) => values.delete(key)
-            }
-        });
+        installLocalStorage();
     });
     afterEach(() => vi.restoreAllMocks());
 

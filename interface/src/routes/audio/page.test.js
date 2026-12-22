@@ -191,6 +191,45 @@ describe('audio route page', () => {
         } finally { unmount(); }
     });
 
+    it('saves the five fade and speed sliders together and shows the device readback', async () => {
+        const fields = [
+            ['fade-delay', 'Delay (seconds)', 1, 10, 8, '8s'],
+            ['fade-volume', 'Reduced Volume', 1, 9, 4, 'Level 4'],
+            ['speed-mute-threshold', 'Mute Below (mph)', 5, 60, 28, '28 mph'],
+            ['speed-mute-hysteresis', 'Hysteresis (mph)', 1, 10, 2, '2 mph'],
+            ['speed-mute-volume', 'V1 Alert Volume', 0, 9, 0, '0 (silent)']
+        ];
+        const saved = { ...audio };
+        let submitted;
+        installDefaultFetch([
+            { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse(saved) },
+            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => {
+                submitted = Object.fromEntries(init.body);
+                for (const [key, value] of init.body) saved[key] = Number(value);
+                saved.speedMuteVolume = 1;
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            for (const [id, label, min, max, value, readout] of fields) {
+                const slider = await screen.findByRole('slider', { name: (name) => name.startsWith(label) });
+                expect(slider).toHaveAttribute('id', id);
+                expect(slider).toHaveAttribute('min', String(min));
+                expect(slider).toHaveAttribute('max', String(max));
+                await fireEvent.input(slider, { target: { value: String(value) } });
+                expect(slider).toHaveAccessibleName(`${label} ${readout}`);
+            }
+            await fireEvent.click(screen.getByRole('button', { name: 'Save Audio Settings' }));
+            await screen.findByText(/device reports different audio settings/);
+            expect(submitted).toEqual({
+                alertVolumeFadeDelaySec: '8', alertVolumeFadeVolume: '4',
+                speedMuteThresholdMph: '28', speedMuteHysteresisMph: '2', speedMuteVolume: '0'
+            });
+            expect(screen.getByRole('slider', { name: 'V1 Alert Volume 1' })).toHaveValue('1');
+        } finally { unmount(); }
+    });
+
     it('keeps a Quiet Screen change from another editor when saving speaker volume', async () => {
         let stealthEnabled = false;
         let voiceVolume = 72;

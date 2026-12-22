@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { installLocalStorage } from '../../test/local-storage.js';
 
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import { baseline, saveToDevice } from './slotTestDevice.js';
@@ -13,17 +14,7 @@ function installDevice(routes) {
 }
 
 describe('slot saved-state and editor authority', () => {
-    beforeEach(() => {
-        const values = new Map();
-        Object.defineProperty(window, 'localStorage', {
-            configurable: true,
-            value: {
-                getItem: (key) => values.get(key) ?? null,
-                setItem: (key, value) => values.set(key, String(value)),
-                removeItem: (key) => values.delete(key)
-            }
-        });
-    });
+    beforeEach(installLocalStorage);
 
     it('keeps another editor’s saved changes when a stale tab only renames the slot', async () => {
         const stored = baseline();

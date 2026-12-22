@@ -19,7 +19,6 @@
 #include "modules/display/display_orchestration_module.h"
 #include "modules/display/display_pipeline_module.h"
 #include "modules/display/display_preview_module.h"
-#include "modules/display/display_restore_module.h"
 #include "modules/gps/gps_runtime_module.h"
 #include "modules/obd/obd_ble_client.h"
 #include "modules/obd/obd_runtime_module.h"
@@ -215,7 +214,6 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     DisplayPipelineModule displayPipeline_;
     AlpEventLatch alpEventLatch_;
     DisplayOrchestrationModule displayOrchestration_;
-    DisplayRestoreModule displayRestore_;
     SystemEventBus systemEvents_;
     ObdSettingsSyncModule obdSettingsSync_;
     SpeedMuteModule speedMute_;

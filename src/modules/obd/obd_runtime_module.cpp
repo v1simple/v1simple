@@ -72,14 +72,9 @@ void ObdRuntimeModule::resetForBegin() {
     consecutiveErrors_ = 0;
     backoffCycles_ = 0;
     v1WasConnectedAtEcuIdle_ = false;
-    totalBytesReceived_ = 0;
     lastRssiMs_ = 0;
     bufferOverflowCount_ = 0;
-    initRetries_ = 0;
     securityRepairs_ = 0;
-    lastConnectStartMs_ = 0;
-    lastConnectSuccessMs_ = 0;
-    lastFailureMs_ = 0;
     lastFailure_ = ObdFailureReason::NONE;
     bleDisconnectReason_ = 0;
     repairedBondAddress_[0] = '\0';
@@ -161,7 +156,6 @@ void ObdRuntimeModule::resetInitState(bool preferWarmInit) {
     initIndex_ = 0;
     warmInitPreferred_ = preferWarmInit;
     coldInitFallbackUsed_ = false;
-    initRetries_ = 0;
     resetCommandState();
     clearBleResponseState();
 }
@@ -243,7 +237,6 @@ void ObdRuntimeModule::handlePollingResponse(uint32_t nowMs) {
         }
     }
 
-    totalBytesReceived_ += bleBufLen_;
     clearBleResponseState();
     const bool completedWriteWithResponse = activeCommand_.writeWithResponse;
     completeActiveCommand();
@@ -327,7 +320,6 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
             return;
         }
 #endif
-        lastConnectStartMs_ = nowMs;
         const bool preferCachedAttributes = preferWarmReconnect_ && savedAddress_[0] != '\0';
         const uint32_t timeoutMs = savedBootConnect_ ? deadline - elapsed : obd::CONNECT_TIMEOUT_MS;
         if (!beginTransportRequest(ObdTransportOp::CONNECT, nowMs, timeoutMs, nullptr, false,
@@ -340,7 +332,6 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
     if (isBleConnected()) {
         connectAttempts_ = 0;
         connectSuccesses_++;
-        lastConnectSuccessMs_ = nowMs;
         if (pendingTransportOp_ == ObdTransportOp::CONNECT || readyTransportResult_.op == ObdTransportOp::CONNECT) {
             clearTransportRequest();
             readyTransportResult_ = {};
@@ -682,7 +673,6 @@ ObdRuntimeStatus ObdRuntimeModule::snapshot(uint32_t nowMs) const {
     status.connected = linkConnected || state_ == ObdConnectionState::DISCOVERING ||
                        state_ == ObdConnectionState::AT_INIT || state_ == ObdConnectionState::POLLING ||
                        state_ == ObdConnectionState::ERROR_BACKOFF;
-    status.securityReady = isBleSecurityReady();
     status.encrypted = isBleEncrypted();
     status.bonded = isBleBonded();
     status.speedValid = isSpeedFresh(nowMs);
@@ -690,7 +680,6 @@ ObdRuntimeStatus ObdRuntimeModule::snapshot(uint32_t nowMs) const {
     status.speedSampleTsMs = speedSampleTsMs_;
     status.speedAgeMs = status.speedValid ? (nowMs - speedSampleTsMs_) : UINT32_MAX;
     status.rssi = rssi_;
-    status.connectAttempts = connectAttempts_;
     status.connectSuccesses = connectSuccesses_;
     status.connectFailures = connectFailures_;
     status.securityRepairs = securityRepairs_;
@@ -700,18 +689,10 @@ ObdRuntimeStatus ObdRuntimeModule::snapshot(uint32_t nowMs) const {
     status.pollingLinkEstablished = state_ == ObdConnectionState::POLLING && linkConnected &&
                                    enabled_ && status.savedAddressValid && !manualScanPending_ &&
                                    !bleDisconnected_ && !transportDisconnectPending_;
-    status.initRetries = initRetries_;
     status.pollCount = pollCount_;
     status.pollErrors = pollErrors_;
     status.staleSpeedCount = staleSpeedCount_;
-    status.consecutiveErrors = consecutiveErrors_;
-    status.totalBytesReceived = totalBytesReceived_;
     status.bufferOverflows = bufferOverflowCount_;
-    status.lastConnectStartMs = lastConnectStartMs_;
-    status.lastConnectSuccessMs = lastConnectSuccessMs_;
-    status.lastFailureMs = lastFailureMs_;
-    status.lastBleError = getBleLastError();
-    status.lastSecurityError = getBleSecurityFailure();
     status.lastFailure = lastFailure_;
     status.commandInFlight = activeCommand_.active ? activeCommand_.kind : ObdCommandKind::NONE;
     return status;

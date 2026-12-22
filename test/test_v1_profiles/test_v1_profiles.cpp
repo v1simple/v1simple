@@ -1297,6 +1297,12 @@ void test_genuine_schema_v2_profile_migrates_without_reinterpretation() {
     v2["name"] = "V2 Fixture";
     v2["description"] = "genuine prior shape";
     appendV1DetectorConfigurationV2(v2["detector"].to<JsonObject>(), detector);
+    String detectorJson;
+    serializeJson(v2["detector"], detectorJson);
+    TEST_ASSERT_EQUAL_STRING(
+        R"({"userSettings":"unchanged","mode":{"policy":"value","value":2},"display":"off",)"
+        R"("volume":{"policy":"temporary","main":7,"muted":2},"bluetoothLed":"unchanged","customFrequencies":"unchanged"})",
+        detectorJson.c_str());
     uint32_t detectorCrc = 0;
     TEST_ASSERT_TRUE(detectorConfigurationCrc(detector, detectorCrc, V1_PROFILE_PREVIOUS_SCHEMA_VERSION));
     v2["detectorCrc32"] = detectorCrc;

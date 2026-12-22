@@ -1623,66 +1623,30 @@ bool validateBackupDocumentForApply(const JsonDocument& doc, const V1Settings& c
         }
     }
 
-    const String* currentAssignmentSources[3] = {&current.slot0_default.profileName,
-                                                 &current.slot1_highway.profileName,
-                                                 &current.slot2_comfort.profileName};
     for (int slot = 0; slot < 3; ++slot) {
         char key[24];
         std::snprintf(key, sizeof(key), "slot%dProfileName", slot);
-        String assigned;
-        if (!exactStringCopy(*currentAssignmentSources[slot], assigned)) return false;
-        if (!doc[key].isUnbound()) {
-            const ExactV1JsonStringStatus stringStatus =
-                exactV1JsonStringChecked(doc[key], assigned, MAX_PROFILE_NAME_LEN);
-            if (stringStatus != ExactV1JsonStringStatus::Valid) return false;
-            String canonicalAssigned;
-            if (assigned.length() > 0 &&
-                (canonicalizeProfileName(assigned, canonicalAssigned) != ProfileNameStatus::Valid ||
-                 canonicalAssigned != assigned)) return false;
-        }
         const bool hasDocumentAssignment = !doc[key].isUnbound();
-        if (assigned.length() == 0) {
-            if (hasDocumentAssignment && preparedSlots) {
-                preparedSlots->hasProfileName[slot] = true;
-                preparedSlots->profileNames[slot] = String();
-            }
-            std::snprintf(key, sizeof(key), "slot%dName", slot);
-            if (!doc[key].isUnbound()) {
-                String displayName;
-                if (exactV1JsonStringChecked(doc[key], displayName, MAX_SLOT_NAME_LEN) !=
-                    ExactV1JsonStringStatus::Valid) return false;
-                if (preparedSlots) {
-                    preparedSlots->hasDisplayName[slot] = true;
-                    preparedSlots->displayNames[slot] = std::move(displayName);
-                }
-            }
-            continue;
-        }
-        String canonical;
-        if (canonicalizeProfileName(assigned, canonical) != ProfileNameStatus::Valid || canonical != assigned) {
+        String assigned;
+        if (hasDocumentAssignment) {
+            if (exactV1JsonStringChecked(doc[key], assigned, MAX_PROFILE_NAME_LEN) !=
+                ExactV1JsonStringStatus::Valid) return false;
+        } else if (!exactStringCopy(current.autoPushSlotView(slot).config.profileName, assigned)) {
             return false;
         }
-        // References must preserve the catalog spelling used by profile loads
-        // and USB export; case folding is only for detecting name collisions.
-        bool found = false;
-        for (const V1Profile& incoming : incomingProfiles) {
-            found |= incoming.name == canonical;
-        }
-        if (!replaceProfiles) {
-            for (const V1Profile& existing : existingProfiles) {
-                found |= existing.name == canonical;
+        if (assigned.length() > 0) {
+            String canonical;
+            if (canonicalizeProfileName(assigned, canonical) != ProfileNameStatus::Valid || canonical != assigned) {
+                return false;
             }
-        }
-        if (!found) {
-            return false;
-        }
-        if (markerIsVersioned) {
-            bool foundInV2Document = false;
-            for (const V1Profile& candidate : incomingProfiles) {
-                foundInV2Document |= candidate.name == canonical &&
-                                     candidate.schemaVersion == V1_PROFILE_SCHEMA_VERSION;
+            // Versioned documents must supply every referenced profile. Only
+            // legacy merges can refer to an existing profile outside the file.
+            bool found = false;
+            for (const V1Profile& profile : incomingProfiles) found |= profile.name == assigned;
+            if (!markerIsVersioned && !replaceProfiles) {
+                for (const V1Profile& profile : existingProfiles) found |= profile.name == assigned;
             }
-            if (!foundInV2Document) return false;
+            if (!found) return false;
         }
         if (hasDocumentAssignment && preparedSlots) {
             preparedSlots->hasProfileName[slot] = true;
@@ -1862,7 +1826,7 @@ bool deleteJournalsEqual(const ProfileDeleteTransactionJournal& lhs,
            profileSnapshotsEqual(lhs.profile, rhs.profile);
 }
 
-void writeProfileToJournal(JsonObject target, const V1Profile& profile) {
+void writeProfileSnapshot(JsonObject target, const V1Profile& profile) {
     target["schemaVersion"] = V1_PROFILE_SCHEMA_VERSION;
     target["name"] = profile.name;
     target["description"] = profile.description;
@@ -1871,6 +1835,12 @@ void writeProfileToJournal(JsonObject target, const V1Profile& profile) {
     JsonArray bytes = target["bytes"].to<JsonArray>();
     for (uint8_t byte : profile.settings.bytes) {
         bytes.add(byte);
+    }
+}
+
+void writeProfileCatalog(JsonArray target, const std::vector<V1Profile>& profiles) {
+    for (const V1Profile& profile : profiles) {
+        writeProfileSnapshot(target.add<JsonObject>(), profile);
     }
 }
 
@@ -2277,10 +2247,7 @@ bool writeRestoreTransactionJournal(StorageManager& storage, uint64_t token, boo
     }
     doc["profilesMutated"] = profilesMutated;
     if (profilesMutated) {
-        JsonArray profiles = doc["profilesBefore"].to<JsonArray>();
-        for (const V1Profile& profile : profilesBefore) {
-            writeProfileToJournal(profiles.add<JsonObject>(), profile);
-        }
+        writeProfileCatalog(doc["profilesBefore"].to<JsonArray>(), profilesBefore);
     }
     return reserveJournal(storage, restoreJournalLocation, token, currentJournalOrigin(storage), doc);
 }
@@ -2347,7 +2314,7 @@ bool writeProfileDeleteTransactionJournal(StorageManager& storage, uint64_t toke
     doc["_version"] = PROFILE_DELETE_TRANSACTION_VERSION;
     doc["token"] = static_cast<int64_t>(token);
     doc["hadReferences"] = hadReferences;
-    writeProfileToJournal(doc["profile"].to<JsonObject>(), profile);
+    writeProfileSnapshot(doc["profile"].to<JsonObject>(), profile);
     return reserveJournal(storage, deleteJournalLocation, token, currentJournalOrigin(storage), doc);
 }
 
@@ -3136,6 +3103,18 @@ bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidat
         if (currentReferencesValidated) *currentReferencesValidated = true;
         return true;
     }
+    auto appendMigrationCatalog = [&](JsonDocument& migration) {
+        writeProfileCatalog(migration["profiles"].to<JsonArray>(), catalog);
+        if (migration.overflowed()) return false;
+#ifdef UNIT_TEST
+        if (autoPushMigrationInterruptAfterProfiles_) {
+            autoPushMigrationInterruptAfterProfiles_ = false;
+            restoreInterruptAfterProfiles_ = true;
+        }
+#endif
+        return true;
+    };
+
     if (isVersionedV1ProfileSchema(settings_.autoPushProfileSchemaVersion)) {
         const bool preserveModifiers = settings_.autoPushProfileSchemaVersion >= V1_PROFILE_V3_SCHEMA_VERSION;
         // Profile-file reads already validated each old schema and migrated
@@ -3168,24 +3147,7 @@ bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidat
             std::snprintf(key, sizeof(key), "slot%dMuteToZero", slotIndex);
             migration[key] = false;
         }
-        JsonArray migratedProfiles = migration["profiles"].to<JsonArray>();
-        for (const V1Profile& profile : catalog) {
-            JsonObject entry = migratedProfiles.add<JsonObject>();
-            entry["schemaVersion"] = V1_PROFILE_SCHEMA_VERSION;
-            entry["name"] = profile.name;
-            entry["description"] = profile.description;
-            appendV1DetectorConfiguration(entry["detector"].to<JsonObject>(), profile.detector);
-            appendV1InTheBoxSettings(entry["inTheBox"].to<JsonObject>(), profile.inTheBox);
-            JsonArray bytes = entry["bytes"].to<JsonArray>();
-            for (uint8_t byte : profile.settings.bytes) bytes.add(byte);
-        }
-        if (migration.overflowed()) return false;
-#ifdef UNIT_TEST
-        if (autoPushMigrationInterruptAfterProfiles_) {
-            autoPushMigrationInterruptAfterProfiles_ = false;
-            restoreInterruptAfterProfiles_ = true;
-        }
-#endif
+        if (!appendMigrationCatalog(migration)) return false;
         V1Settings preMigrationSettings;
         if (!preMigrationSettings.copyFromChecked(settings_)) return false;
         const SettingsBackupApplyResult migrated =
@@ -3387,25 +3349,7 @@ bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidat
         std::snprintf(key, sizeof(key), "slot%dMuteToZero", slotIndex);
         migration[key] = false;
     }
-    JsonArray profiles = migration["profiles"].to<JsonArray>();
-    for (const V1Profile& profile : catalog) {
-        JsonObject entry = profiles.add<JsonObject>();
-        entry["schemaVersion"] = V1_PROFILE_SCHEMA_VERSION;
-        entry["name"] = profile.name;
-        entry["description"] = profile.description;
-        appendV1DetectorConfiguration(entry["detector"].to<JsonObject>(), profile.detector);
-        appendV1InTheBoxSettings(entry["inTheBox"].to<JsonObject>(), profile.inTheBox);
-        JsonArray bytes = entry["bytes"].to<JsonArray>();
-        for (uint8_t byte : profile.settings.bytes) bytes.add(byte);
-    }
-    if (migration.overflowed()) return false;
-
-#ifdef UNIT_TEST
-    if (autoPushMigrationInterruptAfterProfiles_) {
-        autoPushMigrationInterruptAfterProfiles_ = false;
-        restoreInterruptAfterProfiles_ = true;
-    }
-#endif
+    if (!appendMigrationCatalog(migration)) return false;
 
     const SettingsBackupApplyResult result =
         applyBackupDocument(migration, true, SettingsRestoreWatchdog{}, SettingsBackupScope::ProfilesOnly);

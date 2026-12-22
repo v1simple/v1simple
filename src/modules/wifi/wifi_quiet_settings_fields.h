@@ -2,36 +2,21 @@
 
 #include <algorithm>
 
-#include <ArduinoJson.h>
 #include <WebServer.h>
 
 #include "../../settings_types.h"
 
 namespace WifiQuietSettingsFields {
 
-inline void append(JsonDocument& doc, const V1Settings& settings, bool includeSpeedMuteVoice) {
-    doc["alertVolumeFadeEnabled"] = settings.alertVolumeFadeEnabled;
-    doc["alertVolumeFadeDelaySec"] = settings.alertVolumeFadeDelaySec;
-    doc["alertVolumeFadeVolume"] = settings.alertVolumeFadeVolume;
-    doc["speedMuteEnabled"] = settings.speedMuteEnabled;
-    doc["speedMuteThresholdMph"] = settings.speedMuteThresholdMph;
-    doc["speedMuteHysteresisMph"] = settings.speedMuteHysteresisMph;
-    doc["speedMuteVolume"] = settings.speedMuteVolume;
-    if (includeSpeedMuteVoice) {
-        doc["speedMuteVoice"] = settings.speedMuteVoice;
-    }
-    doc["stealthEnabled"] = settings.stealthEnabled;
-}
-
-inline bool argBool(WebServer& server, const char* key) {
-    return server.arg(key) == "true" || server.arg(key) == "1";
+inline void parseFlag(WebServer& server, const char* key, bool& present, bool& value) {
+    if (!server.hasArg(key)) return;
+    present = true;
+    const String raw = server.arg(key);
+    value = raw == "true" || raw == "1";
 }
 
 inline void parse(WebServer& server, AudioSettingsUpdate& update, bool includeSpeedMuteVoice) {
-    if (server.hasArg("alertVolumeFadeEnabled")) {
-        update.hasAlertVolumeFadeEnabled = true;
-        update.alertVolumeFadeEnabled = argBool(server, "alertVolumeFadeEnabled");
-    }
+    parseFlag(server, "alertVolumeFadeEnabled", update.hasAlertVolumeFadeEnabled, update.alertVolumeFadeEnabled);
     if (server.hasArg("alertVolumeFadeDelaySec")) {
         const int delaySec = server.arg("alertVolumeFadeDelaySec").toInt();
         update.hasAlertVolumeFadeDelaySec = true;
@@ -42,10 +27,7 @@ inline void parse(WebServer& server, AudioSettingsUpdate& update, bool includeSp
         update.hasAlertVolumeFadeVolume = true;
         update.alertVolumeFadeVolume = static_cast<uint8_t>(std::max(1, std::min(fadeVolume, 9)));
     }
-    if (server.hasArg("speedMuteEnabled")) {
-        update.hasSpeedMuteEnabled = true;
-        update.speedMuteEnabled = argBool(server, "speedMuteEnabled");
-    }
+    parseFlag(server, "speedMuteEnabled", update.hasSpeedMuteEnabled, update.speedMuteEnabled);
     if (server.hasArg("speedMuteThresholdMph")) {
         const int threshold = server.arg("speedMuteThresholdMph").toInt();
         update.hasSpeedMuteThresholdMph = true;
@@ -61,14 +43,10 @@ inline void parse(WebServer& server, AudioSettingsUpdate& update, bool includeSp
         update.hasSpeedMuteVolume = true;
         update.speedMuteVolume = (volume >= 0 && volume <= 9) ? static_cast<uint8_t>(volume) : 0;
     }
-    if (includeSpeedMuteVoice && server.hasArg("speedMuteVoice")) {
-        update.hasSpeedMuteVoice = true;
-        update.speedMuteVoice = argBool(server, "speedMuteVoice");
+    if (includeSpeedMuteVoice) {
+        parseFlag(server, "speedMuteVoice", update.hasSpeedMuteVoice, update.speedMuteVoice);
     }
-    if (server.hasArg("stealthEnabled")) {
-        update.hasStealthEnabled = true;
-        update.stealthEnabled = argBool(server, "stealthEnabled");
-    }
+    parseFlag(server, "stealthEnabled", update.hasStealthEnabled, update.stealthEnabled);
 }
 
 } // namespace WifiQuietSettingsFields

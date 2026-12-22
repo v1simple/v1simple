@@ -2,6 +2,7 @@ import { cloneDefaultColors } from './fixtures/colors.js';
 import { baseline as slotCatalog, saveToDevice } from '../routes/autopush/slotTestDevice.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLocalStorage } from './local-storage.js';
 import Colors from '../lib/features/colors/ColorsPage.svelte';
 import AutoPush from '../routes/autopush/+page.svelte';
 import ColorControl from '../lib/components/ColorControl.svelte';
@@ -24,15 +25,7 @@ function hexInput(swatchName) {
 
 beforeEach(() => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    const storage = new Map();
-    Object.defineProperty(window, 'localStorage', {
-        configurable: true,
-        value: {
-            getItem: (key) => storage.get(key) ?? null,
-            setItem: (key, value) => storage.set(key, String(value)),
-            removeItem: (key) => storage.delete(key)
-        }
-    });
+    installLocalStorage();
 });
 
 afterEach(() => {

@@ -4265,6 +4265,26 @@ void test_restore_crc_mismatch_rejects_before_any_mutation() {
     TEST_ASSERT_EQUAL_STRING("", activeNamespaceOrEmpty().c_str());
 }
 
+void test_only_legacy_merges_can_reference_profiles_outside_the_backup() {
+    fs::FS fs(g_tempRoot);
+    storage.setFilesystem(&fs, true);
+    TEST_ASSERT_TRUE(profiles.begin(&fs));
+    V1Profile road("Road");
+    TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
+    SettingsManager manager(storage, profiles);
+
+    JsonDocument doc;
+    doc["slot0ProfileName"] = "Road";
+    JsonArray catalog = doc["profiles"].to<JsonArray>();
+    TEST_ASSERT_TRUE(backupDocumentCanApply(doc, manager.get(), profiles));
+    doc["autoPushProfileSchemaVersion"] = V1_PROFILE_SCHEMA_VERSION;
+    TEST_ASSERT_FALSE(backupDocumentCanApply(doc, manager.get(), profiles));
+    writeProfileSnapshot(catalog.add<JsonObject>(), road);
+    TEST_ASSERT_TRUE(backupDocumentCanApply(doc, manager.get(), profiles));
+    doc["slot0ProfileName"] = "road";
+    TEST_ASSERT_FALSE(backupDocumentCanApply(doc, manager.get(), profiles));
+}
+
 void test_restore_dangling_assignment_rejects_before_any_mutation() {
     fs::FS fs(g_tempRoot);
     storage.setFilesystem(&fs, true);
@@ -5390,7 +5410,7 @@ void test_profile_delete_double_failure_recovers_old_profile_and_assignments_on_
     journalShape["token"] = 1;
     journalShape["hadReferences"] = true;
     writeJournalOrigin(journalShape, currentJournalOrigin(storage));
-    writeProfileToJournal(journalShape["profile"].to<JsonObject>(), road);
+    writeProfileSnapshot(journalShape["profile"].to<JsonObject>(), road);
     stampJournalCrc(journalShape);
     // Fit this exact journal (plus possible token/CRC digit growth), while
     // still interrupting the larger pretty profile's compensating rewrite.
@@ -5453,7 +5473,7 @@ void test_grandfathered_profile_delete_failure_restores_twelfth_member_on_reboot
     journalShape["token"] = 1;
     journalShape["hadReferences"] = true;
     writeJournalOrigin(journalShape, currentJournalOrigin(storage));
-    writeProfileToJournal(journalShape["profile"].to<JsonObject>(), road);
+    writeProfileSnapshot(journalShape["profile"].to<JsonObject>(), road);
     stampJournalCrc(journalShape);
     // Fit this exact journal (plus possible token/CRC digit growth), while
     // still interrupting the larger pretty profile's compensating rewrite.
@@ -9278,6 +9298,7 @@ int main() {
     RUN_TEST(test_successful_wifi_forget_survives_completed_sd_backup_and_reboot);
     RUN_TEST(test_missing_legacy_wifi_keys_still_recover_from_sd_backup);
     RUN_TEST(test_restore_crc_mismatch_rejects_before_any_mutation);
+    RUN_TEST(test_only_legacy_merges_can_reference_profiles_outside_the_backup);
     RUN_TEST(test_restore_dangling_assignment_rejects_before_any_mutation);
     RUN_TEST(test_restore_persist_failure_rolls_back_settings_profiles_and_reboot_state);
     RUN_TEST(test_restore_feeds_watchdog_between_mirrored_profile_transactions);

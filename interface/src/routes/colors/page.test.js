@@ -204,9 +204,7 @@ describe('colors route page', () => {
 
     it('keeps edits across categories and saves all 39 display fields from the single action bar', async () => {
         const savedColors = cloneDefaultColors();
-        const fetchMock = installDefaultFetch([
-            { method: 'GET', match: DISPLAY_SETTINGS_ENDPOINT, respond: jsonResponse(savedColors) }
-        ]);
+        const fetchMock = installDisplayEditor();
         const { container, unmount } = render(Page);
         const brightness = await screen.findByRole('slider', { name: 'Screen brightness' });
         expect(screen.getByRole('button', { name: 'Screen' })).toHaveAttribute('aria-pressed', 'true');
@@ -218,6 +216,18 @@ describe('colors route page', () => {
         await fireEvent.click(screen.getByRole('checkbox', { name: /^Show WiFi status/ }));
         const proxy = screen.getByRole('textbox', { name: 'Proxy Connected color hex' });
         await fireEvent.change(proxy, { target: { value: '001F' } });
+        const swatches = [
+            ['Main volume color', 'Main Volume', '07E0'],
+            ['Mute volume color', 'Mute Volume', '001F'],
+            ['V1 RSSI label color', 'V1 RSSI Label', 'F800'],
+            ['Proxy RSSI label color', 'Proxy RSSI Label', 'FFE0']
+        ];
+        for (const [name, pickerTitle, value] of swatches) {
+            await fireEvent.click(screen.getByRole('button', { name }));
+            expect(screen.getByRole('dialog', { name: pickerTitle })).toBeVisible();
+            await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+            await fireEvent.change(screen.getByRole('textbox', { name: `${name} hex` }), { target: { value } });
+        }
         await fireEvent.click(screen.getByRole('button', { name: 'Alert colors' }));
         const bogey = screen.getByRole('button', { name: 'Bogey counter color' })
             .closest('.field-control').querySelector('input[type="text"]');
@@ -240,16 +250,21 @@ describe('colors route page', () => {
         await fireEvent.click(screen.getByRole('button', { name: 'Screen' }));
         expect(screen.getAllByRole('button', { name: 'Save display settings' })).toHaveLength(1);
         await fireEvent.click(screen.getByRole('button', { name: 'Save display settings' }));
-        await waitFor(() => {
-            const saved = fetchMock.mock.calls.find(
-                ([url, init]) => url === DISPLAY_SETTINGS_ENDPOINT && init?.method === 'POST'
-            )?.[1].body;
-            expect(saved).toBeDefined();
-            expect([...saved.keys()].sort()).toEqual([...COLOR_PARAM_ORDER].sort());
-            expect([...saved.keys()]).toHaveLength(39);
-            const expected = { ...savedColors, brightness: 100, hideWifiIcon: true, bleConnected: 31, bogey: 2016, obd: 63488 };
-            for (const key of COLOR_PARAM_ORDER) expect(saved.get(key)).toBe(String(expected[key]));
-        });
+        await screen.findByText(/Colors saved!/);
+        const saved = fetchMock.mock.calls.find(
+            ([url, init]) => url === DISPLAY_SETTINGS_ENDPOINT && init?.method === 'POST'
+        )[1].body;
+        expect([...saved.keys()].sort()).toEqual([...COLOR_PARAM_ORDER].sort());
+        expect([...saved.keys()]).toHaveLength(39);
+        const expected = {
+            ...savedColors, brightness: 100, hideWifiIcon: true, bleConnected: 31, bogey: 2016, obd: 63488,
+            volumeMain: 2016, volumeMute: 31, rssiV1: 63488, rssiProxy: 65504
+        };
+        for (const key of COLOR_PARAM_ORDER) expect(saved.get(key)).toBe(String(expected[key]));
+        await fireEvent.click(screen.getByRole('button', { name: 'Status' }));
+        for (const [name, , value] of swatches) {
+            expect(screen.getByRole('textbox', { name: `${name} hex` })).toHaveValue(value);
+        }
         unmount();
     });
 

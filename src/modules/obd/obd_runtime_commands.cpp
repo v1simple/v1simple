@@ -91,7 +91,6 @@ bool ObdRuntimeModule::retryActiveCommand(uint32_t nowMs) {
     }
 
     activeCommand_.retriesRemaining--;
-    initRetries_++;
     clearBleResponseState();
     activeCommand_.writeResultPending = true;
     if (!beginTransportRequest(ObdTransportOp::WRITE, nowMs, 0, activeCommand_.tx, activeCommand_.writeWithResponse)) {
@@ -108,7 +107,6 @@ bool ObdRuntimeModule::retryActiveCommandWithAlternateWriteMode(uint32_t nowMs) 
     activeCommand_.retriesRemaining--;
     activeCommand_.alternateWriteModeTried = true;
     activeCommand_.writeWithResponse = !activeCommand_.writeWithResponse;
-    initRetries_++;
     clearBleResponseState();
     activeCommand_.writeResultPending = true;
     if (!beginTransportRequest(ObdTransportOp::WRITE, nowMs, 0, activeCommand_.tx, activeCommand_.writeWithResponse)) {
@@ -262,13 +260,8 @@ const char* obdFailureReasonName(ObdFailureReason reason) {
 
 // ERROR RECOVERY — failure marking, backoff, connection failure handlers
 
-void ObdRuntimeModule::markFailure(ObdFailureReason reason, uint32_t nowMs) {
-    lastFailure_ = reason;
-    lastFailureMs_ = nowMs;
-}
-
 void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason reason, int bleReason) {
-    markFailure(reason, nowMs);
+    lastFailure_ = reason;
     connectFailures_++;
     connectAttempts_++;
     clearBleResponseState();
@@ -307,7 +300,7 @@ void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason rea
 }
 
 void ObdRuntimeModule::handlePollingError(uint32_t nowMs, bool disconnectBleNow, ObdFailureReason reason) {
-    markFailure(reason, nowMs);
+    lastFailure_ = reason;
     pollErrors_++;
     consecutiveErrors_++;
     clearBleResponseState();

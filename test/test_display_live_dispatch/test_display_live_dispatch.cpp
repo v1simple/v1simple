@@ -159,11 +159,9 @@ bool DisplayFontManager::getTopCounterBounds(char, bool, int& xMin, int& xMax) {
 #include "../../src/modules/speed_mute/speed_mute_module.h"
 #include "../../src/modules/volume_fade/volume_fade_module.h"
 #include "../../src/modules/display/display_preview_module.h"
-#include "../../src/modules/display/display_restore_module.h"
 #include "../../src/modules/display/render_frame_composer.h"
 #define V1_INCLUDE_DISPLAY_PREVIEW_MODULE_IMPL
 #include "../../src/modules/display/display_preview_module.cpp"
-#include "../../src/modules/display/display_restore_module.cpp"
 #include "../../src/modules/display/display_orchestration_module.cpp"
 #include "../mocks/modules/power/power_module.h"
 #include "../../src/modules/ble/ble_queue_module.cpp"
@@ -746,7 +744,6 @@ struct CounterBlinkRuntime {
     DisplayMode mode = DisplayMode::IDLE;
     DisplayPipelineModule pipeline;
     DisplayPreviewModule preview;
-    DisplayRestoreModule restore;
     DisplayOrchestrationModule orchestration;
 
     CounterBlinkRuntime() {
@@ -763,8 +760,7 @@ struct CounterBlinkRuntime {
         dependencies.speedSelector = &speed;
         pipeline.begin(dependencies);
         preview.begin(&display, presentation);
-        restore.begin(preview, pipeline);
-        orchestration.begin(&display, &ble, &preview, &restore, &parser, nullptr, nullptr, nullptr, presentation);
+        orchestration.begin(&display, &ble, &preview, &pipeline, &parser, nullptr, nullptr, nullptr, presentation);
     }
 
     static std::vector<uint8_t> packetFor(uint8_t id, std::initializer_list<uint8_t> payload, uint8_t destination = 0xD8) {

@@ -382,6 +382,24 @@
 
 </script>
 
+{#snippet statusSwatch(key, label, ariaLabel, preview, pickerTitle = null, rssi = null)}
+    <ColorControl
+        id={`${key}-color`}
+        {label}
+        {ariaLabel}
+        value={colors[key]}
+        swatchSize="sm"
+        invalidHex={invalidHex[key]}
+        onPick={() => openPicker(key, pickerTitle ?? label)}
+        onHexChange={(value) => handleHexInput(key, value)}
+    >
+        <span class="font-mono text-lg font-bold" style={`color: ${rgb565ToHex(colors[key])}`}>{preview}</span>
+        {#if rssi !== null}
+            <span class="font-mono text-lg text-success">{rssi}</span>
+        {/if}
+    </ColorControl>
+{/snippet}
+
 <div class="page-stack">
     <PageHeader
         title="V1Simple Display"
@@ -539,76 +557,16 @@
                     <div class="card-body">
                         <h3 class="copy-subheading mt-2">Volume Indicator</h3>
                         <div class="grid grid-cols-2 gap-4">
-                            <ColorControl
-                                id="volumeMain-color"
-                                label="Main Volume"
-                                value={colors.volumeMain}
-                                swatchSize="sm"
-                                ariaLabel="Main volume color"
-                                onPick={() => openPicker('volumeMain', 'Main Volume')}
-                                invalidHex={invalidHex.volumeMain}
-                                onHexChange={(value) => handleHexInput('volumeMain', value)}
-                            >
-                                <span
-                                    class="font-mono text-lg font-bold"
-                                    style={`color: ${rgb565ToHex(colors.volumeMain)}`}>5V</span
-                                >
-                            </ColorControl>
-
-                            <ColorControl
-                                id="volumeMute-color"
-                                label="Mute Volume"
-                                value={colors.volumeMute}
-                                swatchSize="sm"
-                                ariaLabel="Mute volume color"
-                                onPick={() => openPicker('volumeMute', 'Mute Volume')}
-                                invalidHex={invalidHex.volumeMute}
-                                onHexChange={(value) => handleHexInput('volumeMute', value)}
-                            >
-                                <span
-                                    class="font-mono text-lg font-bold"
-                                    style={`color: ${rgb565ToHex(colors.volumeMute)}`}>0M</span
-                                >
-                            </ColorControl>
+                            {@render statusSwatch('volumeMain', 'Main Volume', 'Main volume color', '5V')}
+                            {@render statusSwatch('volumeMute', 'Mute Volume', 'Mute volume color', '0M')}
                         </div>
 
                         <div class="divider my-2"></div>
                         <h3 class="copy-subheading mt-2">RSSI Labels</h3>
                         <p class="copy-subtle mb-2">Colors for V1 and Proxy connection strength labels</p>
                         <div class="grid grid-cols-2 gap-4">
-                            <ColorControl
-                                id="rssiV1-color"
-                                label="V1 RSSI (V)"
-                                value={colors.rssiV1}
-                                swatchSize="sm"
-                                ariaLabel="V1 RSSI label color"
-                                onPick={() => openPicker('rssiV1', 'V1 RSSI Label')}
-                                invalidHex={invalidHex.rssiV1}
-                                onHexChange={(value) => handleHexInput('rssiV1', value)}
-                            >
-                                <span
-                                    class="font-mono text-lg font-bold"
-                                    style={`color: ${rgb565ToHex(colors.rssiV1)}`}>V</span
-                                >
-                                <span class="font-mono text-lg text-success">-55</span>
-                            </ColorControl>
-
-                            <ColorControl
-                                id="rssiProxy-color"
-                                label="Proxy RSSI (P)"
-                                value={colors.rssiProxy}
-                                swatchSize="sm"
-                                ariaLabel="Proxy RSSI label color"
-                                onPick={() => openPicker('rssiProxy', 'Proxy RSSI Label')}
-                                invalidHex={invalidHex.rssiProxy}
-                                onHexChange={(value) => handleHexInput('rssiProxy', value)}
-                            >
-                                <span
-                                    class="font-mono text-lg font-bold"
-                                    style={`color: ${rgb565ToHex(colors.rssiProxy)}`}>P</span
-                                >
-                                <span class="font-mono text-lg text-success">-62</span>
-                            </ColorControl>
+                            {@render statusSwatch('rssiV1', 'V1 RSSI (V)', 'V1 RSSI label color', 'V', 'V1 RSSI Label', -55)}
+                            {@render statusSwatch('rssiProxy', 'Proxy RSSI (P)', 'Proxy RSSI label color', 'P', 'Proxy RSSI Label', -62)}
                         </div>
                     </div>
                 </div>

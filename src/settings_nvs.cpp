@@ -197,6 +197,20 @@ bool obfuscatedPasswordJsonIsValid(JsonVariantConst value, bool allowEmpty) {
     return text.size() <= MAX_WIFI_PASSWORD_LEN;
 }
 
+bool clearMatchingWifiEntries(WifiClientSdSecretEntry entries[kWifiStaSlotCount], size_t slotIndex,
+                              const String& ssid, bool legacy) {
+    bool changed = false;
+    for (size_t i = 0; i < kWifiStaSlotCount; ++i) {
+        if (!entries[i].used) continue;
+        // Legacy files may identify the network by SSID instead of its current slot.
+        if (i == slotIndex || (legacy && ssid.length() > 0 && entries[i].ssid == ssid)) {
+            entries[i] = WifiClientSdSecretEntry();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool readWifiClientSdSecretEntries(const JsonDocument& doc, WifiClientSdSecretEntry entries[kWifiStaSlotCount]) {
     if (!wifiClientSdSecretTypeMatches(doc)) {
         return false;
@@ -1143,15 +1157,12 @@ bool attemptNvsRecovery(const char* activeNs) {
 // encodeObfuscatedForStorage, decodeObfuscatedFromStorage
 // are defined in settings_backup.cpp.
 
+// These operations can run with WiFi active. Check DMA headroom before
+// taking the SD mutex, even for reads.
 bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const String& ssid,
                               const String& encodedPassword) {
-    if (!storage.isReady() || !storage.isSDCard()) {
-        return false;
-    }
+    if (!storage.isReady() || !storage.isSDCard()) return false;
 
-    // checkDmaHeap=true: WiFi client secrets are written from route handlers
-    // dispatched inside wifiManager.process() (main.cpp:620), so the radio is
-    // up here. See the WHO PAYS FOR THIS note in storage_manager.h.
     StorageManager::SDLockBlocking sdLock(storage.getSDMutex(), /*checkDmaHeap=*/true);
     if (!sdLock) {
         Serial.println("[Settings] WARN: Failed to acquire SD mutex for WiFi secret save");
@@ -1159,9 +1170,7 @@ bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const S
     }
 
     fs::FS* fs = storage.getFilesystem();
-    if (!fs) {
-        return false;
-    }
+    if (!fs) return false;
     WifiClientSdSecretEntry entries[kWifiStaSlotCount];
     PsramJson::Document existingDoc;
     const WifiClientSdSecretLoadStatus existingStatus = loadWifiClientSdSecretDocumentStatus(fs, existingDoc);
@@ -1170,7 +1179,8 @@ bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const S
          !readWifiClientSdSecretEntries(existingDoc, entries))) return false;
 
     const String sanitizedSsid = sanitizeWifiClientSsidValue(ssid);
-    if (!existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>() && validWifiStaSlotIndex(slotIndex) &&
+    const bool legacy = !existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>();
+    if (legacy && validWifiStaSlotIndex(slotIndex) &&
         entries[slotIndex].used && sanitizedSsid.length() > 0 && entries[slotIndex].ssid != sanitizedSsid) {
         for (size_t i = 0; i < kWifiStaSlotCount; ++i) {
             if (i == slotIndex || entries[i].used) {
@@ -1181,16 +1191,7 @@ bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const S
             break;
         }
     }
-    for (size_t i = 0; i < kWifiStaSlotCount; ++i) {
-        if (!entries[i].used) {
-            continue;
-        }
-        const bool legacyMatch = !existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>() &&
-                                 sanitizedSsid.length() > 0 && entries[i].ssid == sanitizedSsid;
-        if (i == slotIndex || legacyMatch) {
-            entries[i] = WifiClientSdSecretEntry();
-        }
-    }
+    clearMatchingWifiEntries(entries, slotIndex, sanitizedSsid, legacy);
 
     if (validWifiStaSlotIndex(slotIndex) && sanitizedSsid.length() > 0) {
         entries[slotIndex].used = true;
@@ -1204,22 +1205,13 @@ bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const S
 
 String loadWifiClientSecretFromSD(StorageManager& storage, const String& expectedSsid,
                                   size_t expectedSlotIndex) {
-    if (!storage.isReady() || !storage.isSDCard()) {
-        return "";
-    }
+    if (!storage.isReady() || !storage.isSDCard()) return "";
 
-    // checkDmaHeap=true: WiFi client secrets are written from route handlers
-    // dispatched inside wifiManager.process() (main.cpp:620), so the radio is
-    // up here. See the WHO PAYS FOR THIS note in storage_manager.h.
     StorageManager::SDLockBlocking sdLock(storage.getSDMutex(), /*checkDmaHeap=*/true);
-    if (!sdLock) {
-        return "";
-    }
+    if (!sdLock) return "";
 
     fs::FS* fs = storage.getFilesystem();
-    if (!fs) {
-        return "";
-    }
+    if (!fs) return "";
 
     auto backupFallback = [&]() -> String { return loadWifiClientPasswordObfFromSettingsBackup(fs, expectedSsid); };
 
@@ -1245,22 +1237,13 @@ String loadWifiClientSecretFromSD(StorageManager& storage, const String& expecte
 }
 
 bool removeWifiClientSecretFromSD(StorageManager& storage, size_t slotIndex, const String& ssid) {
-    if (!storage.isReady() || !storage.isSDCard()) {
-        return false;
-    }
+    if (!storage.isReady() || !storage.isSDCard()) return false;
 
-    // checkDmaHeap=true: WiFi client secrets are written from route handlers
-    // dispatched inside wifiManager.process() (main.cpp:620), so the radio is
-    // up here. See the WHO PAYS FOR THIS note in storage_manager.h.
     StorageManager::SDLockBlocking sdLock(storage.getSDMutex(), /*checkDmaHeap=*/true);
-    if (!sdLock) {
-        return false;
-    }
+    if (!sdLock) return false;
 
     fs::FS* fs = storage.getFilesystem();
-    if (!fs) {
-        return false;
-    }
+    if (!fs) return false;
     WifiClientSdSecretEntry entries[kWifiStaSlotCount];
     PsramJson::Document existingDoc;
     const WifiClientSdSecretLoadStatus existingStatus = loadWifiClientSdSecretDocumentStatus(fs, existingDoc);
@@ -1271,42 +1254,19 @@ bool removeWifiClientSecretFromSD(StorageManager& storage, size_t slotIndex, con
     }
 
     const String sanitizedSsid = sanitizeWifiClientSsidValue(ssid);
-    bool changed = false;
-    for (size_t i = 0; i < kWifiStaSlotCount; ++i) {
-        if (!entries[i].used) {
-            continue;
-        }
-        const bool legacyMatch = !existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>() &&
-                                 sanitizedSsid.length() > 0 && entries[i].ssid == sanitizedSsid;
-        if (i == slotIndex || legacyMatch) {
-            entries[i] = WifiClientSdSecretEntry();
-            changed = true;
-        }
-    }
-
-    if (changed) {
-        return writeWifiClientSdSecretEntries(fs, entries, kWifiStaSlotCount);
-    }
-    return true;
+    const bool legacy = !existingDoc[WIFI_CLIENT_SD_SECRETS_KEY].is<JsonArrayConst>();
+    if (!clearMatchingWifiEntries(entries, slotIndex, sanitizedSsid, legacy)) return true;
+    return writeWifiClientSdSecretEntries(fs, entries, kWifiStaSlotCount);
 }
 
 bool clearWifiClientSecretFromSD(StorageManager& storage) {
-    if (!storage.isReady() || !storage.isSDCard()) {
-        return false;
-    }
+    if (!storage.isReady() || !storage.isSDCard()) return false;
 
-    // checkDmaHeap=true: WiFi client secrets are written from route handlers
-    // dispatched inside wifiManager.process() (main.cpp:620), so the radio is
-    // up here. See the WHO PAYS FOR THIS note in storage_manager.h.
     StorageManager::SDLockBlocking sdLock(storage.getSDMutex(), /*checkDmaHeap=*/true);
-    if (!sdLock) {
-        return false;
-    }
+    if (!sdLock) return false;
 
     fs::FS* fs = storage.getFilesystem();
-    if (!fs) {
-        return false;
-    }
+    if (!fs) return false;
 
     WifiClientSdSecretEntry entries[kWifiStaSlotCount];
     return writeWifiClientSdSecretEntries(fs, entries, kWifiStaSlotCount);

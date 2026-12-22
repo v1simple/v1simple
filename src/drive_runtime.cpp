@@ -283,7 +283,7 @@ bool DriveRuntime::restoreConnectionDisplayOwner(void* context, uint32_t nowMs) 
     const bool proxyConnected = self.ble_.isProxyClientConnected();
     const DisplayBleContext bleContext{v1Connected, proxyConnected, self.ble_.getConnectionRssi(), self.ble_.getProxyClientRssi()};
     const uint32_t sampledAtMs = static_cast<uint32_t>(millis());
-    const bool receiving = self.bleQueue_.receivedRecently(sampledAtMs, ConnectionRuntimeModule::Config{}.receivingHeartbeatMs);
+    const bool receiving = self.bleQueue_.receivedRecently(sampledAtMs, ConnectionRuntimeModule::kReceivingHeartbeatMs);
     self.presentation_.noteBleSample(bleContext, receiving, sampledAtMs);
     const auto inputs = self.presentation_.captureForPaint();
     self.display_.refreshBleIndicator(inputs.context());
@@ -322,8 +322,7 @@ void DriveRuntime::initializeRuntimeModules() {
     connectionState_.setDisplayOwnerRestoreCallback(restoreConnectionDisplayOwner, this);
     connectionDispatch_.begin(connectionState_);
     obdSettingsSync_.begin(&settings_, &obd_);
-    displayRestore_.begin(preview_, displayPipeline_);
-    displayOrchestration_.begin(&display_, &ble_, &preview_, &displayRestore_, &parser_,
+    displayOrchestration_.begin(&display_, &ble_, &preview_, &displayPipeline_, &parser_,
                                 &volumeFade_, &speedMute_, &quiet_, presentation_);
     connectionCycle_.begin(*this);
 

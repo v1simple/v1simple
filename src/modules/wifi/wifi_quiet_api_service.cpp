@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 
+#include "../../audio_settings_json.h"
 #include "wifi_api_response.h"
 #include "wifi_json_document.h"
 #include "wifi_quiet_settings_fields.h"
@@ -17,7 +18,7 @@ void handleApiGet(WebServer& server, const Runtime& runtime) {
     const V1Settings& settings = runtime.getSettings(runtime.ctx);
 
     WifiJson::Document doc;
-    WifiQuietSettingsFields::append(doc, settings, false);
+    AudioSettingsJson::appendQuiet(doc, settings, false);
 
     WifiApiResponse::sendJsonDocument(server, 200, doc);
 }

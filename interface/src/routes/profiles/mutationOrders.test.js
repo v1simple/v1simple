@@ -1,6 +1,7 @@
 import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLocalStorage } from '../../test/local-storage.js';
 import Page from './+page.svelte';
 import { createDefaultInTheBoxSettings } from '#lib/features/profiles/inTheBoxSettings.js';
 
@@ -66,12 +67,7 @@ async function saveControl(path, name = 'Daily') {
 
 beforeEach(() => {
     vi.stubGlobal('confirm', vi.fn(() => true));
-    const storage = new Map();
-    Object.defineProperty(window, 'localStorage', { configurable: true, value: {
-        getItem: (key) => storage.get(key) ?? null,
-        setItem: (key, value) => storage.set(key, String(value)),
-        removeItem: (key) => storage.delete(key)
-    } });
+    installLocalStorage();
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

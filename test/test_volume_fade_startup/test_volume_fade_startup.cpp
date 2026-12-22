@@ -38,10 +38,11 @@ class DisplayPreviewModule {
   public:
     bool isRunning() const { return false; }
     void update() {}
+    bool consumeEnded() { return false; }
 };
-class DisplayRestoreModule {
+class DisplayPipelineModule {
   public:
-    bool process() { return false; }
+    bool restoreCurrentOwner(uint32_t) { return false; }
 };
 #include "../../src/modules/display/display_orchestration_module.cpp"
 
@@ -345,12 +346,12 @@ namespace {
 struct SpeedFadeRuntime {
     SpeedMuteModule speed;
     DisplayPreviewModule preview;
-    DisplayRestoreModule restore;
+    DisplayPipelineModule pipeline;
     DisplayOrchestrationModule orchestration;
 
     SpeedFadeRuntime() {
         speed.begin(true, 25, 3, 0);
-        orchestration.begin(&display, &ble, &preview, &restore, &parser, &fade, &speed, &quiet, presentation);
+        orchestration.begin(&display, &ble, &preview, &pipeline, &parser, &fade, &speed, &quiet, presentation);
     }
 
     void step(uint32_t nowMs, float mph, bool active, bool echo = true) {

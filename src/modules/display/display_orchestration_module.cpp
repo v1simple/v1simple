@@ -8,7 +8,7 @@
 #include "ble_client.h"
 #include "display.h"
 #include "modules/display/display_preview_module.h"
-#include "modules/display/display_restore_module.h"
+#include "modules/display/display_pipeline_module.h"
 #include "modules/speed_mute/speed_mute_module.h"
 #include "modules/volume_fade/volume_fade_module.h"
 #include "packet_parser.h"
@@ -17,14 +17,14 @@
 #include "modules/quiet/quiet_coordinator_templates.h"
 
 void DisplayOrchestrationModule::begin(V1Display* displayPtr, V1BLEClient* bleClient,
-                                       DisplayPreviewModule* previewModule, DisplayRestoreModule* restoreModule,
+                                       DisplayPreviewModule* previewModule, DisplayPipelineModule* pipelineModule,
                                        PacketParser* parserPtr, VolumeFadeModule* volumeFadeModule,
                                        SpeedMuteModule* speedMuteModule, QuietCoordinatorModule* quietCoordinator, RuntimePresentationSource& presentation) {
     presentation_ = &presentation;
     display_ = displayPtr;
     ble_ = bleClient;
     preview_ = previewModule;
-    restore_ = restoreModule;
+    pipeline_ = pipelineModule;
     parser_ = parserPtr;
     volumeFade_ = volumeFadeModule;
     speedMute_ = speedMuteModule;
@@ -47,27 +47,27 @@ void DisplayOrchestrationModule::executeVolumeFade(const uint32_t nowMs) {
 }
 
 void DisplayOrchestrationModule::processEarly(const DisplayOrchestrationEarlyContext& ctx) {
-    if (!display_ || !preview_ || !restore_) {
+    if (!display_ || !preview_ || !pipeline_) {
         return;
     }
 
     const bool previewRunning = preview_->isRunning();
     profileRefreshDue_ = false;
 
-    if (!ctx.overloadThisLoop && !ctx.bootSplashHoldActive) {
-        presentation_->noteBleSample(ctx.bleContext, ctx.bleReceiving, static_cast<uint32_t>(millis()));
-        if (!previewRunning) {
-            const auto inputs = presentation_->captureForPaint();
-            profileRefreshDue_ = display_->refreshBleIndicator(inputs.context());
-        }
+    if (ctx.overloadThisLoop || ctx.bootSplashHoldActive) return;
+
+    presentation_->noteBleSample(ctx.bleContext, ctx.bleReceiving, static_cast<uint32_t>(millis()));
+    if (previewRunning) {
+        preview_->update();
+        return;
     }
 
-    if (!ctx.overloadThisLoop && !ctx.bootSplashHoldActive) {
-        if (previewRunning) {
-            preview_->update();
-        } else {
-            restore_->process();
-        }
+    {
+        const auto inputs = presentation_->captureForPaint();
+        profileRefreshDue_ = display_->refreshBleIndicator(inputs.context());
+    }
+    if (preview_->consumeEnded() && pipeline_->restoreCurrentOwner(millis())) {
+        Serial.println("[Display] Color preview ended - restored display_");
     }
 }
 

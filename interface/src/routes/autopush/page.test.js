@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLocalStorage } from '../../test/local-storage.js';
 
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
@@ -61,18 +62,7 @@ function pendingJson(signal, status = 200) {
 }
 
 describe('autopush route page', () => {
-    beforeEach(() => {
-        const storage = new Map();
-        Object.defineProperty(window, 'localStorage', {
-            configurable: true,
-            value: {
-                getItem: (key) => storage.has(key) ? storage.get(key) : null,
-                setItem: (key, value) => storage.set(key, String(value)),
-                removeItem: (key) => storage.delete(key),
-                clear: () => storage.clear()
-            }
-        });
-    });
+    beforeEach(installLocalStorage);
 
     afterEach(() => {
         vi.useRealTimers();

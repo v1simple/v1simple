@@ -2285,11 +2285,15 @@ describe('settings route page', () => {
         } finally { unmount(); }
     });
 
-    it('moves equal priorities in the order the device attempts them', async () => {
+    it.each([
+        { lastConnectedAtSec: 200 },
+        { lastConnectedOrder: 200, lastConnectedAtSec: 50 }
+    ])('orders equal priorities by device connection order %j', async (order) => {
         const slots = [
             defaultSlots[0],
-            { ...defaultSlots[1], priority: 0, lastConnectedAtSec: 200 },
-            ...defaultSlots.slice(2)
+            { ...defaultSlots[1], priority: 0, ...order },
+            { index: 2, ssid: '' },
+            defaultSlots[3]
         ];
         const fetchMock = installDefaultFetch([], { slots });
         const { unmount } = render(Page);
@@ -2482,7 +2486,7 @@ describe('settings route page', () => {
 
     // Connection fields disappear when the STA link drops; stale values must
     // not badge the disconnected network during a new connection attempt.
-    it('drops stale connection fields when wifi status omits them after a disconnect', async () => {
+    it.each([true, undefined, 0])('drops stale connection fields after disconnect with enabled=%s', async (enabled) => {
         let disconnected = false;
         installDefaultFetch([
             {
@@ -2500,7 +2504,7 @@ describe('settings route page', () => {
                     disconnected
                         ? // Link down, now reconnecting elsewhere: no connection fields at all.
                           jsonResponse({
-                              enabled: true,
+                              enabled,
                               state: 'connecting',
                               savedSSID: 'HomeWifi', pendingSSID: 'PhoneHotspot', pendingSlotIndex: 1
                           })

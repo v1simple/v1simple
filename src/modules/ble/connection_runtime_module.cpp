@@ -4,17 +4,8 @@
 #include "modules/ble/ble_queue_module.h"
 
 void ConnectionRuntimeModule::begin(V1BLEClient& ble, BleQueueModule& queue) {
-    begin(ble, queue, Config{});
-}
-
-void ConnectionRuntimeModule::begin(V1BLEClient& ble, BleQueueModule& queue, const Config& cfg) {
     ble_ = &ble;
     queue_ = &queue;
-    config_ = cfg;
-    reset();
-}
-
-void ConnectionRuntimeModule::reset() {
     lastTickUs_ = 0;
     runStartLogged_ = false;
 }
@@ -45,14 +36,13 @@ ConnectionRuntimeSnapshot ConnectionRuntimeModule::process(unsigned long nowMs, 
     lastTickUs_ = nowUs;
 
     snapshot.backpressured = queue_ && queue_->isBackpressured();
-    snapshot.skipNonCore = (sinceTickUs > config_.tickGapMaxUs) || snapshot.backpressured;
-    snapshot.overloaded = (lastLoopUs >= config_.overloadLoopUs) || snapshot.skipNonCore;
+    snapshot.overloaded = lastLoopUs >= kOverloadLoopUs || sinceTickUs > kTickGapMaxUs || snapshot.backpressured;
 
-    snapshot.receiving = queue_ && queue_->receivedRecently(nowMs, config_.receivingHeartbeatMs);
+    snapshot.receiving = queue_ && queue_->receivedRecently(nowMs, kReceivingHeartbeatMs);
 
     if (!runStartLogged_) {
         const bool bleReady = snapshot.connected;
-        const bool timeReady = (nowMs >= config_.runStartTimeoutMs);
+        const bool timeReady = (nowMs >= kRunStartTimeoutMs);
         if (bleReady || timeReady) {
             runStartLogged_ = true;
             const char* trigger = bleReady ? "ble_connected" : "timeout_30s";

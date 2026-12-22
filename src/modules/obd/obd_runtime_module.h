@@ -103,7 +103,6 @@ struct ObdTransportResult {
 struct ObdRuntimeStatus {
     bool enabled = false;
     bool connected = false;
-    bool securityReady = false;
     bool encrypted = false;
     bool bonded = false;
     bool speedValid = false;
@@ -112,7 +111,6 @@ struct ObdRuntimeStatus {
     uint32_t speedSampleTsMs = 0;
 
     int8_t rssi = 0;
-    uint8_t connectAttempts = 0;
     uint32_t connectSuccesses = 0;
     uint32_t connectFailures = 0;
     uint32_t securityRepairs = 0;
@@ -120,20 +118,12 @@ struct ObdRuntimeStatus {
     bool manualScanPending = false;
     bool savedAddressValid = false;
     bool pollingLinkEstablished = false;
-    uint8_t initRetries = 0;
 
     uint32_t pollCount = 0;
     uint32_t pollErrors = 0;
     uint32_t staleSpeedCount = 0;
-    uint32_t consecutiveErrors = 0;
-    uint32_t totalBytesReceived = 0;
     uint32_t bufferOverflows = 0;
 
-    uint32_t lastConnectStartMs = 0;
-    uint32_t lastConnectSuccessMs = 0;
-    uint32_t lastFailureMs = 0;
-    int lastBleError = 0;
-    int lastSecurityError = 0;
     ObdFailureReason lastFailure = ObdFailureReason::NONE;
     ObdCommandKind commandInFlight = ObdCommandKind::NONE;
     ObdConnectionState state = ObdConnectionState::IDLE;
@@ -226,7 +216,6 @@ class ObdRuntimeModule {
     void resetInitState(bool preferWarmInit);
     void resetCommandState();
 
-    void markFailure(ObdFailureReason reason, uint32_t nowMs);
     void handleConnectFailure(uint32_t nowMs, ObdFailureReason reason, int bleReason = 0);
     void handlePollingError(uint32_t nowMs, bool disconnectBleNow, ObdFailureReason reason);
     static bool shouldDisconnectAfterPollingError(ObdFailureReason reason);
@@ -357,14 +346,9 @@ class ObdRuntimeModule {
     uint32_t consecutiveErrors_ = 0;
     uint32_t backoffCycles_ = 0;
     bool v1WasConnectedAtEcuIdle_ = false;
-    uint32_t totalBytesReceived_ = 0;
     uint32_t lastRssiMs_ = 0;
     uint32_t bufferOverflowCount_ = 0;
-    uint8_t initRetries_ = 0;
     uint32_t securityRepairs_ = 0;
-    uint32_t lastConnectStartMs_ = 0;
-    uint32_t lastConnectSuccessMs_ = 0;
-    uint32_t lastFailureMs_ = 0;
     ObdFailureReason lastFailure_ = ObdFailureReason::NONE;
     char repairedBondAddress_[ADDR_BUF_LEN] = {};
 

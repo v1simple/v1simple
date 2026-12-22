@@ -20,8 +20,7 @@ class DisplayPreviewModule {
 
     // State queries
     bool isRunning() const { return previewActive_; }
-    // Preview continues to own presentation until DisplayRestoreModule
-    // consumes the ended edge and restores the authoritative runtime owner.
+    // Keep ownership until the end of the preview has been handled.
     bool ownsPresentation() const { return isRunning() || previewEnded_; }
     // Returns true once when a preview has ended (cancel or elapsed), then resets the flag
     bool consumeEnded();

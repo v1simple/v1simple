@@ -24,7 +24,6 @@ public:
     void load() {}
     void save() { ++saveCalls; }
     void updateBrightness(uint8_t brightness) { settings.brightness = brightness; }
-    void updateVoiceVolume(uint8_t volume) { settings.voiceVolume = volume; }
     uint8_t localSliderBrightness() const { return settings.brightness; }
     uint8_t localSliderVoiceVolume() const { return settings.voiceVolume; }
     bool saveLocalSliderAdjustments(std::optional<uint8_t> brightness, std::optional<uint8_t> voiceVolume,

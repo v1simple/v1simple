@@ -14,6 +14,7 @@
 
 #include "ble_alert_request_gate.h"
 #include "config.h"
+#include "ble_command_types.h"
 #include "ble_volume_write_receipt.h"
 #include "v1_request_flow_control.h"
 #include "ble_log_rate_limit.h"
@@ -72,22 +73,9 @@ class BleSessionPublicationGate {
     std::atomic<uint32_t> token_{0};
 };
 
-enum class SendResult {
-    SENT,    // Transport completed, including the ACK where required
-    NOT_YET, // Not admitted; caller may retry with a fresh observation boundary
-    IN_FLIGHT, // Admitted; retain intent/baselines and poll until acknowledged
-    FAILED   // Hard failure: drop and count
-};
-
-enum class V1CommandOwner : uint8_t {
-    Legacy, ConnectedFollowup, AutoPush, SettingsRecapture, FactoryReset, PhoneProxy,
-    AlertStreamRecovery, TapGesture, InTheBox, SpeedVolume, VolumeFade, QuietRestore, DisplayPolicy, WifiCommand, Count
-};
-
 class V1BLEClient {
   public:
-    // Packet-building wrappers retain their API; this main-loop scope identifies
-    // the intent allowed to harvest an asynchronous command's completion.
+    // Only the owner that submitted an asynchronous command can collect its result.
     class CommandScope {
       public:
         CommandScope(V1BLEClient& client, V1CommandOwner owner)

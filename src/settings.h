@@ -124,12 +124,9 @@ class SettingsManager {
     SettingsPersistResult applyAutoPushStateUpdate(
         const AutoPushStateUpdate& update, SettingsPersistMode persistMode = SettingsPersistMode::Immediate);
 
-    // These mutations require an explicit save().
+    // Updating brightness here requires an explicit save().
     void updateBrightness(uint8_t brightness) {
         if (ensureSettingsLoaded()) settings_.brightness = brightness;
-    }
-    void updateVoiceVolume(uint8_t volume) {
-        if (ensureSettingsLoaded()) settings_.voiceVolume = volume;
     }
     uint8_t localSliderBrightness() const { return pendingSliderBrightness_.value_or(settings_.brightness); }
     uint8_t localSliderVoiceVolume() const { return pendingSliderVoiceVolume_.value_or(settings_.voiceVolume); }

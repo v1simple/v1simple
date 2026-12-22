@@ -48,18 +48,17 @@
     const settingsEditable = $derived(settingsPhase === 'ready' && !restoring);
     let backingUpNow = $state(false);
 
-    let wifiStatus = $state({
-        enabled: false,
-        savedSSID: '',
-        state: 'disabled',
+    // Disconnects omit connection fields. Reset these on every response while
+    // retaining optional settings such as enabled when the device omits them.
+    const WIFI_CONNECTION_FIELD_DEFAULTS = {
         pendingSSID: '',
         pendingSlotIndex: null,
         connectedSSID: '',
         connectedSlotIndex: null,
         ip: '',
-        rssi: 0,
-        scanRunning: false
-    });
+        rssi: 0
+    };
+    let wifiStatus = $state({ enabled: false, state: 'disabled', ...WIFI_CONNECTION_FIELD_DEFAULTS });
     let savedWifiSlots = $state([]);
     let wifiNetworksLoading = $state(false);
     let wifiNetworksReadbackRequired = $state(false);
@@ -112,36 +111,12 @@
     const WIFI_TEST_TIMEOUT_MS = 20_000;
     const RECOGNIZED_BACKUP_TYPES = new Set(['v1simple_backup', 'v1simple_sd_backup']);
 
-    // The status API omits connection details when the STA link is down. Replace
-    // these fields instead of merging them so a disconnect cannot retain a stale
-    // SSID, address, or signal. Other fields still merge because invalid optional
-    // values are intentionally ignored.
-    const WIFI_CONNECTION_FIELD_DEFAULTS = {
-        pendingSSID: '',
-        pendingSlotIndex: null,
-        connectedSSID: '',
-        connectedSlotIndex: null,
-        ip: '',
-        rssi: 0
-    };
-
-    function mergeWifiStatus(previous, payload) {
-        const merged = { ...previous, ...payload };
-        for (const [key, fallback] of Object.entries(WIFI_CONNECTION_FIELD_DEFAULTS)) {
-            if (!Object.prototype.hasOwnProperty.call(payload, key)) {
-                merged[key] = fallback;
-            }
-        }
-        return merged;
-    }
-
     onMount(() => {
         componentMounted = true;
         const releaseDeviceSettings = retainDeviceSettings();
         const statusPoll = createPoll(async () => {
             // Explicit Test/Scan and mutations own their reads while active.
-            if (wifiTestingIndex !== null || wifiScan.scanning || wifiScanSavesInFlight > 0 ||
-                wifiToggleInFlight || wifiNetworkActionInFlight || wifiOrdering) return;
+            if (wifiSavedMutationBusy || wifiScan.scanning) return;
             await fetchWifiStatus({ reportError: false, timeoutMs: WIFI_TEST_STATUS_TIMEOUT_MS });
         }, 3000);
         void (async () => {
@@ -312,7 +287,7 @@
                     if (typeof normalizedStatus.enabled !== 'boolean') {
                         delete normalizedStatus.enabled;
                     }
-                    wifiStatus = mergeWifiStatus(wifiStatus, normalizedStatus);
+                    wifiStatus = { ...wifiStatus, ...WIFI_CONNECTION_FIELD_DEFAULTS, ...normalizedStatus };
                     clearMessageText(WIFI_STATUS_ERROR_TEXT);
                     return normalizedStatus;
                 } else if (reportError) {
@@ -342,23 +317,17 @@
         await Promise.all(refreshes);
     }
 
-    function normalizeWifiSlot(slot, fallbackIndex = 0) {
-        const index = Number.isFinite(Number(slot?.index)) ? Number(slot.index) : fallbackIndex;
-        const priority = Number.isFinite(Number(slot?.priority)) ? Number(slot.priority) : index;
-        const lastConnectedOrder = Number.isFinite(
-            Number(slot?.lastConnectedOrder ?? slot?.lastConnectedAtSec)
-        )
-            ? Number(slot?.lastConnectedOrder ?? slot?.lastConnectedAtSec)
-            : 0;
-
+    function normalizeWifiSlot(slot) {
+        const priority = Number(slot.priority);
+        const order = Number(slot.lastConnectedOrder ?? slot.lastConnectedAtSec);
         return {
-            index,
-            ssid: slot?.ssid || '',
-            label: slot?.label || '',
-            priority,
-            lastConnectedOrder,
-            configured: Boolean(slot?.configured || slot?.ssid),
-            hasPassword: Boolean(slot?.hasPassword)
+            index: slot.index,
+            ssid: slot.ssid,
+            label: slot.label || '',
+            priority: Number.isFinite(priority) ? priority : slot.index,
+            lastConnectedOrder: Number.isFinite(order) ? order : 0,
+            configured: slotConfigured(slot),
+            hasPassword: Boolean(slot.hasPassword)
         };
     }
 
@@ -401,7 +370,7 @@
             if (!isCurrent()) return;
             if (res.ok && validWifiSlots(res.data?.slots)) {
                 const data = res.data;
-                savedWifiSlots = data.slots.map((slot, index) => normalizeWifiSlot(slot, index));
+                savedWifiSlots = data.slots.map(normalizeWifiSlot);
                 if (canResolveRestore) {
                     wifiNetworksReadbackRequired = false;
                     // Only a current read started after the write settled
@@ -482,24 +451,11 @@
         return Number.isInteger(index) && index >= 0 ? index : null;
     }
 
-    function currentConnectedSlot() {
-        const index = currentConnectedSlotIndex();
-        if (index === null) return null;
-        return savedWifiSlots.find(isSlotConnected) || null;
-    }
-
-    function currentConnectedSlotText() {
-        const slot = currentConnectedSlot();
-        if (!slot) return '';
-        return `Slot ${slot.index + 1}${slot.label ? ` (${slot.label})` : ''}`;
-    }
-
     function wifiConnectedStatusText() {
-        const slot = currentConnectedSlot();
+        const slot = currentConnectedSlotIndex() === null ? null : savedWifiSlots.find(isSlotConnected);
         const ssid = wifiStatus.connectedSSID || slot?.ssid || 'network';
-        const slotText = currentConnectedSlotText();
         const parts = [`Connected to ${ssid}`];
-        if (slotText) parts.push(slotText);
+        if (slot) parts.push(`Slot ${slot.index + 1}${slot.label ? ` (${slot.label})` : ''}`);
         if (wifiStatus.ip) parts.push(wifiStatus.ip);
         if (Number.isFinite(Number(wifiStatus.rssi))) parts.push(`${wifiStatus.rssi} dBm`);
         return parts.join(' • ');

@@ -34,8 +34,8 @@ class DisplayPreviewModule {
     bool isRunning() const { return running; }
     bool ownsPresentation() const { return running; }
     void update() {}
+    bool consumeEnded() { return false; }
 };
-class DisplayRestoreModule { public: bool process() { return false; } };
 bool DisplayOrchestrationModule::processSpeedVolume(uint32_t) { return false; }
 void DisplayOrchestrationModule::executeVolumeFade(uint32_t) {}
 void QuietCoordinatorModule::processInTheBox(uint32_t) { TEST_FAIL_MESSAGE("unexpected quiet owner"); }
@@ -68,7 +68,6 @@ class DriveRuntime : public Runtime {
   public:
     SystemEventBus systemEvents_;
     DisplayPreviewModule preview_;
-    DisplayRestoreModule restore_;
     DisplayOrchestrationModule displayOrchestration_;
     BleQueueModule bleQueue_;
     ConnectionStateModule connection_;
@@ -108,7 +107,7 @@ class DriveRuntime : public Runtime {
         voice_.begin(&settings);
         voicePlayback_.begin(parser.alertLifetime());
         alp.setEventBus(&systemEvents_);
-        displayOrchestration_.begin(&display, &ble, &preview_, &restore_, &parser, nullptr, nullptr, nullptr, presentation);
+        displayOrchestration_.begin(&display, &ble, &preview_, &displayPipeline_, &parser, nullptr, nullptr, nullptr, presentation);
         connection_.begin(&ble, &parser, &display, nullptr, &bleQueue_, &persistence, presentation);
         connection_.setDisplayOwnerRestoreCallback([](void* context, uint32_t now) {
             return static_cast<DriveRuntime*>(context)->pipeline.restoreCurrentOwner(now);

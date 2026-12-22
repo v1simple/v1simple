@@ -1,6 +1,7 @@
 import { savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLocalStorage } from '../../test/local-storage.js';
 
 import {
     installFixtureFetchMock,
@@ -74,17 +75,7 @@ function emptyOperationComponents(overrides = {}) {
 describe('profiles route page', () => {
     beforeEach(() => {
         global.confirm = vi.fn(() => true);
-        const storage = new Map();
-        Object.defineProperty(window, 'localStorage', {
-            configurable: true,
-            value: {
-                getItem: (key) => storage.has(key) ? storage.get(key) : null,
-                setItem: (key, value) => storage.set(key, String(value)),
-                removeItem: (key) => storage.delete(key),
-                clear: () => storage.clear()
-            }
-        });
-        window.localStorage.clear();
+        installLocalStorage();
     });
 
     afterEach(() => {

@@ -2,6 +2,7 @@ import { cloneDefaultColors } from './fixtures/colors.js';
 import { baseline as slotCatalog, saveToDevice } from '../routes/autopush/slotTestDevice.js';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installLocalStorage } from './local-storage.js';
 import Settings from '../lib/features/settings/SettingsPage.svelte';
 import Colors from '../lib/features/colors/ColorsPage.svelte';
 import Audio from '../routes/audio/+page.svelte';
@@ -26,7 +27,10 @@ function settingsFetch(overrides = []) {
         { method: 'POST', match: '/api/wifi/enable', respond: jsonResponse({ success: true }) }
     ], ({ method, url }) => { throw new Error(`Unexpected ${method} ${url}`); });
 }
-beforeEach(() => { vi.stubGlobal('confirm', vi.fn(() => true)); const m = new Map(); Object.defineProperty(window, 'localStorage', { configurable: true, value: { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) } }); });
+beforeEach(() => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    installLocalStorage();
+});
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('automatic WiFi status refresh boundary', () => {
     it.each(['mount connecting', 'enable scanning', 'enable connecting', 'link loss', 'reconnect'])('refreshes mounted card after %s and stops polling on unmount', async (kind) => {

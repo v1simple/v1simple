@@ -115,7 +115,9 @@ struct V1Profile {
 
 // Shared schema helpers keep profile files, backups, USB documents, and HTTP
 // JSON on one strict representation.
-inline void appendV1DetectorConfiguration(JsonObject target, const V1DetectorConfiguration& config) {
+// The serialized detector fields also feed the profile checksum. Keep their
+// order stable across the shared prefix and the schema-specific tails.
+inline JsonObject appendV1DetectorFields(JsonObject target, const V1DetectorConfiguration& config) {
     target["userSettings"] =
         config.userSettingsPolicy == V1UserSettingsPolicy::Value ? "value" : "unchanged";
     JsonObject mode = target["mode"].to<JsonObject>();
@@ -132,6 +134,13 @@ inline void appendV1DetectorConfiguration(JsonObject target, const V1DetectorCon
     if (config.volumePolicy != V1VolumePolicy::Unchanged) {
         volume["main"] = config.mainVolume;
         volume["muted"] = config.mutedVolume;
+    }
+    return volume;
+}
+
+inline void appendV1DetectorConfiguration(JsonObject target, const V1DetectorConfiguration& config) {
+    JsonObject volume = appendV1DetectorFields(target, config);
+    if (config.volumePolicy != V1VolumePolicy::Unchanged) {
         volume["feedback"] = config.volumeFeedback == V1VolumeFeedbackPolicy::Always
                                  ? "always"
                                  : (config.volumeFeedback == V1VolumeFeedbackPolicy::ChangedOnly
@@ -158,22 +167,7 @@ inline void appendV1DetectorConfiguration(JsonObject target, const V1DetectorCon
 }
 
 inline void appendV1DetectorConfigurationV2(JsonObject target, const V1DetectorConfiguration& config) {
-    target["userSettings"] =
-        config.userSettingsPolicy == V1UserSettingsPolicy::Value ? "value" : "unchanged";
-    JsonObject mode = target["mode"].to<JsonObject>();
-    mode["policy"] = config.modePolicy == V1ModePolicy::Value ? "value" : "unchanged";
-    if (config.modePolicy == V1ModePolicy::Value) mode["value"] = config.mode;
-    target["display"] = config.displayPolicy == V1DisplayPolicy::On
-                            ? "on"
-                            : (config.displayPolicy == V1DisplayPolicy::Off ? "off" : "unchanged");
-    JsonObject volume = target["volume"].to<JsonObject>();
-    volume["policy"] = config.volumePolicy == V1VolumePolicy::Saved
-                           ? "saved"
-                           : (config.volumePolicy == V1VolumePolicy::Temporary ? "temporary" : "unchanged");
-    if (config.volumePolicy != V1VolumePolicy::Unchanged) {
-        volume["main"] = config.mainVolume;
-        volume["muted"] = config.mutedVolume;
-    }
+    appendV1DetectorFields(target, config);
     target["bluetoothLed"] = "unchanged";
     target["customFrequencies"] = "unchanged";
 }

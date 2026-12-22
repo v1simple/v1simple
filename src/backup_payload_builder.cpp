@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "backup_payload_builder.h"
+#include "audio_settings_json.h"
 #include "display_visual_contract.h"
 #include "json_exact_input.h"
 #include "settings_internals.h"
@@ -329,27 +330,7 @@ BuildResult buildBackupDocument(JsonDocument& doc, const V1Settings& settings, c
         doc[JsonString(field.backupKey, true)] = settings.*(field.value);
     }
 
-    // Voice alert settings
-    doc["voiceAlertMode"] = static_cast<int>(settings.voiceAlertMode);
-    doc["voiceDirectionEnabled"] = settings.voiceDirectionEnabled;
-    doc["announceBogeyCount"] = settings.announceBogeyCount;
-    doc["muteVoiceIfVolZero"] = settings.muteVoiceIfVolZero;
-    doc["voiceVolume"] = settings.voiceVolume;
-    doc["announceSecondaryAlerts"] = settings.announceSecondaryAlerts;
-    doc["secondaryLaser"] = settings.secondaryLaser;
-    doc["secondaryKa"] = settings.secondaryKa;
-    doc["secondaryK"] = settings.secondaryK;
-    doc["secondaryX"] = settings.secondaryX;
-
-    doc["alertVolumeFadeEnabled"] = settings.alertVolumeFadeEnabled;
-    doc["alertVolumeFadeDelaySec"] = settings.alertVolumeFadeDelaySec;
-    doc["alertVolumeFadeVolume"] = settings.alertVolumeFadeVolume;
-    doc["speedMuteEnabled"] = settings.speedMuteEnabled;
-    doc["speedMuteThresholdMph"] = settings.speedMuteThresholdMph;
-    doc["speedMuteHysteresisMph"] = settings.speedMuteHysteresisMph;
-    doc["speedMuteVolume"] = settings.speedMuteVolume;
-    doc["speedMuteVoice"] = settings.speedMuteVoice;
-    doc["stealthEnabled"] = settings.stealthEnabled;
+    AudioSettingsJson::append(doc, settings);
 
     doc["autoPushEnabled"] = settings.autoPushEnabled;
     // Current backups encode only durable ownership states. A schema-v2

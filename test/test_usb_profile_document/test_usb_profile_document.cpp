@@ -1994,7 +1994,7 @@ void test_previous_transaction_journals_decode_with_inactive_app_defaults() {
     restore["credentialsMutated"] = false;
     restore["profilesMutated"] = true;
     JsonObject oldProfile = restore["profilesBefore"].to<JsonArray>().add<JsonObject>();
-    writeProfileToJournal(oldProfile, profile);
+    writeProfileSnapshot(oldProfile, profile);
     oldProfile["schemaVersion"] = 3;
     oldProfile.remove("inTheBox");
     stampJournalCrc(restore);

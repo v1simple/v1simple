@@ -8,7 +8,7 @@
 class V1Display;
 class V1BLEClient;
 class DisplayPreviewModule;
-class DisplayRestoreModule;
+class DisplayPipelineModule;
 class PacketParser;
 class VolumeFadeModule;
 class SpeedMuteModule;
@@ -38,7 +38,7 @@ struct DisplayOrchestrationRefreshContext {
 class DisplayOrchestrationModule {
   public:
     void begin(V1Display* displayPtr, V1BLEClient* bleClient, DisplayPreviewModule* previewModule,
-               DisplayRestoreModule* restoreModule, PacketParser* parserPtr,
+               DisplayPipelineModule* pipelineModule, PacketParser* parserPtr,
                VolumeFadeModule* volumeFadeModule, SpeedMuteModule* speedMuteModule,
                QuietCoordinatorModule* quietCoordinator, RuntimePresentationSource& presentation);
 
@@ -55,7 +55,7 @@ class DisplayOrchestrationModule {
     RuntimePresentationSource* presentation_ = nullptr;
     V1BLEClient* ble_ = nullptr;
     DisplayPreviewModule* preview_ = nullptr;
-    DisplayRestoreModule* restore_ = nullptr;
+    DisplayPipelineModule* pipeline_ = nullptr;
     PacketParser* parser_ = nullptr;
     VolumeFadeModule* volumeFade_ = nullptr;
     SpeedMuteModule* speedMute_ = nullptr;

@@ -84,11 +84,9 @@
         if (!canSave) return;
 
         const write = { label: labelToSave, editVersion, acknowledged: false };
-        const form = new FormData();
-        form.set('proxy_display_label', write.label);
         saving = true;
         try {
-            write.acknowledged = (await postSettingsForm(form, '/api/device/settings')).ok;
+            write.acknowledged = (await postSettingsForm({ proxy_display_label: write.label })).ok;
         } catch {
             // The write may have reached the device before the connection failed.
         }

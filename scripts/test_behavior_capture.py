@@ -862,15 +862,41 @@ class CaptureTests(unittest.TestCase):
 
     def test_full_video_probe_timeout_is_retained_as_failed_evidence(self):
         output = self.root / "timing-result.json"
-        with mock.patch.object(camera_timing, "load_frame_sidecar", return_value=[
-                {"status": "written", "frame_seq": 1}]), \
+        records = [
+            {"status": "written", "frame_seq": 1},
+            {"status": "writer_drop", "frame_seq": 2},
+            {"status": "capture_drop", "frame_seq": 3, "timestamp_error": "invalid_source_pts"},
+            {"status": "timestamp_error", "frame_seq": 4, "timestamp_error": "invalid_source_pts"},
+        ]
+        with mock.patch.object(camera_timing, "load_frame_sidecar", return_value=records), \
                 mock.patch.object(camera_timing, "probe_all_video_frames",
                     side_effect=subject.subprocess.TimeoutExpired("fixture-ffprobe", 1200)):
             result = camera_timing.verify_video_file("fixture-ffprobe", self.root / "movie.mov",
                                                     self.root / "sidecar.ndjson", output)
         self.assertEqual(result["status"], "probe_error")
+        self.assertEqual(result["source_frame_count"], 4)
+        self.assertEqual(result["written_frame_count"], 1)
+        self.assertEqual(result["encoded_frame_count"], 0)
+        self.assertEqual(result["capture_drop_count"], 1)
+        self.assertEqual(result["writer_drop_count"], 1)
+        self.assertEqual(result["timestamp_error_count"], 2)
         self.assertEqual(result["missing_encoded_frame_count"], 1)
-        self.assertEqual(json.loads(output.read_text())["status"], "probe_error")
+        self.assertEqual(result["missing_encoded_frames"], [{"frame_seq": 1}])
+        self.assertEqual(json.loads(output.read_text()), result)
+
+    def test_timing_failures_without_a_sidecar_preserve_the_original_diagnostic(self):
+        camera = camera_capture.CameraCapture(self.root, 1)
+        for module, operation, status, detail in (
+            (camera_timing, "load_frame_sidecar", "sidecar_error", "fixture error"),
+            (camera_capture, "verify_video_file", "verification_error", "OSError: fixture error"),
+        ):
+            with self.subTest(status=status), mock.patch.object(module, operation, side_effect=OSError("fixture error")):
+                result = camera._verify_video_timing()
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["first_mismatch"], {"type": status, "detail": detail})
+                self.assertEqual(result["source_frame_count"], 0)
+                self.assertEqual(result["missing_encoded_frames"], [])
+                self.assertEqual(json.loads(camera.video_timing_verification_path.read_text()), result)
 
     def frames(self, *, missing=(), decoder_shift=0):
         # Tests selection against a known verified timeline; constructor's

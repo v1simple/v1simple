@@ -6,22 +6,6 @@
 
 namespace {
 
-SendResult sendEmptyPayloadFollowupRequest(V1BLEClient& client, uint8_t packetId) {
-    uint8_t packet[] = {ESP_PACKET_START,
-                        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-                        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        packetId,
-                        0x01,
-                        0x00,
-                        ESP_PACKET_END};
-    uint8_t checksum = 0;
-    for (size_t i = 0; i < 5; ++i) {
-        checksum = static_cast<uint8_t>(checksum + packet[i]);
-    }
-    packet[5] = checksum;
-    return client.sendCommandWithResult(packet, sizeof(packet));
-}
-
 void logNonCriticalFollowupFailure(BleLogRateLimitState& state, const char* message) {
     const uint32_t nowMs = static_cast<uint32_t>(millis());
     if (shouldLogBleConnectionEvent(state, nowMs)) {
@@ -37,11 +21,55 @@ void V1BLEClient::processConnectedFollowup() {
     // must retire normally so its completion cannot block the phone's queue.
     if (localDetectorReadOnly_ && proxyRadioOccupied() &&
         !commandInFlight(V1CommandOwner::ConnectedFollowup)) return;
-    const auto consumeBoundedRetry = [this](uint8_t packetId) {
+    const auto retryReleasedRequest = [this](uint8_t packetId, ConnectedFollowupStep step, uint32_t nowMs) {
         if (!v1RequestFlowControl_.consumeReleasedRetry(packetId)) return false;
         if (connectedFollowupRetryUsed_.test(packetId)) return false;
         connectedFollowupRetryUsed_.set(packetId);
+        connectedFollowupNextAttemptMs_ = 0;
+        connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
+        connectedFollowupStep_ = step;
         return true;
+    };
+    const auto sendCapture = [this](uint8_t packetId, auto beginCapture) {
+        // A fast reply may arrive during the send. Polls of an in-flight
+        // command must retain the first attempt's ingress boundary.
+        const bool wasInFlight = commandInFlight(V1CommandOwner::ConnectedFollowup);
+        const uint32_t boundary = latestV1NotificationIngressSequence();
+        const SendResult result = sendEmptyV1Request(*this, packetId);
+        if (!wasInFlight && (result == SendResult::SENT || result == SendResult::IN_FLIGHT)) {
+            (this->*beginCapture)(boundary);
+        }
+        return result;
+    };
+    const auto requestPending = [this](SendResult result, uint32_t nowMs) {
+        if (result == SendResult::IN_FLIGHT) return true;
+        if (result != SendResult::NOT_YET || static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) >= 0) {
+            return false;
+        }
+        connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
+        return true;
+    };
+    const auto requestSweep = [this, &sendCapture, &requestPending](uint8_t packetId, auto beginCapture,
+                                                                   ConnectedFollowupStep next) {
+        const uint32_t nowMs = static_cast<uint32_t>(millis());
+        if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) {
+            return;
+        }
+        const SendResult result = sendCapture(packetId, beginCapture);
+        if (requestPending(result, nowMs)) return;
+        if (result != SendResult::SENT) {
+            settingsCaptureTimedOut_ = true;
+            connectedFollowupStep_ = ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK;
+            return;
+        }
+        connectedFollowupNextAttemptMs_ = 0;
+        if (next == ConnectedFollowupStep::WAIT_SWEEP_SNAPSHOT) {
+            settingsCaptureRequestStartedMs_ = nowMs;
+            connectedFollowupSendDeadlineMs_ = 0;
+        } else {
+            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
+        }
+        connectedFollowupStep_ = next;
     };
     switch (connectedFollowupStep_) {
     case ConnectedFollowupStep::NONE:
@@ -97,14 +125,9 @@ void V1BLEClient::processConnectedFollowup() {
         if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) {
             return;
         }
-        const SendResult result = sendEmptyPayloadFollowupRequest(*this, PACKET_ID_VERSION);
-        if (result == SendResult::IN_FLIGHT) return;
+        const SendResult result = sendEmptyV1Request(*this, PACKET_ID_VERSION);
+        if (requestPending(result, nowMs)) return;
         if (result != SendResult::SENT) {
-            const bool retryTimedOut = static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) >= 0;
-            if (result == SendResult::NOT_YET && !retryTimedOut) {
-                connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
-                return;
-            }
             if (result == SendResult::FAILED) {
                 logNonCriticalFollowupFailure(followupRequestVersionFailLog_,
                                               "[BLE] Failed to request version (non-critical)");
@@ -127,12 +150,7 @@ void V1BLEClient::processConnectedFollowup() {
     }
     case ConnectedFollowupStep::WAIT_VERSION: {
         const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (consumeBoundedRetry(PACKET_ID_VERSION)) {
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_VERSION;
-            return;
-        }
+        if (retryReleasedRequest(PACKET_ID_VERSION, ConnectedFollowupStep::REQUEST_VERSION, nowMs)) return;
         if (!hasV1FirmwareVersion()) {
             const bool timedOut = static_cast<int32_t>(
                                       nowMs - (versionRequestStartedMs_ + VERSION_RESPONSE_TIMEOUT_MS)) >= 0;
@@ -159,19 +177,9 @@ void V1BLEClient::processConnectedFollowup() {
         if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) {
             return;
         }
-        const bool wasInFlight = commandInFlight(V1CommandOwner::ConnectedFollowup);
-        const uint32_t requestIngressBoundary = latestV1NotificationIngressSequence();
-        const SendResult result = sendEmptyPayloadFollowupRequest(*this, PACKET_ID_REQ_ALL_VOLUME);
-        if (result == SendResult::IN_FLIGHT) {
-            if (!wasInFlight) beginSessionAllVolumeCapture(requestIngressBoundary);
-            return;
-        }
+        const SendResult result = sendCapture(PACKET_ID_REQ_ALL_VOLUME, &V1BLEClient::beginSessionAllVolumeCapture);
+        if (requestPending(result, nowMs)) return;
         if (result != SendResult::SENT) {
-            const bool retryTimedOut = static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) >= 0;
-            if (result == SendResult::NOT_YET && !retryTimedOut) {
-                connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
-                return;
-            }
             if (result == SendResult::FAILED) {
                 logNonCriticalFollowupFailure(followupRequestAllVolumeFailLog_,
                                               "[BLE] Failed to request all-volume (non-critical)");
@@ -181,12 +189,7 @@ void V1BLEClient::processConnectedFollowup() {
             }
             settingsCaptureTimedOut_ = true;
             expectsSessionAllVolume_ = false;
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_USER_BYTES;
-            return;
         }
-        if (!wasInFlight) beginSessionAllVolumeCapture(requestIngressBoundary);
         connectedFollowupNextAttemptMs_ = 0;
         connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
         connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_USER_BYTES;
@@ -197,19 +200,9 @@ void V1BLEClient::processConnectedFollowup() {
         if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) {
             return;
         }
-        const bool wasInFlight = commandInFlight(V1CommandOwner::ConnectedFollowup);
-        const uint32_t requestIngressBoundary = latestV1NotificationIngressSequence();
-        const SendResult result = sendEmptyPayloadFollowupRequest(*this, PACKET_ID_REQ_USER_BYTES);
-        if (result == SendResult::IN_FLIGHT) {
-            if (!wasInFlight) beginSessionUserBytesCapture(requestIngressBoundary);
-            return;
-        }
+        const SendResult result = sendCapture(PACKET_ID_REQ_USER_BYTES, &V1BLEClient::beginSessionUserBytesCapture);
+        if (requestPending(result, nowMs)) return;
         if (result != SendResult::SENT) {
-            const bool retryTimedOut = static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) >= 0;
-            if (result == SendResult::NOT_YET && !retryTimedOut) {
-                connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
-                return;
-            }
             logNonCriticalFollowupFailure(followupRequestUserBytesFailLog_,
                                           result == SendResult::FAILED
                                               ? "[BLE] Failed to request pre-apply user bytes (snapshot partial)"
@@ -220,7 +213,6 @@ void V1BLEClient::processConnectedFollowup() {
             connectedFollowupStep_ = ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK;
             return;
         }
-        if (!wasInFlight) beginSessionUserBytesCapture(requestIngressBoundary);
         settingsCaptureRequestStartedMs_ = nowMs;
         connectedFollowupNextAttemptMs_ = 0;
         connectedFollowupSendDeadlineMs_ = 0;
@@ -229,18 +221,8 @@ void V1BLEClient::processConnectedFollowup() {
     }
     case ConnectedFollowupStep::WAIT_SETTINGS_SNAPSHOT: {
         const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (consumeBoundedRetry(PACKET_ID_REQ_ALL_VOLUME)) {
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_ALL_VOLUME;
-            return;
-        }
-        if (consumeBoundedRetry(PACKET_ID_REQ_USER_BYTES)) {
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_USER_BYTES;
-            return;
-        }
+        if (retryReleasedRequest(PACKET_ID_REQ_ALL_VOLUME, ConnectedFollowupStep::REQUEST_ALL_VOLUME, nowMs)) return;
+        if (retryReleasedRequest(PACKET_ID_REQ_USER_BYTES, ConnectedFollowupStep::REQUEST_USER_BYTES, nowMs)) return;
         const bool timedOut = static_cast<int32_t>(
                                   nowMs - (settingsCaptureRequestStartedMs_ + SETTINGS_SNAPSHOT_RESPONSE_TIMEOUT_MS)) >=
                               0;
@@ -261,104 +243,24 @@ void V1BLEClient::processConnectedFollowup() {
         }
         return;
     }
-    case ConnectedFollowupStep::REQUEST_SWEEP_SECTIONS: {
-        const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) {
-            return;
-        }
-        const bool wasInFlight = commandInFlight(V1CommandOwner::ConnectedFollowup);
-        const uint32_t requestIngressBoundary = latestV1NotificationIngressSequence();
-        const SendResult result = sendEmptyPayloadFollowupRequest(*this, PACKET_ID_REQ_SWEEP_SECTIONS);
-        if (result == SendResult::IN_FLIGHT) {
-            if (!wasInFlight) beginSessionSweepSectionsCapture(requestIngressBoundary);
-            return;
-        }
-        if (result != SendResult::SENT) {
-            if (result == SendResult::NOT_YET && static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) < 0) {
-                connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
-                return;
-            }
-            settingsCaptureTimedOut_ = true;
-            connectedFollowupStep_ = ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK;
-            return;
-        }
-        if (!wasInFlight) beginSessionSweepSectionsCapture(requestIngressBoundary);
-        connectedFollowupNextAttemptMs_ = 0;
-        connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-        connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_MAX_SWEEP_INDEX;
+    case ConnectedFollowupStep::REQUEST_SWEEP_SECTIONS:
+        requestSweep(PACKET_ID_REQ_SWEEP_SECTIONS, &V1BLEClient::beginSessionSweepSectionsCapture,
+                     ConnectedFollowupStep::REQUEST_MAX_SWEEP_INDEX);
         return;
-    }
-    case ConnectedFollowupStep::REQUEST_MAX_SWEEP_INDEX: {
-        const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) return;
-        const bool wasInFlight = commandInFlight(V1CommandOwner::ConnectedFollowup);
-        const uint32_t requestIngressBoundary = latestV1NotificationIngressSequence();
-        const SendResult result = sendEmptyPayloadFollowupRequest(*this, PACKET_ID_REQ_MAX_SWEEP_INDEX);
-        if (result == SendResult::IN_FLIGHT) {
-            if (!wasInFlight) beginSessionSweepMaxCapture(requestIngressBoundary);
-            return;
-        }
-        if (result != SendResult::SENT) {
-            if (result == SendResult::NOT_YET && static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) < 0) {
-                connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
-                return;
-            }
-            settingsCaptureTimedOut_ = true;
-            connectedFollowupStep_ = ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK;
-            return;
-        }
-        if (!wasInFlight) beginSessionSweepMaxCapture(requestIngressBoundary);
-        connectedFollowupNextAttemptMs_ = 0;
-        connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-        connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_ALL_SWEEP_DEFINITIONS;
+    case ConnectedFollowupStep::REQUEST_MAX_SWEEP_INDEX:
+        requestSweep(PACKET_ID_REQ_MAX_SWEEP_INDEX, &V1BLEClient::beginSessionSweepMaxCapture,
+                     ConnectedFollowupStep::REQUEST_ALL_SWEEP_DEFINITIONS);
         return;
-    }
-    case ConnectedFollowupStep::REQUEST_ALL_SWEEP_DEFINITIONS: {
-        const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (connectedFollowupNextAttemptMs_ != 0 && static_cast<int32_t>(nowMs - connectedFollowupNextAttemptMs_) < 0) return;
-        const bool wasInFlight = commandInFlight(V1CommandOwner::ConnectedFollowup);
-        const uint32_t requestIngressBoundary = latestV1NotificationIngressSequence();
-        const SendResult result = sendEmptyPayloadFollowupRequest(*this, PACKET_ID_REQ_ALL_SWEEP_DEFINITIONS);
-        if (result == SendResult::IN_FLIGHT) {
-            if (!wasInFlight) beginSessionSweepDefinitionsCapture(requestIngressBoundary);
-            return;
-        }
-        if (result != SendResult::SENT) {
-            if (result == SendResult::NOT_YET && static_cast<int32_t>(nowMs - connectedFollowupSendDeadlineMs_) < 0) {
-                connectedFollowupNextAttemptMs_ = nowMs + CONNECTED_FOLLOWUP_RETRY_MS;
-                return;
-            }
-            settingsCaptureTimedOut_ = true;
-            connectedFollowupStep_ = ConnectedFollowupStep::NOTIFY_STABLE_CALLBACK;
-            return;
-        }
-        if (!wasInFlight) beginSessionSweepDefinitionsCapture(requestIngressBoundary);
-        settingsCaptureRequestStartedMs_ = nowMs;
-        connectedFollowupNextAttemptMs_ = 0;
-        connectedFollowupSendDeadlineMs_ = 0;
-        connectedFollowupStep_ = ConnectedFollowupStep::WAIT_SWEEP_SNAPSHOT;
+    case ConnectedFollowupStep::REQUEST_ALL_SWEEP_DEFINITIONS:
+        requestSweep(PACKET_ID_REQ_ALL_SWEEP_DEFINITIONS, &V1BLEClient::beginSessionSweepDefinitionsCapture,
+                     ConnectedFollowupStep::WAIT_SWEEP_SNAPSHOT);
         return;
-    }
     case ConnectedFollowupStep::WAIT_SWEEP_SNAPSHOT: {
         const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (consumeBoundedRetry(PACKET_ID_REQ_SWEEP_SECTIONS)) {
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_SWEEP_SECTIONS;
-            return;
-        }
-        if (consumeBoundedRetry(PACKET_ID_REQ_MAX_SWEEP_INDEX)) {
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_MAX_SWEEP_INDEX;
-            return;
-        }
-        if (consumeBoundedRetry(PACKET_ID_REQ_ALL_SWEEP_DEFINITIONS)) {
-            connectedFollowupNextAttemptMs_ = 0;
-            connectedFollowupSendDeadlineMs_ = nowMs + CONNECTED_FOLLOWUP_SEND_TIMEOUT_MS;
-            connectedFollowupStep_ = ConnectedFollowupStep::REQUEST_ALL_SWEEP_DEFINITIONS;
-            return;
-        }
+        if (retryReleasedRequest(PACKET_ID_REQ_SWEEP_SECTIONS, ConnectedFollowupStep::REQUEST_SWEEP_SECTIONS, nowMs)) return;
+        if (retryReleasedRequest(PACKET_ID_REQ_MAX_SWEEP_INDEX, ConnectedFollowupStep::REQUEST_MAX_SWEEP_INDEX, nowMs)) return;
+        if (retryReleasedRequest(PACKET_ID_REQ_ALL_SWEEP_DEFINITIONS,
+                                 ConnectedFollowupStep::REQUEST_ALL_SWEEP_DEFINITIONS, nowMs)) return;
         const bool complete = hasSessionSweepSections_ && hasSessionSweepMax_ && hasSessionSweepDefinitions_;
         const bool timedOut = static_cast<int32_t>(nowMs -
             (settingsCaptureRequestStartedMs_ + SETTINGS_SNAPSHOT_RESPONSE_TIMEOUT_MS)) >= 0;

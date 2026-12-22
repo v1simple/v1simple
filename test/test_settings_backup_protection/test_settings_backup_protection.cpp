@@ -1033,13 +1033,8 @@ void test_backup_crc_streams_without_document_or_string_allocation() {
     nested.add(1);
     nested.add("two");
 
-    JsonDocument legacyCopy;
-    legacyCopy.set(doc);
-    legacyCopy.remove("_crc32");
-    String serialized;
-    serializeJson(legacyCopy, serialized);
-    const uint32_t expected = computeCrc32(
-        reinterpret_cast<const uint8_t*>(serialized.c_str()), serialized.length());
+    // Independent IEEE CRC-32 of the compact JSON above with _crc32 omitted.
+    constexpr uint32_t expected = 0xB0E12A59u;
 
     mock_reset_heap_caps_tracking();
     g_mock_heap_caps_fail_all_allocations = true;

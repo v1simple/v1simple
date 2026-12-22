@@ -174,8 +174,7 @@ async function performSavedWifiOperation(operation) {
     } else if (operation === 'restore') {
         await startRestore(JSON.stringify({ _type: 'v1simple_backup', _version: 1 }));
     } else {
-        const card = screen.getByText('WiFi Client').closest('.surface-card');
-        await fireEvent.click(card.querySelector('input[type="checkbox"]'));
+        await fireEvent.click(wifiClientToggle());
     }
 }
 
@@ -190,6 +189,19 @@ const connectedWifiStatus = {
 
 function wifiClientToggle() {
     return screen.getByText('WiFi Client').closest('.surface-card').querySelector('input[type="checkbox"]');
+}
+
+function installWifiToggleFetch({
+    initial = () => jsonResponse({ enabled: false, state: 'disabled' }),
+    readback = initial,
+    post = jsonResponse({ success: true })
+}) {
+    const status = vi.fn(readback).mockImplementationOnce(initial);
+    const fetchMock = installDefaultFetch([
+        { method: 'GET', match: '/api/wifi/status', respond: status },
+        { method: 'POST', match: '/api/wifi/enable', respond: post }
+    ]);
+    return { fetchMock, status };
 }
 
 async function performWifiStatusMutation(operation) {
@@ -2198,8 +2210,7 @@ describe('settings route page', () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(initialSignal.aborted).toBe(true);
         expect(screen.getByText('Failed to load WiFi status')).toBeInTheDocument();
-        const wifiCard = screen.getByText('WiFi Client').closest('.surface-card');
-        await fireEvent.click(wifiCard.querySelector('input[type="checkbox"]'));
+        await fireEvent.click(wifiClientToggle());
         await screen.findByText('Garage');
         expect(screen.getByText(/Connected to HomeWifi • Slot 1/)).toBeInTheDocument();
         expect(screen.queryByText('Failed to load WiFi status')).not.toBeInTheDocument();
@@ -2649,286 +2660,118 @@ describe('settings route page', () => {
         } finally { unmount(); }
     });
 
-    it('uses captured enable success and status-refetch responses', async () => {
-        const fetchMock = installDefaultFetch(apiFixtureMatchers('wifi_enable_success'));
+    it.each([
+        ['wifi_enable_success', 'WiFi client enabled', true],
+        ['wifi_enable_failure', 'Failed to change WiFi setting', false]
+    ])('reconciles the WiFi toggle and networks after %s', async (scenario, message, enabled) => {
+        const fetchMock = installDefaultFetch(apiFixtureMatchers(scenario));
         const { unmount } = render(Page);
 
         await screen.findByText(/WiFi client is disabled/i);
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
+        const toggle = wifiClientToggle();
         expect(toggle).not.toBeChecked();
-
         await fireEvent.click(toggle);
 
-        await screen.findByText('WiFi client enabled');
-        expect(toggle).toBeChecked();
+        await screen.findByText(message);
+        expect(toggle.checked).toBe(enabled);
         expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-        expect(
-            fetchMock.mock.calls.some(
-                ([url, init]) => url === '/api/wifi/enable' && init?.method === 'POST'
-            )
-        ).toBe(true);
-
+        expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/networks')).toHaveLength(2);
+        expect(jsonBodies(fetchMock, '/api/wifi/enable')).toEqual([{ enabled: true }]);
         unmount();
-    });
-
-    it('keeps the captured enable state disabled after a failed connection attempt', async () => {
-        const fetchMock = installDefaultFetch(apiFixtureMatchers('wifi_enable_failure'));
-        const first = render(Page);
-
-        await screen.findByText(/WiFi client is disabled/i);
-        const firstCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const firstToggle = firstCard.querySelector('input[type="checkbox"]');
-        expect(firstToggle).not.toBeChecked();
-
-        await fireEvent.click(firstToggle);
-
-        await screen.findByText('Failed to change WiFi setting');
-        expect(firstToggle).not.toBeChecked();
-        expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-        expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/networks')).toHaveLength(
-            2
-        );
-
-        first.unmount();
     });
 
     it('reconciles WiFi status after the enable request rejects', async () => {
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return statusCalls === 1
-                        ? jsonResponse({ enabled: false, state: 'disabled' })
-                        : jsonResponse({ enabled: true, state: 'connecting' });
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: () => Promise.reject(new Error('request lost'))
-            }
-        ]);
+        const { fetchMock, status } = installWifiToggleFetch({
+            readback: () => jsonResponse({ enabled: true, state: 'connecting' }),
+            post: () => Promise.reject(new Error('request lost'))
+        });
         const { unmount } = render(Page);
 
         await screen.findByText(/WiFi client is disabled/i);
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
-
+        const toggle = wifiClientToggle();
         await fireEvent.click(toggle);
 
         await screen.findByText('Connection error');
-        expect(statusCalls).toBe(2);
+        expect(status).toHaveBeenCalledTimes(2);
         expect(toggle).toBeChecked();
         expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-
         unmount();
     });
 
-    it('does not publish a pre-mutation status when forced reconciliation fails', async () => {
-        const activeStatus = Promise.withResolvers();
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return statusCalls === 1
-                        ? activeStatus.promise
-                        : Promise.reject(new Error('forced status unavailable'));
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: jsonResponse({ success: false }, 500)
-            }
-        ]);
+    it.each([
+        ['fails', () => Promise.reject(new Error('forced status unavailable'))],
+        ['reports disabled', () => jsonResponse({ enabled: false, state: 'disabled' })]
+    ])('queues a fresh status read and discards an in-flight result when readback %s', async (_, readback) => {
+        const staleStatus = Promise.withResolvers();
+        const { fetchMock, status } = installWifiToggleFetch({
+            initial: () => staleStatus.promise,
+            readback,
+            post: jsonResponse({ success: false }, 500)
+        });
         const { unmount } = render(Page);
 
-        await waitFor(() => expect(statusCalls).toBe(1));
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
+        await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+        const toggle = wifiClientToggle();
         await fireEvent.click(toggle);
+        expect(status).toHaveBeenCalledTimes(1);
+        staleStatus.resolve(jsonResponse({ enabled: true, state: 'connecting' }));
 
-        activeStatus.resolve(jsonResponse({ enabled: true, state: 'connecting' }));
-
-        await waitFor(() => expect(statusCalls).toBe(2));
+        await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
         await screen.findByText('Failed to change WiFi setting');
         expect(toggle).not.toBeChecked();
         expect(screen.queryByText(/Connecting to/)).not.toBeInTheDocument();
         expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-
         unmount();
     });
 
-    it('queues a fresh status read behind an older in-flight request', async () => {
-        const staleStatus = Promise.withResolvers();
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return statusCalls === 1
-                        ? staleStatus.promise
-                        : jsonResponse({ enabled: false, state: 'disabled' });
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: jsonResponse({ success: false }, 500)
-            }
-        ]);
-        const { unmount } = render(Page);
-
-        await waitFor(() => expect(statusCalls).toBe(1));
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
-        await fireEvent.click(toggle);
-
-        staleStatus.resolve(jsonResponse({ enabled: true, state: 'connecting' }));
-
-        await waitFor(() => expect(statusCalls).toBe(2));
-        await screen.findByText('Failed to change WiFi setting');
-        expect(toggle).not.toBeChecked();
-        expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-
-        unmount();
-    });
-
-    it('does not report enable success when status confirmation fails', async () => {
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return statusCalls === 1
-                        ? jsonResponse({ enabled: false, state: 'disabled' })
-                        : Promise.reject(new Error('status unavailable'));
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: jsonResponse({ success: true })
-            }
-        ]);
+    it.each([
+        [200, 'Failed to confirm WiFi setting'],
+        [500, 'Failed to change WiFi setting']
+    ])('restores the last WiFi toggle state after HTTP %i and failed status confirmation', async (code, message) => {
+        const { fetchMock, status } = installWifiToggleFetch({
+            readback: () => Promise.reject(new Error('status unavailable')),
+            post: jsonResponse({ success: code === 200 }, code)
+        });
         const { unmount } = render(Page);
 
         await screen.findByText(/WiFi client is disabled/i);
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
-
+        const toggle = wifiClientToggle();
         await fireEvent.click(toggle);
 
-        await screen.findByText('Failed to confirm WiFi setting');
-        expect(statusCalls).toBe(2);
+        await screen.findByText(message);
+        expect(status).toHaveBeenCalledTimes(2);
         expect(toggle).not.toBeChecked();
         expect(screen.queryByText('WiFi client enabled')).not.toBeInTheDocument();
         expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-
         unmount();
     });
 
     it('does not confirm disable or poison state from a non-boolean enabled field', async () => {
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return statusCalls === 1
-                        ? jsonResponse({ enabled: true, state: 'connected' })
-                        : jsonResponse({ enabled: null, state: 'disabled' });
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: jsonResponse({ success: true })
-            }
-        ]);
+        const { fetchMock, status } = installWifiToggleFetch({
+            initial: () => jsonResponse({ enabled: true, state: 'connected' }),
+            readback: () => jsonResponse({ enabled: null, state: 'disabled' })
+        });
         const { unmount } = render(Page);
 
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
-        await waitFor(() => expect(toggle).toBeChecked());
-
+        await waitFor(() => expect(wifiClientToggle()).toBeChecked());
+        const toggle = wifiClientToggle();
         await fireEvent.click(toggle);
 
         await screen.findByText('Failed to confirm WiFi setting');
-        expect(statusCalls).toBe(2);
+        expect(status).toHaveBeenCalledTimes(2);
         expect(toggle).toBeChecked();
         expect(screen.queryByText('WiFi client disabled')).not.toBeInTheDocument();
         expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-
-        unmount();
-    });
-
-    it('restores the last authoritative toggle state when reconciliation fails', async () => {
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return statusCalls === 1
-                        ? jsonResponse({ enabled: false, state: 'disabled' })
-                        : Promise.reject(new Error('status unavailable'));
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: jsonResponse({ success: false }, 500)
-            }
-        ]);
-        const { unmount } = render(Page);
-
-        await screen.findByText(/WiFi client is disabled/i);
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
-
-        await fireEvent.click(toggle);
-
-        await screen.findByText('Failed to change WiFi setting');
-        expect(statusCalls).toBe(2);
-        expect(toggle).not.toBeChecked();
-        expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(2);
-
         unmount();
     });
 
     it('disables the WiFi toggle while one mutation is pending', async () => {
         const enableResponse = Promise.withResolvers();
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: jsonResponse({ enabled: false, state: 'disabled' })
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: () => enableResponse.promise
-            }
-        ]);
+        const { fetchMock } = installWifiToggleFetch({ post: () => enableResponse.promise });
         const { unmount } = render(Page);
 
         await screen.findByText(/WiFi client is disabled/i);
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
+        const toggle = wifiClientToggle();
 
         await fireEvent.click(toggle);
         const disabledWhilePending = toggle.disabled;
@@ -2951,18 +2794,7 @@ describe('settings route page', () => {
 
     it('does not reconcile a deferred toggle after unmount', async () => {
         const enableResponse = Promise.withResolvers();
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: jsonResponse({ enabled: false, state: 'disabled' })
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: () => enableResponse.promise
-            }
-        ]);
+        const { fetchMock } = installWifiToggleFetch({ post: () => enableResponse.promise });
         const view = render(Page);
 
         await screen.findByText(/WiFi client is disabled/i);
@@ -2971,8 +2803,7 @@ describe('settings route page', () => {
                 fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/networks')
             ).toHaveLength(1);
         });
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
+        const toggle = wifiClientToggle();
         await fireEvent.click(toggle);
 
         const statusCallsBeforeUnmount = fetchMock.mock.calls.filter(
@@ -2996,27 +2827,11 @@ describe('settings route page', () => {
 
     it('does not launch a queued status reconciliation after unmount', async () => {
         const activeStatus = Promise.withResolvers();
-        let statusCalls = 0;
-        const fetchMock = installDefaultFetch([
-            {
-                method: 'GET',
-                match: '/api/wifi/status',
-                respond: () => {
-                    statusCalls += 1;
-                    return activeStatus.promise;
-                }
-            },
-            {
-                method: 'POST',
-                match: '/api/wifi/enable',
-                respond: jsonResponse({ success: true })
-            }
-        ]);
+        const { fetchMock, status } = installWifiToggleFetch({ initial: () => activeStatus.promise });
         const view = render(Page);
 
-        await waitFor(() => expect(statusCalls).toBe(1));
-        const wifiCard = (await screen.findByText('WiFi Client')).closest('.surface-card');
-        const toggle = wifiCard.querySelector('input[type="checkbox"]');
+        await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+        const toggle = wifiClientToggle();
         await fireEvent.click(toggle);
         await waitFor(() => {
             expect(
@@ -3030,7 +2845,7 @@ describe('settings route page', () => {
         activeStatus.resolve(jsonResponse({ enabled: false, state: 'disabled' }));
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        expect(statusCalls).toBe(1);
+        expect(status).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls.filter(([url]) => url === '/api/wifi/status')).toHaveLength(1);
     });
 

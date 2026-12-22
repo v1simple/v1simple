@@ -68,24 +68,13 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
     const int startY = kBandLabelStartY;
 
     const V1Settings& s = paint.context.style.settings;
-    struct BandCell {
-        const char* label;
-        uint8_t mask;
-        uint16_t color;
-    } cells[DisplayLayout::BAND_CELL_COUNT] = {{"L", BAND_LASER, s.colorBandL},
-                                               {"Ka", BAND_KA, s.colorBandKa},
-                                               {"K", BAND_K, s.colorBandK},
-                                               {"X", BAND_X, s.colorBandX}};
+    const uint16_t colors[DisplayLayout::BAND_CELL_COUNT] = {s.colorBandL, s.colorBandKa, s.colorBandK, s.colorBandX};
 
     // The V1's band-display row has no dedicated Ku LED — Ku alerts light the
     // K LED on the V1 itself. The live renderer adds BAND_KU only when the
     // V1-selected priority row is Ku; secondary Ku alerts stay in their cards.
     // Persisted and preview callers may also pass an explicit Ku identity.
     const bool kuIdentity = (effectiveBandMask & BAND_KU) != 0;
-    if (kuIdentity) {
-        cells[2].label = DisplayVisualContract::bandCellLabel(effectiveBandMask, 2);
-        cells[2].mask = DisplayVisualContract::bandCellMask(effectiveBandMask, 2);
-    }
 
     TFT_CALL(setFont)(&FreeSansBold24pt7b);
     TFT_CALL(setTextSize)(textSize);
@@ -117,7 +106,7 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
     };
     auto colorForCell = [&](uint8_t mask, bool cellMuted, int index) -> uint16_t {
         const bool active = cellIsActive(mask, index);
-        return active ? (cellMuted ? PALETTE_MUTED_OR_PERSISTED : cells[index].color) : TFT_DARKGREY;
+        return active ? (cellMuted ? PALETTE_MUTED_OR_PERSISTED : colors[index]) : TFT_DARKGREY;
     };
 
     auto overlapsGpsBadge = [&](int16_t rectY) -> bool {
@@ -159,13 +148,14 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
         const bool changed =
             forceFullStack ||
             colorForCell(previousMask, previousMuted, i) != colorForCell(effectiveBandMask, muted, i) ||
-            strcmp(DisplayVisualContract::bandCellLabel(previousMask, i), cells[i].label) != 0;
+            strcmp(DisplayVisualContract::bandCellLabel(previousMask, i),
+                   DisplayVisualContract::bandCellLabel(effectiveBandMask, i)) != 0;
         cellChanged[i] = changed;
         anyCellChanged = anyCellChanged || changed;
         gpsNeedsRestore = gpsNeedsRestore || (changed && overlapsGpsBadge(clearY[i]));
     }
 
-    if (!anyCellChanged) {
+    auto finishBands = [&]() {
         elementCaches_.bands.lastMask = effectiveBandMask;
         elementCaches_.bands.lastFlashBits = bandFlashBits;
         elementCaches_.bands.lastKuBlinkOff = kuBlinkOff;
@@ -174,6 +164,9 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
         elementCaches_.bands.valid = true;
         TFT_CALL(setFont)(NULL);
         TFT_CALL(setTextSize)(1);
+    };
+    if (!anyCellChanged) {
+        finishBands();
         return false;
     }
 
@@ -236,10 +229,9 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
         if (!forceFullStack && !cellChanged[i]) {
             continue;
         }
-        const bool isActive = cellIsActive(effectiveBandMask, i);
         int labelY = startY + i * spacing;
         labelY += s_bandBaselineAdjust;
-        uint16_t col = isActive ? (muted ? PALETTE_MUTED_OR_PERSISTED : cells[i].color) : TFT_DARKGREY;
+        const uint16_t col = colorForCell(effectiveBandMask, muted, i);
         // FILL_RECT already clears this cell. Draw only the foreground because
         // FreeSansBold24 advances ~56 px on a 43 px pitch. Filling the advance
         // box during a single-cell repaint clips the glyph in the next cell.
@@ -249,19 +241,11 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
             TFT_CALL(drawBitmap)(kKuSuffixX, labelY - kKuSuffixVisualH / 2, kKuSuffixBitmap,
                                  kKuSuffixVisualW, kKuSuffixVisualH, col);
         } else {
-            GFX_drawString(tft_, cells[i].label, x, labelY);
+            GFX_drawString(tft_, DisplayVisualContract::bandCellLabel(effectiveBandMask, i), x, labelY);
         }
     }
 
-    elementCaches_.bands.lastMask = effectiveBandMask;
-    elementCaches_.bands.lastFlashBits = bandFlashBits;
-    elementCaches_.bands.lastKuBlinkOff = kuBlinkOff;
-    elementCaches_.bands.lastMuted = muted;
-    elementCaches_.bands.lastPaletteRevision = paletteRevision_;
-    elementCaches_.bands.valid = true;
-
-    TFT_CALL(setFont)(NULL);
-    TFT_CALL(setTextSize)(1);
+    finishBands();
     return true;
 }
 

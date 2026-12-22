@@ -8,7 +8,7 @@ import subprocess
 from collections import defaultdict, deque
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from artifact_privacy import sanitize_artifact_value
 
@@ -337,6 +337,20 @@ def _nanoseconds(value: Fraction) -> int:
     return -quotient if scaled < 0 else quotient
 
 
+def _frame_counts(records: Sequence[dict[str, Any]], *, written: int, encoded: int) -> dict[str, int]:
+    return {
+        "source_frame_count": len(records),
+        "written_frame_count": written,
+        "encoded_frame_count": encoded,
+        "capture_drop_count": sum(record.get("status") == "capture_drop" for record in records),
+        "writer_drop_count": sum(record.get("status") == "writer_drop" for record in records),
+        "timestamp_error_count": sum(
+            record.get("status") == "timestamp_error" or isinstance(record.get("timestamp_error"), str)
+            for record in records
+        ),
+    }
+
+
 def compare_encoded_video_timing(
     sidecar_records: list[dict[str, Any]],
     encoded_frames: list[dict[str, Any]],
@@ -418,14 +432,6 @@ def compare_encoded_video_timing(
                 "difference_ns": _nanoseconds(difference),
             }
 
-    counts = {
-        status: sum(1 for record in sidecar_records if record.get("status") == status)
-        for status in ("written", "capture_drop", "writer_drop")
-    }
-    timestamp_error_count = sum(
-        record.get("status") == "timestamp_error" or isinstance(record.get("timestamp_error"), str)
-        for record in sidecar_records
-    )
     return {
         "schema_version": VIDEO_TIMING_VERIFICATION_SCHEMA,
         "kind": "camera_video_timing_verification",
@@ -434,12 +440,7 @@ def compare_encoded_video_timing(
             if not missing and not extra and not duration_mismatches and max_timestamp_difference_ns == 0
             else "mismatch"
         ),
-        "source_frame_count": len(sidecar_records),
-        "written_frame_count": counts["written"],
-        "encoded_frame_count": len(encoded_frames),
-        "capture_drop_count": counts["capture_drop"],
-        "writer_drop_count": counts["writer_drop"],
-        "timestamp_error_count": timestamp_error_count,
+        **_frame_counts(sidecar_records, written=len(expected), encoded=len(encoded_frames)),
         "missing_encoded_frame_count": len(missing),
         "extra_encoded_frame_count": len(extra),
         "missing_encoded_frames": missing,
@@ -494,6 +495,27 @@ def probe_all_video_frames(ffprobe: str, video_path: Path) -> list[dict[str, Any
     return encoded_frames_from_ffprobe(payload)
 
 
+def video_timing_error(
+    status: str, detail: str, records: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Retain every known written frame as missing when verification fails."""
+    missing = [{"frame_seq": row.get("frame_seq")} for row in records if row.get("status") == "written"]
+    return {
+        "schema_version": VIDEO_TIMING_VERIFICATION_SCHEMA,
+        "kind": "camera_video_timing_verification",
+        "status": status,
+        **_frame_counts(records, written=len(missing), encoded=0),
+        "missing_encoded_frame_count": len(missing),
+        "extra_encoded_frame_count": 0,
+        "missing_encoded_frames": missing,
+        "extra_encoded_frames": [],
+        "duration_mismatch_count": 0,
+        "duration_mismatches": [],
+        "first_mismatch": {"type": status, "detail": detail},
+        "maximum_timestamp_difference_ns": None,
+    }
+
+
 def verify_video_file(
     ffprobe: str,
     video_path: Path,
@@ -503,56 +525,13 @@ def verify_video_file(
     try:
         records = load_frame_sidecar(sidecar_path)
     except Exception as exc:  # evidence failure is itself machine-readable
-        result = {
-            "schema_version": VIDEO_TIMING_VERIFICATION_SCHEMA,
-            "kind": "camera_video_timing_verification",
-            "status": "sidecar_error",
-            "source_frame_count": 0,
-            "written_frame_count": 0,
-            "encoded_frame_count": 0,
-            "capture_drop_count": 0,
-            "writer_drop_count": 0,
-            "timestamp_error_count": 0,
-            "missing_encoded_frame_count": 0,
-            "extra_encoded_frame_count": 0,
-            "missing_encoded_frames": [],
-            "extra_encoded_frames": [],
-            "duration_mismatch_count": 0,
-            "duration_mismatches": [],
-            "first_mismatch": {"type": "sidecar_error", "detail": str(exc)},
-            "maximum_timestamp_difference_ns": None,
-        }
+        result = video_timing_error("sidecar_error", str(exc))
     else:
         try:
             encoded = probe_all_video_frames(ffprobe, video_path)
             result = compare_encoded_video_timing(records, encoded)
-        except Exception as exc:  # do not turn post-capture verification into a run gate
-            written = [record for record in records if record.get("status") == "written"]
-            result = {
-                "schema_version": VIDEO_TIMING_VERIFICATION_SCHEMA,
-                "kind": "camera_video_timing_verification",
-                "status": "probe_error",
-                "source_frame_count": len(records),
-                "written_frame_count": len(written),
-                "encoded_frame_count": 0,
-                "capture_drop_count": sum(record.get("status") == "capture_drop" for record in records),
-                "writer_drop_count": sum(record.get("status") == "writer_drop" for record in records),
-                "timestamp_error_count": sum(
-                    record.get("status") == "timestamp_error"
-                    or isinstance(record.get("timestamp_error"), str)
-                    for record in records
-                ),
-                "missing_encoded_frame_count": len(written),
-                "extra_encoded_frame_count": 0,
-                "missing_encoded_frames": [
-                    {"frame_seq": record.get("frame_seq")} for record in written
-                ],
-                "extra_encoded_frames": [],
-                "duration_mismatch_count": 0,
-                "duration_mismatches": [],
-                "first_mismatch": {"type": "probe_error", "detail": str(exc)},
-                "maximum_timestamp_difference_ns": None,
-            }
+        except Exception as exc:
+            result = video_timing_error("probe_error", str(exc), records)
     safe_result = sanitize_artifact_value(result, run_dir=output_path.parent)
     if not isinstance(safe_result, dict):
         raise TypeError("camera timing verification sanitization returned a non-object")

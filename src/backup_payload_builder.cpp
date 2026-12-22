@@ -2,6 +2,7 @@
 #include "backup_payload_builder.h"
 #include "audio_settings_json.h"
 #include "display_visual_contract.h"
+#include "ieee_crc32.h"
 #include "json_exact_input.h"
 #include "settings_internals.h"
 #include "settings_sanitize.h"
@@ -19,28 +20,6 @@ constexpr const char* SD_BACKUP_TYPE = "v1simple_sd_backup";
 // Early downloadable backups used this name. They remain import-compatible;
 // new exports continue to use HTTP_BACKUP_TYPE.
 constexpr const char* LEGACY_HTTP_BACKUP_TYPE = "v1simple_http_backup";
-// computeCrc32 is the canonical IEEE 802.3 CRC32 from settings_backup.cpp.
-
-class Crc32Writer {
-  public:
-    size_t write(uint8_t byte) {
-        crc_ ^= byte;
-        for (uint8_t bit = 0; bit < 8; ++bit) {
-            crc_ = (crc_ >> 1u) ^ ((crc_ & 1u) ? 0xEDB88320u : 0u);
-        }
-        return 1;
-    }
-
-    size_t write(const uint8_t* data, size_t length) {
-        for (size_t index = 0; index < length; ++index) write(data[index]);
-        return length;
-    }
-
-    uint32_t value() const { return crc_ ^ 0xFFFFFFFFu; }
-
-  private:
-    uint32_t crc_ = 0xFFFFFFFFu;
-};
 
 bool isBackupCrcKey(JsonString key) {
     static constexpr char CRC_KEY[] = "_crc32";

@@ -1,4 +1,5 @@
 #include "v1_devices.h"
+#include "ieee_crc32.h"
 #include "json_exact_input.h"
 #include "psram_json_document.h"
 #include "storage_json_rollback.h"
@@ -204,28 +205,7 @@ bool isHex(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-class DeviceStoreCrcWriter {
-  public:
-    size_t write(uint8_t byte) {
-        crc_ ^= byte;
-        for (uint8_t bit = 0; bit < 8; ++bit) {
-            crc_ = (crc_ >> 1u) ^ ((crc_ & 1u) ? 0xEDB88320u : 0u);
-        }
-        return 1;
-    }
-
-    size_t write(const uint8_t* data, size_t length) {
-        for (size_t index = 0; index < length; ++index) write(data[index]);
-        return length;
-    }
-
-    uint32_t value() const { return crc_ ^ 0xFFFFFFFFu; }
-
-  private:
-    uint32_t crc_ = 0xFFFFFFFFu;
-};
-
-void writeDeviceStoreUnsigned(DeviceStoreCrcWriter& writer, uint32_t value) {
+void writeDeviceStoreUnsigned(Crc32Writer& writer, uint32_t value) {
     uint8_t digits[10];
     size_t count = 0;
     do {
@@ -243,7 +223,7 @@ bool deviceStoreContentCrc(const JsonDocument& doc, uint32_t& out) {
     // Preserve the v2-v4 checksum's exact canonical object/key order while
     // streaming directly from the source DOM. This removes both the second
     // ~70 KiB document and the complete serialized String copy.
-    DeviceStoreCrcWriter writer;
+    Crc32Writer writer;
     static constexpr uint8_t PREFIX[] = {'{', '"', 'v', 'e', 'r', 's', 'i', 'o', 'n', '"', ':'};
     static constexpr uint8_t GENERATION[] = {',', '"', 'g', 'e', 'n', 'e', 'r', 'a', 't', 'i', 'o', 'n', '"', ':'};
     static constexpr uint8_t DEVICES[] = {',', '"', 'd', 'e', 'v', 'i', 'c', 'e', 's', '"', ':'};

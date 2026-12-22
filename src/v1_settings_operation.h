@@ -304,7 +304,6 @@ class V1SettingsOperationStore {
                       bool pendingNormalBoot, bool returnToMaintenance);
     bool transition(State state, Reason reason, uint32_t executorOperationId);
     bool writeRecord(const Snapshot& snapshot);
-    static uint32_t calculateCrc(const uint8_t* data, size_t length);
     static bool decodeRecord(const Record& record, Snapshot& snapshot);
     static Record encodeRecord(const Snapshot& snapshot);
     static bool persistRecord(const Record& record);

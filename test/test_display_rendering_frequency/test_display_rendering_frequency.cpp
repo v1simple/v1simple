@@ -298,6 +298,28 @@ void test_same_frequency_repaints_when_photo_identity_changes_or_clears() {
     assertFrequencyText("24.125");
 }
 
+void test_atlas_partial_restore_repaints_whole_intersecting_digits_only() {
+    DisplayFrequencyDigitAtlas atlas;
+    TEST_ASSERT_TRUE(atlas.begin(2, 1));
+    // Each glyph spans two logical columns on a one-row rotated canvas.
+    uint16_t pixels[12];
+    std::fill_n(pixels, 12, 0xFFFF);
+    for (uint8_t pos = 0; pos < atlas.kTextPositions; ++pos) {
+        for (char digit = '0'; digit <= '9'; ++digit) {
+            const char symbol = pos == 2 ? '.' : digit;
+            TEST_ASSERT_TRUE(atlas.storeCell(pos, symbol, pos * 2, 0, 2, 1, pixels, 1, 0));
+            if (symbol == '.') break;
+        }
+    }
+    TEST_ASSERT_TRUE(atlas.restoreText("24.151", 0x07E0, 0, pixels, 1));
+    TEST_ASSERT_TRUE(atlas.restoreTextInRect("24.161", 0xF800, 0, pixels, 1, 9, 0, 1, 1));
+    TEST_ASSERT_FALSE(atlas.restoreTextInRect("24.161", 0, 0, pixels, 1, 12, 0, 1, 1));
+    atlas.release();
+    for (int x = 0; x < 12; ++x) {
+        TEST_ASSERT_EQUAL_HEX16(x == 8 || x == 9 ? 0xF800 : 0x07E0, pixels[x]);
+    }
+}
+
 void test_changed_frequency_clears_and_draws_the_new_digits() {
     const AlertData first = radarAlertFromSpecFields(24150, 0x04, 0x20);
     const AlertData changed = radarAlertFromSpecFields(24151, 0x04, 0x20);
@@ -352,6 +374,7 @@ int main(int, char**) {
     RUN_TEST(test_unknown_photo_type_stays_visible_without_inventing_a_named_identity);
     RUN_TEST(test_photo_metadata_cannot_replace_a_ka_priority_frequency);
     RUN_TEST(test_same_frequency_repaints_when_photo_identity_changes_or_clears);
+    RUN_TEST(test_atlas_partial_restore_repaints_whole_intersecting_digits_only);
     RUN_TEST(test_changed_frequency_clears_and_draws_the_new_digits);
     RUN_TEST(test_unchanged_frequency_produces_no_paint_commands);
     return UNITY_END();

@@ -7,16 +7,6 @@
 #include <cstring>
 #include <esp_heap_caps.h>
 
-
-static inline uint8_t calcV1Checksum(const uint8_t* data, size_t len) {
-    uint8_t sum = 0;
-    for (size_t i = 0; i < len; ++i) {
-        sum += data[i];
-    }
-    return sum;
-}
-
-
 bool V1BLEClient::sendCommand(const uint8_t* data, size_t length) {
     return sendCommandWithResult(data, length) == SendResult::SENT;
 }
@@ -300,20 +290,6 @@ void V1BLEClient::onV1FirmwareVersionReceived(uint32_t version) {
     }
 }
 
-namespace {
-SendResult sendEmptyV1Request(V1BLEClient& client, uint8_t packetId) {
-    uint8_t packet[] = {ESP_PACKET_START,
-                        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-                        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        packetId,
-                        0x01,
-                        0x00,
-                        ESP_PACKET_END};
-    packet[5] = calcV1Checksum(packet, 5);
-    return client.sendCommandWithResult(packet, sizeof(packet));
-}
-}
-
 SendResult V1BLEClient::requestAllVolumeResult() {
     // The empty request returns [main, muted, savedMain, savedMuted].
     return sendEmptyV1Request(*this, PACKET_ID_REQ_ALL_VOLUME);
@@ -324,85 +300,24 @@ bool V1BLEClient::requestCurrentVolume() {
 }
 
 SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorOn) {
-    if (on) {
-        uint8_t packet[] = {
-            ESP_PACKET_START,                                // [0] 0xAA
-            static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1), // [1] 0xDA
-            static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),  // [2] 0xE6 (0xE0 + ESP_PACKET_REMOTE=0x06)
-            PACKET_ID_TURN_ON_DISPLAY,                       // [3] 0x33
-            0x01,                                            // [4] payload length
-            0x00,                                            // [5] checksum placeholder
-            ESP_PACKET_END                                   // [6] 0xAB
-        };
-
-        packet[5] = calcV1Checksum(packet, 5);
-
-        return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
-    } else if (keepBluetoothIndicatorOn) {
+    if (!on && keepBluetoothIndicatorOn) {
         if (v1FirmwareVersion() < V1FirmwareCompat::kKeepBluetoothLedOnVersion) return SendResult::FAILED;
-        uint8_t packet[] = {
-            ESP_PACKET_START,
-            static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-            static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-            PACKET_ID_TURN_OFF_DISPLAY,
-            0x02,
-            0x01, // Aux0 bit 0: keep Bluetooth indicator on
-            0x00,
-            ESP_PACKET_END
-        };
-        packet[6] = calcV1Checksum(packet, 6);
-        return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
-    } else {
-        uint8_t packet[] = {
-            ESP_PACKET_START,                                // [0] 0xAA
-            static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1), // [1] 0xDA
-            static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),  // [2] 0xE6 (0xE0 + ESP_PACKET_REMOTE=0x06)
-            PACKET_ID_TURN_OFF_DISPLAY,                      // [3] 0x32
-            0x01,                                            // [4] no data; checksum only
-            0x00,                                            // [5] checksum placeholder
-            ESP_PACKET_END                                   // [6] 0xAB
-        };
-
-        packet[5] = calcV1Checksum(packet, 5);
-
-        return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+        const auto packet = makeV1Command(PACKET_ID_TURN_OFF_DISPLAY, 0x01); // Keep Bluetooth indicator on.
+        return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
     }
+    const auto packet = makeV1Command(on ? PACKET_ID_TURN_ON_DISPLAY : PACKET_ID_TURN_OFF_DISPLAY);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::setMuteResult(bool muted) {
-    uint8_t packetId = muted ? PACKET_ID_MUTE_ON : PACKET_ID_MUTE_OFF;
-    // Empty-payload commands encode their length as 1.
-    uint8_t packet[] = {
-        ESP_PACKET_START,                                // [0] 0xAA
-        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1), // [1] 0xDA
-        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),  // [2] 0xE6 (0xE0 + ESP_PACKET_REMOTE=0x06)
-        packetId,                                        // [3] 0x34 or 0x35
-        0x01,                                            // [4] payload length
-        0x00,                                            // [5] checksum placeholder
-        ESP_PACKET_END                                   // [6] 0xAB
-    };
-
-    packet[5] = calcV1Checksum(packet, 5);
-
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+    const auto packet = makeV1Command(muted ? PACKET_ID_MUTE_ON : PACKET_ID_MUTE_OFF);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::setModeResult(uint8_t mode) {
     // Mode: 0x01 = All Bogeys, 0x02 = Logic, 0x03 = Advanced Logic
-    uint8_t packet[] = {
-        ESP_PACKET_START,                                // [0] 0xAA
-        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1), // [1] 0xDA
-        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),  // [2] 0xE6 (0xE0 + ESP_PACKET_REMOTE=0x06)
-        0x36,                                            // [3] REQCHANGEMODE
-        0x02,                                            // [4] payload length = 2
-        mode,                                            // [5] mode byte
-        0x00,                                            // [6] checksum placeholder
-        ESP_PACKET_END                                   // [7] 0xAB
-    };
-
-    packet[6] = calcV1Checksum(packet, 6);
-
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+    const auto packet = makeV1Command(0x36, mode);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume) {
@@ -424,23 +339,8 @@ SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume,
     }
     if ((aux0 & 0x0C) == 0x0C) return SendResult::FAILED;
 
-    // REQWRITEVOLUME payload is [main, muted, aux0].
-    uint8_t packet[] = {
-        ESP_PACKET_START,                                // [0] 0xAA
-        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1), // [1] 0xDA
-        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),  // [2] 0xE6 (0xE0 + ESP_PACKET_REMOTE=0x06)
-        PACKET_ID_REQ_WRITE_VOLUME,                      // [3] 0x39
-        0x04,                                            // [4] payload length = 4 (3 data + checksum)
-        mainVolume,                                      // [5] main volume 0-9
-        mutedVolume,                                     // [6] muted volume 0-9
-        aux0,                                            // [7] feedback/save/disconnect policy
-        0x00,                                            // [8] checksum placeholder
-        ESP_PACKET_END                                   // [9] 0xAB
-    };
-
-    packet[8] = calcV1Checksum(packet, 8);
-
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+    const auto packet = makeV1Command(PACKET_ID_REQ_WRITE_VOLUME, mainVolume, mutedVolume, aux0);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::requestMaxSweepIndexResult() {
@@ -461,35 +361,15 @@ SendResult V1BLEClient::writeSweepDefinition(uint8_t index, uint16_t lowerMHz, u
         !V1FirmwareCompat::capabilities(v1FirmwareVersion()).customSweeps) return SendResult::FAILED;
     // Both current vendor libraries set bit 7 on writes. Bit 6 is the
     // transaction commit marker and appears only on the final definition.
-    uint8_t packet[] = {
-        ESP_PACKET_START,
-        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-        PACKET_ID_WRITE_SWEEP_DEFINITION,
-        0x06,
-        static_cast<uint8_t>(0x80 | (commit ? 0x40 : 0x00) | index),
-        static_cast<uint8_t>((upperMHz >> 8) & 0xFF),
-        static_cast<uint8_t>(upperMHz & 0xFF),
-        static_cast<uint8_t>((lowerMHz >> 8) & 0xFF),
-        static_cast<uint8_t>(lowerMHz & 0xFF),
-        0x00,
-        ESP_PACKET_END
-    };
-    packet[10] = calcV1Checksum(packet, 10);
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+    const auto packet = makeV1Command(PACKET_ID_WRITE_SWEEP_DEFINITION, 0x80 | (commit ? 0x40 : 0x00) | index,
+                                      upperMHz >> 8, upperMHz & 0xFF, lowerMHz >> 8, lowerMHz & 0xFF);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::factoryResetDetector() {
     if (!V1FirmwareCompat::capabilities(v1FirmwareVersion()).gen2) return SendResult::FAILED;
-    uint8_t packet[] = {ESP_PACKET_START,
-                        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-                        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        PACKET_ID_FACTORY_DEFAULT,
-                        0x01,
-                        0x00,
-                        ESP_PACKET_END};
-    packet[5] = calcV1Checksum(packet, 5);
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+    const auto packet = makeV1Command(PACKET_ID_FACTORY_DEFAULT);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 SendResult V1BLEClient::requestUserBytesResult() {
@@ -499,16 +379,9 @@ SendResult V1BLEClient::requestUserBytesResult() {
 SendResult V1BLEClient::writeUserBytesExactResult(const uint8_t* bytes) {
     if (!bytes) return SendResult::FAILED;
 
-    uint8_t packet[13];
-    packet[0] = ESP_PACKET_START;
-    packet[1] = static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1);
-    packet[2] = static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE);
-    packet[3] = PACKET_ID_WRITE_USER_BYTES;
-    packet[4] = 0x07;
-    memcpy(&packet[5], bytes, 6);
-    packet[11] = calcV1Checksum(packet, 11);
-    packet[12] = ESP_PACKET_END;
-    return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
+    const auto packet = makeV1Command(PACKET_ID_WRITE_USER_BYTES, bytes[0], bytes[1], bytes[2],
+                                      bytes[3], bytes[4], bytes[5]);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
 void V1BLEClient::clearVerifiedSettingsApplyEdge() {

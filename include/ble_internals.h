@@ -6,10 +6,31 @@
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <array>
 #include <cstring>
+#include "ble_client.h"
 #include "config.h"
 
-class V1BLEClient;
+inline uint8_t calcV1Checksum(const uint8_t* data, size_t length) {
+    uint8_t sum = 0;
+    for (size_t i = 0; i < length; ++i) sum += data[i];
+    return sum;
+}
+
+// The V1 length byte counts the payload and checksum, even for empty reads.
+template <typename... Bytes>
+auto makeV1Command(uint8_t packetId, Bytes... payload) {
+    std::array<uint8_t, 7 + sizeof...(payload)> packet{
+        ESP_PACKET_START, 0xD0 + ESP_PACKET_DEST_V1, 0xE0 + ESP_PACKET_REMOTE, packetId,
+        1 + sizeof...(payload), static_cast<uint8_t>(payload)..., 0, ESP_PACKET_END};
+    packet[packet.size() - 2] = calcV1Checksum(packet.data(), packet.size() - 2);
+    return packet;
+}
+
+inline SendResult sendEmptyV1Request(V1BLEClient& client, uint8_t packetId) {
+    const auto packet = makeV1Command(packetId);
+    return client.sendCommandWithResult(packet.data(), packet.size());
+}
 
 inline constexpr uint8_t kV1AlertStopRequest[] = {
     ESP_PACKET_START, 0xDA, 0xE6, PACKET_ID_REQ_STOP_ALERT, 1, 0xAD, ESP_PACKET_END};

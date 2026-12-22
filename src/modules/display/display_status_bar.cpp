@@ -297,44 +297,30 @@ void V1Display::drawBatteryIndicator(const ResolvedPaintStatus& paint) {
         elementCaches_.battery.lastPctDrawn = -1;
     }
 
-    if (!shownNow) {
-        drawnRegion_.add(iconRect.x, iconRect.y, iconRect.w, iconRect.h);
-        FILL_RECT(iconRect.x, iconRect.y, iconRect.w, iconRect.h, PALETTE_BG);
-        elementCaches_.battery.iconValid = true;
-        elementCaches_.battery.lastIconShown = false;
-        elementCaches_.battery.lastFilledSections = 0;
-        elementCaches_.battery.lastFillColor = fillColor;
-        elementCaches_.battery.lastOutlineColor = outlineColor;
-        elementCaches_.battery.lastHasBattery = hasBat;
-        elementCaches_.battery.lastHideIcon = hideIcon;
-        elementCaches_.battery.lastOnUSB = paint.batteryShowOnUsb;
-        elementCaches_.battery.lastShowPercent = s.showBatteryPercent;
-        return;
-    }
-
-    const int padding = 2;
-    const int sections = 5;
-
     drawnRegion_.add(iconRect.x, iconRect.y, iconRect.w, iconRect.h);
     FILL_RECT(iconRect.x, iconRect.y, iconRect.w, iconRect.h, PALETTE_BG);
 
-    DRAW_RECT(battX, battY, battW, battH, outlineColor);
-    FILL_RECT(battX + (battW - capW) / 2, battY - capH, capW, capH, outlineColor);
+    if (shownNow) {
+        const int padding = 2;
+        const int sections = 5;
+        DRAW_RECT(battX, battY, battW, battH, outlineColor);
+        FILL_RECT(battX + (battW - capW) / 2, battY - capH, capW, capH, outlineColor);
 
-    int sectionH = (battH - 2 * padding - (sections - 1)) / sections;
-    for (int i = 0; i < sections; i++) {
-        int sx = battX + padding;
-        int sy = battY + battH - padding - (i + 1) * sectionH - i;
-        int sw = battW - 2 * padding;
+        int sectionH = (battH - 2 * padding - (sections - 1)) / sections;
+        for (int i = 0; i < sections; i++) {
+            int sx = battX + padding;
+            int sy = battY + battH - padding - (i + 1) * sectionH - i;
+            int sw = battW - 2 * padding;
 
-        if (i < filledSections) {
-            FILL_RECT(sx, sy, sw, sectionH, dimColor(fillColor));
+            if (i < filledSections) {
+                FILL_RECT(sx, sy, sw, sectionH, dimColor(fillColor));
+            }
         }
     }
 
     elementCaches_.battery.iconValid = true;
-    elementCaches_.battery.lastIconShown = true;
-    elementCaches_.battery.lastFilledSections = filledSections;
+    elementCaches_.battery.lastIconShown = shownNow;
+    elementCaches_.battery.lastFilledSections = shownNow ? filledSections : 0;
     elementCaches_.battery.lastFillColor = fillColor;
     elementCaches_.battery.lastOutlineColor = outlineColor;
     elementCaches_.battery.lastHasBattery = hasBat;

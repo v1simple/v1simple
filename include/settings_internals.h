@@ -158,10 +158,6 @@ String encodeObfuscatedForStorage(const String& plainText);
 bool encodeObfuscatedForStorage(const String& plainText, String& encoded);
 String decodeObfuscatedFromStorage(const String& stored);
 
-// CRC32 (IEEE 802.3 polynomial 0xEDB88320).
-// Standard check value: computeCrc32("123456789", 9) == 0xCBF43926.
-uint32_t computeCrc32(const uint8_t* data, size_t length);
-
 bool saveWifiClientSecretToSD(StorageManager& storage, size_t slotIndex, const String& ssid,
                               const String& encodedPassword);
 String loadWifiClientSecretFromSD(StorageManager& storage, const String& expectedSsid,

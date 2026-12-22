@@ -227,7 +227,7 @@ void writeV2ProfileFile(const char* name = "V2 Road") {
     v2["detectorCrc32"] = detectorCrc;
     JsonArray raw = v2["bytes"].to<JsonArray>();
     for (uint8_t byte : bytes) raw.add(byte);
-    v2["crc32"] = computeCrc32(bytes, sizeof(bytes));
+    v2["crc32"] = profileStorageCrc32(bytes, sizeof(bytes));
     const String path = String("/v1profiles/") + name + ".json";
     File file = primaryFs->open(path, FILE_WRITE);
     TEST_ASSERT_TRUE(file);

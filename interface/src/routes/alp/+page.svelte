@@ -21,9 +21,7 @@
         name: 'ALP',
         read: ({ fresh }) => fresh ? invalidateDeviceSettings() : refreshDeviceSettings(),
         async write(fields) {
-            const formData = new FormData();
-            for (const [key, value] of Object.entries(fields)) formData.append(key, String(value));
-            return (await postSettingsForm(formData, '/api/device/settings')).ok;
+            return (await postSettingsForm(fields)).ok;
         },
         validateAndApply: applySettings
     });

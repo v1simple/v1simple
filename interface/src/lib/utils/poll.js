@@ -10,12 +10,7 @@ function isMaintenanceApiWrite(url, opts) {
 }
 
 function withRequestHeader(opts, name, value) {
-    if (typeof Headers !== 'undefined' && opts?.headers instanceof Headers) {
-        const headers = new Headers(opts.headers);
-        headers.set(name, value);
-        return { ...opts, headers };
-    }
-    if (Array.isArray(opts?.headers)) {
+    if (Array.isArray(opts?.headers) || (typeof Headers !== 'undefined' && opts?.headers instanceof Headers)) {
         const headers = new Headers(opts.headers);
         headers.set(name, value);
         return { ...opts, headers };
@@ -45,29 +40,16 @@ function encodeStringFormData(formData) {
 }
 
 function normalizeRequestOptions(url, opts) {
+    const write = isMaintenanceApiWrite(url, opts);
+    const form = typeof FormData !== 'undefined' && opts?.body instanceof FormData;
     let normalized = opts;
-    if (typeof FormData !== 'undefined' && opts?.body instanceof FormData) {
-        normalized = withRequestHeader(
-            { ...opts, body: encodeStringFormData(opts.body) },
-            'Content-Type',
-            URLENCODED_FORM_CONTENT_TYPE
-        );
+    if (form || (write && opts?.body == null)) {
+        const body = form ? encodeStringFormData(opts.body) : new URLSearchParams();
+        normalized = withRequestHeader({ ...opts, body }, 'Content-Type', URLENCODED_FORM_CONTENT_TYPE);
     }
-    if (isMaintenanceApiWrite(url, normalized) && normalized?.body == null) {
-        normalized = withRequestHeader(
-            { ...normalized, body: new URLSearchParams() },
-            'Content-Type',
-            URLENCODED_FORM_CONTENT_TYPE
-        );
-    }
-    if (isMaintenanceApiWrite(url, normalized)) {
-        normalized = withRequestHeader(
-            normalized,
-            MAINTENANCE_API_WRITE_HEADER,
-            MAINTENANCE_API_WRITE_HEADER_VALUE
-        );
-    }
-    return normalized;
+    return write
+        ? withRequestHeader(normalized, MAINTENANCE_API_WRITE_HEADER, MAINTENANCE_API_WRITE_HEADER_VALUE)
+        : normalized;
 }
 
 /**

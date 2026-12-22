@@ -6,6 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace DisplayLayout {
+struct DisplayRect;
+}
+
 class DisplayFrequencyDigitAtlas {
   public:
     static constexpr uint8_t kTextPositions = 6; // DD.DDD
@@ -57,7 +61,8 @@ class DisplayFrequencyDigitAtlas {
     uint8_t* alphaFor(uint8_t slot) const;
     const uint16_t* blendLutFor(uint16_t fg, uint16_t bg);
 
-    static bool rectsIntersect(const Cell& cell, int16_t x, int16_t y, int16_t w, int16_t h);
+    bool restoreCells(const char* text, uint16_t color, uint16_t bg, uint16_t* framebuffer, int16_t rawStride,
+                      const DisplayLayout::DisplayRect* region);
     static uint8_t alphaFromRgb565(uint16_t px, uint16_t bg);
     static uint16_t blend565(uint16_t fg, uint16_t bg, uint8_t alpha);
 

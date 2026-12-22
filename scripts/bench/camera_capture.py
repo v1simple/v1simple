@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from artifact_privacy import REDACTED_NAME, sanitize_artifact_value
 from camera_contract import EXPECTED_CAMERA_NAME, EXPECTED_CAMERA_PROFILE
-from camera_timing import VIDEO_TIMING_VERIFICATION_SCHEMA, verify_video_file
+from camera_timing import verify_video_file, video_timing_error
 from swift_recorder import compiler_diagnostic, recorder_command
 
 
@@ -807,28 +807,7 @@ class CameraCapture:
                 self.video_timing_verification_path,
             )
         except Exception as exc:  # verification evidence must not replace capture evidence
-            result = {
-                "schema_version": VIDEO_TIMING_VERIFICATION_SCHEMA,
-                "kind": "camera_video_timing_verification",
-                "status": "verification_error",
-                "source_frame_count": 0,
-                "written_frame_count": 0,
-                "encoded_frame_count": 0,
-                "capture_drop_count": 0,
-                "writer_drop_count": 0,
-                "timestamp_error_count": 0,
-                "missing_encoded_frame_count": 0,
-                "extra_encoded_frame_count": 0,
-                "missing_encoded_frames": [],
-                "extra_encoded_frames": [],
-                "duration_mismatch_count": 0,
-                "duration_mismatches": [],
-                "first_mismatch": {
-                    "type": "verification_error",
-                    "detail": f"{type(exc).__name__}: {exc}",
-                },
-                "maximum_timestamp_difference_ns": None,
-            }
+            result = video_timing_error("verification_error", f"{type(exc).__name__}: {exc}")
         safe_result = sanitize_artifact_value(result, run_dir=self.out_dir)
         self.video_timing_verification = dict(safe_result)
         try:

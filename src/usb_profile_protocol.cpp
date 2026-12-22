@@ -1,4 +1,5 @@
 #include "usb_profile_protocol.h"
+#include "ieee_crc32.h"
 
 #include <cstdio>
 #include <cstring>
@@ -40,12 +41,7 @@ UsbProfileProtocol::UsbProfileProtocol(UsbProfileTransport& transport, UsbProfil
 UsbProfileProtocol::~UsbProfileProtocol() { clearTransfer(); }
 
 uint32_t UsbProfileProtocol::crc32(const uint8_t* data, size_t length) {
-    uint32_t crc = 0xffffffffu;
-    for (size_t i = 0; i < length; ++i) {
-        crc ^= data[i];
-        for (unsigned bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-    }
-    return crc ^ 0xffffffffu;
+    return computeCrc32(data, length);
 }
 
 void UsbProfileProtocol::clearTransfer() {

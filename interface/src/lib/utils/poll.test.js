@@ -9,7 +9,7 @@ import {
 
 function installFetchSpy() {
     const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
-    global.fetch = fetchSpy;
+    vi.stubGlobal('fetch', fetchSpy);
     return fetchSpy;
 }
 
@@ -34,6 +34,20 @@ describe('fetchWithTimeout', () => {
             'Content-Type': 'application/json',
             [MAINTENANCE_API_WRITE_HEADER]: MAINTENANCE_API_WRITE_HEADER_VALUE
         });
+    });
+
+    it.each([
+        ['Headers', new Headers({ 'Content-Type': 'text/plain', 'X-Test': 'keep' })],
+        ['pairs', [['Content-Type', 'text/plain'], ['X-Test', 'keep']]]
+    ])('sets both maintenance form headers without modifying the original %s', async (_, headers) => {
+        const fetchSpy = installFetchSpy();
+        await fetchWithTimeout('/api/wifi/scan', { method: 'POST', headers });
+        const sent = fetchSpy.mock.calls[0][1].headers;
+        expect(sent.get('Content-Type')).toBe(URLENCODED_FORM_CONTENT_TYPE);
+        expect(sent.get(MAINTENANCE_API_WRITE_HEADER)).toBe(MAINTENANCE_API_WRITE_HEADER_VALUE);
+        expect(sent.get('X-Test')).toBe('keep');
+        expect(new Headers(headers).get('Content-Type')).toBe('text/plain');
+        expect(new Headers(headers).has(MAINTENANCE_API_WRITE_HEADER)).toBe(false);
     });
 
     it('leaves read API requests and non-API writes unmodified', async () => {
@@ -126,46 +140,22 @@ describe('fetchWithTimeout', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('keeps a custom deadline active until response consumption settles', async () => {
+    it.each([
+        ['JSON consumer', new TextEncoder().encode('{'),
+            () => fetchWithTimeout('/api/status', {}, 25, (response) => response.json())],
+        ['binary consumer', new Uint8Array([0, 255]),
+            () => fetchWithTimeout('/api/settings/backup', {}, 25, (response) => response.blob())],
+        ['JSON helper', new TextEncoder().encode('{'),
+            () => fetchJsonWithTimeout('/api/status', {}, 25)]
+    ])('keeps the custom deadline active through a stalled body for the %s', async (_, bytes, request) => {
         vi.useFakeTimers();
         vi.stubGlobal('fetch', vi.fn(async (_url, { signal }) => new Response(new ReadableStream({
             start(controller) {
-                controller.enqueue(new TextEncoder().encode('{'));
+                controller.enqueue(bytes);
                 signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
             }
         }))));
-        const result = fetchWithTimeout('/api/status', {}, 25, (response) => response.json())
-            .then((value) => ({ value }), (error) => ({ error }));
-        await vi.advanceTimersByTimeAsync(25);
-        expect(await result).toMatchObject({ error: { name: 'AbortError' } });
-        expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('keeps the deadline active through a stalled binary body consumer', async () => {
-        vi.useFakeTimers();
-        vi.stubGlobal('fetch', vi.fn(async (_url, { signal }) => new Response(new ReadableStream({
-            start(controller) {
-                controller.enqueue(new Uint8Array([0, 255]));
-                signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
-            }
-        }))));
-        const result = fetchWithTimeout('/api/settings/backup', {}, 25, (response) => response.blob())
-            .then((value) => ({ value }), (error) => ({ error }));
-        await vi.advanceTimersByTimeAsync(25);
-        expect(await result).toMatchObject({ error: { name: 'AbortError' } });
-        expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('keeps the JSON helper deadline active until the body settles', async () => {
-        vi.useFakeTimers();
-        vi.stubGlobal('fetch', vi.fn(async (_url, { signal }) => new Response(new ReadableStream({
-            start(controller) {
-                controller.enqueue(new TextEncoder().encode('{'));
-                signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
-            }
-        }))));
-        const result = fetchJsonWithTimeout('/api/status', {}, 25)
-            .then((value) => ({ value }), (error) => ({ error }));
+        const result = request().then((value) => ({ value }), (error) => ({ error }));
         await vi.advanceTimersByTimeAsync(25);
         expect(await result).toMatchObject({ error: { name: 'AbortError' } });
         expect(vi.getTimerCount()).toBe(0);

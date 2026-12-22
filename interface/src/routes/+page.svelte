@@ -1,5 +1,6 @@
 <script>
     import { onMount } from 'svelte';
+    import { postSettingsForm } from '#lib/api/settings.js';
     import PageHeader from '#lib/components/PageHeader.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
     import ProxyDisplayLabel from '#lib/features/settings/ProxyDisplayLabel.svelte';
@@ -114,16 +115,8 @@
         }
     }
 
-    async function setProxyEnabled(enabled, editedName) {
-        const formData = new FormData();
-        formData.append('proxy_ble', enabled ? 'true' : 'false');
-        if (editedName) {
-            formData.append('proxy_name', editedName);
-        }
-        const res = await fetchWithTimeout('/api/device/settings', {
-            method: 'POST',
-            body: formData
-        });
+    async function saveProxySettings(fields) {
+        const res = await postSettingsForm(fields);
         if (!res.ok) throw res;
     }
 
@@ -132,16 +125,6 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ enabled })
-        });
-        if (!res.ok) throw res;
-    }
-
-    async function setProxyName(name) {
-        const formData = new FormData();
-        formData.append('proxy_name', name);
-        const res = await fetchWithTimeout('/api/device/settings', {
-            method: 'POST',
-            body: formData
         });
         if (!res.ok) throw res;
     }
@@ -158,21 +141,22 @@
         const modeToSave = pendingMode;
         const submittedDraft = proxyName;
         const editedName = submittedDraft !== savedProxyName ? submittedDraft : '';
+        const nameFields = editedName ? { proxy_name: editedName } : {};
         modeSaving = true;
         modeMessage = null;
         let nameSaved = false;
         try {
             if (modeToSave === 'proxy') {
                 // Each firmware enable mutation also disables the competing mode.
-                await setProxyEnabled(true, editedName);
+                await saveProxySettings({ proxy_ble: true, ...nameFields });
             } else if (modeToSave === 'obd') {
                 if (editedName) {
-                    await setProxyName(editedName);
+                    await saveProxySettings(nameFields);
                     nameSaved = true;
                 }
                 await setObdEnabled(true);
             } else {
-                await setProxyEnabled(false, editedName);
+                await saveProxySettings({ proxy_ble: false, ...nameFields });
                 nameSaved = !!editedName;
                 await setObdEnabled(false);
             }
@@ -215,7 +199,7 @@
         const submittedDraft = proxyName;
         const name = submittedDraft.trim();
         try {
-            await setProxyName(name);
+            await saveProxySettings({ proxy_name: name });
             replaceableNameDraft = submittedDraft;
             const observed = await invalidateDeviceSettings();
             if (typeof observed?.proxy_name !== 'string') {

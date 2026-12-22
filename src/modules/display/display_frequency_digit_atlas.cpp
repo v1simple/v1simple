@@ -1,4 +1,5 @@
 #include "display_frequency_digit_atlas.h"
+#include "display_layout.h"
 
 #include <Arduino.h>
 #include <algorithm>
@@ -150,47 +151,7 @@ bool DisplayFrequencyDigitAtlas::storeCell(uint8_t position, char symbol, int16_
 
 bool DisplayFrequencyDigitAtlas::restoreText(const char* text, uint16_t color, uint16_t bg, uint16_t* framebuffer,
                                              int16_t rawStride) {
-    if (!ready() || !framebuffer || !isNumericFrequencyText(text)) {
-        return false;
-    }
-
-    uint8_t slots[kTextPositions] = {};
-    for (uint8_t pos = 0; pos < kTextPositions; ++pos) {
-        const int slot = slotFor(pos, text[pos]);
-        if (slot < 0 || !cells_[slot].valid) {
-            return false;
-        }
-        slots[pos] = static_cast<uint8_t>(slot);
-    }
-
-    const uint16_t* blendLut = blendLutFor(color, bg);
-    for (uint8_t pos = 0; pos < kTextPositions; ++pos) {
-        const uint8_t slot = slots[pos];
-        const Cell& cell = cells_[slot];
-
-        int16_t physX = 0;
-        int16_t physY = 0;
-        int16_t physW = 0;
-        int16_t physH = 0;
-        if (!copyGeometry(cell.x, cell.y, cell.w, cell.h, rawStride, physX, physY, physW, physH)) {
-            return false;
-        }
-
-        const uint8_t* src = alphaFor(static_cast<uint8_t>(slot));
-        for (int16_t row = 0; row < physH; ++row) {
-            uint16_t* dstRow = framebuffer + static_cast<uint32_t>(physY + row) * static_cast<uint32_t>(rawStride) +
-                               static_cast<uint32_t>(physX);
-            const uint8_t* srcRow = src + static_cast<uint32_t>(row) * maxLogicalH_;
-            for (int16_t col = 0; col < physW; ++col) {
-                const uint8_t alpha = srcRow[col];
-                if (alpha != 0) {
-                    dstRow[col] = blendLut[alpha];
-                }
-            }
-        }
-    }
-
-    return true;
+    return restoreCells(text, color, bg, framebuffer, rawStride, nullptr);
 }
 
 bool DisplayFrequencyDigitAtlas::changedTextRect(const char* previousText, const char* nextText, int16_t& x, int16_t& y,
@@ -259,7 +220,13 @@ bool DisplayFrequencyDigitAtlas::changedTextRect(const char* previousText, const
 bool DisplayFrequencyDigitAtlas::restoreTextInRect(const char* text, uint16_t color, uint16_t bg, uint16_t* framebuffer,
                                                    int16_t rawStride, int16_t rectX, int16_t rectY, int16_t rectW,
                                                    int16_t rectH) {
-    if (!ready() || !framebuffer || !isNumericFrequencyText(text) || rectW <= 0 || rectH <= 0) {
+    const DisplayLayout::DisplayRect region{rectX, rectY, rectW, rectH};
+    return restoreCells(text, color, bg, framebuffer, rawStride, &region);
+}
+
+bool DisplayFrequencyDigitAtlas::restoreCells(const char* text, uint16_t color, uint16_t bg, uint16_t* framebuffer,
+                                              int16_t rawStride, const DisplayLayout::DisplayRect* region) {
+    if (!ready() || !framebuffer || !isNumericFrequencyText(text) || (region && (region->w <= 0 || region->h <= 0))) {
         return false;
     }
 
@@ -277,7 +244,9 @@ bool DisplayFrequencyDigitAtlas::restoreTextInRect(const char* text, uint16_t co
     for (uint8_t pos = 0; pos < kTextPositions; ++pos) {
         const uint8_t slot = slots[pos];
         const Cell& cell = cells_[slot];
-        if (!rectsIntersect(cell, rectX, rectY, rectW, rectH)) {
+        // A partial restore repaints entire intersecting glyphs, including their antialiased edges.
+        if (region && (cell.x >= region->x + region->w || region->x >= cell.x + cell.w ||
+                       cell.y >= region->y + region->h || region->y >= cell.y + cell.h)) {
             continue;
         }
 
@@ -359,22 +328,6 @@ const uint16_t* DisplayFrequencyDigitAtlas::blendLutFor(uint16_t fg, uint16_t bg
     blendLutBg_ = bg;
     blendLutValid_ = true;
     return blendLut_;
-}
-
-bool DisplayFrequencyDigitAtlas::rectsIntersect(const Cell& cell, int16_t x, int16_t y, int16_t w, int16_t h) {
-    if (!cell.valid || cell.w <= 0 || cell.h <= 0 || w <= 0 || h <= 0) {
-        return false;
-    }
-
-    const int32_t ax1 = cell.x;
-    const int32_t ay1 = cell.y;
-    const int32_t ax2 = static_cast<int32_t>(cell.x) + cell.w;
-    const int32_t ay2 = static_cast<int32_t>(cell.y) + cell.h;
-    const int32_t bx1 = x;
-    const int32_t by1 = y;
-    const int32_t bx2 = static_cast<int32_t>(x) + w;
-    const int32_t by2 = static_cast<int32_t>(y) + h;
-    return ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2;
 }
 
 uint8_t DisplayFrequencyDigitAtlas::alphaFromRgb565(uint16_t px, uint16_t bg) {

@@ -1308,7 +1308,7 @@ void test_genuine_schema_v2_profile_migrates_without_reinterpretation() {
     v2["detectorCrc32"] = detectorCrc;
     JsonArray raw = v2["bytes"].to<JsonArray>();
     for (uint8_t byte : bytes) raw.add(byte);
-    v2["crc32"] = computeCrc32(bytes, sizeof(bytes));
+    v2["crc32"] = profileStorageCrc32(bytes, sizeof(bytes));
     String serialized;
     serializeJson(v2, serialized);
     writeFileFromString(fs, "/v1profiles/V2 Fixture.json", serialized.c_str());
@@ -1415,6 +1415,13 @@ void test_schema_v2_mixed_markers_crc_omissions_and_malformed_policy_reject_atom
     TEST_ASSERT_TRUE(manager.loadProfile("Strict", intact));
     TEST_ASSERT_EQUAL_UINT8_ARRAY(profile.settings.bytes, intact.settings.bytes, 6);
     TEST_ASSERT_TRUE(profile.detector == intact.detector);
+}
+
+void test_profile_storage_preserves_historical_crc_for_index_f5() {
+    // The first byte selects 0xF5 in the original profile lookup table.
+    const uint8_t bytes[] = {10, 1, 2, 3, 4, 5};
+    TEST_ASSERT_EQUAL_HEX32(0x50B1C328u, profileStorageCrc32(bytes, sizeof(bytes)));
+    TEST_ASSERT_EQUAL_HEX32(0x9170EC2Cu, computeCrc32(bytes, sizeof(bytes)));
 }
 
 void test_exact_legacy_profile_without_schema_or_crc_remains_backward_readable() {
@@ -1642,7 +1649,7 @@ void test_conflicting_legacy_human_metadata_is_rejected_without_rewriting_raw_by
     JsonArray bytes = preFix["bytes"].to<JsonArray>();
     for (uint8_t value : rawBytes) bytes.add(value);
     preFix["muteToMuteVolume"] = false;
-    preFix["crc32"] = computeCrc32(rawBytes, sizeof(rawBytes));
+    preFix["crc32"] = profileStorageCrc32(rawBytes, sizeof(rawBytes));
     String preFixJson;
     serializeJson(preFix, preFixJson);
     writeFileFromString(fs, "/v1profiles/Existing.json", preFixJson.c_str());
@@ -3510,6 +3517,7 @@ int main() {
     RUN_TEST(test_genuine_schema_v2_profile_migrates_without_reinterpretation);
     RUN_TEST(test_schema_v3_rejects_crc_valid_unknown_missing_or_conflicting_readable_fields);
     RUN_TEST(test_schema_v2_mixed_markers_crc_omissions_and_malformed_policy_reject_atomically);
+    RUN_TEST(test_profile_storage_preserves_historical_crc_for_index_f5);
     RUN_TEST(test_exact_legacy_profile_without_schema_or_crc_remains_backward_readable);
     RUN_TEST(test_persisted_legacy_profile_shape_is_strict_and_never_mutates_output);
     RUN_TEST(test_save_requires_final_file_reopen_and_crc_validation);

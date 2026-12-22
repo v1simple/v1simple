@@ -4,6 +4,7 @@
 
 #include "v1_profiles.h"
 #include "backup_payload_builder.h"
+#include "ieee_crc32.h"
 #include "json_exact_input.h"
 #include "psram_json_document.h"
 #include "storage_manager.h"
@@ -21,10 +22,26 @@
 #include <utility>
 #include <vector>
 
-// Shared CRC32 from settings_backup.cpp (canonical IEEE 802.3 table, check value 0xCBF43926).
-extern uint32_t computeCrc32(const uint8_t* data, size_t length);
-
 namespace {
+
+// Profile files and sync records use the original lookup table. Entry 0xF5
+// differs from IEEE CRC-32. Changing it would reject existing records.
+uint32_t profileStorageCrc32(const uint8_t* data, size_t length) {
+    static constexpr auto table = [] {
+        std::array<uint32_t, 256> entries{};
+        for (size_t i = 0; i < entries.size(); ++i) {
+            entries[i] = updateCrc32(0, static_cast<uint8_t>(i));
+        }
+        entries[0xF5] = 0xCDD706B3u;
+        return entries;
+    }();
+
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < length; ++i) {
+        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
 
 bool detectorConfigurationCrc(const V1DetectorConfiguration& config, uint32_t& out,
                               uint8_t schemaVersion = V1_PROFILE_SCHEMA_VERSION);
@@ -218,7 +235,7 @@ bool parseLegacyProfileSettings(const JsonObjectConst& source, V1UserSettings& s
     if (!V1SettingsJson::parseRawBytes(source["bytes"], parsed.bytes)) return false;
     if (!source["crc32"].isUnbound() &&
         (!source["crc32"].is<uint32_t>() ||
-         source["crc32"].as<uint32_t>() != computeCrc32(parsed.bytes, sizeof(parsed.bytes)))) return false;
+         source["crc32"].as<uint32_t>() != profileStorageCrc32(parsed.bytes, sizeof(parsed.bytes)))) return false;
     if (!storedReadableSettingsMatch(source, parsed, false)) return false;
 
     settings = parsed;
@@ -249,7 +266,7 @@ const char* parseVersionedProfileSettings(const JsonObjectConst& source, int sch
     if (!storedReadableSettingsMatch(source, parsed, schema >= V1_PROFILE_V3_SCHEMA_VERSION)) {
         return "Versioned readable settings do not match authoritative bytes";
     }
-    if (source["crc32"].as<uint32_t>() != computeCrc32(parsed.bytes, sizeof(parsed.bytes))) {
+    if (source["crc32"].as<uint32_t>() != profileStorageCrc32(parsed.bytes, sizeof(parsed.bytes))) {
         return "CRC mismatch - profile file corrupted";
     }
     settings = parsed;
@@ -376,7 +393,7 @@ bool syncStateCrc(const uint32_t version, const bool deleted, uint32_t& out) {
                                 PROFILE_SYNC_META_TYPE, PROFILE_SYNC_META_VERSION,
                                 static_cast<unsigned long>(version), deleted ? "true" : "false");
     if (length <= 0 || static_cast<size_t>(length) >= sizeof(canonical)) return false;
-    out = computeCrc32(reinterpret_cast<const uint8_t*>(canonical), static_cast<size_t>(length));
+    out = profileStorageCrc32(reinterpret_cast<const uint8_t*>(canonical), static_cast<size_t>(length));
     return true;
 }
 
@@ -624,7 +641,7 @@ ProfileFileInspection inspectProfileFile(fs::FS& filesystem, const String& path,
     }
 
     inspection.valid = true;
-    inspection.contentCrc = computeCrc32(content.data(), content.size());
+    inspection.contentCrc = profileStorageCrc32(content.data(), content.size());
     return inspection;
 }
 
@@ -864,7 +881,7 @@ bool profilePayloadCrc(fs::FS& filesystem, const String& path, bool& exists, uin
     PsramJson::Buffer bytes(length ? length : 1u);
     const bool read = bytes && file.read(bytes.data(), length) == length;
     file.close();
-    if (read) crc = computeCrc32(bytes.data(), length);
+    if (read) crc = profileStorageCrc32(bytes.data(), length);
     return read;
 }
 
@@ -884,8 +901,8 @@ bool readProfileSaveRecord(fs::FS& filesystem, const String& path, ProfileSaveRe
         if (!read || intent.magic != 0x31535056u || intent.flags > 63u ||
             (intent.flags >> 4u) > static_cast<uint32_t>(ProfileSyncState::Status::Current) ||
             intent.version == 0 || intent.previousVersion >= intent.version ||
-            intent.pathCrc != computeCrc32(reinterpret_cast<const uint8_t*>(path.c_str()), path.length()) ||
-            intent.recordCrc != computeCrc32(reinterpret_cast<const uint8_t*>(&intent), 28u)) return false;
+            intent.pathCrc != profileStorageCrc32(reinterpret_cast<const uint8_t*>(path.c_str()), path.length()) ||
+            intent.recordCrc != profileStorageCrc32(reinterpret_cast<const uint8_t*>(&intent), 28u)) return false;
         record.intent = intent;
         record.present = true;
         record.committed = std::strcmp(suffix, ".savecommitted") == 0;
@@ -906,8 +923,8 @@ bool writeProfileSaveIntent(fs::FS& filesystem, const String& path, const Profil
     intent.previousVersion = previous.version;
     intent.version = replacement.version;
     intent.contentCrc = contentCrc;
-    intent.pathCrc = computeCrc32(reinterpret_cast<const uint8_t*>(path.c_str()), path.length());
-    intent.recordCrc = computeCrc32(reinterpret_cast<const uint8_t*>(&intent), 28u);
+    intent.pathCrc = profileStorageCrc32(reinterpret_cast<const uint8_t*>(path.c_str()), path.length());
+    intent.recordCrc = profileStorageCrc32(reinterpret_cast<const uint8_t*>(&intent), 28u);
     String staged, pending;
     if (!appendPathSuffixChecked(path, ".saveintent.tmp", staged) ||
         !appendPathSuffixChecked(path, ".savepending", pending)) return false;
@@ -2392,7 +2409,7 @@ ProfileOperationResult V1ProfileManager::loadProfileUnlocked(const String& name,
     }
     profile = std::move(*parsedProfile);
     if (editRevision) {
-        *editRevision = profileEditRevision(syncState.version, computeCrc32(fileContent.data(), fileSize));
+        *editRevision = profileEditRevision(syncState.version, profileStorageCrc32(fileContent.data(), fileSize));
     }
     Serial.printf("[V1Profiles] LOAD success name='%s' path='%s'\n", name.c_str(), path.c_str());
     return profileResult(ProfileStorageStatus::Success);
@@ -2627,7 +2644,7 @@ ProfileSaveResult V1ProfileManager::saveProfileUnlocked(const V1Profile& profile
     doc["detectorCrc32"] = detectorCrc;
 
     appendProfileSettings(doc.as<JsonObject>(), s);
-    const uint32_t crc = computeCrc32(s.bytes, sizeof(s.bytes));
+    const uint32_t crc = profileStorageCrc32(s.bytes, sizeof(s.bytes));
     doc["crc32"] = crc;
 
     uint32_t profileCrc = 0;

@@ -1,4 +1,5 @@
 #include "v1_settings_operation.h"
+#include "ieee_crc32.h"
 
 #include <Preferences.h>
 #include <nvs.h>
@@ -50,17 +51,6 @@ struct V1SettingsOperationStore::Record {
     uint32_t crc32 = 0;
 };
 
-uint32_t V1SettingsOperationStore::calculateCrc(const uint8_t* data, size_t length) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t index = 0; index < length; ++index) {
-        crc ^= data[index];
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1u) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
-        }
-    }
-    return crc ^ 0xFFFFFFFFu;
-}
-
 bool V1SettingsOperationStore::isCanonicalAddress(const char* address) {
     if (!address || std::strlen(address) != 17u) return false;
     for (size_t index = 0; index < 17u; ++index) {
@@ -101,7 +91,7 @@ bool V1SettingsOperationStore::nextOperationId(uint32_t current, uint32_t& next)
 }
 
 bool V1SettingsOperationStore::decodeRecord(const Record& record, Snapshot& snapshot) {
-    const uint32_t crc = calculateCrc(reinterpret_cast<const uint8_t*>(&record), offsetof(Record, crc32));
+    const uint32_t crc = computeCrc32(reinterpret_cast<const uint8_t*>(&record), offsetof(Record, crc32));
     if (record.magic != kMagic || record.version != kVersion || record.crc32 != crc ||
         record.operationId == 0 || record.targetAddress[17] != '\0' ||
         !isCanonicalAddress(record.targetAddress) ||
@@ -252,7 +242,7 @@ V1SettingsOperationStore::Record V1SettingsOperationStore::encodeRecord(const Sn
         record.componentOutcomes[index] = static_cast<uint8_t>(snapshot.components[index].outcome);
         record.componentReasons[index] = static_cast<uint8_t>(snapshot.components[index].reason);
     }
-    record.crc32 = calculateCrc(reinterpret_cast<const uint8_t*>(&record), offsetof(Record, crc32));
+    record.crc32 = computeCrc32(reinterpret_cast<const uint8_t*>(&record), offsetof(Record, crc32));
     return record;
 }
 

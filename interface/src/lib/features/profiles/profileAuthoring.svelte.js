@@ -180,10 +180,6 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
     let nextIdentity = 0;
     let disposed = false;
 
-    function publish(message) {
-        if (!disposed) onMessage(message);
-    }
-
     function begin(source, kind, suggestedName = '', values = source) {
         acceptedProfile = source;
         draft = {
@@ -206,7 +202,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
 
     function openNamingDialog() {
         namingDialog = {
-            id: ++nextIdentity,
+            message: null,
             name: draft?.suggestedName || acceptedProfile?.name || '',
             description: draft?.description ?? acceptedProfile?.description ?? ''
         };
@@ -224,18 +220,26 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
         return true;
     }
 
-    function retireEditRevision(source, text) {
-        if (acceptedProfile === source) source.editRevision = null;
-        publish({ type: 'error', text });
-    }
-
     async function save(intent, profiles, blocked) {
         if (submitted || blocked || disposed) return;
         const creating = intent === 'create';
-        const dialog = namingDialog;
+        const dialog = creating ? namingDialog : null;
         const editor = draft;
         const exactCapture = creating && editor?.kind === 'fresh-capture';
         const source = editor?.source || acceptedProfile;
+
+        function publish(message) {
+            if (disposed) return;
+            // A late response belongs to the submitting dialog, never a replacement.
+            if (dialog && dialog === namingDialog) dialog.message = message;
+            else onMessage(message);
+        }
+
+        function retireEditRevision(text) {
+            if (acceptedProfile === source) source.editRevision = null;
+            publish({ type: 'error', text });
+        }
+
         let name = source?.name;
         if (creating) {
             if (!dialog) return;
@@ -271,7 +275,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             savedInTheBox: cloneInTheBoxSettings(inTheBox)
         };
         const submission = {
-            name, intent, source, editorId: editor?.id, dialogId: dialog?.id,
+            name, intent, source, editorId: editor?.id,
             descriptionAtStart: editor?.description,
             profile: {
                 ...source, draft: false, name, description: prepared.description,
@@ -281,6 +285,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             }
         };
         submitted = submission;
+        if (dialog) dialog.message = null;
         if (!creating) publish({ type: 'info', text: `Saving ${name}...` });
         try {
             const response = await postProfileSave(name, prepared, {
@@ -291,7 +296,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 if (response.unconfirmed) {
                     publish({ type: 'warning', text: 'Could not confirm the new profile. Check Saved Profiles before retrying.' });
                 } else if (response.changed) {
-                    retireEditRevision(source, 'The saved profile changed. Reopen it to review the current settings.');
+                    retireEditRevision('The saved profile changed. Reopen it to review the current settings.');
                 } else {
                     publish({ type: 'error', text: `Failed to save: ${response.error}` });
                 }
@@ -343,8 +348,8 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
                 }
             }
             if (sameEditor && !verificationWarning) {
-                const dialogUnchanged = !creating || (namingDialog?.id === submission.dialogId &&
-                    namingDialog.name.trim() === name && namingDialog.description.trim() === payload.description);
+                const dialogUnchanged = !creating || (namingDialog === dialog &&
+                    dialog.name.trim() === name && dialog.description.trim() === payload.description);
                 const settingsUnchanged = !draft || (creating
                     ? exactCapture
                         || JSON.stringify(toApiSettings(draft.settings)) === JSON.stringify(payload.settings)
@@ -363,7 +368,7 @@ export function createProfileAuthoring({ onSaved, onMessage }) {
             return !verificationWarning;
         } catch {
             if (!disposed && !creating) {
-                retireEditRevision(source, 'The save result is unknown. Reopen the saved profile to review the current settings.');
+                retireEditRevision('The save result is unknown. Reopen the saved profile to review the current settings.');
             } else {
                 publish({ type: 'error', text: 'Connection error' });
             }

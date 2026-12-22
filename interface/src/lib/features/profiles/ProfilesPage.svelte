@@ -35,8 +35,6 @@
     let captureResultBusy = $state(false);
     let captureResultFailed = $state(false);
     let captureResultGeneration = 0;
-    const captureSaveError = $derived(authoring.draft?.kind === 'fresh-capture' &&
-        authoring.namingDialog && message?.type === 'error' ? message : null);
     let factoryConfirmation = $state('');
     const PROFILE_LOAD_ERROR_TEXT = 'Failed to load profiles';
     let operationTracker;
@@ -431,7 +429,7 @@
         </div>
     </PageHeader>
 
-    {#if !captureSaveError}<StatusAlert {message} />{/if}
+    <StatusAlert {message} />
 
     {#if unresolvedDeletion}
         <div class="surface-note" role="status">
@@ -468,14 +466,17 @@
         />
     {/if}
 
-    <ProfileSaveDialog
-        dialog={authoring.namingDialog}
-        error={captureSaveError}
-        savingProfile={authoring.savingProfile}
-        {mutationBusy}
-        oncancel={authoring.closeNamingDialog}
-        onsave={() => trackDeviceSettingsSave(authoring.saveNewName(profiles, mutationBusy))}
-    />
+    {#if authoring.namingDialog}
+        <ProfileSaveDialog
+            bind:name={authoring.namingDialog.name}
+            bind:description={authoring.namingDialog.description}
+            message={authoring.namingDialog.message}
+            savingProfile={authoring.savingProfile}
+            {mutationBusy}
+            oncancel={authoring.closeNamingDialog}
+            onsave={() => trackDeviceSettingsSave(authoring.saveNewName(profiles, mutationBusy))}
+        />
+    {/if}
 
     <ProfileSavedListCard
         {loading}

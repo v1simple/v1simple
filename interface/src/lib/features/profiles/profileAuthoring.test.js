@@ -133,7 +133,7 @@ describe('profile authoring submitted contents and completion policies', () => {
         expect(state.owner.namingDialog).toBe(live.dialog);
     });
 
-    it('does not close a reopened dialog with identical text after the old dialog saves', async () => {
+    it('keeps a reopened dialog with identical text separate from the previous save result', async () => {
         const state = pendingSave();
         const promise = submit(state, true);
         state.owner.closeNamingDialog();
@@ -143,6 +143,8 @@ describe('profile authoring submitted contents and completion policies', () => {
         state.resolve(acknowledged());
         await promise;
         expect(state.owner.namingDialog).toBe(dialog);
+        expect(dialog.message).toBeNull();
+        expect(state.onMessage).toHaveBeenCalledWith({ type: 'success', text: 'Profile "Unique" saved' });
         expect(state.owner.draft).not.toBeNull();
     });
 

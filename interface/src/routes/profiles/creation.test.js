@@ -66,8 +66,8 @@ describe('profile creation never replaces a saved profile', () => {
             try {
                 await screen.findByText(existingName, { exact: true });
                 await newDraft();
-                await submitName(name);
-                await screen.findByText('Profile name collides with an existing profile');
+                const dialog = await submitName(name);
+                await within(dialog).findByText('Profile name collides with an existing profile');
                 expectDraft(name);
                 expect(mutations(fetchMock)).toEqual([]);
                 expect(screen.getByText(existingName, { exact: true })).toBeInTheDocument();
@@ -104,8 +104,8 @@ describe('profile creation never replaces a saved profile', () => {
             const { unmount } = render(Page);
             try {
                 await newDraft();
-                await submitName(existingName);
-                await screen.findByText('Failed to save: Profile already exists');
+                const dialog = await submitName(existingName);
+                await within(dialog).findByText('Failed to save: Profile already exists');
                 expectDraft(existingName);
                 expect(sent).toHaveLength(1);
                 expect(sent[0]).toMatchObject({
@@ -209,19 +209,23 @@ describe('profile creation never replaces a saved profile', () => {
         }
     );
 
-    it.each(['rejected', 'disconnected'])('keeps a %s creation draft without retrying its write', async (failure) => {
+    it.each([
+        ['rejected', 'Failed to save: Profile storage unavailable'],
+        ['disconnected', 'Connection error'],
+        ['unconfirmed', 'Could not confirm the new profile. Check Saved Profiles before retrying.']
+    ])('keeps the draft without an automatic retry when creation is %s', async (failure, message) => {
         let saved;
         const fetchMock = installPage([{ method: 'POST', match: '/api/v1/profile', respond: ({ init }) => {
             saved = JSON.parse(init.body);
             if (failure === 'disconnected') throw new Error('Disconnected');
+            if (failure === 'unconfirmed') return jsonResponse({});
             return jsonResponse({ error: 'Profile storage unavailable' }, 500);
         } }]);
         const { unmount } = render(Page);
         try {
             await newDraft();
-            await submitName('Separate Profile');
-            await screen.findByText(failure === 'disconnected'
-                ? 'Connection error' : 'Failed to save: Profile storage unavailable');
+            const dialog = await submitName('Separate Profile');
+            await within(dialog).findByText(message);
             expectDraft('Separate Profile');
             expect(saved).toMatchObject({ name: 'Separate Profile', createOnly: true, settings: { xBand: false } });
             expect(mutations(fetchMock).map(([url]) => url)).toEqual(['/api/v1/profile']);

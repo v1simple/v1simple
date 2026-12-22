@@ -104,7 +104,7 @@ bool TouchUiModule::process(unsigned long nowMs, bool bootPressed) {
         const bool touched = handleSliderTouch(nowMs);
         if (sliderRedrawPending_ && (nowMs - lastSliderRedrawMs_) >= SLIDER_REDRAW_MIN_MS) {
             const auto inputs = presentation_->captureForPaint();
-            display_->updateSettingsSliders(inputs.context(), brightnessAdjustValue_, volumeAdjustValue_, activeSlider_);
+            display_->updateSettingsSliders(inputs.context(), brightnessAdjustValue_, volumeAdjustValue_);
             lastSliderRedrawMs_ = nowMs;
             sliderRedrawPending_ = false;
         }
@@ -199,7 +199,6 @@ void TouchUiModule::enterAdjustMode() {
     volumeAdjustValue_ = settings_->localSliderVoiceVolume();
     brightnessEdited_ = false;
     volumeEdited_ = false;
-    activeSlider_ = 0;
     lastVolumeChangeMs_.reset();
     sliderRedrawPending_ = false;
     {
@@ -245,13 +244,12 @@ bool TouchUiModule::handleSliderTouch(unsigned long nowMs) {
     const int sliderX = 40;
     const int sliderWidth = SCREEN_WIDTH - 80;
 
-    int touchedSlider = display_->getActiveSliderFromTouch(touchY);
+    const int touchedSlider = display_->getActiveSliderFromTouch(touchY);
     if (touchedSlider < 0 || touchX < sliderX || touchX > sliderX + sliderWidth) {
         return touchStarted; // Preserve the test-voice debounce's tap boundary.
     }
 
-    activeSlider_ = touchedSlider;
-    if (activeSlider_ == 0) {
+    if (touchedSlider == 0) {
         int newLevel = 255 - (((touchX - sliderX) * 175) / sliderWidth);
         if (newLevel < 80)
             newLevel = 80;
@@ -262,7 +260,7 @@ bool TouchUiModule::handleSliderTouch(unsigned long nowMs) {
             brightnessAdjustValue_ = newLevel;
             sliderRedrawPending_ = true;
         }
-    } else if (activeSlider_ == 1) {
+    } else if (touchedSlider == 1) {
         int newVolume = 100 - (((touchX - sliderX) * 100) / sliderWidth);
         if (newVolume < 0)
             newVolume = 0;

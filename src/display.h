@@ -74,7 +74,7 @@ class V1Display {
 
     // Settings adjustment overlay (brightness + voice volume)
     void showSettingsSliders(const DisplayPaintContext& context, uint8_t brightnessLevel, uint8_t volumeLevel);
-    void updateSettingsSliders(const DisplayPaintContext& context, uint8_t brightnessLevel, uint8_t volumeLevel, int activeSlider);
+    void updateSettingsSliders(const DisplayPaintContext& context, uint8_t brightnessLevel, uint8_t volumeLevel);
     void hideBrightnessSlider(const DisplayPaintContext& context); // Caller restores the normal display after clearing.
     int getActiveSliderFromTouch(int16_t touchY); // Returns 0=brightness, 1=volume, -1=none
 
@@ -107,6 +107,7 @@ class V1Display {
     static DisplayLayout::DisplayRect arrowBoundingRect(bool raisedLayout);
 
   private:
+    void observeProxyConnection(bool connected);
     ResolvedPaintStatus resolvePaintStatus(const DisplayPaintContext& context, const RenderFrame* frame);
     void setAlpLaserEvent(const AlpLaserEvent& event);
     void update(const ResolvedPaintStatus& paint, const DisplayState& state);
@@ -125,8 +126,6 @@ class V1Display {
     void showBootSplash(const ResolvedPaintStatus& paint);
     void showShutdown(const ResolvedPaintStatus& paint);
     void showLowBattery(const ResolvedPaintStatus& paint);
-    void showSettingsSliders(const ResolvedPaintStatus& paint, uint8_t brightnessLevel, uint8_t volumeLevel);
-    void updateSettingsSliders(const ResolvedPaintStatus& paint, uint8_t brightnessLevel, uint8_t volumeLevel, int activeSlider);
     void drawProfileIndicator(const ResolvedPaintStatus& paint);
     void drawBatteryIndicator(const ResolvedPaintStatus& paint);
     void drawWiFiIndicator(const ResolvedPaintStatus& paint);

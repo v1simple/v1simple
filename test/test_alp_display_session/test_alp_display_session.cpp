@@ -140,7 +140,7 @@ void test_same_session_unknown_update_keeps_identified_gun() {
 
 void test_identified_teardown_keeps_gun_in_persisted_tail_then_clears() {
     AlpDisplayRuntime runtime;
-    runtime.settings.alpAlertPersistSec = 3;
+    runtime.settings.mutableSettings().alpAlertPersistSec = 3;
     runtime.identifyThenTeardown();
     runtime.feed(5251, 0xB0, 0x03, 0);
     TEST_ASSERT_FALSE(runtime.alp.currentEvent().active);
@@ -165,7 +165,7 @@ static void processUnknownDeploymentBatch(AlpDisplayRuntime& runtime, uint32_t n
 
 void test_batched_unknown_deployment_retains_eligible_event_until_original_expiry() {
     AlpDisplayRuntime runtime;
-    runtime.settings.alpAlertPersistSec = 3;
+    runtime.settings.mutableSettings().alpAlertPersistSec = 3;
     runtime.feed(9000, 0xB0, 0x03, 0);
     processUnknownDeploymentBatch(runtime, 10000);
     presentParsedFrame(runtime.pipeline, 12000);
@@ -182,7 +182,7 @@ void test_batched_unknown_deployment_retains_eligible_event_until_original_expir
 
 void test_batched_alp_event_cannot_be_renewed_after_expiry_or_runtime_reset() {
     AlpDisplayRuntime runtime;
-    runtime.settings.alpAlertPersistSec = 3;
+    runtime.settings.mutableSettings().alpAlertPersistSec = 3;
     runtime.feed(9000, 0xB0, 0x03, 0);
     processUnknownDeploymentBatch(runtime, 10000);
     presentParsedFrame(runtime.pipeline, 13000);
@@ -194,14 +194,14 @@ void test_batched_alp_event_cannot_be_renewed_after_expiry_or_runtime_reset() {
 
 void test_batched_alp_persistence_respects_zero_setting_and_warmup_admission() {
     AlpDisplayRuntime runtime;
-    runtime.settings.alpAlertPersistSec = 0;
+    runtime.settings.mutableSettings().alpAlertPersistSec = 0;
     runtime.feed(9000, 0xB0, 0x03, 0);
     processUnknownDeploymentBatch(runtime, 10000);
     presentParsedFrame(runtime.pipeline, 10000);
     TEST_ASSERT_EQUAL(RenderFramePrimaryKind::IDLE, renderedFrame.primaryKind);
 
     AlpDisplayRuntime warmupRuntime;
-    warmupRuntime.settings.alpAlertPersistSec = 3;
+    warmupRuntime.settings.mutableSettings().alpAlertPersistSec = 3;
     // An unconfirmed detection before any heartbeat is deliberate warm-up.
     const uint8_t warmup[] = {0x98, 0x02, 0x00, 0x1A, 0xD0, 0x00, 0xFD, 0x4D};
     warmupRuntime.alp.testInjectBytes(warmup, sizeof(warmup));
@@ -214,7 +214,7 @@ void test_batched_alp_persistence_respects_zero_setting_and_warmup_admission() {
 
 void test_batched_alp_persistence_keeps_identity_when_new_session_opens() {
     AlpDisplayRuntime runtime;
-    runtime.settings.alpAlertPersistSec = 3;
+    runtime.settings.mutableSettings().alpAlertPersistSec = 3;
     runtime.feed(9000, 0xB0, 0x03, 0);
     processUnknownDeploymentBatch(runtime, 10000);
     presentParsedFrame(runtime.pipeline, 10000);
@@ -230,7 +230,7 @@ void test_batched_alp_persistence_keeps_identity_when_new_session_opens() {
 void test_batched_alp_close_at_zero_and_rollover_keep_source_age() {
     for (uint32_t closedAt : {uint32_t{0}, UINT32_MAX - 999u}) {
         AlpDisplayRuntime runtime;
-        runtime.settings.alpAlertPersistSec = 3;
+        runtime.settings.mutableSettings().alpAlertPersistSec = 3;
         runtime.feed(closedAt - 100u, 0xB0, 0x03, 0);
         processUnknownDeploymentBatch(runtime, closedAt);
         presentParsedFrame(runtime.pipeline, closedAt + 2999u);

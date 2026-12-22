@@ -290,8 +290,8 @@ void assertPriorityArrowPresentation(bool priorityOnly, Direction transmittedArr
     // Select a nondefault slot with an opposing inactive-slot policy. The main
     // display must follow the user's active slot while retaining the rear X card.
     settings.mutableSettings().activeSlot = 1;
-    settings.slotPriorityArrowOnly[0] = !priorityOnly;
-    settings.slotPriorityArrowOnly[1] = priorityOnly;
+    settings.mutableSettings().slot0PriorityArrow = !priorityOnly;
+    settings.mutableSettings().slot1PriorityArrow = priorityOnly;
     RenderFrame frame;
     frame.primaryKind = RenderFramePrimaryKind::V1_LIVE;
     frame.v1Priority = AlertData::create(BAND_K, DIR_FRONT, 4, 0, 24150, true, true);
@@ -333,7 +333,7 @@ void setUp() {
     mockMillis = mockMicros = 1000;
     settings = SettingsManager{};
     stealthDrawCalls = 0;
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     display.~V1Display();
     new (&display) V1Display();
     display.setTestCanvas(new RecordingCanvas());
@@ -455,7 +455,7 @@ void test_live_alp_owns_primary_direction_while_v1_radar_keeps_card_direction_ge
 // The claim here stops at the complete source paint/flush boundary; it does
 // not attribute mixed optical observations to firmware, panel or camera.
 void test_front_to_side_replaces_outgoing_active_paint_before_full_flush() {
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
     const auto front = AlertData::create(BAND_K, DIR_FRONT, 3, 0, 24150, true, true);
     const auto side = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24150, true, true);
     showLive(front, nullptr, 4);
@@ -500,7 +500,7 @@ void test_front_to_side_replaces_outgoing_active_paint_before_full_flush() {
 }
 
 void test_ka_to_x_replaces_outgoing_active_band_before_full_flush() {
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
     const auto ka = AlertData::create(BAND_KA, DIR_SIDE, 4, 0, 34700, true, true);
     const auto x = AlertData::create(BAND_X, DIR_FRONT, 2, 0, 10525, true, true);
     showLive(ka, nullptr, 5);
@@ -760,7 +760,7 @@ struct CounterBlinkRuntime {
     DisplayOrchestrationModule orchestration;
 
     CounterBlinkRuntime() {
-        settings.slotAlertPersistSec[0] = 0;
+        settings.mutableSettings().slot0AlertPersist = 0;
         DisplayPipelineDependencies dependencies;
         dependencies.displayMode = &mode;
         dependencies.display = &display;
@@ -971,7 +971,7 @@ void assertCounterBlinkCycle(CounterBlinkRuntime& runtime, const char* on) {
 
 void test_v1_persisted_alert_expires_without_another_detector_packet() {
     CounterBlinkRuntime runtime;
-    settings.slotAlertPersistSec[0] = 3;
+    settings.mutableSettings().slot0AlertPersist = 3;
     runtime.displayFrame(0x38, 0x38, 0, 0, 0, 9000);
     runtime.feed(PACKET_ID_ALERT_DATA, {0x11, 0x5E, 0x56, 0xA0, 0x00, 0x24, 0x80}, 10000);
     runtime.displayFrame(0x06, 0x06, 0, 0x24, 0x24, 10000);
@@ -997,7 +997,7 @@ void test_v1_persisted_alert_expires_without_another_detector_packet() {
 
 void test_v1_persisted_alert_expiry_restores_stealth_owner() {
     CounterBlinkRuntime runtime;
-    settings.slotAlertPersistSec[0] = 3;
+    settings.mutableSettings().slot0AlertPersist = 3;
     settings.mutableSettings().stealthEnabled = true;
     runtime.displayFrame(0x38, 0x38, 0, 0, 0, 9000);
     TEST_ASSERT_TRUE(display.isStealthScreen());
@@ -1025,7 +1025,7 @@ void showSecondaryThenHold(CounterBlinkRuntime& runtime, uint32_t lastSeen = 100
 
 void test_secondary_card_expires_without_packets_while_primary_stays_steady() {
     CounterBlinkRuntime runtime;
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     showSecondaryThenHold(runtime);
     TEST_ASSERT_TRUE(display.ut_elementCaches().cards.lastDrawnPositions[0].isGraced);
     clearObservations();
@@ -1056,7 +1056,7 @@ void test_secondary_card_expires_without_packets_while_primary_stays_steady() {
 
 void test_secondary_card_expiry_waits_for_existing_presentation_gates() {
     CounterBlinkRuntime runtime;
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     showSecondaryThenHold(runtime);
     clearObservations();
     DisplayOrchestrationRefreshContext context;
@@ -1094,7 +1094,7 @@ void test_secondary_card_expiry_handles_wrapped_and_zero_deadlines() {
     for (uint32_t lastSeen : {UINT32_MAX - 2000, UINT32_MAX - 1000}) {
         setUp();
         CounterBlinkRuntime runtime;
-        settings.slotAlertPersistSec[0] = 2;
+        settings.mutableSettings().slot0AlertPersist = 2;
         showSecondaryThenHold(runtime, lastSeen);
         TEST_ASSERT_TRUE(display.ut_elementCaches().cards.lastDrawnPositions[0].isGraced);
         const uint32_t deadline = lastSeen + 2001;
@@ -1109,7 +1109,7 @@ void test_secondary_card_expiry_handles_wrapped_and_zero_deadlines() {
 
 void test_stealth_transition_cancels_expiry_of_an_alp_owned_v1_card() {
     CounterBlinkRuntime runtime;
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     settings.mutableSettings().stealthEnabled = true;
     runtime.alp.testSetEnabled(true);
     runtime.alp.testSetState(AlpState::ALERT_ACTIVE);
@@ -1183,7 +1183,7 @@ void test_live_counter_paints_raw_symbol_and_dot_through_blink_cycle() {
 
 void test_two_spec_alert_rows_reach_primary_and_secondary_direction_geometry() {
     CounterBlinkRuntime runtime;
-    settings.slotPriorityArrowOnly[0] = true;
+    settings.mutableSettings().slot0PriorityArrow = true;
 
     // ESP Spec alert rows, one-based index/count: priority Ka/front at
     // 34.700 GHz, followed by K/rear at 24.150 GHz.
@@ -1231,7 +1231,7 @@ void test_two_spec_alert_rows_reach_primary_and_secondary_direction_geometry() {
 
 void test_changed_spec_priority_swaps_primary_and_card_without_stale_geometry() {
     CounterBlinkRuntime runtime;
-    settings.slotPriorityArrowOnly[0] = true;
+    settings.mutableSettings().slot0PriorityArrow = true;
     runtime.feed(PACKET_ID_ALERT_DATA, {0x12, 0x87, 0x8C, 0xAC, 0x00, 0x22, 0x80});
     runtime.feed(PACKET_ID_ALERT_DATA, {0x22, 0x5E, 0x56, 0x00, 0xB8, 0x84, 0x00});
     runtime.displayFrame(0x5B, 0x5B, 0x00, 0xA6, 0xA6);
@@ -1314,7 +1314,7 @@ void test_ble_lamp_clear_and_gapped_table_reach_live_indicators() {
     TEST_ASSERT_EQUAL_UINT32(0, lastFrequencyMHz);
     TEST_ASSERT_EQUAL_INT(0, indicators.cards.lastDrawnCount);
 
-    settings.slotAlertPersistSec[0] = 3;
+    settings.mutableSettings().slot0AlertPersist = 3;
     enqueue(7, PACKET_ID_ALERT_DATA, {0x11, 0x87, 0x8C, 0xAC, 0, 0x22, 0x80});
     paint();
     TEST_ASSERT_EQUAL(DisplayMode::LIVE, runtime.mode);
@@ -1340,7 +1340,7 @@ void test_display_radar_without_detail_paints_in_both_screen_modes_and_restores_
         setUp();
         CounterBlinkRuntime runtime;
         settings.settings.stealthEnabled = quietScreen;
-        settings.slotPriorityArrowOnly[0] = true;
+        settings.mutableSettings().slot0PriorityArrow = true;
         runtime.displayFrame(0x77, 0x77, 0, 0, 0, 9900);
         TEST_ASSERT_EQUAL(quietScreen, display.isStealthScreen());
 

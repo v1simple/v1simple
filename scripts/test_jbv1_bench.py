@@ -1384,6 +1384,9 @@ class ModeRoundTripTests(unittest.TestCase):
         evidence = list(self.evidence())
         evidence[2][0]["payloadHex"] = "03"
         self.assertEqual(self.grade(evidence)["result"], "FAIL")
+        evidence = self.evidence()
+        evidence[2][0]["modelState"]["mode"] = float(0x77)
+        self.assertEqual(self.grade(evidence)["result"], "FAIL")
         evidence = list(self.evidence())
         raw = bytearray.fromhex(evidence[2][1]["payloadHex"])
         raw[11] = 0x0C
@@ -1436,10 +1439,13 @@ class AppMuteRoundTripTests(unittest.TestCase):
             self.assertEqual(self.grade(self.evidence(muted), muted)["result"], "PASS")
 
     def test_wrong_saved_volume_or_current_volume_fails(self):
-        for key, value in (("savedMainVolume", 0), ("mainVolume", 4)):
-            evidence = list(self.evidence())
-            evidence[2][0]["modelState"][key] = value
-            self.assertEqual(self.grade(evidence)["result"], "FAIL")
+        for key, value in (("savedMainVolume", 0), ("mainVolume", 4),
+                           ("mainVolume", False), ("mutedVolume", False),
+                           ("savedMainVolume", 4.0), ("savedMutedVolume", False)):
+            with self.subTest(key=key, value=value):
+                evidence = self.evidence()
+                evidence[2][0]["modelState"][key] = value
+                self.assertEqual(self.grade(evidence)["result"], "FAIL")
 
     def test_missing_feedback_or_semantic_flag_cannot_pass(self):
         evidence = list(self.evidence())

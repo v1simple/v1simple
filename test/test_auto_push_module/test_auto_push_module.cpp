@@ -301,8 +301,9 @@ void at(unsigned long now) {
 }
 
 void configureProfile(const std::array<uint8_t, 6>& desired = {{0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}}) {
-    settings.settings.autoPushProfileSchemaVersion = V1_PROFILE_SCHEMA_VERSION;
-    settings.slotConfigs[0].profileName = "ROAD";
+    auto& config = settings.mutableSettings();
+    config.autoPushProfileSchemaVersion = V1_PROFILE_SCHEMA_VERSION;
+    config.autoPushSlotView(0).config.profileName = "ROAD";
     profiles.loadProfileSuccess = true;
     profiles.nextLoadStatus = ProfileStorageStatus::NotFound;
     profiles.loadableProfileName = "ROAD";
@@ -317,6 +318,13 @@ void configureProfile(const std::array<uint8_t, 6>& desired = {{0xFE, 0xFF, 0xFF
     detector.volumePolicy = V1VolumePolicy::Temporary;
     detector.mainVolume = 7;
     detector.mutedVolume = 3;
+}
+
+void overrideSlotVolume(uint8_t main, uint8_t muted) {
+    auto slot = settings.mutableSettings().autoPushSlotView(0);
+    slot.volumeOverride = true;
+    slot.volume = main;
+    slot.muteVolume = muted;
 }
 
 V1DetectorSnapshot makeSnapshot(uint32_t version = 41039,
@@ -475,7 +483,7 @@ void tearDown() { protocolQueue.end(); }
 void test_queue_rejects_failed_active_slot_persistence_before_operation_or_detector_write() {
     configureProfile();
     settings.settings.activeSlot = 0;
-    settings.slotConfigs[1].profileName = "ROAD";
+    settings.mutableSettings().autoPushSlotView(1).config.profileName = "ROAD";
     stageSnapshot(makeSnapshot());
     settings.setActiveSlotSuccess = false;
 
@@ -506,7 +514,7 @@ void test_queue_stages_every_owned_string_and_definition_capacity_before_activat
         setUp();
         configureProfile();
         settings.settings.activeSlot = 0;
-        settings.slotConfigs[1].profileName = "ROAD";
+        settings.mutableSettings().autoPushSlotView(1).config.profileName = "ROAD";
         profiles.loadableProfile.description = "A description that requires owned storage";
         stageSnapshot(makeSnapshot());
         g_autoPushAdmissionFailurePointForTest = failure;
@@ -535,7 +543,7 @@ void test_queue_secures_maximum_v3_profile_before_activation_and_preserves_legac
         maximumDescription += 'D';
     }
     settings.settings.activeSlot = 0;
-    settings.slotConfigs[1].profileName = maximumName;
+    settings.mutableSettings().autoPushSlotView(1).config.profileName = maximumName;
     profiles.loadableProfileName = maximumName;
     profiles.loadableProfile.name = maximumName;
     profiles.loadableProfile.description = maximumDescription;
@@ -559,7 +567,7 @@ void test_queue_secures_maximum_v3_profile_before_activation_and_preserves_legac
     configureProfile();
     settings.settings.autoPushProfileSchemaVersion = 0;
     settings.settings.activeSlot = 0;
-    settings.slotConfigs[1].profileName = "ROAD";
+    settings.mutableSettings().autoPushSlotView(1).config.profileName = "ROAD";
     profiles.loadableProfile.description = "Legacy load still stages before activation";
     stageSnapshot(makeSnapshot());
     g_autoPushAdmissionFailurePointForTest =
@@ -630,11 +638,9 @@ void test_all_noop_components_are_proven_unchanged_without_writes() {
 
 void test_slot_modifiers_win_over_profile_without_changing_direct_profile_apply() {
     configureProfile();
-    settings.slotDarkModeOverrides[0] = true;
-    settings.slotDarkModes[0] = false;
-    settings.slotVolumeOverrides[0] = true;
-    settings.slotVolumes[0] = 8;
-    settings.slotMuteVolumes[0] = 2;
+    settings.mutableSettings().slot0DarkModeOverride = true;
+    settings.mutableSettings().slot0DarkMode = false;
+    overrideSlotVolume(8, 2);
     stageSnapshot(makeSnapshot());
     queueAndPreflight();
 
@@ -653,11 +659,9 @@ void test_slot_modifiers_win_over_profile_without_changing_direct_profile_apply(
 
     setUp();
     configureProfile();
-    settings.slotDarkModeOverrides[0] = true;
-    settings.slotDarkModes[0] = false;
-    settings.slotVolumeOverrides[0] = true;
-    settings.slotVolumes[0] = 8;
-    settings.slotMuteVolumes[0] = 2;
+    settings.mutableSettings().slot0DarkModeOverride = true;
+    settings.mutableSettings().slot0DarkMode = false;
+    overrideSlotVolume(8, 2);
     stageSnapshot(makeSnapshot());
     AutoPushModule::PushNowRequest direct;
     direct.slotIndex = 0;
@@ -679,9 +683,7 @@ void test_slot_modifiers_win_over_profile_without_changing_direct_profile_apply(
 void test_volume_modifier_is_dormant_when_profile_leaves_volume_unchanged() {
     configureProfile();
     profiles.loadableProfile.detector.volumePolicy = V1VolumePolicy::Unchanged;
-    settings.slotVolumeOverrides[0] = true;
-    settings.slotVolumes[0] = 8;
-    settings.slotMuteVolumes[0] = 2;
+    overrideSlotVolume(8, 2);
     stageSnapshot(makeSnapshot());
     queueAndPreflight();
 
@@ -694,9 +696,7 @@ void test_volume_modifier_is_dormant_when_profile_leaves_volume_unchanged() {
 void test_slot_volume_modifier_uses_profile_saved_policy() {
     configureProfile();
     profiles.loadableProfile.detector.volumePolicy = V1VolumePolicy::Saved;
-    settings.slotVolumeOverrides[0] = true;
-    settings.slotVolumes[0] = 8;
-    settings.slotMuteVolumes[0] = 2;
+    overrideSlotVolume(8, 2);
     stageSnapshot(makeSnapshot());
     queueAndPreflight();
 
@@ -2745,7 +2745,7 @@ void test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_all
     TEST_ASSERT_EQUAL_INT(originalProfile.detector.volumePolicy, profiles.loadableProfile.detector.volumePolicy);
     TEST_ASSERT_EQUAL_UINT8(originalProfile.detector.mainVolume, profiles.loadableProfile.detector.mainVolume);
     TEST_ASSERT_EQUAL_UINT8(originalProfile.detector.mutedVolume, profiles.loadableProfile.detector.mutedVolume);
-    TEST_ASSERT_EQUAL_STRING("ROAD", settings.slotConfigs[0].profileName.c_str());
+    TEST_ASSERT_EQUAL_STRING("ROAD", settings.getSlot(0).profileName.c_str());
 
     // Releasing the phone does not replay the refused operation. Only an
     // explicit new request with a current snapshot may start a local apply.

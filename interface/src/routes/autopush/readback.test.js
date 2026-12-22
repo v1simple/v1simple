@@ -176,7 +176,10 @@ describe('slot saved-state and editor authority', () => {
         const pendingSave = new Promise((resolve) => { finishSave = resolve; });
         installDevice([
             { method: 'GET', match: slotsUrl, respond: () => jsonResponse(stored) },
-            { method: 'GET', match: '/api/v1/profile?name=', respond: jsonResponse({ detector: { volume: { policy: 'temporary' } } }) },
+            { method: 'GET', match: '/api/v1/profile?name=', respond: ({ url }) => jsonResponse({
+                name: new URL(url, 'http://localhost').searchParams.get('name'),
+                detector: { volume: { policy: 'temporary' } }
+            }) },
             { method: 'POST', match: saveUrl, respond: ({ init }) => {
                 const fields = Object.fromEntries(init.body);
                 posts.push(fields);

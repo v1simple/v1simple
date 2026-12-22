@@ -521,7 +521,14 @@ def _bounds(value):
 
 
 def _same(actual, expected):
-    return type(actual) is type(expected) and actual == expected
+    # JSON booleans and floats can compare equal to integer detector fields.
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(_same(actual[key], value) for key, value in expected.items())
+    if isinstance(expected, (list, tuple)):
+        return len(actual) == len(expected) and all(_same(a, b) for a, b in zip(actual, expected))
+    return actual == expected
 
 
 def _event_time(event):
@@ -1061,7 +1068,7 @@ def grade_detector_mode(before, action, events, after, *, mode, deadline_ns, obs
     base["upstream_write"] = write
     command_value, glyph, bits = modes[mode]
     if (write.get("accepted") is not True or write.get("payloadHex") != f"{command_value:02X}"
-            or write.get("modelState", {}).get("mode") != glyph):
+            or not _same(write.get("modelState", {}).get("mode"), glyph)):
         return {**base, "result": "FAIL", "reason": "upstream detector rejected or applied the wrong mode"}
     feedback = display_feedback(events, after_ns=write["hostMonotonicNs"], before_ns=deadline_ns)
     feedback = [row for row in feedback if bytes.fromhex(row["event"]["payloadHex"])[11] & 0x0C == bits]
@@ -1099,9 +1106,9 @@ def grade_app_mute(before, action, events, after, *, muted, original_model, dead
     write = writes[-1]
     base["upstream_write"] = write
     model = write.get("modelState", {})
-    if (write.get("accepted") is not True or model.get("mainVolume") != expected_main
-            or model.get("mutedVolume") != expected_mute
-            or any(model.get(key) != original_model.get(key) for key in ("savedMainVolume", "savedMutedVolume"))):
+    if (write.get("accepted") is not True or not _same(model.get("mainVolume"), expected_main)
+            or not _same(model.get("mutedVolume"), expected_mute)
+            or any(not _same(model.get(key), original_model.get(key)) for key in ("savedMainVolume", "savedMutedVolume"))):
         return {**base, "result": "FAIL", "reason": "APP MUTED changed the wrong current or saved detector volume"}
     feedback = [row for row in display_feedback(events, after_ns=write["hostMonotonicNs"], before_ns=deadline_ns)
                 if row["main_volume"] == expected_main and row["mute_volume"] == expected_mute]

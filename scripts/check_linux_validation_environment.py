@@ -16,6 +16,7 @@ from pathlib import Path
 import check_esptool_version
 import check_platformio_core_version
 import host_tools
+from check_tracked_source_state import tracked_source_is_clean
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,23 +77,6 @@ def os_release(path: Path = Path("/etc/os-release")) -> tuple[str, str]:
     return values.get("ID", ""), values.get("VERSION_ID", "")
 
 
-def tracked_source_is_clean(root: Path) -> bool:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "diff",
-            "--quiet",
-            "--ignore-submodules=untracked",
-            "HEAD",
-            "--",
-        ],
-        check=False,
-    )
-    return result.returncode == 0
-
-
 def image_identity(environment: Mapping[str, str] = os.environ) -> str:
     explicit = environment.get("V1_CLEAN_LINUX_IMAGE", "")
     if explicit:
@@ -106,13 +90,14 @@ def image_identity(environment: Mapping[str, str] = os.environ) -> str:
 
 def collect_snapshot(profile_name: str, root: Path) -> EnvironmentSnapshot:
     os_id, os_version = os_release()
-    pio_raw = command_output(["pio", "--version"])
-    pio_version = first_version(pio_raw)
+    cli = check_platformio_core_version.parse_version(command_output(["pio", "--version"]))
     distribution = check_platformio_core_version.installed_pioarduino_version("pio")
-    if distribution is None:
-        pio_version = ""
-    else:
-        pio_version = check_platformio_core_version.format_version(distribution)
+    pio_version = host_tools.format_version(cli) if cli is not None and cli == distribution else ""
+    try:
+        source_clean = tracked_source_is_clean(root)
+    except (OSError, RuntimeError):
+        # Still write a failed manifest if Git cannot compare the checkout.
+        source_clean = False
 
     esptool_raw = command_output([sys.executable, "-m", "esptool", "version"])
     esptool = check_esptool_version.parse_version(esptool_raw)
@@ -120,7 +105,7 @@ def collect_snapshot(profile_name: str, root: Path) -> EnvironmentSnapshot:
     return EnvironmentSnapshot(
         profile=profile_name,
         source_commit=command_output(["git", "-C", str(root), "rev-parse", "HEAD"]),
-        source_clean=tracked_source_is_clean(root),
+        source_clean=source_clean,
         image_identity=image_identity(),
         os_id=os_id,
         os_version=os_version,

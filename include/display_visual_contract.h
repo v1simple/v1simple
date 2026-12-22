@@ -98,24 +98,4 @@ inline const char* bandCellLabel(uint8_t activeBandMask, int index) {
     return (index == 0) ? "L" : ((index == 1) ? "Ka" : ((index == 2) ? "K" : "X"));
 }
 
-inline const char* frequencyTextForAlert(Band band, uint32_t freqMHz, const char* alpGunAbbrev, char* buffer,
-                                         size_t bufferSize) {
-    if (alpGunAbbrev && alpGunAbbrev[0] != '\0') {
-        return alpGunAbbrev;
-    }
-    if (band == BAND_LASER) {
-        return "LASER";
-    }
-    if (freqMHz == 0) {
-        return "--.---";
-    }
-    if (!buffer || bufferSize == 0) {
-        return "";
-    }
-    const unsigned long whole = static_cast<unsigned long>(freqMHz / 1000u);
-    const unsigned long frac = static_cast<unsigned long>(freqMHz % 1000u);
-    std::snprintf(buffer, bufferSize, "%lu.%03lu", whole, frac);
-    return buffer;
-}
-
 } // namespace DisplayVisualContract

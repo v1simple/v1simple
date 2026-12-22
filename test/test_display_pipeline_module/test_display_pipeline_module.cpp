@@ -202,7 +202,7 @@ void test_handle_parsed_updates_resting_display_when_idle() {
 }
 
 void test_handle_parsed_prefers_persisted_alert_when_configured() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     // Establish the active persistence slot before preloading a previously
     // live alert; production clears persistence on slot changes.
     presentParsedFrame(module, 900);
@@ -222,7 +222,7 @@ void test_handle_parsed_prefers_persisted_alert_when_configured() {
 }
 
 void test_first_post_disconnect_display_frame_is_idle_not_stale_v1() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     parser.setAlerts({makeKAlert(24150)});
     alertPersistence.setPersistedAlert(makeKAlert(24150));
     alertPersistence.startPersistence(900);
@@ -309,7 +309,7 @@ void test_restore_current_owner_restores_live_display_when_alerts_present() {
 }
 
 void test_restore_current_owner_restores_v1_persisted_owner() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     presentParsedFrame(module, 900); // Establish the active persistence slot.
     alertPersistence.setPersistedAlert(makeKAlert());
     display.reset();
@@ -344,8 +344,8 @@ static void configureAlpActiveWithGun(AlpGunType gun,
 void test_v1_persistence_tracks_latest_priority_under_live_alp() {
     for (bool hadEarlierV1 : {true, false}) {
         setUp();
-        settings.slotAlertPersistSec[0] = 5;
-        settings.alpAlertPersistSec = 0;
+        settings.mutableSettings().slot0AlertPersist = 5;
+        settings.mutableSettings().alpAlertPersistSec = 0;
         if (hadEarlierV1) {
             parser.setAlerts({makeKAlert(24148)});
             presentParsedFrame(module, 1000);
@@ -372,8 +372,8 @@ void test_v1_persistence_tracks_latest_priority_under_live_alp() {
 }
 
 void test_new_v1_under_alp_restarts_hold_and_lightweight_refresh_expires_it() {
-    settings.slotAlertPersistSec[0] = 2;
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().slot0AlertPersist = 2;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     parser.setAlerts({makeKAlert(24148)});
     presentParsedFrame(module, 1000);
     parser.setAlerts({});
@@ -407,9 +407,9 @@ void test_new_v1_under_alp_restarts_hold_and_lightweight_refresh_expires_it() {
 void test_slot_change_under_alp_discards_old_v1_hold_and_keeps_current_live_v1() {
     for (bool v1StillLive : {false, true}) {
         setUp();
-        settings.slotAlertPersistSec[0] = 5;
-        settings.slotAlertPersistSec[1] = 5;
-        settings.alpAlertPersistSec = 0;
+        settings.mutableSettings().slot0AlertPersist = 5;
+        settings.mutableSettings().slot1AlertPersist = 5;
+        settings.mutableSettings().alpAlertPersistSec = 0;
         parser.setAlerts({makeKAlert(24148)});
         presentParsedFrame(module, 1000);
         configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::FRONT);
@@ -435,8 +435,8 @@ void test_slot_change_under_alp_discards_old_v1_hold_and_keeps_current_live_v1()
 }
 
 void test_live_alp_hides_duplicate_v1_laser_but_keeps_its_independent_hold() {
-    settings.slotAlertPersistSec[0] = 2;
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().slot0AlertPersist = 2;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     parser.setAlerts({makeKAlert(24148)});
     presentParsedFrame(module, 1000);
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::FRONT);
@@ -712,8 +712,8 @@ static void assertV1AlpOwnershipLifecycle(bool restoreOwner) {
         }
         TEST_ASSERT_TRUE(display.hasLastRenderFrame);
     };
-    settings.alpAlertPersistSec = 2;
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().alpAlertPersistSec = 2;
+    settings.mutableSettings().slot0AlertPersist = 0;
     parser.state.activeBands = BAND_LASER;
     parser.state.arrows = DIR_REAR;
     parser.state.muted = true;
@@ -804,7 +804,7 @@ void test_handle_parsed_clears_alp_projection_during_teardown_gap() {
 }
 
 void test_handle_parsed_keeps_alp_alert_live_until_normal_listening_heartbeat_returns() {
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::FRONT);
 
@@ -849,7 +849,7 @@ void test_handle_parsed_keeps_alp_alert_live_until_normal_listening_heartbeat_re
 }
 
 void test_handle_parsed_clears_stale_alp_presentation_after_listening_hold_dwell() {
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     configureAlpActiveWithGun(AlpGunType::MARKSMAN_ULTRALYTE,
                               AlpLaserDirection::REAR);
 
@@ -887,7 +887,7 @@ void test_handle_parsed_clears_stale_alp_presentation_after_listening_hold_dwell
 }
 
 void test_abnormal_listening_close_at_zero_keeps_one_second_hold() {
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::FRONT);
     presentParsedFrame(module, UINT32_MAX - 1u);
     alpModule.testSetLastHbByte1(0x06);
@@ -902,7 +902,7 @@ void test_abnormal_listening_close_at_zero_keeps_one_second_hold() {
 }
 
 void test_previous_alp_hold_cannot_hide_live_v1_after_an_unpainted_session() {
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::FRONT);
     presentParsedFrame(module, 100);
     alpModule.testSetState(AlpState::LISTENING, 200);
@@ -923,7 +923,7 @@ void test_previous_alp_hold_cannot_hide_live_v1_after_an_unpainted_session() {
 }
 
 void test_alp_hold_and_persistence_deadlines_each_request_one_refresh() {
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::MARKSMAN_ULTRALYTE,
                               AlpLaserDirection::REAR);
 
@@ -942,7 +942,7 @@ void test_alp_hold_and_persistence_deadlines_each_request_one_refresh() {
     TEST_ASSERT_FALSE(module.consumeAlpPresentationRefreshDue(1u));
 
     setUp();
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::MARKSMAN_ULTRALYTE, AlpLaserDirection::REAR);
     presentParsedFrame(module, 1000);
     alpModule.testSetState(AlpState::TEARDOWN, UINT32_MAX - 1999u);
@@ -986,7 +986,7 @@ void test_handle_parsed_preserves_best_known_alp_context_during_live_unknown_upd
 }
 
 void test_new_alp_session_does_not_inherit_identity_even_at_same_millis_tick() {
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     alpModule.testSetEnabled(true);
     alpModule.testSetState(AlpState::ALERT_ACTIVE, 1200);
     alpModule.testOpenSession(AlpGunType::PL3_PROLITE, false,
@@ -1013,7 +1013,7 @@ void test_new_alp_session_does_not_inherit_identity_even_at_same_millis_tick() {
 }
 
 void test_handle_parsed_clears_prior_alp_context_during_unknown_teardown() {
-    settings.alpAlertPersistSec = 0;
+    settings.mutableSettings().alpAlertPersistSec = 0;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::FRONT);
 
@@ -1074,7 +1074,7 @@ void test_restore_current_owner_synthesizes_laser_alert_when_alp_active() {
 }
 
 void test_restore_current_owner_restores_alp_persisted_owner() {
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE, AlpLaserDirection::REAR);
     presentParsedFrame(module, 1000);
 
@@ -1120,7 +1120,7 @@ void test_restore_current_owner_prioritizes_alp_laser_over_v1_radar() {
 
 void test_handle_parsed_keeps_latched_alp_event_within_persist_window() {
     // ALP uses its own persist window — not V1's per-slot alertPersistSec.
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::REAR);
 
@@ -1148,7 +1148,7 @@ void test_handle_parsed_keeps_latched_alp_event_within_persist_window() {
 }
 
 void test_handle_parsed_clears_latched_alp_event_after_persist_window() {
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::REAR);
 
@@ -1178,7 +1178,7 @@ void test_handle_parsed_clears_latched_alp_event_after_persist_window() {
 }
 
 void test_handle_parsed_does_not_restart_alp_persistence_window() {
-    settings.alpAlertPersistSec = 2;
+    settings.mutableSettings().alpAlertPersistSec = 2;
     configureAlpActiveWithGun(AlpGunType::MARKSMAN_ULTRALYTE,
                               AlpLaserDirection::FRONT);
 
@@ -1211,7 +1211,7 @@ void test_handle_parsed_does_not_restart_alp_persistence_window() {
 }
 
 void test_handle_parsed_keeps_latched_alp_event_after_live_ownership_drops() {
-    settings.alpAlertPersistSec = 5;
+    settings.mutableSettings().alpAlertPersistSec = 5;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::REAR);
 
@@ -1242,7 +1242,7 @@ void test_handle_parsed_keeps_latched_alp_event_after_live_ownership_drops() {
 }
 
 void test_handle_parsed_swaps_to_new_live_alp_event_when_new_event_arrives_mid_persist() {
-    settings.alpAlertPersistSec = 5;
+    settings.mutableSettings().alpAlertPersistSec = 5;
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::REAR);
 
@@ -1289,8 +1289,8 @@ void test_handle_parsed_drops_alp_immediately_when_persist_disabled() {
     // followed by DISP_V1_EVENT active=0 3s later because the ALP was
     // reading the V1 persist window (2s). With the dedicated ALP setting at
     // 0 the display must drop to IDLE the first tick after close.
-    settings.alpAlertPersistSec = 0;
-    settings.slotAlertPersistSec[0] = 5;  // V1 window is long; ALP must ignore it
+    settings.mutableSettings().alpAlertPersistSec = 0;
+    settings.mutableSettings().slot0AlertPersist = 5;  // V1 window is long; ALP must ignore it
     configureAlpActiveWithGun(AlpGunType::PL3_PROLITE,
                               AlpLaserDirection::REAR);
 

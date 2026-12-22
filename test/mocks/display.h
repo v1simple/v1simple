@@ -151,7 +151,6 @@ public:
     int hideBrightnessSliderCalls = 0;
     int lastSettingsBrightness = 0;
     int lastSettingsVolume = 0;
-    int lastSettingsActiveSlider = -1;
     int activeSliderFromTouch = -1;
     int lastAlertUpdateCount = 0;
     DisplayState lastAlertDisplayState{};
@@ -206,7 +205,6 @@ public:
         hideBrightnessSliderCalls = 0;
         lastSettingsBrightness = 0;
         lastSettingsVolume = 0;
-        lastSettingsActiveSlider = -1;
         activeSliderFromTouch = -1;
         lastAlertUpdateCount = 0;
         lastAlertDisplayState = DisplayState{};
@@ -404,12 +402,11 @@ public:
         lastSettingsBrightness = brightnessLevel;
         lastSettingsVolume = volumeLevel;
     }
-    void updateSettingsSliders(const DisplayPaintContext& context, uint8_t brightnessLevel, uint8_t volumeLevel, int activeSlider) {
+    void updateSettingsSliders(const DisplayPaintContext& context, uint8_t brightnessLevel, uint8_t volumeLevel) {
         recordContext(context);
         updateSettingsSlidersCalls++;
         lastSettingsBrightness = brightnessLevel;
         lastSettingsVolume = volumeLevel;
-        lastSettingsActiveSlider = activeSlider;
     }
     void hideBrightnessSlider(const DisplayPaintContext& context) {
         recordContext(context); hideBrightnessSliderCalls++; }

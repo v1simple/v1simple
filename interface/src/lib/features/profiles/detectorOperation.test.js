@@ -42,6 +42,11 @@ describe('detector operation contract', () => {
         } }), 42)).toBe(true);
     });
 
+    it('rejects a non-string detector address', () => {
+        const status = succeeded();
+        expect(validDetectorOperationStatus({ ...status, targetAddress: [status.targetAddress] }, 42)).toBe(false);
+    });
+
     it('rejects contradictory success evidence', () => {
         expect(validDetectorOperationStatus(succeeded({ display: {
             requested: true, sent: false, verified: false,

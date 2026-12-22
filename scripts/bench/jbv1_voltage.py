@@ -48,7 +48,7 @@ def grade_voltage_round_trip(events, observations):
     host transport observation, and accessibility visibility is not scanout.
     An already-populated widget cannot independently confirm a cached value.
     """
-    from jbv1 import _admit
+    from jbv1 import _admit, _same
 
     result = {"check": "jbv1_voltage", "result": "INCOMPLETE", "expected_volts": EXPECTED_VOLTS,
               "scope": "synthetic V1 connector voltage; qualified visible app widget",
@@ -120,7 +120,7 @@ def grade_voltage_round_trip(events, observations):
                 or previous[-1]["hostMonotonicNs"] > when):
             source_failure("query is not ordered after its preceding detector state")
             continue
-        if previous[-1]["modelState"] != request["modelState"]:
+        if not _same(previous[-1]["modelState"], request["modelState"]):
             return {**result, "result": "FAIL", "reason": "read-only voltage query changed detector state",
                     "before_model": previous[-1]["modelState"], "upstream_query": request}
         end = requests[position+1][1].get("hostMonotonicNs") if position+1 < len(requests) else max(source_end+1, when+1)

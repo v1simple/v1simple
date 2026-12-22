@@ -112,7 +112,7 @@ void tearDown() {}
 
 void test_batched_completed_encounter_retains_priority_until_original_expiry() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 3;
     runtime.alert(10000, 34700, true);
     runtime.clear(10100);
     runtime.present(11500);
@@ -129,7 +129,7 @@ void test_batched_completed_encounter_retains_priority_until_original_expiry() {
 
 void test_delayed_completed_encounter_cannot_renew_expired_persistence() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 3;
     runtime.alert(10000);
     runtime.clear(10100);
     runtime.present(13100);
@@ -140,7 +140,7 @@ void test_delayed_completed_encounter_cannot_renew_expired_persistence() {
 void test_completed_encounter_timestamp_wrap_and_zero_keep_original_expiry() {
     for (uint32_t clearedAt : {uint32_t{0}, UINT32_MAX - 999u}) {
         DisplayRuntime runtime;
-        runtime.settings.slotAlertPersistSec[0] = 3;
+        runtime.settings.mutableSettings().slot0AlertPersist = 3;
         runtime.alert(clearedAt - 100u);
         runtime.clear(clearedAt);
         runtime.present(clearedAt + 2000u);
@@ -154,7 +154,7 @@ void test_completed_encounter_timestamp_wrap_and_zero_keep_original_expiry() {
 
 void test_completed_encounter_does_not_replace_new_live_or_survive_session_reset() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 3;
     runtime.alert(10000);
     runtime.clear(10100);
     runtime.alert(10200, 35500);
@@ -172,8 +172,8 @@ void test_completed_encounter_does_not_replace_new_live_or_survive_session_reset
 
 void test_slot_switch_cannot_resurrect_unpresented_or_expired_encounter() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 0;
-    runtime.settings.slotAlertPersistSec[1] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 0;
+    runtime.settings.mutableSettings().slot1AlertPersist = 3;
     runtime.alert(10000);
     runtime.clear(10100);
     runtime.present(10100);
@@ -185,7 +185,7 @@ void test_slot_switch_cannot_resurrect_unpresented_or_expired_encounter() {
 
 void test_batched_display_laser_clear_retains_laser_without_radar_rows() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 3;
     runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x49, 0, 0xFF, 0x21, 0, 0x0C, 0, 0x62}, 10000);
     runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x3F, 0, 0, 0, 0, 0x0C, 0, 0x62}, 10100);
     runtime.present(10100);
@@ -195,7 +195,7 @@ void test_batched_display_laser_clear_retains_laser_without_radar_rows() {
 
 void test_conflicting_display_clears_both_rows_and_hold_but_later_laser_can_persist() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 3;
     runtime.alert(10000, 34700, true);
     runtime.present(10000);
     const auto& frame = runtime.display.lastRenderFrame;
@@ -226,7 +226,7 @@ void test_conflicting_display_clears_both_rows_and_hold_but_later_laser_can_pers
 
 void test_coalesced_disjoint_display_and_table_clear_discard_old_hold() {
     DisplayRuntime runtime;
-    runtime.settings.slotAlertPersistSec[0] = 3;
+    runtime.settings.mutableSettings().slot0AlertPersist = 3;
     runtime.alert(10000);
     runtime.present(10000);
     runtime.enqueue(PACKET_ID_DISPLAY_DATA, {0x06, 0x06, 7, 0x84, 0x84, 0x0C, 4, 0x62}, 12000);
@@ -239,11 +239,11 @@ void test_coalesced_disjoint_display_and_table_clear_discard_old_hold() {
 void test_same_slot_hold_duration_change_reschedules_from_original_clear() {
     for (uint8_t seconds : {1, 5}) {
         DisplayRuntime runtime;
-        runtime.settings.slotAlertPersistSec[0] = 3;
+        runtime.settings.mutableSettings().slot0AlertPersist = 3;
         runtime.alert(10000);
         runtime.clear(10100);
         runtime.present(10100);
-        runtime.settings.slotAlertPersistSec[0] = seconds;
+        runtime.settings.mutableSettings().slot0AlertPersist = seconds;
         runtime.admit(10500);
         const uint32_t expiry = 10100u + seconds * 1000u;
         TEST_ASSERT_FALSE(runtime.pipeline.v1PresentationRefreshDue(expiry - 1));
@@ -261,7 +261,7 @@ enum class LampOrder { BeforeHead, BetweenFragments, AfterTail };
 static void checkLampOrder(bool clear, LampOrder order, uint8_t lampBand, uint32_t offsetMs,
                            bool seedAlert = true, bool wrap = false) {
     DisplayRuntime r;
-    r.settings.slotAlertPersistSec[0] = 0;
+    r.settings.mutableSettings().slot0AlertPersist = 0;
     const auto& frame = r.display.lastRenderFrame;
     if (wrap) r.ingressSequence = UINT32_MAX - (seedAlert ? 2 : 1);
     if (seedAlert) {

@@ -19,6 +19,11 @@ uint16_t batteryColor(uint8_t percent) {
 }
 } // namespace
 
+void V1Display::observeProxyConnection(bool connected) {
+    if (lastProxyClientConnected_ && !connected) volZeroWarn_.reset();
+    lastProxyClientConnected_ = connected;
+}
+
 ResolvedPaintStatus V1Display::resolvePaintStatus(const DisplayPaintContext& context, const RenderFrame* frame) {
     if (frame) {
         AlpLaserEvent event = frame->alpPrimary;
@@ -38,8 +43,7 @@ ResolvedPaintStatus V1Display::resolvePaintStatus(const DisplayPaintContext& con
     result.bleColor = source.bleProxyClientConnected
                           ? dimColor(settings.colorBleConnected, source.bleReceiving && DisplayBleFreshness::isFresh(source.bleBadgeSampledAtMs, context.nowMs) ? 85 : 40)
                           : dimColor(settings.colorBleDisconnected, 85);
-    if (lastProxyClientConnected_ && !source.bleProxyClientConnected) volZeroWarn_.reset();
-    lastProxyClientConnected_ = source.bleProxyClientConnected;
+    observeProxyConnection(source.bleProxyClientConnected);
 
     result.profileSlot = currentProfileSlot_;
     result.profileFlashActive = static_cast<uint32_t>(context.nowMs - profileChangedTime_) < HIDE_TIMEOUT_MS;

@@ -97,6 +97,8 @@ void test_ku_frequency_only_keeps_edge_frequency_and_count() {
 }
 
 void test_ku_secondary_action_keeps_its_own_band_and_frequency() {
+    settings.settings.announceSecondaryAlerts = true;
+    settings.settings.secondaryK = true; // Ku shares the K toggle.
     VoiceModule voice;
     voice.begin(&settings);
     AlertData alerts[] = {AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),

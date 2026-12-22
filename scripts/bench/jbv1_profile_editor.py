@@ -13,8 +13,8 @@ from copy import deepcopy
 
 from android import AndroidObservationError, Selector, parse_ui
 from behavior_state import Incomplete
+from jbv1 import PACKAGE, _same as _exact
 
-PACKAGE = "com.johnboysoftware.jbv1"
 GENERATED_KEY = "Unknown.G2"
 GENERATED_NAME = "Unknown"
 EDITOR_ACTIVITY = PACKAGE + "/.V1SettingsActivity"
@@ -300,13 +300,6 @@ def verify_sorter_inventory(original, current):
         raise Incomplete("profile sorter/body preservation changed a named row or captured logical body")
     return {"result": "PASS", "selection_effect": current["selection_effect"],
             "pushed_profile_value_restored": False, "full_byte_app_database_restoration": False}
-
-
-def _exact(left, right):
-    return type(left) is type(right) and (left.keys() == right.keys() and all(
-        _exact(left[key], right[key]) for key in left) if isinstance(left, dict) else
-        len(left) == len(right) and all(_exact(a, b) for a, b in zip(left, right)) if isinstance(left, list) else left == right)
-
 
 
 class ProfileNavigation:

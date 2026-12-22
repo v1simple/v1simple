@@ -26,6 +26,11 @@ void setUp() {
 
 void tearDown() {}
 
+static void enableSecondaryK() {
+    settings.settings.announceSecondaryAlerts = true;
+    settings.settings.secondaryK = true;
+}
+
 void test_make_alert_id_encodes_band_and_freq() {
     uint32_t id = VoiceModule::makeAlertId(BAND_KA, 34700);
     TEST_ASSERT_EQUAL_UINT32(((uint32_t)BAND_KA << 16) | 34700u, id);
@@ -75,7 +80,6 @@ void test_is_band_enabled_for_secondary_ka_follows_setting() {
 
     settings.settings.secondaryKa = false;
     TEST_ASSERT_FALSE(VoiceModule::isBandEnabledForSecondary(BAND_KA, settings.get()));
-    settings.settings.secondaryKa = true;  // restore
 }
 
 void test_is_band_enabled_for_secondary_laser_follows_setting() {
@@ -130,8 +134,6 @@ void test_process_returns_none_when_voice_disabled() {
     VoiceAction action = voiceModule.process(ctx);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(VoiceAction::Type::NONE),
                           static_cast<int>(action.type));
-
-    settings.settings.voiceAlertMode = VOICE_MODE_BAND_FREQ;  // restore
 }
 
 void test_process_returns_none_when_muted() {
@@ -228,8 +230,6 @@ void test_process_announces_when_vol_zero_but_mute_voice_disabled() {
     VoiceAction action = voiceModule.process(ctx);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(VoiceAction::Type::ANNOUNCE_PRIORITY),
                           static_cast<int>(action.type));
-
-    settings.settings.muteVoiceIfVolZero = true;  // restore
 }
 
 void test_process_returns_none_when_priority_band_is_none() {
@@ -406,8 +406,6 @@ void test_process_does_not_announce_direction_when_dir_disabled() {
     VoiceAction action = voiceModule.process(ctx);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(VoiceAction::Type::NONE),
                           static_cast<int>(action.type));
-
-    settings.settings.voiceDirectionEnabled = true;  // restore
 }
 
 // VR data/AlertData.java synthesizes AlertBand.Photo=0xFE only when the raw
@@ -449,6 +447,7 @@ void test_process_announces_normal_k_when_phototype_zero() {
 }
 
 void test_secondary_photo_uses_photo_presentation_before_later_ordinary_k() {
+    enableSecondaryK();
     AlertData alerts[] = {
         AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700),
         AlertData::create(BAND_K, DIR_FRONT, 2, 0, 24125),
@@ -473,6 +472,7 @@ void test_secondary_photo_uses_photo_presentation_before_later_ordinary_k() {
 }
 
 void test_secondary_photo_and_same_frequency_k_have_distinct_dedup_identity() {
+    enableSecondaryK();
     AlertData alerts[] = {
         AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700),
         AlertData::create(BAND_K, DIR_FRONT, 2, 0, 24125),
@@ -500,6 +500,7 @@ void test_secondary_photo_and_same_frequency_k_have_distinct_dedup_identity() {
 }
 
 void test_secondary_stability_treats_zero_as_a_real_timestamp() {
+    enableSecondaryK();
     for (unsigned long firstSeenMs : {0UL, 1UL}) {
         voiceModule = VoiceModule();
         voiceModule.begin(&settings);
@@ -570,8 +571,7 @@ void test_prepare_priority_does_not_commit_until_playback_accepts() {
 }
 
 void test_prepare_direction_and_secondary_remain_retryable_until_commit() {
-    settings.settings.announceSecondaryAlerts = true;
-    settings.settings.secondaryK = true;
+    enableSecondaryK();
     AlertData alerts[2] = {
         AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),
         AlertData::create(BAND_K, DIR_FRONT, 2, 0, 24120),
@@ -604,8 +604,7 @@ void test_prepare_direction_and_secondary_remain_retryable_until_commit() {
 }
 
 void test_prepare_escalation_is_not_marked_announced_before_commit() {
-    settings.settings.announceSecondaryAlerts = true;
-    settings.settings.secondaryK = true;
+    enableSecondaryK();
     AlertData alerts[2] = {
         AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),
         AlertData::create(BAND_K, DIR_REAR, 2, 0, 24120),
@@ -634,8 +633,7 @@ void test_prepare_escalation_is_not_marked_announced_before_commit() {
 }
 
 void test_escalation_does_not_count_unknown_direction_as_side() {
-    settings.settings.announceSecondaryAlerts = true;
-    settings.settings.secondaryK = true;
+    enableSecondaryK();
     AlertData alerts[2] = {
         AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),
         AlertData::create(BAND_K, DIR_NONE, 2, 0, 24120),
@@ -663,8 +661,7 @@ void test_escalation_does_not_count_unknown_direction_as_side() {
 }
 
 static void checkStableAlertsAnnouncedOnce(size_t alertCount, bool laserPriority) {
-    settings.settings.announceSecondaryAlerts = true;
-    settings.settings.secondaryK = true;
+    enableSecondaryK();
     // The voice input can contain all 15 radar rows plus a separate V1 laser.
     std::array<AlertData, PacketParser::MAX_ALERTS + 1> alerts{};
     TEST_ASSERT_LESS_OR_EQUAL_UINT(alerts.size(), alertCount);
@@ -726,7 +723,7 @@ static VoiceAction runWithSecondary(const AlertData& priority, const AlertData& 
 }
 
 void test_announced_set_evicts_oldest_instead_of_saturating() {
-    settings.settings.announceSecondaryAlerts = true;
+    enableSecondaryK();
 
     // Establish a stable priority alert. This also consumes one announced slot.
     AlertData priority = AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700);
@@ -792,8 +789,7 @@ void test_secondary_escalation_requires_continuous_weak_to_strong_observations()
     for (bool keepOtherSecondary : {false, true}) {
         for (bool interrupted : {false, true}) {
             setUp();
-            settings.settings.announceSecondaryAlerts = true;
-            settings.settings.secondaryK = true;
+            enableSecondaryK();
             AlertData rows[] = {AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700),
                                 AlertData::create(BAND_K, DIR_REAR, 0, 2, 24120),
                                 AlertData::create(BAND_X, DIR_SIDE, 1, 0, 10525)};

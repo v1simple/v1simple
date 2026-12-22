@@ -10,7 +10,7 @@
     import ProfileCaptureReview from '#lib/features/profiles/ProfileCaptureReview.svelte';
     import ProfileOperationStatus from '#lib/features/profiles/ProfileOperationStatus.svelte';
     import { createProfileAuthoring, customFrequencyError } from '#lib/features/profiles/profileAuthoring.svelte.js';
-    import { fetchProfileCatalog, fetchSavedProfile, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
+    import { fetchDetectorSnapshot, fetchProfileCatalog, fetchSavedProfile, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
     import { createDetectorOperationTracker } from '#lib/features/profiles/detectorOperationTracker.js';
 
     let profiles = $state([]);
@@ -228,21 +228,10 @@
         const generation = ++snapshotGeneration;
         capturedSnapshot = null;
         snapshotLoading = true;
-        try {
-            const loaded = await fetchJsonWithTimeout('/api/v1/snapshot');
-            if (disposed || generation !== snapshotGeneration) return;
-            const snapshot = loaded.ok ? loaded.data : null;
-            capturedSnapshot = snapshot?.available === true &&
-                /^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$/.test(snapshot.address || '')
-                ? snapshot
-                : { available: false };
-        } catch (e) {
-            if (!disposed && generation === snapshotGeneration) {
-                capturedSnapshot = { available: false };
-            }
-        } finally {
-            if (!disposed && generation === snapshotGeneration) snapshotLoading = false;
-        }
+        const snapshot = await fetchDetectorSnapshot();
+        if (disposed || generation !== snapshotGeneration) return;
+        capturedSnapshot = snapshot;
+        snapshotLoading = false;
     }
 
     function formatFirmware(value) {

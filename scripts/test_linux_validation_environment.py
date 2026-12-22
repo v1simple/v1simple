@@ -86,6 +86,22 @@ class LinuxValidationEnvironmentTests(unittest.TestCase):
         probe.assert_any_call(command)
         self.assertEqual(snapshot.esp_idf_size_version, "2.2.1")
 
+    def test_platformio_requires_matching_cli_and_distribution(self) -> None:
+        for cli, package, expected in (
+            ("PlatformIO Core, version 6.2.0", (6, 2, 0), "6.2.0"),
+            ("", (6, 2, 0), ""),
+            ("6.2.0rc1", (6, 2, 0), ""),
+            ("6.1.0", (6, 2, 0), ""),
+            ("6.2.0", None, ""),
+            ("6.2.0", (6, 1, 0), ""),
+        ):
+            with self.subTest(cli=cli, package=package), \
+                    patch.object(checker, "command_output", side_effect=lambda args: cli if args == ["pio", "--version"] else ""), \
+                    patch.object(checker, "tracked_source_is_clean", return_value=True), \
+                    patch.object(checker.check_platformio_core_version, "installed_pioarduino_version", return_value=package):
+                snapshot = checker.collect_snapshot("ci", checker.ROOT)
+                self.assertEqual(snapshot.pioarduino_version, expected)
+
     def test_release_profile_preserves_smaller_dependency_surface(self) -> None:
         snapshot = valid_snapshot(
             "release",
@@ -96,6 +112,13 @@ class LinuxValidationEnvironmentTests(unittest.TestCase):
             libpcre3_available=False,
         )
         self.assertEqual(checker.validate_snapshot(snapshot), [])
+
+    def test_git_failure_still_records_a_failed_source_check(self) -> None:
+        with patch.object(checker, "command_output", return_value=""), \
+                patch.object(checker, "tracked_source_is_clean", side_effect=RuntimeError), \
+                patch.object(checker.check_platformio_core_version, "installed_pioarduino_version", return_value=None):
+            snapshot = checker.collect_snapshot("ci", checker.ROOT)
+        self.assertIn("tracked source does not match the recorded commit", checker.validate_snapshot(snapshot))
 
     def test_source_or_runtime_drift_fails_before_gate(self) -> None:
         errors = checker.validate_snapshot(

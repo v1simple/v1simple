@@ -109,7 +109,7 @@ struct Runtime {
 
     Runtime(bool connected = false, uint8_t persistSec = 0) {
         ble.setConnected(connected);
-        settings.alpAlertPersistSec = persistSec;
+        settings.mutableSettings().alpAlertPersistSec = persistSec;
         display.setTestCanvas(new Arduino_Canvas(SCREEN_WIDTH, SCREEN_HEIGHT, nullptr));
         presentation.bind(obd, alp, battery, wifi, gps, quiet, ble);
         display.ut_fontMgr().segment7Ready = true;

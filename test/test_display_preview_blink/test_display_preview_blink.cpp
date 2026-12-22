@@ -157,6 +157,17 @@ void test_a_refresh_does_not_advance_the_scenario() {
                                     "a blink refresh advanced the scenario state");
 }
 
+void test_skipped_steps_carry_status_without_replaying_frames() {
+    Harness h;
+    h.begin(0, 120000);
+    // Jump past the mode change to Advanced Logic without drawing its flashing step.
+    enterStep(h, kCombinedFlashStep + 1);
+    TEST_ASSERT_EQUAL_INT(1, h.display.renderFrameCalls);
+    TEST_ASSERT_EQUAL_CHAR('L', h.display.lastRenderFrame.primaryState.modeChar);
+    TEST_ASSERT_EQUAL_UINT8(0, h.display.lastRenderFrame.primaryState.flashBits);
+    TEST_ASSERT_EQUAL_UINT8(0, h.display.lastRenderFrame.primaryState.bandFlashBits);
+}
+
 void test_a_delayed_loop_renders_once_not_a_burst() {
     Harness h;
     h.begin(0, 120000);
@@ -287,6 +298,7 @@ int main(int, char**) {
     RUN_TEST(test_non_flashing_step_does_not_refresh);
     RUN_TEST(test_step_boundary_wins_over_a_due_tick);
     RUN_TEST(test_a_refresh_does_not_advance_the_scenario);
+    RUN_TEST(test_skipped_steps_carry_status_without_replaying_frames);
     RUN_TEST(test_a_delayed_loop_renders_once_not_a_burst);
     RUN_TEST(test_cancelled_or_expired_preview_never_refreshes);
     RUN_TEST(test_simulated_ble_badge_preserves_the_actual_phone_session);

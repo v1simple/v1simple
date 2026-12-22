@@ -13,23 +13,13 @@ import hashlib
 import json
 import re
 
-from jbv1 import Incomplete, PACKAGE, _admit, _bounds, grade_state
+from jbv1 import Incomplete, PACKAGE, _admit, _bounds, _same as _exact, grade_state
 from jbv1_controls import VOLUME_KEYS, _command_valid, _packet
 
 CHECK = "jbv1_detector_programming"
 BAND_FIELDS = {(0, 0): "x_enabled", (0, 1): "k_enabled",
                (0, 2): "ka_enabled", (0, 3): "laser_enabled"}
 MUTATIONS = {0x14, 0x15, 0x18, 0x32, 0x33, 0x34, 0x35, 0x36, 0x39}
-
-
-def _exact(actual, expected):
-    if type(actual) is not type(expected):
-        return False
-    if isinstance(expected, dict):
-        return actual.keys() == expected.keys() and all(_exact(actual[key], value) for key, value in expected.items())
-    if isinstance(expected, list):
-        return len(actual) == len(expected) and all(_exact(a, b) for a, b in zip(actual, expected))
-    return actual == expected
 
 
 def _bytes(value):

@@ -302,7 +302,7 @@ void test_three_same_frequency_v1_rows_keep_both_secondary_cards() {
 }
 
 void test_compacted_same_frequency_rows_keep_one_to_one_card_continuity() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     AlertData oldPriority = AlertData::create(BAND_K, DIR_FRONT, 5, 0, 24125, true, true);
     oldPriority.v1Index = 1;
     AlertData oldSecondaryA = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24125, true, false);
@@ -328,7 +328,7 @@ void test_compacted_same_frequency_rows_keep_one_to_one_card_continuity() {
     TEST_ASSERT_EQUAL_UINT8(2, cards.slots[0].alert.v1Index);
     TEST_ASSERT_EQUAL_UINT8(DIR_REAR, cards.slots[0].alert.direction);
     TEST_ASSERT_FALSE(cards.lastDrawnPositions[0].isGraced);
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_nearby_photo_row_remains_distinct_from_ordinary_k_priority() {
@@ -377,7 +377,7 @@ void test_priority_frequency_jitter_does_not_admit_ghost_card() {
 // admitted as a "new" bogey into the other — two cards for one source, able to
 // evict a genuine third bogey's card.
 void test_secondary_frequency_jitter_refreshes_slot_without_duplicate() {
-    settings.slotAlertPersistSec[0] = 2;  // grace so a stale copy would persist
+    settings.mutableSettings().slot0AlertPersist = 2;  // grace so a stale copy would persist
 
     AlertData p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData b1 = AlertData::create(BAND_K, DIR_FRONT, 3, 0, 24150, true, true);
@@ -407,7 +407,7 @@ void test_secondary_frequency_jitter_refreshes_slot_without_duplicate() {
     TEST_ASSERT_EQUAL_INT_MESSAGE(2, cards.lastDrawnCount,
         "a bogey outside the continuity window is a distinct card");
 
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_secondary_frequency_drift_repaints_text_despite_bar_updates() {
@@ -448,7 +448,7 @@ void test_secondary_frequency_drift_repaints_text_despite_bar_updates() {
 void test_priority_replacement_honors_zero_and_positive_persistence() {
     for (uint8_t persistSec : {0, 2}) {
         resetDisplayForTest();
-        settings.slotAlertPersistSec[0] = persistSec;
+        settings.mutableSettings().slot0AlertPersist = persistSec;
         AlertData old = AlertData::create(BAND_KA, DIR_REAR, 4, 0, 35500, true, true);
         AlertData next = AlertData::create(BAND_K, DIR_SIDE, 2, 0, 24150, true, true);
         display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), &old, 1, old, false);
@@ -472,19 +472,19 @@ void test_priority_replacement_honors_zero_and_positive_persistence() {
             TEST_ASSERT_EQUAL_INT(0, cards.lastDrawnCount);
         }
     }
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_zero_persistence_clears_missing_secondary_in_same_millisecond() {
     for (uint8_t initialPersistSec : {0, 2}) {
         resetDisplayForTest();
-        settings.slotAlertPersistSec[0] = initialPersistSec;
+        settings.mutableSettings().slot0AlertPersist = initialPersistSec;
         AlertData p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
         AlertData s = AlertData::create(BAND_K, DIR_SIDE, 2, 0, 24150, true, false);
         AlertData both[] = {p, s};
         display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), both, 2, p, false);
         TEST_ASSERT_EQUAL_INT(1, display.ut_elementCaches().cards.lastDrawnCount);
-        settings.slotAlertPersistSec[0] = 0;
+        settings.mutableSettings().slot0AlertPersist = 0;
         canvas()->resetCounters();
         display.ut_resetDrawnRegion();
         display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), &p, 1, p, false);
@@ -496,7 +496,7 @@ void test_zero_persistence_clears_missing_secondary_in_same_millisecond() {
 }
 
 void test_zero_persistence_releases_absent_slots_for_new_live_cards_immediately() {
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
     AlertData p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData old1 = AlertData::create(BAND_K, DIR_REAR, 2, 0, 24150, true, false);
     AlertData old2 = AlertData::create(BAND_X, DIR_SIDE, 3, 0, 10525, true, false);
@@ -519,7 +519,7 @@ void test_live_cards_replace_persisted_cards_before_grace_expires() {
     for (int newCount : {1, 2}) {
         for (unsigned long elapsed : {0UL, 1UL}) {
             resetDisplayForTest();
-            settings.slotAlertPersistSec[0] = 5;
+            settings.mutableSettings().slot0AlertPersist = 5;
             AlertData p = cardAlert();
             AlertData old1 = AlertData::create(BAND_K, DIR_REAR, 2, 0, 24150);
             AlertData old2 = AlertData::create(BAND_X, DIR_SIDE, 3, 0, 10525);
@@ -544,7 +544,7 @@ void test_live_cards_replace_persisted_cards_before_grace_expires() {
 void test_new_card_evicts_only_persisted_slot_and_keeps_jittering_live_slot() {
     for (int liveSlot : {0, 1}) {
         resetDisplayForTest();
-        settings.slotAlertPersistSec[0] = 5;
+        settings.mutableSettings().slot0AlertPersist = 5;
         AlertData p = cardAlert();
         AlertData live = AlertData::create(BAND_K, DIR_REAR, 2, 0, 24150);
         AlertData stale = AlertData::create(BAND_X, DIR_SIDE, 3, 0, 10525);
@@ -568,7 +568,7 @@ void test_new_card_evicts_only_persisted_slot_and_keeps_jittering_live_slot() {
 void test_synthetic_laser_keeps_live_radar_cards_and_is_not_graced_on_exit() {
     for (uint8_t persistSec : {0, 2}) {
         resetDisplayForTest();
-        settings.slotAlertPersistSec[0] = persistSec;
+        settings.mutableSettings().slot0AlertPersist = persistSec;
         AlertData radar = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
         AlertData secondary = AlertData::create(BAND_K, DIR_REAR, 2, 0, 24150, true, false);
         AlertData laser = AlertData::create(BAND_LASER, DIR_FRONT, 8, 0, 0, true, true);
@@ -591,14 +591,14 @@ void test_synthetic_laser_keeps_live_radar_cards_and_is_not_graced_on_exit() {
             TEST_ASSERT_FALSE(slot.lastSeen > 0 && slot.alert.band == BAND_LASER);
         }
     }
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_promoted_secondary_releases_its_card_for_the_still_live_old_priority() {
     for (uint8_t persistSec : {0, 2}) {
         for (uint32_t promotionJitter : {0u, 4u}) {
             resetDisplayForTest();
-            settings.slotAlertPersistSec[0] = persistSec;
+            settings.mutableSettings().slot0AlertPersist = persistSec;
             AlertData a = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
             AlertData b = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24150, true, false);
             AlertData c = AlertData::create(BAND_X, DIR_REAR, 2, 0, 10525, true, false);
@@ -636,11 +636,11 @@ void test_promoted_secondary_releases_its_card_for_the_still_live_old_priority()
             }
         }
     }
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_promoted_secondary_leaves_capacity_to_grace_the_vanished_old_priority() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     AlertData a = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData b = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24150, true, false);
     AlertData c = AlertData::create(BAND_X, DIR_REAR, 2, 0, 10525, true, false);
@@ -665,11 +665,11 @@ void test_promoted_secondary_leaves_capacity_to_grace_the_vanished_old_priority(
     TEST_ASSERT_EQUAL_UINT8(BAND_NONE, cards.lastDrawnPositions[1].band);
     TEST_ASSERT_GREATER_THAN_UINT(0u, canvas()->fillRectCalls.size());
     TEST_ASSERT_FALSE(display.ut_drawnRegionEmpty());
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_new_live_card_uses_promoted_slot_before_new_old_priority_grace() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     AlertData a = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData b = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24150, true, false);
     AlertData c = AlertData::create(BAND_X, DIR_REAR, 2, 0, 10525, true, false);
@@ -685,11 +685,11 @@ void test_new_live_card_uses_promoted_slot_before_new_old_priority_grace() {
     TEST_ASSERT_EQUAL_UINT32(35500, cards.lastDrawnPositions[0].frequency);
     TEST_ASSERT_FALSE(cards.lastDrawnPositions[0].isGraced);
     TEST_ASSERT_EQUAL_UINT32(10525, cards.lastDrawnPositions[1].frequency);
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_preview_promotion_does_not_grace_the_vanished_old_priority() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     AlertData a = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData b = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24150, true, false);
     AlertData c = AlertData::create(BAND_X, DIR_REAR, 2, 0, 10525, true, false);
@@ -704,14 +704,14 @@ void test_preview_promotion_does_not_grace_the_vanished_old_priority() {
     TEST_ASSERT_EQUAL_INT(1, cards.lastDrawnCount);
     TEST_ASSERT_EQUAL_UINT32(10525, cards.lastDrawnPositions[0].frequency);
     TEST_ASSERT_FALSE(cards.lastDrawnPositions[0].isGraced);
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 // A genuine secondary bogey whose signal ends must hold through the grace
 // window (dimmed) and then clear its position with a repaint — while the
 // priority stays live and leads the alert list every frame.
 void test_secondary_card_expires_and_clears_after_grace_when_only_priority_remains() {
-    settings.slotAlertPersistSec[0] = 2;  // 2 s grace window
+    settings.mutableSettings().slot0AlertPersist = 2;  // 2 s grace window
 
     AlertData p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData b = AlertData::create(BAND_K, DIR_FRONT, 3, 0, 24150, true, true);
@@ -738,11 +738,11 @@ void test_secondary_card_expires_and_clears_after_grace_when_only_priority_remai
     TEST_ASSERT_GREATER_THAN_UINT_MESSAGE(0u, canvas()->fillRectCalls.size(),
         "expiring the last card must repaint (clear) its screen position");
 
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_secondary_card_refresh_tracks_each_held_slot_until_its_own_expiry() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     const AlertData p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     const AlertData k = AlertData::create(BAND_K, DIR_SIDE, 2, 0, 24150, true, false);
     const AlertData x = AlertData::create(BAND_X, DIR_REAR, 0, 2, 10525, true, false);
@@ -769,14 +769,14 @@ void test_secondary_card_refresh_tracks_each_held_slot_until_its_own_expiry() {
     display.ut_drawSecondaryAlertCards(testDisplayInputs(settings).context(cardPolicy), &p, 1, p, false);
     TEST_ASSERT_EQUAL_INT(0, display.ut_elementCaches().cards.lastDrawnCount);
     TEST_ASSERT_FALSE(display.secondaryCardRefreshDue(5000));
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_secondary_card_refresh_is_cancelled_by_live_replacement_and_resets() {
     for (int change = 0; change < 5; ++change) {
         resetDisplayForTest();
         settings.mutableSettings().activeSlot = 0;
-        settings.slotAlertPersistSec[0] = 2;
+        settings.mutableSettings().slot0AlertPersist = 2;
         const AlertData p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
         const AlertData k = AlertData::create(BAND_K, DIR_SIDE, 2, 0, 24150, true, false);
         const AlertData x = AlertData::create(BAND_X, DIR_REAR, 0, 2, 10525, true, false);
@@ -819,7 +819,7 @@ void test_secondary_card_refresh_is_cancelled_by_live_replacement_and_resets() {
         }
     }
     settings.mutableSettings().activeSlot = 0;
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_removing_card0_leaves_non_overlapping_ku_and_gps_caches_untouched() {
@@ -860,7 +860,7 @@ void test_removing_card0_leaves_non_overlapping_ku_and_gps_caches_untouched() {
 }
 
 void test_visual_preview_bypasses_profile_card_grace() {
-    settings.slotAlertPersistSec[0] = 5;
+    settings.mutableSettings().slot0AlertPersist = 5;
 
     AlertData priority = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     AlertData secondary = AlertData::create(BAND_K, DIR_SIDE, 3, 0, 24150, true, true);
@@ -879,7 +879,7 @@ void test_visual_preview_bypasses_profile_card_grace() {
     TEST_ASSERT_EQUAL_UINT32(0u, display.ut_elementCaches().cards.slots[0].lastSeen);
 
     cardPolicy = CardPersistencePolicy::LiveGrace;
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 
@@ -1060,7 +1060,7 @@ void test_fallback_shorter_text_clears_previous_text_extent() {
 }
 
 void test_live_card_at_millis_zero_keeps_its_grace_window() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     mockMillis = 0;
     const auto p = AlertData::create(BAND_KA, DIR_FRONT, 4, 0, 34700, true, true);
     const auto b = AlertData::create(BAND_K, DIR_REAR, 0, 3, 24150, true, false);
@@ -1073,11 +1073,11 @@ void test_live_card_at_millis_zero_keeps_its_grace_window() {
     TEST_ASSERT_TRUE(cards.lastDrawnPositions[0].isGraced);
     TEST_ASSERT_FALSE(display.secondaryCardRefreshDue(2000));
     TEST_ASSERT_TRUE(display.secondaryCardRefreshDue(2001));
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 void test_exact_card_assignment_wins_over_neighboring_frequency_fallback() {
-    settings.slotAlertPersistSec[0] = 2;
+    settings.mutableSettings().slot0AlertPersist = 2;
     auto a = AlertData::create(BAND_K, DIR_FRONT, 4, 0, 24124, true, false);
     auto b = AlertData::create(BAND_K, DIR_REAR, 0, 3, 24126, true, false);
     auto p = AlertData::create(BAND_KA, DIR_FRONT, 5, 0, 34700, true, true);
@@ -1096,7 +1096,7 @@ void test_exact_card_assignment_wins_over_neighboring_frequency_fallback() {
     TEST_ASSERT_EQUAL_UINT32(24126, cards.slots[1].alert.frequency);
     TEST_ASSERT_TRUE(cards.lastDrawnPositions[0].isGraced);
     TEST_ASSERT_FALSE(cards.lastDrawnPositions[1].isGraced);
-    settings.slotAlertPersistSec[0] = 0;
+    settings.mutableSettings().slot0AlertPersist = 0;
 }
 
 int main(int, char**) {

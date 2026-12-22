@@ -1,5 +1,14 @@
 import { fetchJsonWithTimeout, fetchWithTimeout, URLENCODED_FORM_CONTENT_TYPE } from '#lib/utils/poll.js';
-import { validDetectorOperationStart } from './detectorOperation.js';
+import { validDetectorAddress, validDetectorOperationStart } from './detectorOperation.js';
+
+export async function fetchDetectorSnapshot() {
+    try {
+        const { ok, data } = await fetchJsonWithTimeout('/api/v1/snapshot', { cache: 'no-store' });
+        return ok && data?.available === true && validDetectorAddress(data.address) ? data : null;
+    } catch {
+        return null;
+    }
+}
 
 export function fetchSavedProfile(name, timeoutMs) {
     const url = `/api/v1/profile?name=${encodeURIComponent(name)}`;

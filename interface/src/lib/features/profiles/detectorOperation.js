@@ -80,11 +80,15 @@ export function validDetectorOperationStart(response) {
         response.state === 'pending_normal_boot' && validDetectorOperationId(response.operationId);
 }
 
+export function validDetectorAddress(value) {
+    return typeof value === 'string' && /^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$/.test(value);
+}
+
 export function validDetectorOperationStatus(status, operationId) {
     if (!status || status.operationId !== operationId || typeof status.terminal !== 'boolean' ||
         !KINDS.includes(status.kind) || !SOURCES.includes(status.source) ||
         !REASONS.includes(status.reason) ||
-        !/^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$/.test(status.targetAddress || '') ||
+        !validDetectorAddress(status.targetAddress) ||
         typeof status.returnToMaintenance !== 'boolean' ||
         typeof status.components !== 'object' || status.components === null ||
         Object.keys(status.components).length !== DETECTOR_OPERATION_COMPONENTS.length ||

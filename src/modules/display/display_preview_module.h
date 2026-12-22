@@ -12,8 +12,6 @@
  */
 class DisplayPreviewModule {
   public:
-    DisplayPreviewModule();
-
     void begin(V1Display* display, RuntimePresentationSource& presentation);
 
     // Start/stop preview
@@ -31,8 +29,7 @@ class DisplayPreviewModule {
     // Drive the preview; call from loop()
     void update();
 
-    // ── Step table definition ────────────────────────────────────────
-
+  private:
     // Flags for per-step indicator overrides
     static constexpr uint8_t FLAG_NONE = 0;
     static constexpr uint8_t FLAG_MUTED = (1 << 0);
@@ -63,8 +60,9 @@ class DisplayPreviewModule {
         uint8_t thirdFrontBars;
         uint8_t thirdRearBars;
 
-        // Status overrides (-1 = don't change, use previous)
-        int8_t bogeyChar;   // Character for bogey counter (-1 = auto from alert count)
+        char bogeyChar;
+
+        // Status overrides (-1 keeps the previous value)
         int8_t modeChar;    // 'A', 'l', 'L', 0=none, -1=don't change
         int8_t profileSlot; // 0-2 or -1=don't change
 
@@ -99,52 +97,6 @@ class DisplayPreviewModule {
         int8_t muteVolume = 0;
     };
 
-    struct ResolvedAlert {
-        bool present = false;
-        Band band = BAND_NONE;
-        Direction dir = DIR_NONE;
-        uint32_t freqMHz = 0;
-        uint8_t frontBars = 0;
-        uint8_t rearBars = 0;
-        uint8_t cardBarCount = 0;
-        char frequencyText[16] = "";
-    };
-
-    struct ResolvedStatus {
-        char bogeyChar = '0';
-        char modeChar = 0;
-        bool hasMode = false;
-        int8_t profileSlot = 0;
-        int8_t alpState = 0;
-        uint8_t alpHbByte1 = 0;
-        int8_t obdState = 0;
-        int8_t bleState = 0;
-        uint8_t mainVolume = 5;
-        uint8_t muteVolume = 0;
-    };
-
-    struct ResolvedStep {
-        int index = -1;
-        PreviewStep raw{};
-        ResolvedAlert primary{};
-        ResolvedAlert secondary{};
-        ResolvedAlert third{};
-        ResolvedStatus status{};
-        uint8_t flags = 0;
-        uint8_t alertCount = 0;
-        uint8_t activeBandMask = 0;
-        uint8_t activeDirectionMask = 0;
-        uint8_t flashMask = 0;
-        uint8_t bandFlashMask = 0;
-        uint8_t mainMeterCount = 0;
-        bool muted = false;
-        bool photo = false;
-    };
-
-    static void resetCarryState(PreviewCarryState& state);
-    static void applyCarryState(PreviewCarryState& state, const PreviewStep& step);
-
-  private:
     static const PreviewStep STEPS[];
     static const int STEP_COUNT;
 
@@ -159,30 +111,10 @@ class DisplayPreviewModule {
     unsigned long previewStartMs_ = 0;
     unsigned long previewDurationMs_ = 0;
     bool loopSequence_ = false;
-    int previewStep_ = 0;
+    int currentStep_ = -1;
+    PreviewCarryState carry_{};
 
-    // Carry-forward state for indicators that persist across steps
-    int8_t currentModeChar_ = 0;
-    int8_t currentProfileSlot_ = 0;
-    int8_t currentAlpState_ = 0; // AlpState::OFF
-    int8_t currentAlpHb_ = 0;
-    int8_t currentObdState_ = 0;
-    int8_t currentBleState_ = 0;
-    int8_t currentMainVol_ = 5;
-    int8_t currentMuteVol_ = 0;
-
-    PreviewCarryState currentCarryState() const;
     void applyCarryState(const PreviewStep& step);
-    void renderStep(int stepIndex);
-    void renderResolvedStep(const ResolvedStep& resolved);
-    // True when the step now on screen declares a flash and the renderer's
-    // shared blink phase has come due since its last transition.
+    void renderStep(const PreviewStep& step);
     bool blinkRefreshDue(unsigned long nowMs) const;
-
-    // The state most recently put on screen, kept so a blink refresh can redraw
-    // exactly that -- not a freshly resolved step, which would re-run carry
-    // progression, and not a cleared state, which would drop the flash masks.
-    ResolvedStep lastResolved_{};
-    bool hasLastResolved_ = false;
-    void resetCarryState();
 };

@@ -464,7 +464,7 @@ void test_connected_phone_without_stop_keeps_existing_start_and_silence_recovery
 static void stopped_idle_persistence(uint8_t persistSec) {
   for (uint8_t origin : {0xE9, 0xEA}) {
     StreamFixture f;
-    f.settings.slotAlertPersistSec[0] = persistSec;
+    f.settings.mutableSettings().slot0AlertPersist = persistSec;
     f.version();
     f.alert();
     f.assertLive();
@@ -624,7 +624,7 @@ void test_stopped_idle_preserves_recent_complete_and_partial_positive_rows() {
 
 void test_stopped_idle_receipt_age_survives_gap_and_dequeue_delay() {
   StreamFixture f;
-  f.settings.slotAlertPersistSec[0] = 5;
+  f.settings.mutableSettings().slot0AlertPersist = 5;
   f.version();
   f.alert();
   const uint32_t alertAt = mockMillis;
@@ -1099,7 +1099,7 @@ void test_stopped_stream_disjoint_radar_displays_without_reusing_old_frequency()
   for (bool quietScreen : {false, true}) {
     StreamFixture f;
     f.settings.settings.stealthEnabled = quietScreen;
-    f.settings.slotAlertPersistSec[0] = 3;
+    f.settings.mutableSettings().slot0AlertPersist = 3;
     f.version();
     f.alert();
     f.phoneStop();

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
@@ -422,6 +422,57 @@ describe('autopush route page', () => {
         unmount();
     });
 
+    it('blocks volume overrides when the new profile request returns the old profile', async () => {
+        const road = { name: 'Road Trip', detector: { volume: { policy: 'temporary' } } };
+        const readWrongProfile = vi.fn().mockResolvedValue(road);
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/v1/profile?name=Road%20Trip', respond: jsonResponse(road) },
+            { method: 'GET', match: '/api/v1/profile?name=Quiet%20Commute',
+                respond: () => ({ ok: true, json: readWrongProfile }) }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            await screen.findByText('Highway');
+            await fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+            await fireEvent.click(screen.getByText('Override profile settings'));
+            await fireEvent.click(screen.getByLabelText('Override profile volume'));
+            await screen.findByText(/assigned profile’s Temporary policy/);
+            await fireEvent.change(screen.getByLabelText('Profile'), { target: { value: 'Quiet Commute' } });
+            await waitFor(() => expect(readWrongProfile).toHaveBeenCalledOnce());
+            await fireEvent.click(screen.getByRole('button', { name: 'Save slot' }));
+
+            await screen.findByText(/Choose a profile with Temporary/);
+            expect(fetchMock.mock.calls.some(([url]) => url === '/api/autopush/slot')).toBe(false);
+        } finally { unmount(); }
+    });
+
+    it('ignores a late volume policy from a canceled edit of the same profile', async () => {
+        const stored = baseline();
+        Object.assign(stored.slots[0], { volumeConfigured: true, volume: 6, muteVolume: 2 });
+        let finishFirst;
+        const pending = new Promise((resolve) => { finishFirst = resolve; });
+        const profile = (policy) => ({ name: 'Road Trip', detector: { volume: { policy } } });
+        let reads = 0;
+        installDefaultFetch([{
+            method: 'GET', match: '/api/v1/profile?name=Road%20Trip',
+            respond: () => ++reads === 1 ? { ok: true, json: () => pending } : jsonResponse(profile('saved'))
+        }], stored);
+        const { unmount } = render(Page);
+        try {
+            await screen.findByText('Highway');
+            const edit = () => fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+            await edit();
+            await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+            await edit();
+            await screen.findByText(/assigned profile’s Save on V1 policy/);
+            await act(async () => {
+                finishFirst(profile('temporary'));
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            });
+            expect(screen.getByText(/assigned profile’s Save on V1 policy/)).toBeInTheDocument();
+        } finally { unmount(); }
+    });
+
     it.each([
         ['Display off — Bluetooth light follows profile', 'on', 'true', 'true'],
         ['Display on', 'off', 'true', 'false'],
@@ -431,7 +482,7 @@ describe('autopush route page', () => {
         if (value === 'profile') Object.assign(stored.slots[0], { darkModeConfigured: true, darkMode: true });
         const fetchMock = installDefaultFetch([{
             method: 'GET', match: '/api/v1/profile?name=Road%20Trip',
-            respond: jsonResponse({ detector: { volume: { policy: 'temporary' } } })
+            respond: jsonResponse({ name: 'Road Trip', detector: { volume: { policy: 'temporary' } } })
         }], stored);
         const { unmount } = render(Page);
 
@@ -671,6 +722,19 @@ describe('autopush route page', () => {
         ).toBeInTheDocument();
 
         unmount();
+    });
+
+    it('keeps Apply disabled for a non-string detector address', async () => {
+        installDefaultFetch([maintenanceStatus, {
+            method: 'GET', match: '/api/v1/snapshot',
+            respond: jsonResponse({ available: true, address: ['AA:BB:CC:DD:EE:FF'] })
+        }]);
+        const { unmount } = render(Page);
+        try {
+            await screen.findByText('Highway');
+            await screen.findByText(/No captured V1 is available/);
+            expect(screen.getAllByRole('button', { name: /apply to v1/i })[0]).toBeDisabled();
+        } finally { unmount(); }
     });
 
     it('enables target-bound durable Apply and keeps slot configuration available in maintenance', async () => {

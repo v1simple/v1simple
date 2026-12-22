@@ -106,6 +106,7 @@ class DriveRuntime : public Runtime {
     bool inSettings = false;
 
     explicit DriveRuntime(bool connected = false, uint8_t persistSec = 0) : Runtime(connected, persistSec) {
+        settings.mutableSettings().voiceAlertMode = VOICE_MODE_DISABLED;
         voice_.begin(&settings);
         voicePlayback_.begin(parser.alertLifetime());
         alp.setEventBus(&systemEvents_);

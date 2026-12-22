@@ -9,7 +9,7 @@
     import ColorControl from '#lib/components/ColorControl.svelte';
     import ColorPickerModal from '#lib/components/ColorPickerModal.svelte';
     import { parseColorInput, rgb565ToHex, rgb565ToRgb888, rgb888ToRgb565 } from '#lib/utils/colors.js';
-    import { fetchProfileCatalog, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
+    import { fetchDetectorSnapshot, fetchProfileCatalog, fetchSavedProfile, requestDetectorOperation } from '#lib/features/profiles/profileApi.js';
     import { createDetectorOperationTracker } from '#lib/features/profiles/detectorOperationTracker.js';
     import {
         isMaintenance,
@@ -65,7 +65,9 @@
     onMount(() => {
         const releaseRuntimeStatus = retainRuntimeStatus();
         void (async () => {
-            await Promise.all([fetchSlots(), fetchProfiles(), fetchCapturedSnapshot()]);
+            const [snapshot] = await Promise.all([fetchDetectorSnapshot(), fetchSlots(), fetchProfiles()]);
+            if (disposed) return;
+            capturedSnapshot = snapshot;
             loading = false;
         })();
         operationTracker = createDetectorOperationTracker({
@@ -81,19 +83,6 @@
             releaseRuntimeStatus();
         };
     });
-
-    async function fetchCapturedSnapshot() {
-        try {
-            const loaded = await fetchJsonWithTimeout('/api/v1/snapshot');
-            const snapshot = loaded.ok ? loaded.data : null;
-            capturedSnapshot = snapshot?.available === true &&
-                /^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$/.test(snapshot.address || '')
-                ? snapshot
-                : null;
-        } catch {
-            capturedSnapshot = null;
-        }
-    }
 
     function isEditableSlotCatalog(catalog) {
         const integerInRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
@@ -152,7 +141,6 @@
                     sameSubmission ? pendingSlotSave.draft : editingBaseline, canonical);
                 editingBaseline = canonical;
                 if (closeSubmitted) cancelEdit();
-                else void loadSelectedProfilePolicy(editingDraft.profile);
             }
             data = loaded;
             slotsLoaded = true;
@@ -381,21 +369,21 @@
         editingSlot = slot;
         editingBaseline = slotDraft(data.slots[slot], slot);
         editingDraft = { ...editingBaseline };
-        void loadSelectedProfilePolicy(editingDraft.profile);
     }
 
-    async function loadSelectedProfilePolicy(name) {
+    $effect(() => {
+        const name = editingDraft?.profile;
         selectedProfileVolumePolicy = null;
         if (!name) return;
-        try {
-            const result = await fetchJsonWithTimeout(`/api/v1/profile?name=${encodeURIComponent(name)}`);
-            if (!disposed && editingDraft?.profile === name && result.ok) {
-                selectedProfileVolumePolicy = result.data?.detector?.volume?.policy || 'unchanged';
-            }
-        } catch {
-            // Saving a volume modifier remains disabled until the assigned profile can be checked.
-        }
-    }
+
+        let current = true;
+        fetchSavedProfile(name).then(({ profile }) => {
+            if (current && profile) selectedProfileVolumePolicy = profile.detector?.volume?.policy ?? null;
+        }).catch(() => {
+            // Leave volume overrides blocked until the assigned profile can be verified.
+        });
+        return () => { current = false; };
+    });
 
     function setSlotColor(value) {
         const color = parseColorInput(value);
@@ -428,7 +416,6 @@
 
     function cancelEdit() {
         pickerOpen = false;
-        selectedProfileVolumePolicy = null;
         editingSlot = null;
         editingDraft = null;
         editingBaseline = null;
@@ -503,7 +490,7 @@
         />
     {:else if $isMaintenance}
         <StatusAlert message={MAINTENANCE_PUSH_NOTE} fallbackType="info" />
-        {#if !capturedSnapshot}
+        {#if !loading && !capturedSnapshot}
             <StatusAlert
                 message="No captured V1 is available. Capture the detector in V1 Profiles before using Apply to V1."
                 fallbackType="warning"
@@ -563,7 +550,6 @@
                                         id={`slot-${i}-profile`}
                                         class="select w-full select-sm"
                                         bind:value={editingDraft.profile}
-                                        onchange={() => void loadSelectedProfilePolicy(editingDraft.profile)}
                                     >
                                         <option value="">-- None --</option>
                                         {#if editingDraft.profile && !hasProfileOption(editingDraft.profile)}

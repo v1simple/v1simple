@@ -75,7 +75,6 @@ class TouchUiModule {
     uint8_t volumeAdjustValue_ = 75;
     bool brightnessEdited_ = false;
     bool volumeEdited_ = false;
-    int activeSlider_ = 0;
     std::optional<uint32_t> lastVolumeChangeMs_;
     unsigned long lastSliderRedrawMs_ = 0;
     bool sliderRedrawPending_ = false;

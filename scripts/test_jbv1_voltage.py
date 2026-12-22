@@ -134,6 +134,13 @@ class VoltageTests(unittest.TestCase):
                 self.setUp(); self.events[1]["modelState"][key] = "changed"
                 self.assertEqual(self.grade()["result"], "FAIL")
 
+    def test_read_only_query_must_preserve_detector_field_types(self):
+        for key, value in (("mainVolume", 4.0), ("mutedVolume", False), ("sweeps", [False, True])):
+            with self.subTest(key=key):
+                self.setUp()
+                self.events[1]["modelState"][key] = value
+                self.assertEqual(self.grade()["result"], "FAIL")
+
     def test_missing_baseline_model_or_changed_generation_is_incomplete(self):
         for patch in ({"modelState": {}}, {"transportGeneration": 1}):
             with self.subTest(patch=patch):

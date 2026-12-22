@@ -49,9 +49,9 @@ void assertConfigRejectedWithoutMutation(const char* requestBody, const char* ex
     WebServer server(80);
     SettingsManager settings;
     Probe probe;
-    settings.getMutable().obdEnabled = false;
-    settings.getMutable().obdMinRssi = -85;
-    settings.getMutable().obdScanWindowMs = 19000;
+    settings.mutableSettings().obdEnabled = false;
+    settings.mutableSettings().obdMinRssi = -85;
+    settings.mutableSettings().obdScanWindowMs = 19000;
     server.setArg("plain", requestBody);
 
     ObdApiService::handleApiConfig(server, nullptr, settings, maintenanceRuntime(probe));
@@ -75,8 +75,8 @@ void test_maintenance_config_get_exposes_live_settings_without_retired_wifi_dwel
     WebServer server(80);
     SettingsManager settings;
     Probe probe;
-    settings.getMutable().obdScanWindowMs = 22000;
-    settings.getMutable().proxyOpenWindowMs = 44000;
+    settings.mutableSettings().obdScanWindowMs = 22000;
+    settings.mutableSettings().proxyOpenWindowMs = 44000;
 
     ObdApiService::handleApiConfigGet(server, settings, maintenanceRuntime(probe));
 
@@ -91,7 +91,7 @@ void test_maintenance_config_update_persists_immediately_without_live_runtime_sy
     WebServer server(80);
     SettingsManager settings;
     Probe probe;
-    settings.getMutable().proxyOpenWindowMs = 44000;
+    settings.mutableSettings().proxyOpenWindowMs = 44000;
     server.setArg("plain", "{\"obdScanWindowMs\":24000,\"v1SettleQuietMs\":900}");
 
     ObdApiService::handleApiConfig(server, nullptr, settings, maintenanceRuntime(probe));
@@ -134,6 +134,7 @@ void test_config_accepts_trailing_json_whitespace() {
 
     TEST_ASSERT_EQUAL_INT(200, server.lastStatusCode);
     TEST_ASSERT_TRUE(settings.get().obdEnabled);
+    TEST_ASSERT_FALSE(settings.get().proxyBLE);
     TEST_ASSERT_EQUAL_INT(1, settings.saveCalls);
 }
 
@@ -169,8 +170,8 @@ void test_maintenance_forget_updates_storage_without_obd_runtime_instance() {
     WebServer server(80);
     SettingsManager settings;
     Probe probe;
-    settings.getMutable().obdSavedAddress = kSavedAddress;
-    settings.getMutable().obdSavedName = "Garage";
+    settings.mutableSettings().obdSavedAddress = kSavedAddress;
+    settings.mutableSettings().obdSavedName = "Garage";
 
     ObdApiService::handleApiForget(server, nullptr, settings, maintenanceRuntime(probe));
 
@@ -192,6 +193,7 @@ void test_config_persist_failure_returns_500_and_rolls_back() {
     TEST_ASSERT_EQUAL_INT(500, server.lastStatusCode);
     TEST_ASSERT_TRUE(bodyContains(server, "settings_persist_failed"));
     TEST_ASSERT_FALSE(settings.get().obdEnabled);
+    TEST_ASSERT_TRUE(settings.get().proxyBLE);
     TEST_ASSERT_EQUAL_INT(0, settings.saveCalls);
     TEST_ASSERT_EQUAL_INT(0, probe.syncCalls);
 }
@@ -200,8 +202,8 @@ void test_forget_persist_failure_returns_500_and_preserves_device() {
     WebServer server(80);
     SettingsManager settings;
     Probe probe;
-    settings.getMutable().obdSavedAddress = kSavedAddress;
-    settings.getMutable().obdSavedName = "Garage";
+    settings.mutableSettings().obdSavedAddress = kSavedAddress;
+    settings.mutableSettings().obdSavedName = "Garage";
     settings.obdPersistSuccess = false;
 
     ObdApiService::handleApiForget(server, nullptr, settings, maintenanceRuntime(probe));
@@ -217,8 +219,8 @@ void test_device_name_persist_failure_returns_500_and_preserves_name() {
     WebServer server(80);
     SettingsManager settings;
     Probe probe;
-    settings.getMutable().obdSavedAddress = kSavedAddress;
-    settings.getMutable().obdSavedName = "Garage";
+    settings.mutableSettings().obdSavedAddress = kSavedAddress;
+    settings.mutableSettings().obdSavedName = "Garage";
     settings.obdPersistSuccess = false;
     server.setArg("address", kSavedAddress);
     server.setArg("name", "Road Car");

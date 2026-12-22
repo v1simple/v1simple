@@ -1,12 +1,14 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "bench"))
 import jbv1_background as c
 
 
@@ -29,6 +31,15 @@ def source():
 class SourceTests(unittest.TestCase):
     def test_complete_unchanged_model_native_source_and_final_drain(self):
         self.assertTrue(c.source_history(source(),MODEL,final=True)['full_model_original'])
+
+    def test_model_history_requires_exact_types_even_when_numbers_compare_equal(self):
+        for key, value in (("mutedVolume", False), ("mainVolume", 4.0),
+                           ("sweepDefinitions", [dict(MODEL["sweepDefinitions"][0], index=False),
+                                                 MODEL["sweepDefinitions"][1]])):
+            rows = source()
+            rows[1]["modelState"][key] = value
+            with self.subTest(key=key), self.assertRaises(c.BehaviorFailure):
+                c.source_history(rows, MODEL, final=True)
 
     def test_transient_model_generation_and_mutation_are_not_hidden_by_original_return(self):
         for key,value in (('mode',119),('mainVolume',6),('savedMutedVolume',1),('userBytes',[126,255,255,255,255,255])):

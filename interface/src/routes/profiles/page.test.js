@@ -1247,6 +1247,14 @@ describe('profiles route page', () => {
         unmount();
     });
 
+    it('treats a non-string detector address as a missing capture', async () => {
+        installDefaultFetch(previewResponses({ snapshot: { ...previewCapture, address: [previewCapture.address] } }));
+        const { unmount } = render(Page);
+        try {
+            await screen.findByText(/No detector settings have been captured yet/);
+        } finally { unmount(); }
+    });
+
     it('queues the saved profile for the exact captured detector and retains its operation id', async () => {
         let submitted;
         const fetchMock = installDefaultFetch([

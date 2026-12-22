@@ -468,7 +468,6 @@ void V1BLEClient::cleanupConnection() {
     pCommandChar_ = nullptr;
     pCommandCharLong_ = nullptr;
     pRemoteService_ = nullptr;
-    scanStopResultsCleared_ = false;
     // Publish null callback mappings before a future connect can delete/rebuild
     // NimBLE's cached service objects.
     notifyShortCharId_.store(0, std::memory_order_release);

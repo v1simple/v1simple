@@ -1,7 +1,6 @@
 <script>
     import { onMount } from 'svelte';
     import {
-        invalidateDeviceSettings,
         refreshDeviceSettings,
         retainDeviceSettings
     } from '#lib/stores/deviceSettings.svelte.js';
@@ -60,9 +59,9 @@
         return releaseDeviceSettings;
     });
 
-    async function loadSettings({ force = false } = {}) {
+    async function loadSettings() {
         try {
-            const data = force ? await invalidateDeviceSettings() : await refreshDeviceSettings();
+            const data = await refreshDeviceSettings();
             if (!data) throw new Error('settings request failed');
             applySettings(data);
             loading = false;

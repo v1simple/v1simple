@@ -7,14 +7,14 @@
     import StatusAlert from '#lib/components/StatusAlert.svelte';
 
     let savedDevices = $state([]);
-    let enabled = $state(false);
-    let minRssi = $state(-80);
-    let obdScanWindowMs = $state(15000);
-    let obdRetryIntervalMs = $state(120000);
-    let proxyOpenWindowMs = $state(60000);
-    let v1SettleQuietMs = $state(500);
-    let v1SettleFallbackMs = $state(1500);
-    let cycleTeardownAckTimeoutMs = $state(100);
+    let enabled = $state();
+    let minRssi = $state();
+    let obdScanWindowMs = $state();
+    let obdRetryIntervalMs = $state();
+    let proxyOpenWindowMs = $state();
+    let v1SettleQuietMs = $state();
+    let v1SettleFallbackMs = $state();
+    let cycleTeardownAckTimeoutMs = $state();
     let forgetting = $state(false);
     let renaming = $state(false);
     let devicesLoaded = $state(false);
@@ -224,7 +224,6 @@
                         bind:value={minRssi}
                         min="-100"
                         max="-40"
-                        placeholder="-80"
                         disabled={config.saving}
                         onchange={handleMinRssiChange}
                     />

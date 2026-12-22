@@ -53,9 +53,12 @@ it.each(['device', 'obd', 'incomplete'])('retries %s mode data before allowing c
     expect(screen.getByRole('button', { name: 'Save operating mode' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save proxy name' })).toBeDisabled();
     expect(screen.getByLabelText('Proxy Name')).toBeDisabled();
+    expect(screen.queryByText('Selected')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Display only/ })).toHaveAttribute('aria-pressed', 'false');
     fail = false;
     await act(() => screen.getByRole('button', { name: 'Retry operating mode' }).click());
     await screen.findByText('Display only saved');
+    expect(screen.getByRole('button', { name: /^Display only/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText('Proxy Name')).toHaveValue('My Saved Proxy');
     expect(screen.queryByText('Failed to load operating mode.')).not.toBeInTheDocument();
     await act(() => screen.getByRole('button', { name: /^Proxy \/ App/ }).click());

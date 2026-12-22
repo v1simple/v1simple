@@ -4,6 +4,7 @@
 #include "test/test_ble_bond_backup_writer/test_ble_bond_backup_writer.cpp"
 #undef main
 #include "src/ble_fresh_flash_policy.cpp"
+#include "connection_defaults.h"
 
 namespace PinnedNimble {
 #define MYNEWT_VAL(name) BOOTSTRAP_##name
@@ -113,12 +114,12 @@ void initialize() {
 extern "C" int v1simple_nimble_bond_bootstrap_status(void) {
     return PinnedNimble::v1simple_nimble_bond_bootstrap_status();
 }
-constexpr int BLE_TX_POWER_DBM = 9;
+constexpr int BLE_TX_POWER_DBM = 21;
 constexpr int BLE_GAP_LE_PHY_1M_MASK = 1, BLE_SM_IO_CAP_NO_IO = 0;
 constexpr int BLE_SM_PAIR_KEY_DIST_ENC = 1, BLE_SM_PAIR_KEY_DIST_ID = 2;
 constexpr int NIMBLE_CONN_INTERVAL_MIN = 12, NIMBLE_CONN_INTERVAL_MAX = 24;
 constexpr int NIMBLE_CONN_LATENCY = 0, NIMBLE_CONN_SUPERVISION_TIMEOUT = 400;
-constexpr int NIMBLE_CONNECT_TIMEOUT_INIT_MS = 5000;
+constexpr int NIMBLE_CONNECT_TIMEOUT_INIT_MS = 3000;
 int bondRecoveryCallbacks = 0;
 std::string scenario;
 int registrationCalls = 0, clientCalls = 0, clearCalls = 0;
@@ -231,7 +232,9 @@ void test_bootstrap_admission_and_recovery() {
         if (scenario != "peer-only") PinnedNimble::durablePeer.clear();
         std::filesystem::remove(bondPath());
     }
-    TEST_ASSERT_TRUE(client.initBLE(storage, true, "Test"));
+    const char* requestedName = scenario == "empty" ? nullptr : "Test";
+    TEST_ASSERT_TRUE(client.initBLE(storage, true, requestedName));
+    TEST_ASSERT_EQUAL_STRING(requestedName ? requestedName : "V1-Proxy", client.proxyName_.c_str());
     TEST_ASSERT_EQUAL_INT(0, v1simple_nimble_bond_bootstrap_status());
     TEST_ASSERT_EQUAL_INT(scenario == "proxy-allocation" ? 2 : 1, registrationCalls);
     TEST_ASSERT_EQUAL(scenario != "proxy-registration", client.proxyEnabled_);

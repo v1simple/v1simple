@@ -4,7 +4,6 @@ export const SIGNAL_BARS = [1, 2, 3, 4, 5, 6];
 export const DISPLAY_SETTINGS_ENDPOINT = '/api/display/settings';
 export const DISPLAY_SETTINGS_RESET_ENDPOINT = '/api/display/settings/reset';
 export const DISPLAY_PREVIEW_ENDPOINT = '/api/display/preview';
-export const DISPLAY_PREVIEW_CLEAR_ENDPOINT = '/api/display/preview/clear';
 export const QUIET_SETTINGS_ENDPOINT = '/api/quiet/settings';
 
 export const BAND_FIELDS = [

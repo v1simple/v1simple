@@ -168,9 +168,8 @@ void test_parse_display_packet_updates_render_state() {
     TEST_ASSERT_EQUAL_UINT8(2, state.signalBars);
     TEST_ASSERT_EQUAL('P', state.bogeyCounterChar);
     TEST_ASSERT_TRUE(state.bogeyCounterDot);
-    // Per VR InfDisplayData.getMode(): when the V1 is alerting (bogey shows a
-    // digit / 'P' / 'J' etc.) the mode cannot be determined. The auxData1
-    // byte is NOT a mode source.
+    // Without a known firmware version, the P glyph supplies no mode and
+    // auxData1 cannot establish one.
     TEST_ASSERT_FALSE(state.hasMode);
     TEST_ASSERT_EQUAL(0, state.modeChar);
     TEST_ASSERT_EQUAL_UINT8(7, state.mainVolume);
@@ -737,7 +736,7 @@ void test_display_metadata_tracks_transport_and_version_qualified_bits() {
 // reports system-status=false (aux0 bit 2 clear).
 void test_parse_display_packet_suppresses_bands_when_system_status_clear() {
     PacketParser parser;
-    // image1=0x22 → Ka band + side arrow. aux0=0x00 → systemStatus=false.
+    // image1=0x22 → Ka band + front arrow. aux0=0x00 → systemStatus=false.
     const auto pkt = makePacket(PACKET_ID_DISPLAY_DATA,
                                 makeDisplayPayload(0x77, 0x03, 0x22, 0x22, 0x00));
     TEST_ASSERT_TRUE(parsePacket(parser, pkt));
@@ -774,7 +773,7 @@ void test_parse_display_packet_rejects_short_payload() {
         0x77,  // bogey
         0x00,  // bogey2
         0x03,  // bar bitmap
-        0x22,  // image1 (Ka + side) — must NOT be read
+        0x22,  // image1 (Ka + front) — must NOT be read
         0x22,  // image2
         0x00,  // would-be aux0 — must NOT be read
         0x00   // trailing byte
@@ -826,8 +825,7 @@ void test_parse_resp_all_volume_populates_volume_fields() {
     TEST_ASSERT_TRUE(s.hasSavedVolume);
 }
 
-// RESPALLVOLUME is authoritative over the display packet's aux2 fallback.
-void test_resp_all_volume_overrides_display_aux2_inference() {
+void test_display_updates_current_volume_but_preserves_saved_pair() {
     PacketParser parser;
     const auto disp = makePacket(PACKET_ID_DISPLAY_DATA,
                                  makeDisplayPayload(0x77, 0x00, 0x20, 0x20, 0x04, 0x00, 0x73));
@@ -844,6 +842,14 @@ void test_resp_all_volume_overrides_display_aux2_inference() {
     TEST_ASSERT_EQUAL_UINT8(8, parser.getDisplayState().savedMainVolume);
     TEST_ASSERT_EQUAL_UINT8(4, parser.getDisplayState().savedMuteVolume);
     TEST_ASSERT_TRUE(parser.getDisplayState().hasSavedVolume);
+
+    TEST_ASSERT_TRUE(parsePacket(parser, disp));
+    const auto& latest = parser.getDisplayState();
+    TEST_ASSERT_EQUAL_UINT8(7, latest.mainVolume);
+    TEST_ASSERT_EQUAL_UINT8(3, latest.muteVolume);
+    TEST_ASSERT_TRUE(latest.hasSavedVolume);
+    TEST_ASSERT_EQUAL_UINT8(8, latest.savedMainVolume);
+    TEST_ASSERT_EQUAL_UINT8(4, latest.savedMuteVolume);
 }
 
 void test_parse_resp_all_volume_rejects_short_payload() {
@@ -1323,7 +1329,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_parse_display_packet_reports_bands_when_system_status_set);
     RUN_TEST(test_display_packet_records_display_state_without_suppressing_alert_data);
     RUN_TEST(test_parse_resp_all_volume_populates_volume_fields);
-    RUN_TEST(test_resp_all_volume_overrides_display_aux2_inference);
+    RUN_TEST(test_display_updates_current_volume_but_preserves_saved_pair);
     RUN_TEST(test_parse_resp_all_volume_rejects_short_payload);
     RUN_TEST(test_parse_resp_all_volume_accepts_no_checksum_originator_width);
     RUN_TEST(test_canonical_resp_all_volume_updates_state);

@@ -1984,7 +1984,7 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
     written.putString(prefs, kNvsApSsid, settings_.apSSID);
     // Obfuscate passwords before storing
     written.putString(prefs, kNvsApPassword, encodedApPassword);
-    // WiFi client (STA) settings - password stored in separate secure namespace
+    // WiFi client (STA) settings - password stored in a separate namespace
     written += prefs.putBool(kNvsWifiClientEnabled, settings_.wifiClientEnabled);
     for (size_t i = 0; i < kWifiStaSlotCount; ++i) {
         const WifiStaSlot& slot = settings_.wifiStaSlots[i];
@@ -2098,8 +2098,8 @@ bool SettingsManager::writeSettingsToNamespace(const char* ns, uint32_t generati
     written += prefs.putBool(kNvsGpsEnabled, settings_.gpsEnabled);
     written += prefs.putUInt(kNvsGpsBaud, settings_.gpsBaud);
 
-    // NVS validity marker - used to detect if NVS was wiped.
-    // Written LAST so its presence proves the entire write completed.
+    // Mark the payload valid only after every field succeeds. The separate
+    // commitGen write selects the committed generation.
     if (written.failures != 0) {
         prefs.end();
         Serial.printf("[Settings] ERROR: %d settings writes failed in %s\n", (int)written.failures, ns);

@@ -16,13 +16,6 @@
 #include <cstdint>
 #include <optional>
 
-// Minimal display font enum (for compatibility with older tests)
-enum FontStyle : uint8_t {
-    FONT_STYLE_CLASSIC = 0,
-    FONT_STYLE_MODERN = 1,
-    FONT_STYLE_HEMI = 2
-};
-
 enum V1Mode : uint8_t {
     V1_MODE_UNKNOWN = 0x00,
     V1_MODE_ALL_BOGEYS = 0x01,
@@ -50,7 +43,6 @@ struct V1Settings {
     // Display
     uint8_t brightness = 128;
     bool displayOn = true;
-    FontStyle fontStyle = FONT_STYLE_CLASSIC;
     // Colors (kept for older display tests)
     uint16_t colorX = 0x07E0;
     uint16_t colorK = 0x07FF;

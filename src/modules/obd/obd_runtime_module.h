@@ -1,4 +1,5 @@
 #pragma once
+#include "connection_defaults.h"
 #include "host_discovery.h"
 #include <atomic>
 
@@ -80,7 +81,6 @@ enum class ObdTransportOp : uint8_t {
     NONE = 0,
     CONNECT = 1,
     DISCONNECT = 2,
-    SECURITY_START = 3,
     DISCOVER = 4,
     SUBSCRIBE = 5,
     WRITE = 6,
@@ -238,7 +238,6 @@ class ObdRuntimeModule {
     void commitManualScanCandidate();
 
     bool startBleScan();
-    bool connectBle(uint32_t timeoutMs, bool preferCachedAttributes);
     bool isBleConnected() const;
     bool isBleSecurityReady() const;
     bool isBleEncrypted() const;
@@ -246,14 +245,10 @@ class ObdRuntimeModule {
     bool isBleAuthenticated() const;
     int getBleLastError() const;
     int getBleSecurityFailure() const;
-    bool discoverBleServices();
-    bool subscribeBleNotifications();
-    bool writeBleCommand(const char* cmd, bool withResponse);
     void refreshBleBondBackup();
     bool disconnectBle(bool deleteBond = false);
     bool queuePendingTransportDisconnect();
     void stopBleScan();
-    int8_t readBleRssi(uint32_t nowMs);
 
     bool validateAtResponse(const char* command, const char* response, size_t len) const;
     bool startCommand(ObdCommandKind kind, const char* tx, uint32_t timeoutMs, uint8_t retries, uint32_t nowMs);
@@ -336,7 +331,7 @@ class ObdRuntimeModule {
     char manualCandidateAddress_[ADDR_BUF_LEN] = {};
     ScanToken connectGrant_{}, foundGrant_{}, disconnectGrant_{};
     char pendingAddress_[ADDR_BUF_LEN] = {};
-    int8_t minRssi_ = -80;
+    int8_t minRssi_ = kDefaultObdMinRssi;
     int8_t rssi_ = 0;
     int8_t pendingRssi_ = 0;
     uint8_t pendingAddrType_ = 0;

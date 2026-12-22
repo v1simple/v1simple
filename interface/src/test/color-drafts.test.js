@@ -1,10 +1,10 @@
+import { cloneDefaultColors } from './fixtures/colors.js';
 import { baseline as slotCatalog, saveToDevice } from '../routes/autopush/slotTestDevice.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Colors from '../lib/features/colors/ColorsPage.svelte';
 import AutoPush from '../routes/autopush/+page.svelte';
 import ColorControl from '../lib/components/ColorControl.svelte';
-import { cloneDefaultColors } from '../lib/utils/colors.js';
 import { installFixtureFetchMock, jsonResponse } from './fetch-mock.js';
 
 function deferred() {

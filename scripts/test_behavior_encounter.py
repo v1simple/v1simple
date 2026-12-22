@@ -190,8 +190,9 @@ class SpeechLiveTests(unittest.TestCase):
             image[420:440,1060:1180]=(240,240,240)
         return frames
 
-    def grade(self, frames, bounds=(1_025_000_000,1_035_000_000)):
-        reference=ClearTimingTests().rows()[1]
+    def grade(self, frames, bounds=(1_025_000_000,1_035_000_000), *, reference=None):
+        if reference is None:
+            reference = ClearTimingTests().rows()[1]
         proof={"case":{"band":"K","frequency":24150}}
         return subject.speech_live(frames,proof,bounds,idle_reference=reference)
 
@@ -211,6 +212,37 @@ class SpeechLiveTests(unittest.TestCase):
         result=self.grade(self.frames(omitted=8))
         self.assertEqual(result["result"],"INCOMPLETE")
         self.assertIn("missing native exposure during the first-word interval",result["incomplete"])
+
+    def test_visible_idle_at_first_word_is_a_failure_with_pixel_evidence(self):
+        frames = self.frames()
+        idle = np.zeros_like(frames.images[0])
+        # Visible control pixels, but no readable counter digit or primary.
+        idle[200:220, 250:270] = (240, 240, 240)
+        idle[309:317, 500:800] = (240, 100, 40)
+        idle[420:440, 1060:1180] = (240, 240, 240)
+        observed = subject.observe_primary(idle, frames.registration)
+        self.assertTrue(all(observed[field] is None for field in ("band", "frequency", "direction", "counter")))
+        reference = [{"time_s": float(i), **subject.observe_frame(idle, frames.registration)} for i in range(3)]
+        frames.images = [idle] * len(frames.ids)
+        result = self.grade(frames, reference=reference)
+        self.assertEqual(result["result"], "FAIL", result)
+        self.assertTrue(any("visibly absent" in row["reason"] for row in result["failures"]))
+
+    def test_black_exposures_cannot_claim_a_live_first_word(self):
+        frames = self.frames()
+        frames.images = [np.zeros_like(frames.images[0])] * len(frames.ids)
+        self.assertEqual(self.grade(frames)["result"], "INCOMPLETE")
+
+    def test_content_visible_before_request_cannot_establish_a_response(self):
+        frames = self.frames()
+        frames.images[0] = np.zeros_like(frames.images[0])
+        rows = frames.native_observations(0, 1, subject.observe_primary, allow_missing=True)
+        result = subject.grade_onset(rows, {"band": "k", "frequency": "24.150", "direction": "FRONT",
+            "counter": "1"}, 1_000_000_000, 1_000_500_000)
+        self.assertNotEqual(result["result"], "PASS", result)
+        for measurement in result["measurements"].values():
+            self.assertNotEqual(measurement["result"], "PASS", measurement)
+            self.assertLess(measurement["host_onset_bounds_ns"][1], result["request_start_ns"])
 
 
 if __name__ == "__main__":

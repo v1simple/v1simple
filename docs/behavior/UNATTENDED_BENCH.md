@@ -22,7 +22,7 @@ Use `--ssid` and `--base-url` for custom Maintenance connections. Add `--headed`
 
 | `--suite` | What it checks | Free space per cycle |
 | --- | --- | ---: |
-| `clearance` | Alert appearance, clear, silence and fresh alert | 5 GB |
+| `clearance` | Check clearing at 0 and 3 seconds of persistence. At 3 seconds, also check that a new alert replaces the previous one. | 5 GB |
 | `colors` | Saved colors, preview and reboot retention | 7 GB |
 | `all` (default) | Colors and clearance only | 12 GB |
 | `profiles` | Create, edit, reject duplicates, reboot and delete. Leave `bench-test` unused. No camera needed. | 1 GB |
@@ -68,7 +68,7 @@ The core check recognizes 2026.11.04 (2026110400) and 2026.11.30 (2026113000). T
 **Programming prerequisites**
 
 - Set the settings-strip hold to **V1 Quick Change** and check the **Unknown** label. For the release configuration, `--jbv1-quick-change-bands` exercises X and K. Use the profile editor for front Laser.
-- Profiles, quiet handoff and the last two rows need `--detector-model` with the approved two-slot Gen2 4.1038 model (Advanced Logic, `7FFFFFFFFFFF`, volume 4/0). Sweep writes need the six-slot model instead. Use the original JSON or a saved `original_model` envelope.
+- Every suite from `jbv1-profiles` through `jbv1-dark-display` in the table requires `--detector-model`. Use the approved two-slot Gen2 4.1038 model (Advanced Logic, `7FFFFFFFFFFF`, volume 4/0) except for `jbv1-sweep-writes`, which requires six slots. Use the original JSON or a saved `original_model` envelope.
 - Profiles need the generated `Unknown.G2` profile. Select an option with `--jbv1-profile-option` (default `laser`). Both sweep suites require the generated `Unknown.G2` **sweep set** to be absent. Leave uncertain or externally edited entries untouched.
 - `--jbv1-alert-policy installed` uses the saved Silent Ride switches. `unmuted` temporarily disables X, K and Laser muting. Check restoration after the run.
 
@@ -91,7 +91,9 @@ Only the full run can return `READY`. Use `--case` for a local selection (`SELEC
 
 ## Results and recovery
 
-Read `result.json`. `PASS` requires all selected checks and verified restoration. `FAIL` records a contradiction. `INCOMPLETE` means a required observation or recovery is missing. For `CAPTURED` audio, compare the original WAV, camera frames and replay times before judging speech.
+Read `result.json`. `PASS` requires all selected checks and verified restoration. `FAIL` records a contradiction. `INCOMPLETE` means a required observation or recovery is missing.
+
+Both `audio` and `acceptance` collect evidence for review. A complete run with verified restoration returns `CAPTURED` and leaves the product verdict pending for the whole suite. Compare the original WAV, camera frames and replay times before judging speech.
 
 **Interrupted run** — Reconnect the same board. Use the original run directory. Restore checks the recorded identity and changes only settings owned by the run. A conflicting edit blocks replacement. For a campaign, it targets the interrupted cycle.
 

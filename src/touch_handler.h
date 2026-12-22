@@ -10,11 +10,6 @@
 // AXS15231B controller integrated into the Waveshare 3.49-inch display.
 #define AXS_TOUCH_ADDR 0x3B
 #define AXS_REG_STATUS 0x01
-#define AXS_REG_XPOS_HIGH 0x03
-#define AXS_REG_XPOS_LOW 0x04
-#define AXS_REG_YPOS_HIGH 0x05
-#define AXS_REG_YPOS_LOW 0x06
-#define AXS_REG_CHIP_ID 0xA3
 
 class TouchHandler {
   public:

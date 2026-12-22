@@ -1,7 +1,8 @@
+import { cloneDefaultColors } from '../../test/fixtures/colors.js';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { cloneDefaultColors, COLOR_PARAM_ORDER } from '#lib/utils/colors.js';
+import { COLOR_PARAM_ORDER } from '#lib/utils/colors.js';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
 

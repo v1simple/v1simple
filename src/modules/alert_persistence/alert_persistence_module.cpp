@@ -14,16 +14,8 @@ void AlertPersistenceModule::setPersistedAlert(const AlertData& alert) {
 }
 
 void AlertPersistenceModule::startPersistence(unsigned long now) {
-    if (!persistedAlert_.isValid) {
-        // Caller invoked startPersistence() with no valid alert latched.
-        // Display pipeline already guards this; any nonzero count here is
-        // a call-site regression.
-        return;
-    }
-    if (alertPersistenceActive_) {
-        // Persistence window already in flight. Expected high-frequency
-        // no-op — renderIdleOwner() calls us every idle tick during a
-        // window and we idempotently ignore repeats.
+    // Repeated calls must not extend the hold.
+    if (!persistedAlert_.isValid || alertPersistenceActive_) {
         return;
     }
     alertClearedTime_ = now;

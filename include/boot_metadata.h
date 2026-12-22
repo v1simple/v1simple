@@ -1,7 +1,7 @@
 #pragma once
 
 #include "boot_shutdown_evidence.h"
-#include "settings_keys.h"
+#include "../src/settings_keys.h"
 #include "settings_nvs_reader.h"
 
 namespace BootMetadata {

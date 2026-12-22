@@ -159,8 +159,8 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         break;
     }
 
-    const uint8_t* payload = (length > 5) ? &data[5] : nullptr;
-    size_t payloadLen = (length > 6) ? length - 6 : 0; // drop start/dest/src/id/len/end
+    const uint8_t* payload = &data[5];
+    size_t payloadLen = length - 6; // drop start/dest/src/id/len/end
 
     switch (packetId) {
     case PACKET_ID_DISPLAY_DATA: {
@@ -653,32 +653,25 @@ bool PacketParser::parseDisplayData(const uint8_t* payload, size_t length) {
     // bit 3 (0x08) — isDisplayOn — is recorded for settings snapshots and
     // command verification. No renderer uses displayOn as a blanking gate: a
     // live alert must remain visible on V1Simple while the V1 is in dark mode.
-    bool auxSystemStatus = false;
-    if (length > 5) {
-        const uint8_t aux0 = payload[5];
-        displayState_.softMuted = (aux0 & 0x01) != 0;
-        displayState_.timeSliceHoldoff = (aux0 & 0x02) != 0;
-        auxSystemStatus = (aux0 & 0x04) != 0;
-        displayState_.displayOn = (aux0 & 0x08) != 0;
-        displayState_.hasDisplayOn = true;
+    const uint8_t aux0 = payload[5];
+    displayState_.softMuted = (aux0 & 0x01) != 0;
+    displayState_.timeSliceHoldoff = (aux0 & 0x02) != 0;
+    displayState_.systemStatus = (aux0 & 0x04) != 0;
+    displayState_.displayOn = (aux0 & 0x08) != 0;
+    displayState_.hasDisplayOn = true;
 
-        const V1FirmwareCompat::Capabilities capabilities =
-            V1FirmwareCompat::capabilities(displayState_.v1FirmwareVersion);
-        displayState_.hasDisplayActive = capabilities.displayActive;
-        displayState_.displayActive = capabilities.displayActive && (aux0 & 0x80) != 0;
+    const V1FirmwareCompat::Capabilities capabilities =
+        V1FirmwareCompat::capabilities(displayState_.v1FirmwareVersion);
+    displayState_.hasDisplayActive = capabilities.displayActive;
+    displayState_.displayActive = capabilities.displayActive && (aux0 & 0x80) != 0;
 
-        const uint8_t aux1 = payload[6];
-        displayState_.hasLogicMuted = capabilities.logicMuted;
-        displayState_.logicMuted = capabilities.logicMuted && (aux1 & 0x02) != 0;
-        displayState_.hasAutoMuted = capabilities.autoMute;
-        displayState_.autoMuted = capabilities.autoMute && (aux1 & 0x10) != 0;
-        displayState_.hasDoubleTapActive = capabilities.doubleTap;
-        displayState_.doubleTapActive = capabilities.doubleTap && (aux1 & 0x20) != 0;
-    } else {
-        displayState_.softMuted = false;
-        displayState_.timeSliceHoldoff = true;
-    }
-    displayState_.systemStatus = auxSystemStatus;
+    const uint8_t aux1 = payload[6];
+    displayState_.hasLogicMuted = capabilities.logicMuted;
+    displayState_.logicMuted = capabilities.logicMuted && (aux1 & 0x02) != 0;
+    displayState_.hasAutoMuted = capabilities.autoMute;
+    displayState_.autoMuted = capabilities.autoMute && (aux1 & 0x10) != 0;
+    displayState_.hasDoubleTapActive = capabilities.doubleTap;
+    displayState_.doubleTapActive = capabilities.doubleTap && (aux1 & 0x20) != 0;
 
     // Bits lit in image1 but not image2 blink on the V1.
     uint8_t flashingBits = image1 & ~image2;
@@ -708,7 +701,7 @@ bool PacketParser::parseDisplayData(const uint8_t* payload, size_t length) {
         displayState_.arrows = static_cast<Direction>(displayState_.arrows | DIR_REAR);
 
     // Band/arrow bits are meaningful only while aux0 system-status bit 2 is set.
-    if (length > 5 && !auxSystemStatus) {
+    if (!displayState_.systemStatus) {
         displayState_.activeBands = BAND_NONE;
         displayState_.arrows = DIR_NONE;
         displayState_.bandFlashBits = 0;
@@ -735,10 +728,7 @@ bool PacketParser::parseDisplayData(const uint8_t* payload, size_t length) {
 
     // InfDisplayData payload[2] owns primary signal strength: protocol scale
     // 0..8 (ESP 3.015 Table 9.1), projected to six slots only by the renderer.
-    if (length > 2) {
-        uint8_t ledBitmap = payload[2];
-        displayState_.signalBars = decodeLEDBitmap(ledBitmap);
-    }
+    displayState_.signalBars = decodeLEDBitmap(payload[2]);
 
     // AndroidESPLibrary2 treats display aux0 as status flags (soft mute/system/euro/display active),
     // not as a direct alert-table priority index. Priority selection is resolved from alert rows.
@@ -758,7 +748,7 @@ bool PacketParser::parseDisplayData(const uint8_t* payload, size_t length) {
 //
 // ValentineResearch/AndroidESPLibrary2 InfDisplayData.getNumberOfLEDS() omits
 // $00 and defaults unknown bytes to 8. Follow the specification for $00, retain
-// that fail-loud default for undefined bytes, and record those substitutions.
+// the eight-bar default for undefined bytes.
 namespace {
 // Ladder index is the LED count; value is the wire bitmap.
 constexpr uint8_t kLedBitmapDomain[] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F, 0xFF};

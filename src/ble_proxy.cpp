@@ -258,7 +258,7 @@ void V1BLEClient::stopProxyAdvertising() {
 bool V1BLEClient::setProxyRuntimeEnabled(bool enabled, const char* proxyName) {
     // Reapplying the default (automatic) setting keeps the name learned from V1.
     if (proxyName && proxyName[0] != '\0' &&
-        !(proxyNameFromDetector_ && strcmp(proxyName, "V1-Proxy") == 0)) {
+        !(proxyNameFromDetector_ && strcmp(proxyName, kAutomaticProxyName) == 0)) {
         proxyNameFromDetector_ = false;
         stageProxyName(proxyName);
     }
@@ -393,7 +393,7 @@ void V1BLEClient::adoptV1AdvertisedNameForProxy(const char* advertisedName) {
     }
 
     // An automatic name follows the selected detector until the user saves a custom name.
-    if (!proxyNameFromDetector_ && proxyName_ != "V1-Proxy") {
+    if (!proxyNameFromDetector_ && proxyName_ != kAutomaticProxyName) {
         return;
     }
 

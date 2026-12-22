@@ -382,7 +382,7 @@ void SettingsManager::load() {
                   loaded.wifiClientSSID.length() > 0 ? "yes" : "no");
 
     loaded.proxyBLE = reader.getBool(kNvsProxyBle, true);
-    loaded.proxyName = loadedText(reader, reader.getString(kNvsProxyName, "V1-Proxy"), MAX_PROXY_NAME_LEN, false, false, "V1-Proxy");
+    loaded.proxyName = loadedText(reader, reader.getString(kNvsProxyName, kAutomaticProxyName), MAX_PROXY_NAME_LEN, false, false, kAutomaticProxyName);
     const String storedLabel = reader.getString(kNvsProxyDisplayLabel, kDefaultProxyDisplayLabel);
     char label[kMaxProxyDisplayLabelLength + 1];
     const char* displayLabel = normalizeProxyDisplayLabel(storedLabel.c_str(), storedLabel.length(), label)
@@ -510,7 +510,7 @@ void SettingsManager::load() {
     loaded.obdSavedName = loadedText(reader, std::move(savedName), validNameBytes, true);
     loaded.obdSavedAddrType = reader.getUChar(kNvsObdAddressType, 0);
     {
-        const int rssi = static_cast<int>(reader.getChar(kNvsObdMinRssi, -90));
+        const int rssi = static_cast<int>(reader.getChar(kNvsObdMinRssi, kDefaultObdMinRssi));
         loaded.obdMinRssi = static_cast<int8_t>(std::max(-100, std::min(rssi, -40)));
     }
     loaded.obdScanWindowMs = clampConnectionCycleObdScanWindowMsValue(

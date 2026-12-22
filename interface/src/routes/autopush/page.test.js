@@ -90,6 +90,7 @@ describe('autopush route page', () => {
         const { unmount } = render(Page);
 
         await screen.findByText('Failed to load slots');
+        expect(screen.queryByText(/^(Enabled|Disabled)$/)).not.toBeInTheDocument();
         expect(screen.queryByText('Global default')).not.toBeInTheDocument();
 
         unmount();

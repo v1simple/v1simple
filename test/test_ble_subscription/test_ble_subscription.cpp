@@ -202,7 +202,9 @@ void test_successful_steps_report_in_progress_then_complete_explicitly() {
     TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStep::GET_DISPLAY_LONG, fixture.client.subscribeStep_);
     TEST_ASSERT_TRUE(fixture.display.subscribeResponse());
 
-    fixture.client.subscribeStep_ = V1BLEClient::SubscribeStep::REQUEST_VERSION;
+    TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStepResult::InProgress, fixture.client.executeSubscribeStep());
+    TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStepResult::InProgress, fixture.client.executeSubscribeStep());
+    TEST_ASSERT_EQUAL(V1BLEClient::ConnectedFollowupStep::NONE, fixture.client.connectedFollowupStep_);
     TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStepResult::Complete, fixture.client.executeSubscribeStep());
     TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStep::COMPLETE, fixture.client.subscribeStep_);
     TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStepResult::Complete, fixture.client.executeSubscribeStep());
@@ -228,7 +230,7 @@ void test_missing_or_non_notifiable_long_channel_remains_optional() {
         fixture.displayLong.setCanNotify(false);
         fixture.client.subscribeStep_ = V1BLEClient::SubscribeStep::GET_DISPLAY_LONG;
         TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStepResult::InProgress, fixture.client.executeSubscribeStep());
-        TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStep::REQUEST_ALERT_DATA, fixture.client.subscribeStep_);
+        TEST_ASSERT_EQUAL(V1BLEClient::SubscribeStep::YIELD_BEFORE_COMPLETE, fixture.client.subscribeStep_);
         TEST_ASSERT_EQUAL_UINT32(0, fixture.displayLong.subscribeCalls());
     }
 }
@@ -391,7 +393,7 @@ void test_delayed_ack_returns_to_loop_for_both_channels() {
         TEST_ASSERT_TRUE(characteristic.subscribeResponse());
         TEST_ASSERT_EQUAL(originalStep, fixture.client.subscribeStep_);
         fixture.client.processSubscribing();
-        TEST_ASSERT_EQUAL(longChannel ? V1BLEClient::SubscribeStep::REQUEST_ALERT_DATA
+        TEST_ASSERT_EQUAL(longChannel ? V1BLEClient::SubscribeStep::YIELD_BEFORE_COMPLETE
                                      : V1BLEClient::SubscribeStep::GET_DISPLAY_LONG, fixture.client.subscribeStep_);
         TEST_ASSERT_EQUAL(BLEState::SUBSCRIBE_YIELD, fixture.client.bleState_);
     }

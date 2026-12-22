@@ -259,6 +259,7 @@ describe('dashboard route page', () => {
             maintenanceBootUptimeMs: 1000
         }));
         expect(await screen.findByText('Access point active')).toBeInTheDocument();
+        expect(screen.getByText('Not detected')).toBeInTheDocument();
 
         unmount();
     });
@@ -304,7 +305,7 @@ describe('dashboard route page', () => {
         expect(screen.queryByText(/Storage usage|Alert history|Persisted history/i)).not.toBeInTheDocument();
         expect(screen.queryByText(/Live radar|Live detector/i)).not.toBeInTheDocument();
         expect(await screen.findByText('Display only saved')).toBeInTheDocument();
-        expect(screen.getByText(/Saved mode applies on next normal boot/)).toBeInTheDocument();
+        expect(screen.getByText(/The saved mode takes effect when Drive starts/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /save operating mode/i })).toBeDisabled();
 
         unmount();

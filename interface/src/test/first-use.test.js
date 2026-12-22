@@ -49,7 +49,7 @@ describe('shared offline first-use guide', () => {
     it('changes setup advice without claiming to save or connect the selected mode', () => {
         const { document } = openGuide();
         document.querySelector('input[value="proxy"]').click();
-        expect(document.querySelector('#mode-advice').textContent).toContain('V1-Proxy by default');
+        expect(document.querySelector('#mode-advice').textContent).toContain('V1-Proxy uses the detector’s Bluetooth name when available');
         expect(document.querySelector('#mode-advice').textContent).toContain('OBD is disabled');
         document.querySelector('input[value="obd"]').click();
         expect(document.querySelector('#mode-advice').textContent).toContain('phone proxy is disabled');

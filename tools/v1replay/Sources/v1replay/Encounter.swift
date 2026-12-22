@@ -183,8 +183,6 @@ enum ReplayBogeyCounter: Equatable {
         case .junkBlink: return "junk_blink"
         }
     }
-
-    var isBlinking: Bool { return image1 != image2 }
 }
 
 /// One detector-authored current-volume pair carried by infDisplayData aux2.

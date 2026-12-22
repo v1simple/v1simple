@@ -35,7 +35,6 @@ import hashlib
 from pathlib import Path
 
 MARKER = "v1simple-ofr-bearing-patch-v2"
-LEGACY_MARKER = "v1simple-ofr-bearing-patch]"  # v1: substituted bearing instead of removing
 
 MEASURE_UPSTREAM = """\t\t// Adjust for horizontal bearing if it's the first character in the line
 \t\tif (isFirstChar) {

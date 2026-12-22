@@ -31,9 +31,6 @@ static constexpr uint8_t ERRORS_BEFORE_DISCONNECT = 10;
 // ── ECU idle detection (car-off / petrol stop) ─────────────────
 static constexpr uint8_t ECU_IDLE_BACKOFF_THRESHOLD = 6;      // backoff cycles before entering ECU_IDLE
 
-// ── RSSI ────────────────────────────────────────────────────────
-static constexpr int8_t DEFAULT_MIN_RSSI = -80;
-
 // ── AT init sequence ────────────────────────────────────────────
 static constexpr const char* COLD_INIT_COMMANDS[] = {
     "ATZ\r", "ATE0\r", "ATL0\r", "ATS0\r", "ATAL\r", "ATH0\r", "ATSP0\r", "ATAT1\r",

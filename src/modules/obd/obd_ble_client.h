@@ -1,9 +1,6 @@
 #pragma once
+#include "connection_defaults.h"
 #include "scan_commands.h"
-
-/// @file obd_ble_client.h
-/// OBD-owned BLE client and scan callback, fully independent of ble_client.cpp.
-/// Owns its own NimBLEClient. Created once, never deleted (heap-safety rule).
 
 #include <NimBLEDevice.h>
 #include <atomic>
@@ -14,19 +11,19 @@
 
 class ObdRuntimeModule;
 
-/// Scan callback that filters for OBDLink devices by name prefix + RSSI gate.
+// V1 and OBD share the scanner. Accept the exact OBDLink CX name and check RSSI.
 class ObdScanCallback : public NimBLEScanCallbacks {
   public:
     void configure(ObdRuntimeModule* parent, int8_t minRssi);
-        bool bindOnHost(ScanToken token,ObdRuntimeModule* parent,int8_t minRssi);
-        void publishOnHost(ScanToken token,const CopiedTarget* target);
-        ScanToken scanToken_{};
+    bool bindOnHost(ScanToken token, ObdRuntimeModule* parent, int8_t minRssi);
+    void publishOnHost(ScanToken token, const CopiedTarget* target);
+    ScanToken scanToken_{};
     void onResult(const NimBLEAdvertisedDevice* device) override;
     void onScanEnd(const NimBLEScanResults& results, int reason) override;
 
   private:
     ObdRuntimeModule* parent_ = nullptr;
-    int8_t minRssi_ = -80;
+    int8_t minRssi_ = kDefaultObdMinRssi;
 };
 
 /// OBD client disconnect callback — signals runtime module on disconnect.
@@ -50,8 +47,7 @@ class ObdBleClient {
     /// Create the NimBLEClient (once). Must be called after NimBLEDevice::init().
     void init(ObdRuntimeModule* parent);
 
-    /// Start a BLE scan filtered for OBDLink devices. Returns false if scanner busy.
-    /// @param parent Callback target for device discovery events.
+    // Submit a scan request. Read the host result through scanOutcome().
     bool startScan(ObdRuntimeModule* parent, int8_t minRssi);
     ScanCommands::Result scanOutcome(){ scanCommands_.retryCancel(); return scanCommands_.take(); }
     bool scanPending() const { return scanCommands_.inFlight(); }

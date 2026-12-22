@@ -3,6 +3,14 @@
 This is the short version of changes users and integrators may notice. Git and
 GitHub Releases retain the complete commit history.
 
+## Unreleased
+
+- Keep a driver’s volume adjustment when speed readings drop out and return.
+- Retry the saved OBD adapter after the detector reconnects. The first automatic
+  connection attempt at startup allows up to 12 seconds.
+- Show the operating mode and Auto-Push status only after reading the settings
+  from the device.
+
 ## v2.5.2
 
 - The release workflow now tests a candidate before advancing `main` and

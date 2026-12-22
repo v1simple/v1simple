@@ -30,7 +30,7 @@ void test_production_defaults_preserve_v1_laser_until_alp_is_enabled() {
     TEST_ASSERT_TRUE(settings.alpDisableV1LaserOnPush);
     TEST_ASSERT_FALSE(V1ProfilePushPolicy::shouldDisableV1Laser(settings));
 
-    V1ProfilePushPolicy::applyBeforePushToUserSettings(settings, userSettings);
+    V1ProfilePushPolicy::applyBeforePush(settings, userSettings.bytes);
 
     TEST_ASSERT_EQUAL_UINT8_ARRAY(original, userSettings.bytes, kUserSettingsSize);
 }
@@ -75,7 +75,7 @@ void test_user_settings_push_clears_only_the_v1_laser_enable_bit() {
     const uint8_t original[kUserSettingsSize] = {0xBF, 0x12, 0x34, 0x56, 0x78, 0x9A};
     copyUserSettings(userSettings, original);
 
-    V1ProfilePushPolicy::applyBeforePushToUserSettings(settings, userSettings);
+    V1ProfilePushPolicy::applyBeforePush(settings, userSettings.bytes);
 
     const uint8_t expected[kUserSettingsSize] = {0xB7, 0x12, 0x34, 0x56, 0x78, 0x9A};
     TEST_ASSERT_FALSE(userSettings.laserEnabled());

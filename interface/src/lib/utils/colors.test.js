@@ -1,9 +1,8 @@
+import { cloneDefaultColors } from '../../test/fixtures/colors.js';
 import { describe, expect, it } from 'vitest';
 import {
     COLOR_PARAM_ORDER,
     buildColorParams,
-    cloneDefaultColors,
-    hexToRgb565,
     normalizeColorPayload,
     parseColorInput,
     rgbComponentsToHex,
@@ -29,8 +28,7 @@ describe('colors utilities', () => {
         expect(green).toBe(0x07e0);
         expect(rgb565ToHex(green)).toBe('#00fc00');
         expect(rgb565ToHexStr(green)).toBe('07E0');
-        expect(hexToRgb565('#00FC00')).toBe(green);
-        expect(hexToRgb565('bad')).toBe(0);
+        expect(parseColorInput(rgb565ToHex(green))).toBe(green);
         expect(rgbComponentsToHex(248, 160, 0)).toBe('#f8a000');
         expect(rgbComponentsToHex(999, undefined, -10)).toBe('#ff0000');
     });
@@ -75,9 +73,11 @@ describe('colors utilities', () => {
         expect(normalizeColorPayload({ ...cloneDefaultColors(), [key]: value })).toBeNull();
     });
 
-    it('keeps frontend defaults aligned with firmware display defaults', () => {
+    it('uses the firmware palette in display reset tests', () => {
         const defaults = cloneDefaultColors();
 
+        expect(defaults.muted).toBe(0x4a49);
+        expect(defaults.persisted).toBe(0x4208);
         expect(defaults.volumeMain).toBe(0xf800);
         expect(defaults.volumeMute).toBe(0x7bef);
         expect(defaults.alpAlert).toBe(0xf800);

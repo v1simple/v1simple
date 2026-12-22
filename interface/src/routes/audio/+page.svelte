@@ -432,8 +432,7 @@
                             <div>
                                 <span class="label-text font-medium">Enable Speed Mute</span>
                                 <p class="copy-caption-soft">
-                                    Suppress voice announcements when driving below the speed
-                                    threshold
+                                    Set the detector volume at low speed. Alerts stay visible.
                                 </p>
                             </div>
                             <input
@@ -462,7 +461,7 @@
                                     class="range range-primary range-sm"
                                 />
                                 <p class="copy-caption-soft mt-1">
-                                    Alerts are suppressed below this speed
+                                    Below this speed, use the V1 alert volume selected here.
                                 </p>
                             </div>
 
@@ -482,7 +481,7 @@
                                     class="range range-primary range-sm"
                                 />
                                 <p class="copy-caption-soft mt-1">
-                                    Unmutes at threshold + hysteresis to prevent cycling
+                                    Extra speed above the threshold before normal volume returns.
                                 </p>
                             </div>
 
@@ -527,14 +526,11 @@
 
                             <div class="surface-panel mt-4 text-sm">
                                 <p class="copy-subtle">
-                                    Below <strong>{settings.speedMuteThresholdMph} mph</strong> → V1
-                                    vol → {settings.speedMuteVolume}{settings.speedMuteVoice
-                                        ? ' + voice muted'
-                                        : ''} → above
-                                    <strong
-                                        >{settings.speedMuteThresholdMph +
-                                            settings.speedMuteHysteresisMph} mph</strong
-                                    > → restored
+                                    Below <strong>{settings.speedMuteThresholdMph} mph</strong>, use
+                                    volume {settings.speedMuteVolume}{settings.speedMuteVoice ? ' and mute voice alerts' : ''}.
+                                    Speed mute ends at
+                                    <strong>{settings.speedMuteThresholdMph + settings.speedMuteHysteresisMph} mph</strong>
+                                    or when speed is unavailable. Turning the detector knob overrides the volume change.
                                 </p>
                             </div>
                         </div>
@@ -547,7 +543,7 @@
             <div class="card-body">
                 <CardSectionHead
                     title="Stealth Display"
-                    subtitle="Blank the idle screen while still showing alerts normally."
+                    subtitle="Show OBD or GPS speed when connected and idle. Alerts still take priority."
                 />
 
                 <div class="form-control">
@@ -555,7 +551,7 @@
                         <div>
                             <span class="label-text font-medium">Enable Stealth Mode</span>
                             <p class="copy-caption-soft">
-                                Blanks the display while idle; alerts still show normally
+                                The display shows “-- MPH” when speed is unavailable.
                             </p>
                         </div>
                         <input

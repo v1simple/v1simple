@@ -118,21 +118,9 @@ struct HandshakeNotificationHoldState {
     }
 }
 
-// =============================================================================
-// The fake V1: a CBPeripheralManager advertising the V1 service UUID with the
-// six characteristics v1simple's subscribe state machine looks for.
-//
-// Critical path in the firmware (ble_connection.cpp executeSubscribeStep):
-//   1. service 92A0AFF4                       — required
-//   2. characteristic B2CE, must notify       — required
-//   3. B6D4 or BAD4, must be writable         — required
-//   4. B8D2                                   — optional
-//   5. subscribe B2CE                         — required
-//   6. B4E0 if it can notify                  — optional, reserved for packets
-//                                               over the short-packet limit
-// BCE0 is never used by the firmware but companion apps expect it to exist.
-// =============================================================================
-
+// The firmware (ble_subscription.cpp) subscribes to B2CE, accepts commands
+// on B6D4 or BAD4 and uses B4E0 and B8D2 for long packets when available.
+// The replay also provides BCE0 for companion apps.
 final class V1Peripheral: NSObject {
 
     struct Config {

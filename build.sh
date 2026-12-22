@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build script for V1Simple
-# Builds the embedded web interface, stages audio, builds firmware, and optionally uploads
+# Build firmware with the embedded interface. Stage audio only for filesystem uploads.
 
 set -euo pipefail
 
@@ -153,7 +153,7 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Options:"
             echo "  -c, --clean        Remove .pio/build, interface/build and interface/.svelte-kit"
-            echo "  --reset            Clean, erase onboard flash, upload everything and monitor"
+            echo "  --reset            Rebuild, erase onboard flash, upload everything and monitor"
             echo "  -f, --upload-fs    Stage audio and overwrite LittleFS"
             echo "  -u, --upload       Upload firmware and embedded web UI, preserving stored data"
             echo "  -m, --monitor      Open serial monitor after upload"
@@ -167,14 +167,14 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Examples:"
             echo "  $0                 # Build web interface and firmware (no upload)"
-            echo "  $0 --reset         # With SD removed: erase, rebuild, upload everything, and monitor"
+            echo "  $0 --reset         # Remove SD before rebuilding and erasing flash"
             echo "  $0 --clean --all   # Clean build and upload everything"
             echo "  $0 --clean --all --jobs 1  # Force single-threaded PlatformIO run"
             echo "  $0 -u -m           # Build firmware, upload, and monitor"
             echo "  $0 -f              # Build, then upload filesystem"
             echo "  $0 -s -u           # Skip web build, just build and upload firmware"
-            echo "  $0 --all --env waveshare-349    # Explicit env
-  $0 --car --clean --all         # Car-install build + upload"
+            echo "  $0 --all --env waveshare-349    # Explicit env"
+            echo "  $0 --car --clean --all          # Car-install build + upload"
             exit 0
             ;;
         *)
@@ -185,29 +185,21 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Detect Windows and set PIO command accordingly. PIO_CMD may be set by callers
-# that need a specific PlatformIO executable, for example /opt/homebrew/bin/pio.
-if [[ -n "${PIO_CMD:-}" ]]; then
-    :
-elif [[ "${OSTYPE:-}" == "msys" || "${OSTYPE:-}" == "cygwin" || "${OSTYPE:-}" == "win32" ]] || \
-   [[ -n "${WINDIR:-}" ]] || [[ "${OS:-}" == "Windows_NT" ]] || [[ -d "/c/Windows" ]]; then
-    # Check if pio is in PATH first (e.g., pip install), then fall back to .platformio path
+if [ "$SKIP_WEB" = true ] && [ "$CLEAN" = true ]; then
+    echo "--skip-web cannot be used with --clean or --reset because both remove the web build." >&2
+    exit 1
+fi
+
+# Prefer an explicit executable, then PATH, then the Windows PlatformIO environment.
+if [[ -z "${PIO_CMD:-}" ]]; then
     if command -v pio &> /dev/null; then
         PIO_CMD="pio"
-    elif [[ -f "$HOME/.platformio/penv/Scripts/pio.exe" ]]; then
+    elif [[ ( "${OSTYPE:-}" == "msys" || "${OSTYPE:-}" == "cygwin" || "${OSTYPE:-}" == "win32" ||
+              -n "${WINDIR:-}" || "${OS:-}" == "Windows_NT" || -d "/c/Windows" ) &&
+            -f "$HOME/.platformio/penv/Scripts/pio.exe" ]]; then
         PIO_CMD="$HOME/.platformio/penv/Scripts/pio.exe"
     else
-        echo -e "${RED}PlatformIO not found. Install it first.${NC}"
-        echo '   Run: python3 -m pip install "$(python3 scripts/host_tools.py get pioarduino_requirement)"'
-        exit 1
-    fi
-    echo -e "${BLUE}Detected Windows${NC}"
-else
-    if command -v pio &> /dev/null; then
-        PIO_CMD="pio"
-    else
-        echo -e "${RED}PlatformIO not found in PATH.${NC}"
-        echo "   Install PlatformIO CLI or use VS Code PlatformIO extension terminal."
+        echo -e "${RED}PlatformIO not found. Install the pinned version from docs/DEVELOPMENT.md or set PIO_CMD.${NC}" >&2
         exit 1
     fi
 fi

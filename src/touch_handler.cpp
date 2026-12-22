@@ -2,10 +2,6 @@
 
 #include "touch_handler.h"
 
-#define TOUCH_LOGF(...)                                                                                                \
-    do {                                                                                                               \
-    } while (0)
-
 namespace {
 
 inline bool hasElapsedMs(uint32_t now, uint32_t start, uint32_t intervalMs) {
@@ -37,8 +33,6 @@ bool TouchHandler::begin(int sda, int scl, uint8_t addr, int rst) {
     consecutiveI2cFailures_ = 0;
     i2cRecoveryCount_ = 0;
 
-    TOUCH_LOGF("[Touch] Initializing AXS15231B touch on I2C SDA=%d SCL=%d addr=0x%02X\n", sda, scl, addr);
-
     configureWireBus();
 
     delay(30); // Conservative I2C/touch controller settle
@@ -53,12 +47,7 @@ bool TouchHandler::begin(int sda, int scl, uint8_t addr, int rst) {
 
     if (error == 0) {
         touchAvailable_ = true;
-        TOUCH_LOGF("[Touch] Device found at 0x%02X\n", i2cAddr_);
-
-        uint8_t status = readRegister(AXS_REG_STATUS);
-        (void)status;
-        TOUCH_LOGF("[Touch] Status register: 0x%02X\n", status);
-
+        (void)readRegister(AXS_REG_STATUS);
         return true;
     } else {
         // Polling owns bounded rediscovery. A finger already down when the
@@ -73,13 +62,10 @@ bool TouchHandler::begin(int sda, int scl, uint8_t addr, int rst) {
 void TouchHandler::reset() {
     if (rstPin_ >= 0) {
         pinMode(rstPin_, OUTPUT);
-        TOUCH_LOGF("[Touch] Reset: Setting GPIO%d LOW\n", rstPin_);
         digitalWrite(rstPin_, LOW);
         delay(30);
-        TOUCH_LOGF("[Touch] Reset: Setting GPIO%d HIGH\n", rstPin_);
         digitalWrite(rstPin_, HIGH);
         delay(50);
-        TOUCH_LOGF("[Touch] Reset complete\n");
     }
 }
 
@@ -272,7 +258,6 @@ bool TouchHandler::getTouchPoint(int16_t& x, int16_t& y) {
         if (hasElapsedMs(now, lastReleaseTime_, releaseDebounceMs_)) {
             touchActive_ = true;
             lastTouchTime_ = now;
-            TOUCH_LOGF("[Touch] TAP at (%d, %d)\n", x, y);
             return true;
         }
     }
@@ -287,7 +272,6 @@ uint8_t TouchHandler::readRegister(uint8_t reg) {
     uint8_t err = Wire.endTransmission(false); // Repeated start for the register read.
 
     if (err != 0) {
-        TOUCH_LOGF("[Touch] I2C error writing reg 0x%02X: %d\n", reg, err);
         return 0;
     }
 

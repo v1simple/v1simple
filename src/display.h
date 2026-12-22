@@ -413,8 +413,6 @@ class V1Display {
     bool ut_alpHasLaserEvent() const { return alpHasLaserEvent_; }
     bool ut_alpFreqOverride() const { return alpFreqOverride_; }
     const char* ut_alpFreqText() const { return alpFreqText_; }
-    bool ut_alpLidActive() const { return alpLidActive_; }
-    uint8_t ut_alpLaserDirectionRaw() const { return static_cast<uint8_t>(alpLaserEvent_.direction); }
 #endif
 };
 

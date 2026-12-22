@@ -77,10 +77,6 @@ struct Arguments {
         guard let raw = flags[key], let value = Double(raw) else { return fallback }
         return value
     }
-    func int(_ key: String, _ fallback: Int) -> Int {
-        guard let raw = flags[key], let value = Int(raw) else { return fallback }
-        return value
-    }
 }
 
 /// Thread-safe boolean, for the key handler telling the main loop to quit.
@@ -354,9 +350,8 @@ func runHelp() {
       --header <v1|draft>  generated information D8 EA and targeted replies D6 EA;
                            DA E4 reproduces historical fixtures for host tests,
                            but current firmware intentionally rejects it
-      --blink-bogey        bogey image2 = 00, matching test_protocol_spec_conformance.
-                           Off by default: image1 != image2 switches on the firmware's
-                           blink-refresh repaint, the one paint path not driven by parse
+      --blink-bogey        blank the second bogey image during alerts unless
+                           the scenario supplies its own counter images
       --blink-profile <scenario|steady|stress>
                            synchronized priority band/arrow blink stimulus.
                            Bench defaults to the authored scenario; other modes
@@ -434,26 +429,8 @@ func runCrib() {
     \(Ansi.bold)Notify on B2CE — short all-volume reply after reqAllVolume\(Ansi.reset)
       respAllVolume  \(volumeHex)
 
-    \(Ansi.bold)Framing choices\(Ansi.reset)
-    Normal playback uses canonical D8 EA framing for generated display/alert
-    information and D6 EA for targeted version and volume replies, all with a
-    verified checksum. DA E4 remains available only to reproduce historical
-    host fixtures; current firmware rejects that noncanonical framing.
-
-    \(Ansi.bold)Bogey blink stimulus\(Ansi.reset)
-    Normal replay uses matching bogey image planes (06 06). --blink-bogey
-    selects the draft's differing planes (06 00) and exercises the firmware's
-    blink-refresh path.
-
-    `v1replay play` also adds a checksum byte and the V4.1028+ full eight-byte
-    display payload (so auxData2 carries current main/muted volume in its
-    high/low nibbles, never saved values) — the same 9-byte payload region
-    test_protocol_spec_conformance builds. Use --no-checksum for the 14-byte
-    draft display form. Normal v4.1038 playback also carries the current mode in
-    auxData1; the explicit draft header retains its historical zero. Current
-    firmware rejects draft display and alert frames; all live stimuli and direct
-    settings replies require their canonical destination, origin, width and
-    checksum evidence.
+    These checksummed packets use D8 EA for display and alert data and D6 EA
+    for direct replies. Current firmware rejects the historical DA E4 header.
 
     Use `v1replay export --synthetic --format lightblue` for generated packets.
     """)
@@ -717,14 +694,7 @@ func runPlay(idleOnly: Bool,
     if detectorStateStore != nil {
         console.print("\(Ansi.dim)state    \(restoredDetectorState ? "restored" : "factory seed") — durable detector storage enabled\(Ansi.reset)")
     }
-    // State the blink plane out loud: it decides whether the firmware's
-    // blink-refresh repaint runs, so a bench log has to say which stimulus
-    // produced it before it can be compared with a native replay.
-    console.print("\(Ansi.dim)bogey    "
-                  + (playerOptions.blinkBogey
-                     ? "06 00 — blink plane ON, blink-refresh repaint engaged"
-                     : "06 06 — steady, paint stays parse-driven")
-                  + "\(Ansi.reset)")
+    console.print("\(Ansi.dim)bogey    --blink-bogey \(playerOptions.blinkBogey ? "on" : "off")\(Ansi.reset)")
     let arrowBlinkSamples = playerOptions.arrowBlinkProfile.sampleCount(in: encounter)
     let arrowBlinkSource = playerOptions.arrowBlinkProfile.sourceLabel(for: encounter.origin)
     console.print("\(Ansi.dim)arrow   \(playerOptions.arrowBlinkProfile.rawValue) — "

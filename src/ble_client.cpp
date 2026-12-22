@@ -20,16 +20,6 @@ extern "C" {
 int v1simple_nimble_bond_bootstrap_status(void);
 }
 
-// Back up NimBLE NVS bonds to SD for recovery after bond loss or flash erase.
-//
-// File format: /v1simple_ble_bonds.bin
-//   [4 bytes]  magic "BLB\x01" (BLE Bonds v1)
-//   [4 bytes]  uint32_t  ourSecCount
-//   [4 bytes]  uint32_t  peerSecCount
-//   [N * sizeof(ble_store_value_sec)]  our_sec entries
-//   [M * sizeof(ble_store_value_sec)]  peer_sec entries
-// Max TX power (21 dBm) to maximize BLE range.
-// ESP32-S3 valid steps: -12, -9, -6, -3, 0, 3, 6, 9, 12, 15, 18, 21.
 static constexpr int8_t BLE_TX_POWER_DBM = 21;
 
 namespace {
@@ -99,7 +89,7 @@ bool V1BLEClient::initBLE(StorageManager& storage, bool enableProxy, const char*
     Serial.print("[BLE] Init...");
 
     proxyEnabled_ = enableProxy;
-    proxyName_ = proxyName ? proxyName : "V1C-LE-S3";
+    proxyName_ = proxyName ? proxyName : kAutomaticProxyName;
     bool needsBondSchemaMigration = false;
     bool resumingBondSchemaMigration = false;
     bool needsBondSchemaRestore = false;

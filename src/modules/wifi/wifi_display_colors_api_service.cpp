@@ -165,22 +165,23 @@ void handleApiReset(WebServer& server, const Runtime& runtime, bool (*checkRateL
     server.send(200, "application/json", "{\"success\":true}");
 }
 
+static void handleClearImpl(WebServer& server, const Runtime& runtime) {
+    if (runtime.cancelColorPreview) {
+        runtime.cancelColorPreview(runtime.cancelColorPreviewCtx);
+    }
+    server.send(200, "application/json", "{\"success\":true,\"active\":false}");
+}
+
 static void handlePreviewImpl(WebServer& server, const Runtime& runtime) {
     const bool previewRunning =
         runtime.isColorPreviewRunning && runtime.isColorPreviewRunning(runtime.isColorPreviewRunningCtx);
 
     if (previewRunning) {
-        if (runtime.cancelColorPreview) {
-            runtime.cancelColorPreview(runtime.cancelColorPreviewCtx);
-        }
-        // main.cpp loop handles display restore based on V1 connection state
-        server.send(200, "application/json", "{\"success\":true,\"active\":false}");
+        handleClearImpl(server, runtime);
         return;
     }
 
-    // Schedule through the preview module: showDisplayDemo blocks handleClient
-    // with three SPI flushes (~120 ms). Zero requests the full sequence;
-    // save/reset previews supply a finite hold.
+    // Zero requests the full sequence. Save and reset use a finite hold.
     if (runtime.requestColorPreviewHoldMs) {
         runtime.requestColorPreviewHoldMs(0, runtime.requestColorPreviewHoldMsCtx);
     }
@@ -192,14 +193,6 @@ void handleApiPreview(WebServer& server, const Runtime& runtime, bool (*checkRat
     if (checkRateLimit && !checkRateLimit(rateLimitCtx))
         return;
     handlePreviewImpl(server, runtime);
-}
-
-static void handleClearImpl(WebServer& server, const Runtime& runtime) {
-    if (runtime.cancelColorPreview) {
-        runtime.cancelColorPreview(runtime.cancelColorPreviewCtx);
-    }
-    // main.cpp loop handles display restore based on V1 connection state
-    server.send(200, "application/json", "{\"success\":true,\"active\":false}");
 }
 
 void handleApiClear(WebServer& server, const Runtime& runtime, bool (*checkRateLimit)(void* ctx), void* rateLimitCtx) {

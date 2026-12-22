@@ -10,7 +10,7 @@ export const PROFILE_SETTING_GROUPS = [
             {
                 key: 'laser',
                 label: 'Laser',
-                description: 'If ALP and “Disable V1 laser alerts on Auto-Push” are enabled, applying a profile turns V1 laser detection off.'
+                description: 'With the ALP listener and laser override enabled, Apply and Auto-Push turn off V1 laser detection when writing these settings.'
             },
             { key: 'laserRear', label: 'Rear Laser' },
             { key: 'x', label: 'X Band' },

@@ -98,7 +98,14 @@ Only the checkpoint at second 79 seeds detector mute. The authored tail stays mu
 
 Automation driving these keys needs a PTY. Pausing holds a sample without retransmitting it. When UI work needs continuous detector traffic, author repeated samples and advance after the expected notification. Seeking, looping and restarting restore the sample's authored mute unless a live override owns it. The next authored mute edge or console release ends that override.
 
-Prefer relative `offsetSeconds`. Legacy `timestamp` values are converted to relative time, spreading whole-second samples within their second. The encounter supplies `band` and `frequencyMHz`. Samples can carry `strength`, `frequencyGHz`, `direction` and `muteState`. A sample can override `band`, use `active: false` for a count-zero clear, or give `phaseIndex` (0–9999) for a generated `external_N` label. [Input decoder](Sources/v1replay/Encounter.swift)
+## External encounters
+
+The [decoder](Sources/v1replay/Encounter.swift) requires `band`, `frequencyMHz` and a nonempty `samples` array. Use relative `offsetSeconds` for each sample. Legacy `timestamp` values are converted to relative time, spreading whole-second samples within each second. Optional sample fields include `muteState` and `phaseIndex` (0–9999, labeled `external_N`).
+
+Choose one alert format per sample.
+
+- **Single alert** requires `strength` (0–8) and `direction`, even when `active: false` clears the alert. Override the defaults with `band` and `frequencyGHz`.
+- **Alert table** uses `alerts` alone in place of the single-alert fields. Use `[]` to clear or supply one to three rows with distinct band and frequency pairs. Each row takes exactly `band`, `frequencyMHz` (0 for laser), `strength` (0–8), `direction` and `priority`. Set `priority` to true on exactly one row.
 
 An optional sample field `"detectorVolume": {"main": 4, "muted": 0}` sets the two current detector volumes (0–9) at the start of that sample. Consecutive identical pairs create one checkpoint. To exercise a volume change before an alert, put the checkpoint on a preceding clear sample. Packet export and playback carry the resulting pair in the ID31 display frame.
 

@@ -497,7 +497,7 @@ bool SettingsManager::checkNeedsRestore(bool& unavailable, bool& localApBaseline
     // A missing validity marker plus a legacy version is sufficient evidence;
     // display values may legitimately equal or differ from their defaults.
     if (nvsMarker == 0 && settingsVer <= 1) {
-        Serial.println("[Settings] NVS appears default (v1 migration + default brightness)");
+        Serial.println("[Settings] Legacy NVS has no validity marker");
         markRestorePending("legacy/default NVS before SD restore");
         return true;
     }
@@ -510,12 +510,7 @@ bool SettingsManager::checkNeedsRestore(bool& unavailable, bool& localApBaseline
         return true;
     }
 
-    // nvsValid means a full write completed; tolerate legacy/missing settingsVer
-    // to avoid clobbering valid user settings with an older SD backup.
-
-    // Detect incomplete writes: settingsVer is the FIRST key written and
-    // nvsValid is the LAST.  If settingsVer exists but nvsValid does not,
-    // the namespace was only partially written (crash/reset mid-save).
+    // A current payload without its completion marker cannot be used.
     if (nvsMarker == 0 && settingsVer >= SETTINGS_VERSION) {
         Serial.println("[Settings] NVS appears incomplete (settingsVer present but nvsValid missing)");
         markRestorePending("incomplete NVS write detected");

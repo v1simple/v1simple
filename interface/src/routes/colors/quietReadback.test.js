@@ -1,7 +1,7 @@
+import { cloneDefaultColors } from '../../test/fixtures/colors.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFetchMock, jsonResponse } from '../../test/fetch-mock.js';
-import { cloneDefaultColors } from '#lib/utils/colors.js';
 import Page from './+page.svelte';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });

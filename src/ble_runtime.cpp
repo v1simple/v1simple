@@ -267,7 +267,7 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
 
         if (!pScan->isScanning() && (now - lastScanStart_ >= RECONNECT_DELAY)) {
             // Results are cleared only by the next host acquisition.
-            startV1Scan(*pScan, now);
+            startV1Scan(now);
         }
         break;
     }
@@ -285,12 +285,9 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
         if (wantConnect) {
             if (pScan->isScanning()) {
                 requestV1ScanStop();
-                scanStopRequestedMs_ = now;
-                setBLEState(BLEState::SCAN_STOPPING);
-            } else {
-                scanStopRequestedMs_ = now;
-                setBLEState(BLEState::SCAN_STOPPING);
             }
+            scanStopRequestedMs_ = now;
+            setBLEState(BLEState::SCAN_STOPPING);
         }
         // Watchdog: if the scan ended but our onScanEnd never advanced the
         // state machine (missed or foreign scan-callback edge), force
@@ -311,11 +308,6 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
                 requestV1ScanStop();
             }
             return; // Wait more
-        }
-
-        if (!scanStopResultsCleared_ && elapsed > 100) { // Clear after brief delay
-            // Results are cleared only by the next host acquisition.
-            scanStopResultsCleared_ = true;
         }
 
         // Use longer settle on first scan after boot (radio is "cold")
@@ -412,10 +404,12 @@ bool V1BLEClient::begin(StorageManager& storage, bool enableProxy, const char* p
         return false;
     }
     pScanCallbacks_.reset(new ScanCallbacks(this));
-    return startV1Scan(*NimBLEDevice::getScan(), static_cast<uint32_t>(millis()),true);
+    // Allocate NimBLE's lazy scanner on this task before the host callback can use it.
+    (void)NimBLEDevice::getScan();
+    return startV1Scan(static_cast<uint32_t>(millis()), true);
 }
 
-bool V1BLEClient::startV1Scan(NimBLEScan&,uint32_t now,bool boot) {
+bool V1BLEClient::startV1Scan(uint32_t now, bool boot) {
     lastScanStart_=now;
     if (!pScanCallbacks_) return false;
     if (!scanCommands_.submit(RadioOwner::V1,this,
@@ -466,7 +460,7 @@ void V1BLEClient::startScanning() {
         NimBLEScan* pScan = NimBLEDevice::getScan();
         if (!pScan->isScanning()) {
             // Results are cleared only by the next host acquisition.
-            startV1Scan(*pScan, static_cast<uint32_t>(millis()));
+            startV1Scan(static_cast<uint32_t>(millis()));
         }
     }
 }

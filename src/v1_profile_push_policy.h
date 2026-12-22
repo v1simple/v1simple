@@ -18,13 +18,4 @@ template <typename SettingsLike> inline void applyBeforePush(const SettingsLike&
     bytes[0] &= static_cast<uint8_t>(~kV1LaserEnableBit);
 }
 
-template <typename SettingsLike, typename UserSettingsLike>
-inline void applyBeforePushToUserSettings(const SettingsLike& settings, UserSettingsLike& userSettings) {
-    if (!shouldDisableV1Laser(settings)) {
-        return;
-    }
-
-    applyBeforePush(settings, userSettings.bytes);
-}
-
 } // namespace V1ProfilePushPolicy

@@ -1,3 +1,4 @@
+import { cloneDefaultColors } from './fixtures/colors.js';
 import { baseline as slotCatalog, saveToDevice } from '../routes/autopush/slotTestDevice.js';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,6 @@ import Gps from '../lib/features/settings/SettingsGpsCard.svelte';
 import Obd from '../lib/features/settings/SettingsObdCard.svelte';
 import { retainRuntimeStatus, runtimeStatus } from '../lib/stores/runtimeStatus.svelte.js';
 import { installFetchMock, installFixtureFetchMock, jsonResponse } from './fetch-mock.js';
-import { cloneDefaultColors } from '../lib/utils/colors.js';
 import fixtures from './fixtures/wifi-api.json';
 const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
 const settle = async (d, r) => { await act(async () => { d.resolve(r); await d.promise; }); await act(); };

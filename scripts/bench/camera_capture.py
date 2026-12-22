@@ -146,18 +146,6 @@ def _camera_command(swift: str, source: Path, *args: str) -> list[str]:
     return [str(binary), *args]
 
 
-def prepare_camera_recorder() -> None:
-    """Compile and test the native camera recorder without opening a device."""
-    swift = shutil.which("swift")
-    if swift is None:
-        raise RuntimeError("Native camera recorder is unavailable")
-    source = Path(__file__).with_name("camera_recorder.swift")
-    result = subprocess.run(recorder_command(swift, source, "--self-test-timing"),
-                            capture_output=True, text=True, timeout=90)
-    if result.returncode:
-        raise RuntimeError("Native camera recorder preflight failed: " + compiler_diagnostic(result.stderr))
-
-
 def _sanitize_text_artifact(path: Path) -> None:
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")

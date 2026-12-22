@@ -144,8 +144,7 @@
     nav a { text-decoration: none; }
     nav a:hover { color: var(--text); }
 
-    .release-pill,
-    .time-pill {
+    .release-pill {
       justify-self: end;
       border: 1px solid var(--border);
       border-radius: 999px;
@@ -208,22 +207,6 @@
       color: #d8d1da;
       font-size: 11px;
       font-weight: 650;
-    }
-
-    .support-row .support-new { border-color: rgba(85, 223, 140, 0.26); }
-
-    .support-new b {
-      margin-left: 4px;
-      color: var(--laser);
-      font-size: 8px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }
-
-    .support-row .support-note {
-      border-color: transparent;
-      background: transparent;
-      color: var(--muted-soft);
     }
 
     .hero-device {
@@ -740,7 +723,6 @@
       .hero-device { min-height: 230px; }
       .hero-device img { width: 78%; }
       .section-heading { flex-direction: column; }
-      .time-pill { align-self: flex-start; }
       .install-card { min-height: 490px; }
       .finish-grid { grid-template-columns: 1fr; }
       .finish-grid li:last-child { grid-column: auto; }
@@ -779,11 +761,9 @@
           <p class="eyebrow">V1 SIMPLE · RELEASE INSTALLER</p>
           <h1 id="hero-title">Install V1 Simple.<br>The simple way.</h1>
           <p class="hero-summary">A customizable touchscreen for your Valentine One Gen 2. Install from your computer, then choose your display and audio settings.</p>
-          <div class="support-row" aria-label="Supported desktop browsers">
-            <span>Chrome</span>
-            <span>Edge</span>
-            <span class="support-new">Firefox 151+ <b>new</b></span>
-            <span class="support-note">Desktop · USB-C</span>
+          <div class="support-row" aria-label="Installation requirements">
+            <span>Desktop browser with Web Serial</span>
+            <span>USB-C data cable</span>
           </div>
         </div>
 
@@ -802,7 +782,6 @@
               <p class="eyebrow">BEFORE YOU START</p>
               <h2>Prepare the device</h2>
             </div>
-            <span class="time-pill">About 5 minutes</span>
           </div>
 
           <ol class="preparation-list">
@@ -852,7 +831,7 @@
               </details>
               <esp-web-install-button manifest="manifest.json" data-install-mode="destructive">
                 <button slot="activate" type="button" data-goatcounter-click="install-intent-fresh"><span>Erase and fresh install</span><span aria-hidden="true">→</span></button>
-                <span slot="unsupported" class="installer-message">This browser does not support Web Serial.<small>Use Firefox 151 or newer, Chrome 89 or newer, or a current version of Edge on desktop.</small></span>
+                <span slot="unsupported" class="installer-message">This browser does not support Web Serial.<small>Use a desktop browser with Web Serial support.</small></span>
                 <span slot="not-allowed" class="installer-message">Serial access is not available here.<small>Open the installer over HTTPS or localhost and allow the browser’s device-access prompt.</small></span>
               </esp-web-install-button>
             </section>

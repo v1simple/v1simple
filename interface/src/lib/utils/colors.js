@@ -51,48 +51,6 @@ export const COLOR_PARAM_ORDER = [
     'brightness'
 ];
 
-const DEFAULT_COLORS = {
-    bogey: 0xf800,
-    freq: 0xf800,
-    freqUseBandColor: false,
-    arrowFront: 0xf800,
-    arrowSide: 0xf800,
-    arrowRear: 0xf800,
-    bandL: 0x001f,
-    bandKa: 0xf800,
-    bandK: 0x001f,
-    bandX: 0x07e0,
-    bandPhoto: 0x780f,
-    wifiConnected: 0x07e0,
-    bleConnected: 0x07e0,
-    bleDisconnected: 0x001f,
-    bar1: 0x07e0,
-    bar2: 0x07e0,
-    bar3: 0xffe0,
-    bar4: 0xffe0,
-    bar5: 0xf800,
-    bar6: 0xf800,
-    muted: 0x3186,
-    persisted: 0x18c3,
-    volumeMain: 0xf800,
-    volumeMute: 0x7bef,
-    rssiV1: 0x07e0,
-    rssiProxy: 0x001f,
-    obd: 0x001f,
-    alpConnected: 0x07e0,
-    alpDli: 0xfd20,
-    alpLidActive: 0x001f,
-    alpAlert: 0xf800,
-    hideWifiIcon: false,
-    hideProfileIndicator: false,
-    hideBatteryIcon: false,
-    showBatteryPercent: false,
-    hideBleIcon: false,
-    hideVolumeIndicator: false,
-    hideRssiIndicator: false,
-    brightness: 200
-};
-
 export const COLOR_PICKER_PRESETS = [
     { label: 'Red', hex: '#f80000', red: 248, green: 0, blue: 0 },
     { label: 'Green', hex: '#00fc00', red: 0, green: 252, blue: 0 },
@@ -110,10 +68,6 @@ export const COLOR_PICKER_PRESETS = [
         buttonClass: 'btn btn-sm bg-white text-black'
     }
 ];
-
-export function cloneDefaultColors() {
-    return { ...DEFAULT_COLORS };
-}
 
 export function rgb565ToRgb888(rgb565) {
     const value = typeof rgb565 === 'number' ? rgb565 : 0;
@@ -151,14 +105,6 @@ export function rgbComponentsToHex(red, green, blue) {
         .join('')}`;
 }
 
-export function hexToRgb565(hex) {
-    if (!hex || hex.length < 7) return 0;
-    const red = parseInt(hex.slice(1, 3), 16);
-    const green = parseInt(hex.slice(3, 5), 16);
-    const blue = parseInt(hex.slice(5, 7), 16);
-    return rgb888ToRgb565(red, green, blue);
-}
-
 export function parseColorInput(input) {
     let clean = String(input ?? '')
         .trim()
@@ -181,7 +127,7 @@ export function parseColorInput(input) {
 }
 
 // Linear blend a→b by num/den in RGB565 space. Exact port of lerpRgb565 in
-// src/modules/display/display_bands.cpp (C++ integer division truncates toward zero).
+// include/display_visual_contract.h (C++ integer division truncates toward zero).
 function lerpRgb565(a, b, num, den) {
     const ar = (a >> 11) & 0x1f,
         ag = (a >> 5) & 0x3f,
@@ -247,7 +193,7 @@ export function deriveBarsFromStops(bottom, middle, top) {
  * @returns {{bottom:number, middle:number, top:number, exact:boolean}}
  */
 export function stopsFromBars(colors) {
-    const bars = [1, 2, 3, 4, 5, 6].map((n) => colors[`bar${n}`] ?? 0);
+    const bars = sampleBarRampRgb565(colors);
     const bottom = bars[0];
     const top = bars[5];
     const channelOf = (c, i) => (i === 0 ? (c >> 11) & 0x1f : i === 1 ? (c >> 5) & 0x3f : c & 0x1f);

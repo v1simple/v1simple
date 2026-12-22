@@ -62,7 +62,6 @@ struct ObdTransportRequest {
     uint32_t timeoutMs = 0;
     uint32_t nowMs = 0;
     uint32_t dispatchEpoch = 0;
-    uint8_t runtimeStateCode = 0;
     char address[OBD_TRANSPORT_ADDR_BUF_LEN] = {};
     uint8_t addrType = 0;
     bool preferCachedAttributes = false;
@@ -400,22 +399,6 @@ bool ObdRuntimeModule::startBleScan() {
 #endif
 }
 
-bool ObdRuntimeModule::connectBle(uint32_t timeoutMs, bool preferCachedAttributes) {
-    const char* const address = connectAddress_[0] != '\0' ? connectAddress_ : savedAddress_;
-    const uint8_t addrType = connectAddress_[0] != '\0' ? connectAddrType_ : savedAddrType_;
-#ifndef UNIT_TEST
-    const bool connected = bleClient_->connectWithGrant(connectGrant_,address, addrType, timeoutMs, preferCachedAttributes);
-    return connected;
-#else
-    (void)address;
-    (void)addrType;
-    (void)timeoutMs;
-    (void)preferCachedAttributes;
-    testConnectCalls_++;
-    return true;
-#endif
-}
-
 bool ObdRuntimeModule::isBleConnected() const {
 #ifndef UNIT_TEST
     return bleClient_ && bleClient_->isConnected();
@@ -472,44 +455,9 @@ int ObdRuntimeModule::getBleSecurityFailure() const {
 #endif
 }
 
-bool ObdRuntimeModule::discoverBleServices() {
-#ifndef UNIT_TEST
-    const bool discovered = bleClient_->discoverServices();
-    return discovered;
-#else
-    testDiscoverCalls_++;
-    return true;
-#endif
-}
-
-bool ObdRuntimeModule::subscribeBleNotifications() {
-    // Production subscribe is handled by the transport task in
-    // obdTransportTaskEntry() which routes via sObdTransport.context.runtime
-    // (proper DI).  This method is only called from the UNIT_TEST fallback
-    // path in beginTransportRequest().
-#ifdef UNIT_TEST
-    return true;
-#else
-    // Should never be reached — production uses the transport queue.
-    return false;
-#endif
-}
-
-bool ObdRuntimeModule::writeBleCommand(const char* cmd, bool withResponse) {
-#ifndef UNIT_TEST
-    const bool wrote = bleClient_->writeCommand(cmd, withResponse);
-    return wrote;
-#else
-    copyString(testLastCommand_, sizeof(testLastCommand_), cmd);
-    testLastWriteWithResponse_ = withResponse;
-    return true;
-#endif
-}
-
 void ObdRuntimeModule::refreshBleBondBackup() {
 #ifndef UNIT_TEST
     ::refreshBleBondBackup();
-#else
 #endif
 }
 
@@ -608,16 +556,6 @@ void ObdRuntimeModule::stopBleScan() {
 #endif
 }
 
-int8_t ObdRuntimeModule::readBleRssi(uint32_t nowMs) {
-#ifndef UNIT_TEST
-    const int8_t rssi = bleClient_->getRssi(nowMs);
-    return rssi;
-#else
-    (void)nowMs;
-    return 0;
-#endif
-}
-
 void ObdRuntimeModule::clearTransportRequest() {
     transportRequestActive_ = false;
     pendingTransportOp_ = ObdTransportOp::NONE;
@@ -651,7 +589,6 @@ bool ObdRuntimeModule::beginTransportRequest(ObdTransportOp op, uint32_t nowMs, 
     request.timeoutMs = timeoutMs;
     request.nowMs = nowMs;
     request.dispatchEpoch = sObdTransport.requestEpoch.snapshot();
-    request.runtimeStateCode = static_cast<uint8_t>(state_);
     const char* const address = connectAddress_[0] != '\0' ? connectAddress_ : savedAddress_;
     const uint8_t addrType = connectAddress_[0] != '\0' ? connectAddrType_ : savedAddrType_;
     request.addrType = addrType;
@@ -677,32 +614,24 @@ bool ObdRuntimeModule::beginTransportRequest(ObdTransportOp op, uint32_t nowMs, 
     result.op = op;
     result.requestId = ++nextTransportRequestId_;
     result.issuedMs = nowMs;
+    (void)preferCachedAttributes;
+    result.success = true;
     switch (op) {
     case ObdTransportOp::CONNECT:
-        result.success = connectBle(timeoutMs, preferCachedAttributes);
-        result.bleError = getBleLastError();
+        ++testConnectCalls_;
         break;
     case ObdTransportOp::DISCONNECT:
         disconnectBle();
-        result.success = true;
-        result.bleError = getBleLastError();
         break;
     case ObdTransportOp::DISCOVER:
-        result.success = discoverBleServices();
-        result.bleError = getBleLastError();
-        break;
-    case ObdTransportOp::SUBSCRIBE:
-        result.success = subscribeBleNotifications();
-        result.bleError = getBleLastError();
+        ++testDiscoverCalls_;
         break;
     case ObdTransportOp::WRITE:
-        result.success = writeBleCommand(cmd, withResponse);
-        result.bleError = getBleLastError();
+        copyString(testLastCommand_, sizeof(testLastCommand_), cmd);
+        testLastWriteWithResponse_ = withResponse;
         break;
+    case ObdTransportOp::SUBSCRIBE:
     case ObdTransportOp::RSSI_READ:
-        result.success = true;
-        result.rssi = readBleRssi(nowMs);
-        result.bleError = getBleLastError();
         break;
     case ObdTransportOp::NONE:
     default:

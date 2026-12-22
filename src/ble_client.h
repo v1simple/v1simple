@@ -1,4 +1,5 @@
 #pragma once
+#include "connection_defaults.h"
 #include "scan_commands.h"
 #ifndef BLE_CLIENT_H
 #define BLE_CLIENT_H
@@ -111,9 +112,9 @@ class V1BLEClient {
     V1BLEClient();
     ~V1BLEClient();
 
-    bool initBLE(StorageManager& storage, bool enableProxy = false, const char* proxyName = "V1C-LE-S3");
+    bool initBLE(StorageManager& storage, bool enableProxy = false, const char* proxyName = nullptr);
 
-    bool begin(StorageManager& storage, bool enableProxy = false, const char* proxyName = "V1C-LE-S3");
+    bool begin(StorageManager& storage, bool enableProxy = false, const char* proxyName = nullptr);
 
     bool isConnected();
 
@@ -804,7 +805,6 @@ class V1BLEClient {
     BLEState bleState_ = BLEState::DISCONNECTED;
     uint32_t stateEnteredMs_ = 0;         // When current state was entered
     uint32_t scanStopRequestedMs_ = 0;    // When scan stop was requested
-    bool scanStopResultsCleared_ = false; // One-shot clearResults gate for SCAN_STOPPING
     // ESP32-S3 BLE: radio needs time after scan to be ready for connect
     // Cold boot needs significantly more time for NimBLE stack to stabilize
     static constexpr uint32_t SCAN_STOP_SETTLE_MS = 100; // 100ms settle for reconnects
@@ -838,21 +838,18 @@ class V1BLEClient {
     uint32_t pendingBondBackupRetryAtMs_ = 0;
     static constexpr uint32_t DEFERRED_BOND_BACKUP_RETRY_MS = 1000;
 
-    // Non-blocking subscribe step machine
-    // Cache reads stay on the loop; CCCD writes run on the attribute worker.
+    // The loop reads cached characteristics and the attribute worker writes CCCDs.
+    // ConnectedFollowupStep owns detector commands after the connection is published.
     enum class SubscribeStep {
-        GET_SERVICE = 0,       // Get V1 service reference
-        GET_DISPLAY_CHAR = 1,  // Get B2CE display data characteristic
-        GET_COMMAND_CHAR = 2,  // Get command write characteristic
-        GET_COMMAND_LONG = 3,  // Get B8D2 long command characteristic
-        SUBSCRIBE_DISPLAY = 4, // Subscribe to B2CE notifications
-        // 5 reserved for the retired manual B2CE CCCD-write step.
-        GET_DISPLAY_LONG = 6, // Get B4E0 characteristic
-        SUBSCRIBE_LONG = 7,   // Subscribe to B4E0 notifications
-        // 8 reserved for the retired manual B4E0 CCCD-write step.
-        REQUEST_ALERT_DATA = 9, // Send alert data request
-        REQUEST_VERSION = 10,   // Send version request
-        COMPLETE = 11           // All steps done
+        GET_SERVICE,
+        GET_DISPLAY_CHAR,
+        GET_COMMAND_CHAR,
+        GET_COMMAND_LONG,
+        SUBSCRIBE_DISPLAY,
+        GET_DISPLAY_LONG,
+        SUBSCRIBE_LONG,
+        YIELD_BEFORE_COMPLETE,
+        COMPLETE
     };
     enum class SubscribeStepResult {
         InProgress,
@@ -921,7 +918,7 @@ class V1BLEClient {
     bool bootScanWaiting_{};
     bool delayedBootFailure_{};
     std::atomic<bool> vendorStartRefused_{false};
-    bool startV1Scan(NimBLEScan& scan,uint32_t now,bool boot=false);
+    bool startV1Scan(uint32_t now, bool boot = false);
     bool startOnHost(ScanToken token);
     void requestV1ScanStop(){activeScanAttempt_.store(0); scanCommands_.cancel();}
     int enqueueCurrentBondBackupSnapshot(); // Non-blocking handoff to Core-0 writer

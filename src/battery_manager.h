@@ -9,8 +9,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
-#define BATTERY_ADC_CHANNEL ADC1_CHANNEL_3 // GPIO4
-#define BATTERY_ADC_GPIO 4
 #define BOOT_BUTTON_GPIO 0 // BOOT button for brightness adjustment
 #define PWR_BUTTON_GPIO 16 // Physical PWR switch; not a supply-presence signal
 #define TCA9554_SDA_GPIO 47
@@ -20,11 +18,6 @@
 
 #define TCA9554_OUTPUT_PORT 0x01
 #define TCA9554_CONFIG_PORT 0x03
-
-// Battery voltage thresholds (mV)
-#define BATTERY_FULL_MV battery_math::kFullMv
-#define BATTERY_EMPTY_MV battery_math::kEmptyMv
-#define BATTERY_CRITICAL_MV battery_math::kCriticalMv
 
 class BatteryManager {
   public:

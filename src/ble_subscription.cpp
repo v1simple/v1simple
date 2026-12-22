@@ -252,7 +252,7 @@ V1BLEClient::SubscribeStepResult V1BLEClient::executeSubscribeStep() {
         notifyLongChar_.store(pDisplayLong, std::memory_order_release);
         notifyLongCharId_.store(pDisplayLong ? shortUuid(pDisplayLong->getUUID()) : 0, std::memory_order_release);
         subscribeStep_ = (pDisplayLong && pDisplayLong->canNotify()) ? SubscribeStep::SUBSCRIBE_LONG
-                                                                    : SubscribeStep::REQUEST_ALERT_DATA;
+                                                                    : SubscribeStep::YIELD_BEFORE_COMPLETE;
         return SubscribeStepResult::InProgress;
     }
 
@@ -272,17 +272,14 @@ V1BLEClient::SubscribeStepResult V1BLEClient::executeSubscribeStep() {
             }
             return SubscribeStepResult::Failed;
         }
-        subscribeStep_ = SubscribeStep::REQUEST_ALERT_DATA;
+        subscribeStep_ = SubscribeStep::YIELD_BEFORE_COMPLETE;
         return SubscribeStepResult::InProgress;
     }
 
-    case SubscribeStep::REQUEST_ALERT_DATA:
-        subscribeStep_ = SubscribeStep::REQUEST_VERSION;
-        return SubscribeStepResult::InProgress;
-
-    case SubscribeStep::REQUEST_VERSION:
+    case SubscribeStep::YIELD_BEFORE_COMPLETE:
+        // Preserve the loop turn between the final subscription and publication.
         subscribeStep_ = SubscribeStep::COMPLETE;
-        return SubscribeStepResult::Complete;
+        return SubscribeStepResult::InProgress;
 
     case SubscribeStep::COMPLETE:
         return SubscribeStepResult::Complete;

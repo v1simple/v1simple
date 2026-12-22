@@ -111,59 +111,59 @@ const DisplayPreviewModule::PreviewStep DisplayPreviewModule::STEPS[] = {
     {BAND_K, DIR_FRONT, 24199, 2, 0, FLAG_NONE, NO_SEC, NO_THIRD, 'J', NO_CHG, NO_CHG, NO_CHG, NO_CHG, NO_CHG, NO_CHG,
      NO_CHG, NO_CHG, nullptr},
 
-    // Multiple X bogeys (store doors) — distinct frequencies keep the two
+    // Multiple X bogeys — distinct frequencies keep the two
     // secondary sources separate under the card renderer's identity window.
     {BAND_X, DIR_FRONT, 10525, 3,   0,      FLAG_NONE, BAND_X, DIR_SIDE, 10515,  2,      0,      BAND_X, DIR_REAR,
      10535,  0,         1,     '5', NO_CHG, NO_CHG,    NO_CHG, NO_CHG,   NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
     // ALP states with a Ka backdrop.
 
-    // ALP OFF (grey badge hidden)
+    // ALP OFF
     {BAND_KA, DIR_FRONT, 35500, 4, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::OFF), 0x00, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // ALP IDLE (grey badge)
+    // ALP IDLE
     {BAND_KA, DIR_FRONT, 35500, 4, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::IDLE), 0x00, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // ALP LISTENING warm-up (green badge, hb=02)
+    // ALP LISTENING warm-up
     {BAND_KA, DIR_FRONT, 35500, 4, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::LISTENING), 0x02, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // ALP LISTENING DLI active (orange badge, hb=03 — below LID speed limit)
+    // ALP LISTENING DLI active
     {BAND_KA, DIR_FRONT, 35500, 4, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::LISTENING), 0x03, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // ALP LISTENING LID active (blue badge, hb=04 — above LID speed limit)
+    // ALP LISTENING LID active
     {BAND_KA, DIR_FRONT, 35500, 5, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::LISTENING), 0x04, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // ALP ALERT_ACTIVE (blue badge) + Laser front + gun "truSPd" override
+    // ALP ALERT_ACTIVE + Laser front + gun "truSPd" override
     {BAND_LASER, DIR_FRONT, 0, 6, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::ALERT_ACTIVE), 0x01, NO_CHG, NO_CHG, NO_CHG, NO_CHG, "truSPd"},
 
-    // ALP NOISE_WINDOW (blue badge) + Laser front + gun "drgEYE" override
+    // ALP NOISE_WINDOW + Laser front + gun "drgEYE" override
     {BAND_LASER, DIR_FRONT, 0, 6, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::NOISE_WINDOW), 0x01, NO_CHG, NO_CHG, NO_CHG, NO_CHG, "drgEYE"},
 
-    // ALP TEARDOWN (orange badge) — re-alert after alert
+    // ALP TEARDOWN — re-alert after alert
     {BAND_KA, DIR_FRONT, 35500, 3, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::TEARDOWN), 0x00, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // ALP back to LID active (blue, hb=04) — clear gun override
+    // ALP back to LID active — clear gun override
     {BAND_KA, DIR_FRONT, 35500, 4, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG,
      static_cast<int8_t>(AlpState::LISTENING), 0x04, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
     // Status indicators.
 
-    // OBD connected (green badge) + BLE proxy advertising (blue icon)
+    // OBD connected + BLE proxy advertising
     {BAND_KA, DIR_FRONT, 34700, 4, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', 'A', 0, static_cast<int8_t>(AlpState::OFF),
      0x00,
      1, // OBD connected
      1, // BLE advertising
      7, 2, nullptr},
 
-    // OBD scanning (red badge) + BLE proxy client connected (green icon)
+    // OBD scanning + BLE proxy client connected
     {BAND_KA, DIR_FRONT, 34700, 5, 0, FLAG_NONE, NO_SEC, NO_THIRD, '1', NO_CHG, NO_CHG, NO_CHG, NO_CHG,
      2, // OBD scanning
      2, // BLE client connected
@@ -192,11 +192,11 @@ const DisplayPreviewModule::PreviewStep DisplayPreviewModule::STEPS[] = {
      24150,   0,         3,      NO_THIRD, '2', 'A',       0, // Back to default profile
      NO_CHG,  NO_CHG,    NO_CHG, NO_CHG,   5,   0,         nullptr},
 
-    // Bogey counter: '4' — nest of falses with two distinct card identities
+    // Bogey counter: '4' — two distinct secondary cards
     {BAND_X, DIR_FRONT, 10525, 2,   0,      FLAG_NONE, BAND_X, DIR_SIDE, 10515,  1,      0,      BAND_X, DIR_REAR,
      10535,  0,         1,     '4', NO_CHG, NO_CHG,    NO_CHG, NO_CHG,   NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
-    // Bogey counter: 'L' (Logic mode display)
+    // Bogey counter: 'L' (Advanced Logic)
     {BAND_KA, DIR_FRONT, 34700, 6, 0, FLAG_FLASH_ARROW | FLAG_FLASH_BAND, NO_SEC, NO_THIRD, 'L', 'L', NO_CHG, NO_CHG,
      NO_CHG, NO_CHG, NO_CHG, NO_CHG, NO_CHG, nullptr},
 
@@ -422,7 +422,7 @@ void DisplayPreviewModule::update() {
         for (int skipped = previewStep_; skipped < targetStep; ++skipped) {
             applyCarryState(STEPS[skipped % STEP_COUNT]);
         }
-        renderStep(targetStep % STEP_COUNT, previewStep_ == 0);
+        renderStep(targetStep % STEP_COUNT);
         previewStep_ = targetStep + 1;
         return;
     }
@@ -430,7 +430,7 @@ void DisplayPreviewModule::update() {
     // V1Display owns the shared 96 ms blink phase. Preview requests at most one
     // due redraw per loop; step transitions return above and missed ticks do not replay.
     if (blinkRefreshDue(now)) {
-        renderResolvedStep(lastResolved_, false);
+        renderResolvedStep(lastResolved_);
     }
 }
 
@@ -487,7 +487,7 @@ static AlertData buildAlertData(const DisplayPreviewModule::ResolvedAlert& resol
     return primary;
 }
 
-void DisplayPreviewModule::renderStep(int stepIndex, bool firstFrame) {
+void DisplayPreviewModule::renderStep(int stepIndex) {
     if (stepIndex < 0 || stepIndex >= STEP_COUNT)
         return;
     const PreviewStep& step = STEPS[stepIndex];
@@ -498,10 +498,10 @@ void DisplayPreviewModule::renderStep(int stepIndex, bool firstFrame) {
     buildResolvedStepFromCarry(stepIndex, step, currentCarryState(), resolved);
     lastResolved_ = resolved;
     hasLastResolved_ = true;
-    renderResolvedStep(resolved, firstFrame);
+    renderResolvedStep(resolved);
 }
 
-void DisplayPreviewModule::renderResolvedStep(const ResolvedStep& resolved, bool firstFrame) {
+void DisplayPreviewModule::renderResolvedStep(const ResolvedStep& resolved) {
     if (!display_) {
         return;
     }

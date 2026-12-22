@@ -440,9 +440,11 @@
         title="Auto-Push Profiles"
         subtitle="Choose the profiles V1Simple applies when your V1 connects."
     >
-        <div class="badge {data.enabled ? 'badge-success' : 'badge-ghost'}">
-            {data.enabled ? 'Enabled' : 'Disabled'}
-        </div>
+        {#if slotsLoaded && typeof data.enabled === 'boolean'}
+            <div class="badge {data.enabled ? 'badge-success' : 'badge-ghost'}">
+                {data.enabled ? 'Enabled' : 'Disabled'}
+            </div>
+        {/if}
     </PageHeader>
 
     <StatusAlert {message} />

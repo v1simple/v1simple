@@ -1,6 +1,4 @@
 #include "client_scan_grant.h"
-/// @file obd_ble_client.cpp
-/// OBD-owned BLE client implementation. Fully independent of ble_client.cpp.
 
 #include "obd_ble_client.h"
 #include "ble_bond_backup_store.h"

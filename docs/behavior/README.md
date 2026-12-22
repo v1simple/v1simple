@@ -6,7 +6,10 @@ Only one mode runs at a time.
 - **[Drive](../../src/drive_runtime.cpp)** receives detector reports, selects speed, applies audio rules and updates the display.
 - **[Maintenance](../../src/maintenance_runtime.cpp)** serves the [web interface](../../interface/src/routes) and handles settings and profile changes.
 
-When a phone connects, the Dashboard’s **Proxy display label** replaces **PROXY**. Disconnect to see the profile name.
+The Dashboard has two proxy settings. The **advertising name** identifies V1Simple
+to phone apps. The default `V1-Proxy` follows the detector’s Bluetooth name when
+available. The **Proxy display label** replaces the profile name on the V1Simple
+screen while a phone is connected.
 
 ## Follow a change
 

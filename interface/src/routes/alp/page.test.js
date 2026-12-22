@@ -48,10 +48,10 @@ describe('alp route page', () => {
         await screen.findByText('ALP');
         expect(await screen.findByRole('checkbox', { name: /enable alp listener/i })).toBeChecked();
         expect(
-            screen.getByRole('checkbox', { name: /disable v1 laser alerts on auto-push/i })
+            screen.getByRole('checkbox', { name: /disable v1 laser alerts when applying profiles/i })
         ).toBeChecked();
         expect(
-            screen.getByText(/Listener enable starts on the next normal boot/)
+            screen.getByText(/The listener starts on the next normal boot/)
         ).toBeInTheDocument();
         expect(screen.queryByText('Live ALP Status')).not.toBeInTheDocument();
         expect(countCalls(fetchMock, '/api/alp/status')).toBe(0);
@@ -64,7 +64,7 @@ describe('alp route page', () => {
         const { unmount } = render(Page);
 
         const toggle = await screen.findByRole('checkbox', {
-            name: /disable v1 laser alerts on auto-push/i
+            name: /disable v1 laser alerts when applying profiles/i
         });
         await fireEvent.click(toggle);
 
@@ -112,7 +112,7 @@ describe('alp route page', () => {
         const { unmount } = render(Page);
 
         const toggle = await screen.findByRole('checkbox', {
-            name: /disable v1 laser alerts on auto-push/i
+            name: /disable v1 laser alerts when applying profiles/i
         });
         expect(toggle).toBeChecked();
 
@@ -129,7 +129,7 @@ describe('alp route page', () => {
         const { unmount } = render(Page);
 
         const toggle = await screen.findByRole('checkbox', {
-            name: /disable v1 laser alerts on auto-push/i
+            name: /disable v1 laser alerts when applying profiles/i
         });
         await fireEvent.click(toggle);
 

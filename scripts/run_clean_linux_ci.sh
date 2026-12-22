@@ -141,7 +141,7 @@ result=0
       stage npm-install npm --prefix interface ci
       stage npm-audit npm --prefix interface audit --audit-level=high
       visual_python="$(./scripts/bench_python.sh --visual)"
-      stage audio-grader "$visual_python" -m unittest discover -v -s scripts -p "test_behavior_audio_reanalysis.py"
+      stage encounter-camera "$visual_python" -m unittest discover -v -s scripts -p "test_behavior_encounter.py"
       stage product-event-log python3 scripts/run_native_tests_serial.py --env native-sanitized test_product_event_log
       stage android-host env PYTHONPATH=scripts/bench:scripts "$visual_python" scripts/run_android_host_tests.py
     fi

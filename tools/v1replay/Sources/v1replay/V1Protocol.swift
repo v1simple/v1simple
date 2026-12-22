@@ -181,7 +181,6 @@ enum V1 {
     // MARK: - auxData0 bits (packet_parser.cpp parseDisplayData)
 
     static let aux0SoftMute: UInt8 = 0x01
-    static let aux0TimeSliceHoldoff: UInt8 = 0x02
     static let aux0SystemStatus: UInt8 = 0x04   // V1 actively searching — REQUIRED,
                                                 // the parser blanks bands+arrows without it
     static let aux0DisplayOn: UInt8 = 0x08
@@ -357,13 +356,8 @@ enum V1 {
             return f
         }
 
-        /// One alerting frame: N bars, one band, one arrow.
-        ///
-        /// `blinkPlane` sets the bogey counter's image2 to 0x00, matching
-        /// test/test_protocol_spec_conformance's fixture. Default is off because
-        /// the firmware gates a separate blink-refresh repaint on
-        /// `bogeyCounterByte != bogeyCounterByte2`. Keeping the glyph steady
-        /// makes packet-to-paint tests deterministic.
+        /// Set the second counter image to zero for a blinking glyph.
+        /// The default repeats the first image for a steady counter.
         static func alerting(bars: Int,
                              band: Band,
                              direction: Direction,

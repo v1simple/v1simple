@@ -25,12 +25,6 @@ from release_delivery import expected_inventory
 from usb_target import find_usb_target, require_usb_target
 from write_release_manifests import APP_IMAGE, UPDATE_IMAGE
 
-MODEL_SUITES = {
-    "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts",
-    "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset",
-    "jbv1-multiple-alerts", "jbv1-dark-display",
-}
-
 
 def read_package(directory):
     receipt = json.loads((directory / "qualification.json").read_text())
@@ -190,7 +184,7 @@ def run(args, *, held_lease=None):
                 opts = ["run", "--suite", suite, "--git", identity["source_sha"][:7], "--image", identity["image"],
                         "--port", target.port, "--jbv1-version", APP_BUILD[0], "--android-serial",
                         args.android_serial, "--adb", args.adb, "--real-v1-off"]
-                if suite in MODEL_SUITES:
+                if suite in bench.JBV1_MODEL_SUITES:
                     opts.extend(["--detector-model", args.sweep_write_model if suite == "jbv1-sweep-writes"
                                  else args.detector_model])
                 if suite == "jbv1-programming":

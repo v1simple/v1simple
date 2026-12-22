@@ -329,8 +329,8 @@ SettingsPersistResult SettingsManager::applyDeviceSettingsUpdate(const DeviceSet
         if (update.proxyName.length() > MAX_PROXY_NAME_LEN ||
             !ExactJsonInput::validSemanticString(update.proxyName.c_str(), update.proxyName.length())) return {};
         if (update.proxyName.length() == 0) {
-            preparedProxyName = "V1-Proxy";
-            if (preparedProxyName.length() != std::strlen("V1-Proxy")) return {};
+            preparedProxyName = kAutomaticProxyName;
+            if (preparedProxyName.length() != sizeof(kAutomaticProxyName) - 1) return {};
         } else if (!exactSettingsStringCopy(update.proxyName, preparedProxyName)) {
             return {};
         }

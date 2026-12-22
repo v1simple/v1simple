@@ -177,6 +177,14 @@ def test_build_failure_happens_before_erase() -> None:
     assert_true(calls == [["run", "-e", "waveshare-349"]], f"erase ran after failed build: {calls}")
 
 
+def test_skip_web_rejects_cleanup_before_touching_outputs() -> None:
+    for arguments in (("--skip-web", "--clean"), ("--reset", "-s"), ("-c", "-s")):
+        result, calls, cleaned = run_reset(confirmation="yes\n", arguments=arguments)
+        assert_true(result.returncode != 0 and "--skip-web" in result.stderr, str(result))
+        assert_true(not cleaned and not calls, f"{arguments} removed outputs or invoked PlatformIO")
+        assert_true("Confirm the SD card" not in result.stdout, result.stdout)
+
+
 def test_skip_web_rejects_missing_filesystem_data() -> None:
     for staged_audio in (None, (), ("one.mul",)):
         result, calls, _ = run_reset(
@@ -315,6 +323,7 @@ def main() -> int:
     test_reset_contract()
     test_reset_rejects_missing_confirmation()
     test_build_failure_happens_before_erase()
+    test_skip_web_rejects_cleanup_before_touching_outputs()
     test_skip_web_rejects_missing_filesystem_data()
     test_skip_web_reuses_complete_audio_only_filesystem_data()
     test_clean_all_selects_and_reports_firmware_version()

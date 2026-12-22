@@ -1,7 +1,5 @@
 #include "connection_state_module.h"
 
-// Native test builds pre-include mock headers (test/mocks) before pulling this
-// translation unit in directly — same pattern as display_orchestration_module.
 #ifndef UNIT_TEST
 #include "display_layout.h"
 #include "ble_client.h"
@@ -11,10 +9,6 @@
 #include "modules/power/power_module.h"
 #include "packet_parser.h"
 #endif
-
-#define CONN_LOG(...)                                                                                                  \
-    do {                                                                                                               \
-    } while (0)
 
 void ConnectionStateModule::begin(V1BLEClient* bleClient, PacketParser* parserPtr, V1Display* displayPtr,
                                   PowerModule* powerModule, BleQueueModule* bleQueueModule,
@@ -90,22 +84,6 @@ void ConnectionStateModule::handleSessionClosed(unsigned long nowMs, uint32_t se
     openedSessionGeneration_ = 0;
 }
 
-void ConnectionStateModule::presentConnected() {
-    {
-        const auto inputs = presentation_->captureForPaint();
-        display_->showResting(inputs.context());
-    }
-    CONN_LOG("[BLE] V1 connected");
-}
-
-void ConnectionStateModule::presentDisconnected() {
-    {
-        const auto inputs = presentation_->captureForPaint();
-        display_->showScanning(inputs.context());
-    }
-    CONN_LOG("[BLE] V1 disconnected - scanning");
-}
-
 void ConnectionStateModule::handleConnected(unsigned long nowMs, uint32_t sessionGeneration) {
     if (!parser_ || !display_) {
         return;
@@ -132,26 +110,23 @@ void ConnectionStateModule::handleDisconnected(unsigned long nowMs) {
 }
 
 void ConnectionStateModule::presentPendingOwner(unsigned long nowMs, bool v1Connected, uint32_t sessionGeneration) {
-    bool restored = false;
-    if (displayOwnerRestoreCallback_) {
-        restored = displayOwnerRestoreCallback_(displayOwnerRestoreContext_, static_cast<uint32_t>(nowMs));
-    }
-
+    const bool restored = displayOwnerRestoreCallback_ &&
+                          displayOwnerRestoreCallback_(displayOwnerRestoreContext_, static_cast<uint32_t>(nowMs));
     if (!restored) {
         // A callback may decline after the live edge changes. Do not let the
         // generic fallback briefly paint the now-obsolete captured owner.
         if (!ble_ || ble_->isConnected() != v1Connected || ble_->sessionGeneration() != sessionGeneration) {
             return;
         }
+        const auto inputs = presentation_->captureForPaint();
         if (v1Connected) {
-            presentConnected();
+            display_->showResting(inputs.context());
         } else {
-            presentDisconnected();
+            display_->showScanning(inputs.context());
         }
-        restored = true;
     }
 
-    if (!restored || !ble_ || ble_->isConnected() != v1Connected || ble_->sessionGeneration() != sessionGeneration) {
+    if (!ble_ || ble_->isConnected() != v1Connected || ble_->sessionGeneration() != sessionGeneration) {
         return;
     }
 

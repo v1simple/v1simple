@@ -50,20 +50,8 @@ struct GFXfont {
 #define COLOR_YELLOW    0xFFE0
 #define TFT_WHITE       0xFFFF
 #define TFT_RED         0xF800
-#define TFT_GREEN       0x07E0
-#define TFT_BLUE        0x001F
 #define TFT_YELLOW      0xFFE0
-#define TFT_CYAN        0x07FF
-#define TFT_MAGENTA     0xF81F
-#define TFT_ORANGE      0xFD20
-#define TFT_GREY        0x8410
-#define TFT_LIGHTGREY   0xC618
 #define TFT_DARKGREY    0x1082  // Very dark grey (matches production display_driver.h)
-#define TFT_GOLD        0xFEA0
-#define TFT_SILVER      0xC618
-#define TFT_PINK        0xFC18
-#define TFT_PURPLE      0x8010
-#define TFT_BROWN       0x8200
 
 // Sentinel value for unconnected pins
 #ifndef GFX_NOT_DEFINED

@@ -13,7 +13,6 @@
     import ToggleSetting from '#lib/components/ToggleSetting.svelte';
     import {
         buildColorParams,
-        cloneDefaultColors,
         deriveBarsFromStops,
         normalizeColorPayload,
         parseColorInput,
@@ -38,7 +37,7 @@
         VISIBILITY_TOGGLES
     } from '#lib/features/colors/colorsPageConfig.js';
 
-    let colors = $state(cloneDefaultColors());
+    let colors = $state(null);
     let savedColors;
     let invalidHex = $state({});
     const hasInvalidColor = $derived(Object.keys(invalidHex).length > 0);
@@ -494,7 +493,7 @@
                         <div class="divider my-0"></div>
                         <ToggleSetting
                             title="Quiet screen between alerts"
-                            description="Stealth mode shows only OBD speed between alerts (-- when unavailable). Alerts display normally."
+                            description="When connected and idle, show OBD or GPS speed, or “-- MPH” if unavailable. Alerts still take priority."
                             checked={stealthEnabled}
                             disabled={saving || stealthSaving || !stealthLoaded}
                             onChange={(checked) => trackDeviceSettingsSave(saveStealthEnabled(checked))}

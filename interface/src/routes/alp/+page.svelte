@@ -91,14 +91,9 @@
         <div class="surface-card">
             <div class="card-body space-y-4">
                 <CardSectionHead
-                    title="Active Laser Protection"
-                    subtitle="ALP owns laser alerting; Auto-Push can suppress duplicate V1 laser alerts."
+                    title="AL Priority"
+                    subtitle="The listener starts on the next normal boot. Display persistence applies to all slots."
                 />
-                <p class="copy-caption-soft">
-                    Listener enable starts on the next normal boot. Display persistence applies
-                    during normal operation, and laser handoff applies on the next automatic
-                    profile push.
-                </p>
 
                 <ToggleSetting
                     title="Enable ALP listener"
@@ -109,8 +104,8 @@
                 />
 
                 <ToggleSetting
-                    title="Disable V1 laser alerts on Auto-Push"
-                    description="When ALP is enabled, Auto-Push clears the V1 Gen2 laser bit before writing user bytes. Saved profiles are not modified; disabling this restores their laser setting on the next automatic push."
+                    title="Disable V1 laser alerts when applying profiles"
+                    description="With the ALP listener enabled, Apply and Auto-Push turn off V1 laser detection when writing profile user settings. The saved profile stays unchanged."
                     checked={settings.alpDisableV1LaserOnPush}
                     disabled={config.saving}
                     onChange={handleDisableV1Laser}
@@ -132,19 +127,10 @@
                     />
                     <div class="label">
                         <span class="field-hint">
-                            0 disables the post-alert visual tail; max 5 seconds.
+                            Keep a cleared ALP alert on screen for up to 5 seconds. Set 0 to disable persistence.
                         </span>
                     </div>
                 </div>
-
-                {#if settings.alpEnabled && settings.alpDisableV1LaserOnPush}
-                    <StatusAlert
-                        message={{
-                            type: 'info',
-                            text: 'The next automatic profile push will disable V1 laser alerts so ALP is the laser source of record.'
-                        }}
-                    />
-                {/if}
             </div>
         </div>
     {/if}

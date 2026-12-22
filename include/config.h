@@ -48,8 +48,7 @@
 #define PACKET_ID_REQ_WRITE_VOLUME 0x39 // reqWriteVolume (mainVolume, mutedVolume, aux0)
 #define PACKET_ID_REQ_CURRENT_VOLUME 0x37  // reqCurrentVolume (no payload)
 #define PACKET_ID_RESP_CURRENT_VOLUME 0x38 // respCurrentVolume ([main, muted])
-// RESPALLVOLUME: [main, muted, savedMain, savedMuted]. Display aux2 remains a
-// fallback for older firmware and before the first 0x3D response.
+// respAllVolume carries current and saved pairs. Display aux2 carries only current volume.
 #define PACKET_ID_REQ_ALL_VOLUME 0x3C   // reqAllVolume (no payload)
 #define PACKET_ID_RESP_ALL_VOLUME 0x3D  // respAllVolume (4-byte payload)
 #define PACKET_ID_REQ_USER_BYTES 0x11   // reqUserBytes

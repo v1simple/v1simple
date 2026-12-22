@@ -126,12 +126,8 @@ struct DisplayState {
     // display packet is not meaningful — the parser clears `activeBands` and
     // `arrows` to avoid reporting stale indicators.
     bool systemStatus;
-    // RESPALLVOLUME (0x3D) carries the
-    // V1's authoritative volume state.  When a 0x3D packet is observed,
-    // mainVolume/muteVolume are overwritten from the spec-true source and
-    // the saved-volume pair is exposed for consumers that care about restore
-    // points. Canonical infDisplayData aux2 remains the current-volume fallback
-    // before the first 0x3D response.
+    // Only respAllVolume supplies the saved pair. Later valid display frames
+    // can update current main/muted volume without changing this restore point.
     uint8_t savedMainVolume;
     uint8_t savedMuteVolume;
     bool hasSavedVolume;

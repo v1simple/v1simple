@@ -47,7 +47,24 @@ DEFAULT_BASE_URL = "http://192.168.35.5"
 DEFAULT_SSID = "V1-Simple"
 VISUAL_SUITES = ("all", "colors", "clearance", "acceptance")
 AUDIO_SUITES = ("audio", "acceptance")
-JBV1_SUITES = ("jbv1", "jbv1-timing", "jbv1-settings", "jbv1-controls", "jbv1-soft-mute", "jbv1-programming", "jbv1-sweeps", "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display")
+# The release runner follows the order below. Space is in GB per cycle.
+JBV1_SPACE_GB = {
+    "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1,
+    "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1,
+    "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12,
+    "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1,
+    "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12,
+}
+SUITE_SPACE_GB = {
+    "all": 12, "colors": 7, "clearance": 5, "profiles": 1,
+    "audio": 12, "acceptance": 24, "warning": 5, **JBV1_SPACE_GB,
+}
+JBV1_SUITES = tuple(JBV1_SPACE_GB)
+JBV1_MODEL_SUITES = (
+    "jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts",
+    "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset",
+    "jbv1-multiple-alerts", "jbv1-dark-display",
+)
 REPLAY_SUITES = {"all", "clearance", "warning", *JBV1_SUITES, *AUDIO_SUITES} - {"jbv1-settings"}
 WARNING_CHECKS = ("warning_idle_controls", "warning_onset", "warning_blink", "warning_expiry")
 MAINTENANCE_JOIN_SECONDS = 120
@@ -2127,7 +2144,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     parser.add_argument("--candidate-manifest", help="retained artifact identity/CI manifest")
     parser.add_argument("--base-url", help="maintenance origin; restore defaults to the saved run connection")
     parser.add_argument("--ssid", help="maintenance Wi-Fi; restore defaults to the saved run connection")
-    parser.add_argument("--suite", choices=("all", "colors", "clearance", "profiles", "audio", "acceptance", "warning", *JBV1_SUITES), default="all")
+    parser.add_argument("--suite", choices=tuple(SUITE_SPACE_GB), default="all")
     from jbv1_profile_options import SELECTABLE_KEYS
     parser.add_argument("--jbv1-profile-option", choices=SELECTABLE_KEYS, action="append",
                         help="selected generated-profile checkbox for jbv1-profiles run (default: laser)")
@@ -2142,7 +2159,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     parser.add_argument("--android-serial", help="explicit ADB device identity for the JBV1 suite")
     parser.add_argument("--adb", default="adb", help="ADB executable for the selected Android device")
     parser.add_argument("--android-observation", choices=("observer", "uiautomator"), default="observer",
-                        help="fresh Android hierarchy backend; observer avoids waiting for a stable alert screen")
+                        metavar="observer", help="JBV1 requires the observer backend for app controls")
     parser.add_argument("--android-observer-apk-sha256",
                         help="expected installed observer hash; defaults to the local built observer APK")
     parser.add_argument("--cycles", type=int, default=1, help="complete independent suite cycles, each restored before advancing")
@@ -2205,11 +2222,11 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
     if args.command == "run" and args.suite == "warning":
         if not (args.release_package or args.candidate_manifest or args.firmware) or not args.real_v1_off:
             parser.error("warning requires a retained qualified candidate and real-V1-off attestation")
-    if args.command == "run" and args.suite in JBV1_SUITES and not args.android_serial:
-        parser.error(args.suite + " requires an explicit --android-serial")
-    if args.command == "run" and args.suite in JBV1_SUITES and args.android_observation != "observer":
-        parser.error(args.suite + " requires the observer backend for explicit semantic app control")
-    if args.command == "run" and args.suite in JBV1_SUITES and args.android_observation == "observer":
+    if args.command == "run" and args.suite in JBV1_SUITES:
+        if not args.android_serial:
+            parser.error(args.suite + " requires an explicit --android-serial")
+        if args.android_observation != "observer":
+            parser.error(args.suite + " requires the observer backend for explicit semantic app control")
         if not args.android_observer_apk_sha256:
             helper = ROOT / ".artifacts/android-observer/observer.apk"
             if not helper.is_file():
@@ -2217,7 +2234,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
             args.android_observer_apk_sha256 = hashlib.sha256(helper.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", args.android_observer_apk_sha256):
             parser.error("android-observer-apk-sha256 requires a lowercase SHA-256 digest")
-    if args.command == "run" and args.suite in ("jbv1-profiles", "jbv1-quiet-handoff", "jbv1-background", "jbv1-alerts", "jbv1-live-interruption", "jbv1-sweep-writes", "jbv1-dut-reset", "jbv1-multiple-alerts", "jbv1-dark-display"):
+    if args.command == "run" and args.suite in JBV1_MODEL_SUITES:
         if not args.detector_model:
             parser.error(args.suite + " requires an explicit --detector-model")
         if args.suite == "jbv1-sweep-writes":
@@ -2269,8 +2286,7 @@ def main(argv=None, *, held_lease=None, check_cancelled=None, shared_session=Non
         if args.command == "run":
             # At the fixed 80 Mbps camera profile, the measured clearance leg
             # uses about 3.5 GB including admission. Keep the 1 GB live reserve.
-            minimum_gb = {"all": 12, "colors": 7, "clearance": 5, "profiles": 1, "audio": 12, "acceptance": 24, "warning": 5, "jbv1": 12, "jbv1-timing": 12, "jbv1-settings": 1, "jbv1-controls": 16, "jbv1-soft-mute": 12, "jbv1-programming": 1, "jbv1-sweeps": 1, "jbv1-profiles": 1, "jbv1-quiet-handoff": 1, "jbv1-background": 12, "jbv1-alerts": 12, "jbv1-live-interruption": 12, "jbv1-sweep-writes": 1, "jbv1-dut-reset": 12, "jbv1-multiple-alerts": 12, "jbv1-dark-display": 12}[args.suite]
-            require_space(directory, minimum_gb * args.cycles * 1_000_000_000)
+            require_space(directory, SUITE_SPACE_GB[args.suite] * args.cycles * 1_000_000_000)
             if args.suite in REPLAY_SUITES and not Path(args.replay_executable).is_file():
                 raise Incomplete("Build the existing v1replay host tool before running")
             if args.release_package or args.candidate_manifest or args.firmware:

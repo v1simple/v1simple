@@ -37,9 +37,7 @@ MIN_SIGNAL_NOISE_DB = 18.0
 MIN_IDENTITY_MARGIN = .04
 WORD_ALIGNMENT_S = .12
 QUIET_WINDOW_SAMPLES = 1102
-# The silence check must catch a 20 ms burst regardless of where it falls
-# relative to the older 50 ms diagnostic grid. Grade its energy at every sample
-# position; this is a detection target, not a claim about human hearing limits.
+# Short window for offline review of recorded audio.
 BURST_WINDOW_SAMPLES = round(.020 * SAMPLE_RATE)
 ASSETS = Path(__file__).resolve().parents[2] / "tools/freq_audio/mulaw"
 RECORDER = Path(__file__).with_name("audio_recorder.swift")

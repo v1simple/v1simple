@@ -8,6 +8,10 @@
 
 Use a parked setup. Maintenance and reboots interrupt alerts. For [controlled replay](../tools/v1replay/README.md), switch off the physical detector and keep other boards out of range.
 
+## Raw replay
+
+Start the board in Maintenance. The host must be able to join **V1-Simple** and reach [192.168.35.5](http://192.168.35.5) to read settings before upload. **COMPLETE** confirms capture. Check the separate [visual comparison](behavior/CAMERA_FIELDS.md) for the screen result.
+
 ## Recordings
 
 Keep recordings, settings and tablet screens outside Git. Give `behavior-bench.sh run` a new absolute directory with `--out-dir`. Raw replay creates a separate directory per run under `~/.local/share/v1simple/bench/<board>/runs/`. Set `BENCH_ARTIFACT_ROOT` to use another private location. Use a path without symlinks.

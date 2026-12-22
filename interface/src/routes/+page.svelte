@@ -1,6 +1,5 @@
 <script>
     import { onMount } from 'svelte';
-    import BrandMark from '#lib/components/BrandMark.svelte';
     import PageHeader from '#lib/components/PageHeader.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
     import ProxyDisplayLabel from '#lib/features/settings/ProxyDisplayLabel.svelte';
@@ -30,10 +29,8 @@
     let modeLoading = $state(false);
     let modeSaving = $state(false);
     let modeMessage = $state(null);
-    let proxyEnabled = $state(false);
-    let obdEnabled = $state(false);
-    let proxyName = $state('V1-Proxy');
-    let savedProxyName = 'V1-Proxy';
+    let proxyName = $state('');
+    let savedProxyName = '';
     // Only this draft may be replaced by readback, including a later Retry.
     // A rejected or unacknowledged rename keeps the user's draft.
     let replaceableNameDraft = savedProxyName;
@@ -101,11 +98,8 @@
                 typeof obdRes.data?.enabled !== 'boolean') {
                 throw new Error('mode fetch failed');
             }
-            const obdSettings = obdRes.data;
-            proxyEnabled = !!deviceSettings.proxy_ble;
             applyProxyName(deviceSettings.proxy_name);
-            obdEnabled = !!obdSettings.enabled;
-            selectedMode = resolveMode(proxyEnabled, obdEnabled);
+            selectedMode = resolveMode(deviceSettings.proxy_ble, obdRes.data.enabled);
             pendingMode = selectedMode;
             modeLoaded = true;
             if (!afterWrite) modeMessage = null;
@@ -291,7 +285,8 @@
     {:else}
         <div class="surface-hero">
             <div class="text-center">
-                <div class="mb-2 flex justify-center"><BrandMark /></div>
+                <img class="brand-logo mx-auto mb-2" src="/branding/v1simple-logo-transparent.png"
+                    alt="V1 Simple" decoding="async" />
                 <p class="copy-caption mb-1">v{$runtimeStatus.device?.firmware_version || 'Unknown'}</p>
                 <p class="copy-subtle">
                     {$runtimeStatus.device?.hostname || 'Hostname unavailable'}
@@ -351,8 +346,8 @@
                             {#if $runtimeStatus.battery.voltage_mv}• {$runtimeStatus.battery.voltage_mv} mV{/if}
                         </div>
                     {:else}
-                        <div class="status-heading-muted">Not installed</div>
-                        <div class="copy-caption">No battery reported by this hardware.</div>
+                        <div class="status-heading-muted">Not detected</div>
+                        <div class="copy-caption">Battery level unavailable.</div>
                     {/if}
                 </div>
             </div>
@@ -390,7 +385,7 @@
 
             <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
                 {#each operatingModes as mode (mode.id)}
-                    {@const selected = pendingMode === mode.id}
+                    {@const selected = modeLoaded && pendingMode === mode.id}
                     <button
                         type="button"
                         class="surface-panel text-left transition hover:border-primary"
@@ -423,11 +418,10 @@
                     Save operating mode
                 </button>
                 <p class="copy-caption">
-                    {#if modeIsDirty()}
+                    {#if modeLoaded && modeIsDirty()}
                         {modeLabel(pendingMode)} is selected but not saved yet.
                     {:else}
-                        Saved mode applies on next normal boot; no V1 proxy or OBD runtime is active
-                        while maintenance mode is open.
+                        The saved mode takes effect when Drive starts. Proxy and OBD are off in Maintenance.
                     {/if}
                 </p>
             </div>
@@ -436,8 +430,8 @@
                 <div>
                     <div class="font-semibold">Proxy / App advertising name</div>
                     <p class="copy-caption">
-                        BLE name shown to phone apps. It is saved with the mode settings and applies
-                        on next normal boot.
+                        V1-Proxy uses the detector’s Bluetooth name when available. Save a custom
+                        name to make V1Simple easier to identify in your app.
                     </p>
                 </div>
                 <div class="flex flex-col gap-2 sm:flex-row">
@@ -447,7 +441,7 @@
                         type="text"
                         class="input flex-1"
                         bind:value={proxyName}
-                        placeholder="V1C-LE-S3"
+                        placeholder={modeLoaded ? "V1-Proxy" : ""}
                         disabled={!modeLoaded}
                     />
                     <button

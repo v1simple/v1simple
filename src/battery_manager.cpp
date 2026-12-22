@@ -318,17 +318,8 @@ bool BatteryManager::isOnBattery() const {
 }
 
 bool BatteryManager::hasBattery() const {
-    // Physical battery detection requires an initialized ADC.
-    if (!initialized_ || !adc1_handle) {
-        return false;
-    }
-
     // Presence is a voltage heuristic, independent of the physical PWR key.
-    if (cachedVoltage_ < BATTERY_EMPTY_MV) {
-        return false;
-    }
-
-    return true;
+    return initialized_ && adc1_handle && cachedVoltage_ >= battery_math::kEmptyMv;
 }
 
 void BatteryManager::update() {

@@ -42,7 +42,6 @@ void ObdRuntimeModule::resetForBegin() {
     lastProxyAdvertising_ = false;
     lastProxyClientConnected_ = false;
     lastObdRetryAllowed_ = true;
-    minRssi_ = obd::DEFAULT_MIN_RSSI;
     rssi_ = 0;
     pendingRssi_ = 0;
     pendingAddrType_ = 0;

@@ -17,13 +17,14 @@
 #include <limits>
 
 #include "color_themes.h"
+#include "connection_defaults.h"
 #include "settings_keys.h"
 
 // V1 operating modes (from ESP library)
 enum V1Mode {
     V1_MODE_UNKNOWN = 0x00,
-    V1_MODE_ALL_BOGEYS = 0x01,    // All Bogeys (K+Ka) or Custom Sweeps
-    V1_MODE_LOGIC = 0x02,         // Logic mode (Ka only)
+    V1_MODE_ALL_BOGEYS = 0x01,    // All Bogeys
+    V1_MODE_LOGIC = 0x02,         // Logic
     V1_MODE_ADVANCED_LOGIC = 0x03 // Advanced Logic
 };
 
@@ -134,7 +135,6 @@ struct V1Settings {
     bool wifiClientEnabled;                      // Enable WiFi client mode (AP+STA dual mode)
     WifiStaSlot wifiStaSlots[kWifiStaSlotCount]; // Saved STA networks
     String wifiClientSSID;                       // Compatibility alias: primary saved STA SSID
-    // wifiClientPassword is stored separately in the secure NVS namespace.
 
     // BLE proxy settings
     bool proxyBLE;    // Enable BLE proxy for companion app
@@ -179,7 +179,7 @@ struct V1Settings {
     bool hideWifiIcon;         // Hide WiFi icon after brief display
     bool hideProfileIndicator; // Hide profile indicator after brief display
     bool hideBatteryIcon;      // Hide battery icon
-    bool showBatteryPercent;   // Show battery percentage text next to icon
+    bool showBatteryPercent;   // Show a percentage in place of the battery icon
     bool hideBleIcon;          // Hide BLE icon
     bool hideVolumeIndicator;  // Hide volume indicator (V1 firmware 4.1028+ only)
     bool hideRssiIndicator;    // Hide RSSI signal strength indicator
@@ -203,24 +203,24 @@ struct V1Settings {
     uint8_t alertVolumeFadeDelaySec; // Seconds at full volume before fading (1-10)
     uint8_t alertVolumeFadeVolume;   // Volume to fade to (1-9; 0 triggers V1 mute feedback loop)
 
-    // Speed-aware muting (suppress alerts below speed threshold)
+    // Speed-aware detector volume and optional voice muting
     bool speedMuteEnabled;          // Enable speed-based auto-muting
     uint8_t speedMuteThresholdMph;  // Mute below this speed (5-60 mph)
     uint8_t speedMuteHysteresisMph; // Unmute at threshold + hysteresis (1-10 mph)
     uint8_t speedMuteVolume;        // V1 volume when speed-muted (0-9)
     bool speedMuteVoice;            // Also suppress voice announcements when speed-muted
-    bool stealthEnabled;            // Enable stealth (blank) screen with OBD speed when idle
+    bool stealthEnabled;            // Show selected speed while connected and idle
 
     // Auto-push on connection settings
     bool autoPushEnabled; // Enable auto-push profile on V1 connection
     uint8_t autoPushProfileSchemaVersion; // 0 until legacy slot detector fields are transactionally migrated
     int activeSlot;       // Which slot is active: 0=Default, 1=Highway, 2=Comfort
-    String slot0Name;     // Custom display name for slot 0 (default: "DEFAULT")
-    String slot1Name;     // Custom display name for slot 1 (default: "HIGHWAY")
-    String slot2Name;     // Custom display name for slot 2 (default: "COMFORT")
-    uint16_t slot0Color;  // Custom color for slot 0 display (default: purple 0x780F)
-    uint16_t slot1Color;  // Custom color for slot 1 display (default: green 0x07E0)
-    uint16_t slot2Color;  // Custom color for slot 2 display (default: grey 0x8410)
+    String slot0Name;
+    String slot1Name;
+    String slot2Name;
+    uint16_t slot0Color;
+    uint16_t slot1Color;
+    uint16_t slot2Color;
     // V1 writes these as one atomic pair: both are 0-9, or both are 0xFF=no change.
     uint8_t slot0Volume;
     uint8_t slot1Volume;
@@ -241,9 +241,7 @@ struct V1Settings {
     bool slot0MuteToZero; // Mute to zero for slot 0
     bool slot1MuteToZero; // Mute to zero for slot 1
     bool slot2MuteToZero; // Mute to zero for slot 2
-    // Shared persistence window for both V1 radar persistence and ALP laser-event
-    // persistence. The display pipeline intentionally reuses this per-slot knob
-    // rather than adding a second ALP-specific setting or NVS key.
+    // V1 persistence is per slot. ALP uses alpAlertPersistSec independently.
     uint8_t slot0AlertPersist; // Alert persistence (seconds) for slot 0 (0-5s)
     uint8_t slot1AlertPersist; // Alert persistence (seconds) for slot 1 (0-5s)
     uint8_t slot2AlertPersist; // Alert persistence (seconds) for slot 2 (0-5s)
@@ -284,9 +282,9 @@ struct V1Settings {
 
     String lastV1Address; // Runtime/backup fallback; V1DeviceStore owns connected-device durability
 
-    // Auto power-off on V1 disconnect
-    uint8_t autoPowerOffMinutes; // Minutes to wait after V1 disconnect or ALP silence before power off (0=disabled)
-    uint8_t apTimeoutMinutes;    // Minutes before AP auto-stops (0=always on, 5-60)
+    // Shutdown and Maintenance timers
+    uint8_t autoPowerOffMinutes; // Once armed, count down while both V1 and ALP are absent (0 disables)
+    uint8_t apTimeoutMinutes;    // Legacy setting preserved on save. Maintenance keeps the AP on.
 
     // OBD-II speed source settings
     bool obdEnabled;          // Enable OBD module
@@ -303,18 +301,10 @@ struct V1Settings {
     uint32_t v1SettleFallbackMs;        // Quiet time when auto-push is disabled
     uint32_t cycleTeardownAckTimeoutMs; // Per-step teardown ack timeout
 
-    // ALP (Active Laser Protection) settings
-    bool alpEnabled; // Enable ALP UART listener module
-    // Laser display persistence (seconds) after an ALP session closes.
-    // Defaults to 0 — the ALP has its own speaker and users found the
-    // post-engagement tail on the display unhelpful after a real hit.
-    // Clamped to 0..5 like the V1 slot equivalent. Not per-slot because
-    // ALP is a peer source, not tied to V1 profile slots.
-    uint8_t alpAlertPersistSec;
-    // When ALP is enabled, clear the V1 Gen2 laser-alert bit from any
-    // profile bytes pushed to the detector. The saved profile remains intact;
-    // disabling this setting restores the profile's own laser bit on the next
-    // push.
+    // AL Priority
+    bool alpEnabled;
+    uint8_t alpAlertPersistSec; // Seconds to retain a closed laser session (0–5)
+    // With ALP enabled, clear the V1 laser bit in outgoing user settings only.
     bool alpDisableV1LaserOnPush;
 
     // GPS (optional hardware — Adafruit Ultimate GPS v3 / MTK3339)
@@ -868,29 +858,16 @@ inline void initializeDisplayDefaults(V1Settings& settings) {
 
 inline V1Settings::V1Settings()
         : apSSID("V1-Simple"), apPassword("setupv1simple"),
-          wifiClientEnabled(false),                                   // WiFi client disabled by default
-          wifiClientSSID(""),                                         // No saved network
-          proxyBLE(true), proxyName("V1-Proxy"),                      // Must match NVS load() default
-          voiceAlertMode(VOICE_MODE_BAND_FREQ), // Full band+freq announcements by default
-          voiceDirectionEnabled(true),          // Include direction by default
-          announceBogeyCount(true),             // Announce bogey count by default
-          muteVoiceIfVolZero(false),            // Don't mute voice alerts at vol 0 by default
-          voiceVolume(75),                      // Voice alerts at 75% volume by default
-          announceSecondaryAlerts(false),       // Secondary alerts off by default (opt-in)
-          secondaryLaser(true),                 // Laser always important
-          secondaryKa(true),                    // Ka usually real threats
-          secondaryK(false),                    // K has more false positives
-          secondaryX(false),                    // X is rare
-          alertVolumeFadeEnabled(false),        // Volume fade disabled by default
-          alertVolumeFadeDelaySec(2),           // 2 seconds at full volume before fade
-          alertVolumeFadeVolume(1),             // Fade to volume 1 (quiet but audible)
-          speedMuteEnabled(false),              // Speed mute disabled by default
-          speedMuteThresholdMph(25),            // 25 mph default (city driving)
-          speedMuteHysteresisMph(3),            // 3 mph hysteresis band
-          speedMuteVolume(0),                   // Silent by default
-          speedMuteVoice(true),                 // Suppress voice when speed-muted
-          stealthEnabled(false),                // Stealth mode disabled by default
-          autoPushEnabled(kDefaultAutoPushEnabled), autoPushProfileSchemaVersion(0), activeSlot(0), slot0Name("DEFAULT"), slot1Name("HIGHWAY"),
+          wifiClientEnabled(false), wifiClientSSID(""),
+          proxyBLE(true), proxyName(kAutomaticProxyName),
+          voiceAlertMode(VOICE_MODE_BAND_FREQ), voiceDirectionEnabled(true), announceBogeyCount(true),
+          muteVoiceIfVolZero(false), voiceVolume(75), announceSecondaryAlerts(false),
+          secondaryLaser(true), secondaryKa(true), secondaryK(false), secondaryX(false),
+          alertVolumeFadeEnabled(false), alertVolumeFadeDelaySec(2), alertVolumeFadeVolume(1),
+          speedMuteEnabled(false), speedMuteThresholdMph(25), speedMuteHysteresisMph(3),
+          speedMuteVolume(0), speedMuteVoice(true), stealthEnabled(false),
+          autoPushEnabled(kDefaultAutoPushEnabled), autoPushProfileSchemaVersion(0), activeSlot(0),
+          slot0Name("DEFAULT"), slot1Name("HIGHWAY"),
           slot2Name("COMFORT"), slot0Color(0x400A), slot1Color(0x07E0), slot2Color(0x8410), slot0Volume(0xFF),
           slot1Volume(0xFF), slot2Volume(0xFF), slot0MuteVolume(0xFF), slot1MuteVolume(0xFF), slot2MuteVolume(0xFF),
           slot0DarkMode(false), slot1DarkMode(false), slot2DarkMode(false),
@@ -900,31 +877,26 @@ inline V1Settings::V1Settings()
           slot0AlertPersist(0), slot1AlertPersist(0),
           slot2AlertPersist(0), slot0PriorityArrow(false), slot1PriorityArrow(false), slot2PriorityArrow(false),
           slot0_default(), slot1_highway(), slot2_comfort(), lastV1Address(""),
-          autoPowerOffMinutes(0), // Default: disabled
-          apTimeoutMinutes(0),    // Default: always on (0=unlimited)
-          obdEnabled(false),      // OBD disabled by default
-          obdSavedAddress(""),    // No saved device
-          obdSavedName(""),       // No friendly name
-          obdSavedAddrType(0),    // Default PUBLIC address type
-          obdMinRssi(-90),        // Default -90 dBm minimum RSSI
+          autoPowerOffMinutes(0), apTimeoutMinutes(0),
+          obdEnabled(false), obdSavedAddress(""), obdSavedName(""), obdSavedAddrType(0),
+          obdMinRssi(kDefaultObdMinRssi),
           obdScanWindowMs(kConnectionCycleObdScanWindowMsDefault),
           obdRetryIntervalMs(kConnectionCycleObdRetryIntervalMsDefault),
           proxyOpenWindowMs(kConnectionCycleProxyOpenWindowMsDefault),
           v1SettleQuietMs(kConnectionCycleV1SettleQuietMsDefault),
           v1SettleFallbackMs(kConnectionCycleV1SettleFallbackMsDefault),
           cycleTeardownAckTimeoutMs(kConnectionCycleTeardownAckTimeoutMsDefault),
-          alpEnabled(false),             // ALP disabled by default
-          alpAlertPersistSec(0),         // ALP display persist off by default
-          alpDisableV1LaserOnPush(true), // When ALP is enabled, let ALP own laser alerting
-          gpsEnabled(false), // GPS disabled by default until module is installed
-          gpsBaud(9600) { initializeDisplayDefaults(*this); }   // Default UART baud for MTK3339
+          alpEnabled(false), alpAlertPersistSec(0), alpDisableV1LaserOnPush(true),
+          gpsEnabled(false), gpsBaud(9600) {
+    initializeDisplayDefaults(*this);
+}
 
 struct ObdSettingsUpdate {
     bool hasEnabled = false;
     bool enabled = false;
 
     bool hasMinRssi = false;
-    int8_t minRssi = -80;
+    int8_t minRssi = kDefaultObdMinRssi;
 
     bool hasObdScanWindowMs = false;
     uint32_t obdScanWindowMs = 0;

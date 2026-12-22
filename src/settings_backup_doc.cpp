@@ -377,7 +377,7 @@ bool prepareNetworkFields(const JsonDocument& doc, BackupRestoreScope scope, Pre
     if (scope == BackupRestoreScope::Full) {
         if (!doc["proxyName"].isUnbound() && !doc["proxyName"].isNull()) {
             if (!exactBackupString(doc["proxyName"], prepared.proxyName, MAX_PROXY_NAME_LEN)) return false;
-            if (prepared.proxyName.length() == 0) prepared.proxyName = "V1-Proxy";
+            if (prepared.proxyName.length() == 0) prepared.proxyName = kAutomaticProxyName;
             if (prepared.proxyName.length() == 0) return false;
             prepared.hasProxyName = true;
         }

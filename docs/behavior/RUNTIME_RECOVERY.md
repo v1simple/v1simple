@@ -27,9 +27,9 @@ request an immediate confirmation. A failed acquisition preserves the sequence
 and value of the last completed reading. Shutdown requires a successful reading
 acquired after the warning started. Battery presence is a voltage heuristic.
 
-The button remains available independently of ADC health and supply. A held
-boot button must be released before a fresh hold can request shutdown. The
-hardware tail attempts the latch cut, then uses its bounded sleep fallback if
+PWR works independently of ADC health and supply. If PWR is held at startup,
+release it before holding it again to request shutdown. The hardware attempts
+the latch cut, then uses its bounded sleep fallback if
 the rail remains alive. The panel is commanded directly off. If sleep cannot
 arm on a released input after both attempts, the hardware tail reasserts the
 battery latch and checks its output register before returning. The serial

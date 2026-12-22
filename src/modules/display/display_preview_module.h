@@ -173,8 +173,8 @@ class DisplayPreviewModule {
 
     PreviewCarryState currentCarryState() const;
     void applyCarryState(const PreviewStep& step);
-    void renderStep(int stepIndex, bool firstFrame);
-    void renderResolvedStep(const ResolvedStep& resolved, bool firstFrame);
+    void renderStep(int stepIndex);
+    void renderResolvedStep(const ResolvedStep& resolved);
     // True when the step now on screen declares a flash and the renderer's
     // shared blink phase has come due since its last transition.
     bool blinkRefreshDue(unsigned long nowMs) const;

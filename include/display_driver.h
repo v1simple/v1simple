@@ -5,16 +5,11 @@
 
 #pragma once
 
-// Waveshare-only build
-#define DISPLAY_USE_ARDUINO_GFX 1
 #define DISPLAY_NAME "Waveshare 3.49\""
 
-// Screen dimensions - can be overridden by build flags
-// These are VISUAL dimensions (what we draw to)
+// Landscape dimensions, overridable independently by the build.
 #ifndef SCREEN_WIDTH
-// Waveshare 3.49" in landscape mode (visual)
 #define SCREEN_WIDTH 640
-#define SCREEN_HEIGHT 172
 #endif
 
 #ifndef SCREEN_HEIGHT
@@ -72,20 +67,11 @@
 #define TFT_BLACK 0x0000
 #define TFT_WHITE 0xFFFF
 #define TFT_RED 0xF800
-#define TFT_GREEN 0x07E0
-#define TFT_BLUE 0x001F
 #define TFT_DARKGREY 0x1082 // Very dark grey
-#define TFT_LIGHTGREY 0xC618
 #define TFT_YELLOW 0xFFE0
-#define TFT_ORANGE 0xFD20
 
 // Common color definitions (RGB565)
 #define COLOR_BLACK 0x0000
-#define COLOR_WHITE 0xFFFF
 #define COLOR_RED 0xF800
 #define COLOR_GREEN 0x07E0
-#define COLOR_BLUE 0x001F
 #define COLOR_YELLOW 0xFFE0
-#define COLOR_ORANGE 0xFD20
-#define COLOR_CYAN 0x07FF
-#define COLOR_MAGENTA 0xF81F

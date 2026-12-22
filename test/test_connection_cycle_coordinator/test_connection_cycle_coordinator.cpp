@@ -55,6 +55,23 @@ void enterPostV1Phase(ConnectionCycleCoordinatorModule& module, CycleContext& ct
 void setUp() {}
 void tearDown() {}
 
+void test_proxy_app_mode_keeps_advertising_without_a_phone_past_the_legacy_window() {
+    ProviderProbe probe;
+    ConnectionCycleCoordinatorModule module;
+    module.begin(probe);
+    CycleContext ctx = connectedContext(0);
+    ctx.proxyEnabled = true;
+    enterPostV1Phase(module, ctx);
+
+    ctx.nowMs += ctx.proxyOpenWindowMs;
+    module.update(ctx);
+    TEST_ASSERT_TRUE(module.proxyAdvertisingAllowed());
+    ctx.nowMs += 600000;
+    module.update(ctx);
+    TEST_ASSERT_TRUE(module.proxyAdvertisingAllowed());
+    TEST_ASSERT_EQUAL_UINT32(0, probe.stopProxyAdvertisingCalls);
+}
+
 void test_proxy_window_exits_directly_to_steady_without_wifi_dwell() {
     ProviderProbe probe;
     ConnectionCycleCoordinatorModule module;
@@ -481,6 +498,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_only_interrupted_polling_retry_gets_one_fresh_window);
     RUN_TEST(test_v1_return_respects_only_remaining_failed_attempt_delay);
+    RUN_TEST(test_proxy_app_mode_keeps_advertising_without_a_phone_past_the_legacy_window);
     RUN_TEST(test_proxy_window_exits_directly_to_steady_without_wifi_dwell);
     RUN_TEST(test_obd_failure_reaches_steady_and_retry_keeps_original_attempt_anchor);
     RUN_TEST(test_obd_attempt_at_millis_zero_still_enables_bounded_retry);

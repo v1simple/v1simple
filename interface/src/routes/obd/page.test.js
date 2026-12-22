@@ -73,10 +73,19 @@ describe('obd route page', () => {
         unmount();
     });
 
+    it('does not offer a proxy timeout when the device reports its legacy value', async () => {
+        installDefaultFetch([
+            { method: 'GET', match: '/api/obd/config', respond: jsonResponse(obdConfig({ enabled: true })) }
+        ]);
+        const { unmount } = render(Page);
+        await screen.findByLabelText('OBD Scan Window (ms)');
+        expect(screen.queryByLabelText(/Proxy Open Window/i)).not.toBeInTheDocument();
+        unmount();
+    });
+
     it.each([
         ['obdScanWindowMs', 'obd-scan-window-ms', 'OBD Scan Window', 1000, 60000],
         ['obdRetryIntervalMs', 'obd-retry-interval-ms', 'OBD Retry Interval', 30000, 600000],
-        ['proxyOpenWindowMs', 'proxy-open-window-ms', 'Proxy Open Window', 1000, 300000],
         ['v1SettleQuietMs', 'v1-settle-quiet-ms', 'V1 Settle Quiet', 100, 5000],
         ['v1SettleFallbackMs', 'v1-settle-fallback-ms', 'V1 Settle Fallback', 500, 10000],
         ['cycleTeardownAckTimeoutMs', 'cycle-teardown-ack-timeout-ms', 'Teardown Ack Timeout', 25, 1000]

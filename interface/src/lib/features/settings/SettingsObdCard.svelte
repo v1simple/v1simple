@@ -14,7 +14,6 @@
     const timingFields = [
         { key: 'obdScanWindowMs', id: 'obd-scan-window-ms', label: 'OBD Scan Window', min: 1000, max: 60000 },
         { key: 'obdRetryIntervalMs', id: 'obd-retry-interval-ms', label: 'OBD Retry Interval', min: 30000, max: 600000 },
-        { key: 'proxyOpenWindowMs', id: 'proxy-open-window-ms', label: 'Proxy Open Window', min: 1000, max: 300000 },
         { key: 'v1SettleQuietMs', id: 'v1-settle-quiet-ms', label: 'V1 Settle Quiet', min: 100, max: 5000 },
         { key: 'v1SettleFallbackMs', id: 'v1-settle-fallback-ms', label: 'V1 Settle Fallback', min: 500, max: 10000 },
         { key: 'cycleTeardownAckTimeoutMs', id: 'cycle-teardown-ack-timeout-ms', label: 'Teardown Ack Timeout', min: 25, max: 1000 }

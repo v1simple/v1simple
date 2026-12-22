@@ -130,12 +130,20 @@ void test_ku_band_only_preserves_requested_direction_and_count() {
 }
 
 void test_ku_band_only_uses_named_clip() {
-    play_band_only(AlertBand::KU);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(AudioPlaybackResult::Accepted),
+                         static_cast<int>(try_play_frequency_voice(AlertBand::KU, 0, AlertDirection::UNKNOWN,
+                                                                   VOICE_MODE_BAND_ONLY, false)));
     expectClips({"band_ku.mul"});
 }
 
+void test_volume_preview_says_ka_ahead() {
+    play_test_voice();
+    expectClips({"band_ka.mul", "dir_ahead.mul"});
+}
+
 void test_simple_ku_alert_uses_band_and_direction() {
-    play_alert_voice(AlertBand::KU, AlertDirection::BEHIND);
+    TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted,
+        try_play_frequency_voice(AlertBand::KU, 0, AlertDirection::BEHIND, VOICE_MODE_BAND_ONLY, true));
     expectClips({"band_ku.mul", "dir_behind.mul"});
 }
 
@@ -247,7 +255,8 @@ void test_laser_priority_queues_bogey_count_after_enabled_direction_in_each_voic
 }
 
 void test_unknown_simple_direction_keeps_band_announcement() {
-    play_alert_voice(AlertBand::KA, AlertDirection::UNKNOWN);
+    TEST_ASSERT_EQUAL(AudioPlaybackResult::Accepted,
+        try_play_frequency_voice(AlertBand::KA, 0, AlertDirection::UNKNOWN, VOICE_MODE_BAND_ONLY, true));
     expectClips({"band_ka.mul"});
 }
 
@@ -483,6 +492,7 @@ int main() {
     RUN_TEST(test_ku_secondary_action_keeps_its_own_band_and_frequency);
     RUN_TEST(test_ku_band_only_preserves_requested_direction_and_count);
     RUN_TEST(test_ku_band_only_uses_named_clip);
+    RUN_TEST(test_volume_preview_says_ka_ahead);
     RUN_TEST(test_simple_ku_alert_uses_band_and_direction);
     RUN_TEST(test_ku_escalation_preserves_frequency_and_breakdown);
     RUN_TEST(test_photo_priority_says_photo_and_direction_without_frequency);

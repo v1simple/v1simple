@@ -539,36 +539,8 @@ static void appendCountPhrase(SDAudioTaskParams& params, uint8_t count, const ch
     appendAudioClip(params, suffix);
 }
 
-void play_alert_voice(AlertBand band, AlertDirection direction) {
-
-    if (audio_playing.load()) {
-        return;
-    }
-
-    if (!discover_audio_assets()) {
-        return;
-    }
-
-    SDAudioTaskParams params;
-    params.numClips = 0;
-    const char* bandFile = getBandClipFile(band);
-    const char* dirFile = getDirectionClipFile(direction);
-    if (!bandFile) {
-        return;
-    }
-    appendAudioClip(params, bandFile);
-    appendAudioClip(params, dirFile);
-
-    if (params.numClips == 0) {
-        return;
-    }
-
-    start_sd_audio_task(params);
-}
-
-// Play test voice for volume adjustment (short "Ka ahead" composed clip)
 void play_test_voice() {
-    play_alert_voice(AlertBand::KA, AlertDirection::AHEAD);
+    (void)try_play_frequency_voice(AlertBand::KA, 0, AlertDirection::AHEAD, VOICE_MODE_BAND_ONLY, true);
 }
 
 // All supported radar bands use GHz plus three fractional digits. A zero
@@ -591,9 +563,9 @@ static void appendRadarIdentification(SDAudioTaskParams& params, AlertBand band,
 }
 
 // Every enabled mode speaks "Photo" without its underlying K-band frequency.
-static AudioPlaybackResult play_frequency_voice_impl(AlertBand band, uint16_t freqMHz, AlertDirection direction,
-                                                      VoiceAlertMode mode, bool includeDirection,
-                                                      uint8_t bogeyCount, AudioPlaybackReceipt* receipt = nullptr) {
+AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t freqMHz, AlertDirection direction,
+                                             VoiceAlertMode mode, bool includeDirection, uint8_t bogeyCount,
+                                             AudioPlaybackReceipt* receipt) {
     if (audio_playing.load()) {
         return AudioPlaybackResult::Busy;
     }
@@ -624,32 +596,8 @@ static AudioPlaybackResult play_frequency_voice_impl(AlertBand band, uint16_t fr
     return params.numClips > 0 ? start_sd_audio_task(params, receipt) : AudioPlaybackResult::Unavailable;
 }
 
-void play_frequency_voice(AlertBand band, uint16_t freqMHz, AlertDirection direction, VoiceAlertMode mode,
-                          bool includeDirection, uint8_t bogeyCount) {
-    (void)play_frequency_voice_impl(band, freqMHz, direction, mode, includeDirection, bogeyCount);
-}
-
-void play_band_only(AlertBand band) {
-    if (audio_playing.load()) {
-        return;
-    }
-
-    if (!discover_audio_assets()) {
-        return;
-    }
-
-    SDAudioTaskParams params;
-    params.numClips = 0;
-
-    if (!appendAudioClip(params, getBandClipFile(band))) {
-        return;
-    }
-
-    start_sd_audio_task(params);
-}
-
-static AudioPlaybackResult play_direction_only_impl(AlertDirection direction, uint8_t bogeyCount,
-                                                         AudioPlaybackReceipt* receipt = nullptr) {
+AudioPlaybackResult try_play_direction_only(AlertDirection direction, uint8_t bogeyCount,
+                                            AudioPlaybackReceipt* receipt) {
     if (audio_playing.load()) {
         return AudioPlaybackResult::Busy;
     }
@@ -675,10 +623,6 @@ static AudioPlaybackResult play_direction_only_impl(AlertDirection direction, ui
     }
 
     return start_sd_audio_task(params, receipt);
-}
-
-void play_direction_only(AlertDirection direction, uint8_t bogeyCount) {
-    (void)play_direction_only_impl(direction, bogeyCount);
 }
 
 // Check amp inactivity at most 10 Hz.
@@ -711,10 +655,10 @@ void audio_process_amp_timeout() {
     }
 }
 
-static AudioPlaybackResult play_threat_escalation_impl(AlertBand band, uint16_t freqMHz, AlertDirection direction,
-                                                       uint8_t total, uint8_t ahead, uint8_t behind, uint8_t side,
-                                                       VoiceAlertMode mode, bool includeDirection,
-                                                       bool announceBogeyCount, AudioPlaybackReceipt* receipt = nullptr) {
+AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t freqMHz, AlertDirection direction,
+                                               uint8_t total, uint8_t ahead, uint8_t behind, uint8_t side,
+                                               VoiceAlertMode mode, bool includeDirection, bool announceBogeyCount,
+                                               AudioPlaybackReceipt* receipt) {
     if (audio_playing.load()) {
         return AudioPlaybackResult::Busy;
     }
@@ -751,29 +695,4 @@ static AudioPlaybackResult play_threat_escalation_impl(AlertBand band, uint16_t 
     }
 
     return params.numClips > 0 ? start_sd_audio_task(params, receipt) : AudioPlaybackResult::Unavailable;
-}
-
-void play_threat_escalation(AlertBand band, uint16_t freqMHz, AlertDirection direction, uint8_t total, uint8_t ahead,
-                            uint8_t behind, uint8_t side) {
-    (void)play_threat_escalation_impl(band, freqMHz, direction, total, ahead, behind, side,
-                                       VOICE_MODE_BAND_FREQ, true, true);
-}
-
-AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t freqMHz, AlertDirection direction,
-                                             VoiceAlertMode mode, bool includeDirection, uint8_t bogeyCount,
-                                             AudioPlaybackReceipt* receipt) {
-    return play_frequency_voice_impl(band, freqMHz, direction, mode, includeDirection, bogeyCount, receipt);
-}
-
-AudioPlaybackResult try_play_direction_only(AlertDirection direction, uint8_t bogeyCount,
-                                            AudioPlaybackReceipt* receipt) {
-    return play_direction_only_impl(direction, bogeyCount, receipt);
-}
-
-AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t freqMHz, AlertDirection direction,
-                                               uint8_t total, uint8_t ahead, uint8_t behind, uint8_t side,
-                                               VoiceAlertMode mode, bool includeDirection, bool announceBogeyCount,
-                                               AudioPlaybackReceipt* receipt) {
-    return play_threat_escalation_impl(band, freqMHz, direction, total, ahead, behind, side,
-                                       mode, includeDirection, announceBogeyCount, receipt);
 }

@@ -9,12 +9,16 @@
     let savedDevices = $state([]);
     let enabled = $state();
     let minRssi = $state();
-    let obdScanWindowMs = $state();
-    let obdRetryIntervalMs = $state();
-    let proxyOpenWindowMs = $state();
-    let v1SettleQuietMs = $state();
-    let v1SettleFallbackMs = $state();
-    let cycleTeardownAckTimeoutMs = $state();
+    let timings = $state({});
+    const timingFields = [
+        { key: 'obdScanWindowMs', id: 'obd-scan-window-ms', label: 'OBD Scan Window', min: 1000, max: 60000 },
+        { key: 'obdRetryIntervalMs', id: 'obd-retry-interval-ms', label: 'OBD Retry Interval', min: 30000, max: 600000 },
+        { key: 'proxyOpenWindowMs', id: 'proxy-open-window-ms', label: 'Proxy Open Window', min: 1000, max: 300000 },
+        { key: 'v1SettleQuietMs', id: 'v1-settle-quiet-ms', label: 'V1 Settle Quiet', min: 100, max: 5000 },
+        { key: 'v1SettleFallbackMs', id: 'v1-settle-fallback-ms', label: 'V1 Settle Fallback', min: 500, max: 10000 },
+        { key: 'cycleTeardownAckTimeoutMs', id: 'cycle-teardown-ack-timeout-ms', label: 'Teardown Ack Timeout', min: 25, max: 1000 }
+    ];
+    const numericFields = [{ key: 'minRssi', min: -100, max: -40 }, ...timingFields];
     let forgetting = $state(false);
     let renaming = $state(false);
     let devicesLoaded = $state(false);
@@ -46,24 +50,13 @@
     });
 
     function applyConfig(data) {
-        const ranges = [
-            ['minRssi', -100, -40], ['obdScanWindowMs', 1000, 60000],
-            ['obdRetryIntervalMs', 30000, 600000], ['proxyOpenWindowMs', 1000, 300000],
-            ['v1SettleQuietMs', 100, 5000], ['v1SettleFallbackMs', 500, 10000],
-            ['cycleTeardownAckTimeoutMs', 25, 1000]
-        ];
-        if (typeof data?.enabled !== 'boolean' || ranges.some(([key, min, max]) =>
+        if (typeof data?.enabled !== 'boolean' || numericFields.some(({ key, min, max }) =>
             !Number.isInteger(data?.[key]) || data[key] < min || data[key] > max)) {
             throw new Error('Incomplete OBD settings');
         }
         enabled = data.enabled;
         minRssi = data.minRssi;
-        obdScanWindowMs = data.obdScanWindowMs;
-        obdRetryIntervalMs = data.obdRetryIntervalMs;
-        proxyOpenWindowMs = data.proxyOpenWindowMs;
-        v1SettleQuietMs = data.v1SettleQuietMs;
-        v1SettleFallbackMs = data.v1SettleFallbackMs;
-        cycleTeardownAckTimeoutMs = data.cycleTeardownAckTimeoutMs;
+        timings = Object.fromEntries(timingFields.map(({ key }) => [key, data[key]]));
     }
 
     async function fetchObdDevices() {
@@ -234,110 +227,23 @@
                         Connection Cycle
                     </div>
                     <div class="grid gap-3 md:grid-cols-2">
-                        <div class="field-control">
-                            <label class="label" for="obd-scan-window-ms">
-                                <span class="field-label">OBD Scan Window (ms)</span>
-                            </label>
-                            <input
-                                id="obd-scan-window-ms"
-                                type="number"
-                                class="input w-full"
-                                bind:value={obdScanWindowMs}
-                                min="1000"
-                                max="60000"
-                                disabled={config.saving}
-                                onchange={() =>
-                                    handleTimingChange('obdScanWindowMs', obdScanWindowMs)}
-                            />
-                        </div>
-
-                        <div class="field-control">
-                            <label class="label" for="obd-retry-interval-ms">
-                                <span class="field-label">OBD Retry Interval (ms)</span>
-                            </label>
-                            <input
-                                id="obd-retry-interval-ms"
-                                type="number"
-                                class="input w-full"
-                                bind:value={obdRetryIntervalMs}
-                                min="30000"
-                                max="600000"
-                                disabled={config.saving}
-                                onchange={() =>
-                                    handleTimingChange('obdRetryIntervalMs', obdRetryIntervalMs)}
-                            />
-                        </div>
-
-                        <div class="field-control">
-                            <label class="label" for="proxy-open-window-ms">
-                                <span class="field-label">Proxy Open Window (ms)</span>
-                            </label>
-                            <input
-                                id="proxy-open-window-ms"
-                                type="number"
-                                class="input w-full"
-                                bind:value={proxyOpenWindowMs}
-                                min="1000"
-                                max="300000"
-                                disabled={config.saving}
-                                onchange={() =>
-                                    handleTimingChange('proxyOpenWindowMs', proxyOpenWindowMs)}
-                            />
-                        </div>
-
-                        <div class="field-control">
-                            <label class="label" for="v1-settle-quiet-ms">
-                                <span class="field-label">V1 Settle Quiet (ms)</span>
-                            </label>
-                            <input
-                                id="v1-settle-quiet-ms"
-                                type="number"
-                                class="input w-full"
-                                bind:value={v1SettleQuietMs}
-                                min="100"
-                                max="5000"
-                                disabled={config.saving}
-                                onchange={() =>
-                                    handleTimingChange('v1SettleQuietMs', v1SettleQuietMs)}
-                            />
-                        </div>
-
-                        <div class="field-control">
-                            <label class="label" for="v1-settle-fallback-ms">
-                                <span class="field-label">V1 Settle Fallback (ms)</span>
-                            </label>
-                            <input
-                                id="v1-settle-fallback-ms"
-                                type="number"
-                                class="input w-full"
-                                bind:value={v1SettleFallbackMs}
-                                min="500"
-                                max="10000"
-                                disabled={config.saving}
-                                onchange={() =>
-                                    handleTimingChange('v1SettleFallbackMs', v1SettleFallbackMs)}
-                            />
-                        </div>
-
-                        <div class="field-control">
-                            <label class="label" for="cycle-teardown-ack-timeout-ms">
-                                <span class="field-label">Teardown Ack Timeout (ms)</span>
-                            </label>
-                            <input
-                                id="cycle-teardown-ack-timeout-ms"
-                                type="number"
-                                class="input w-full"
-                                bind:value={cycleTeardownAckTimeoutMs}
-                                min="25"
-                                max="1000"
-                                disabled={config.saving}
-                                onchange={() =>
-                                    handleTimingChange(
-                                        'cycleTeardownAckTimeoutMs',
-                                        cycleTeardownAckTimeoutMs
-                                    )}
-                            />
-                        </div>
+                        {#each timingFields as field}
+                            <div class="field-control">
+                                <label class="label" for={field.id}>
+                                    <span class="field-label">{field.label} (ms)</span>
+                                </label>
+                                <input
+                                    id={field.id}
+                                    type="number"
+                                    class="input w-full"
+                                    bind:value={timings[field.key]}
+                                    min={field.min}
+                                    max={field.max}
+                                    disabled={config.saving}
+                                    onchange={() => handleTimingChange(field.key, timings[field.key])}
+                                />
+                            </div>
+                        {/each}
                     </div>
                 </div>
             {/if}

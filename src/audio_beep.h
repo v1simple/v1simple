@@ -23,46 +23,26 @@ void audio_set_volume(uint8_t volumePercent);
 // Retire queued and playing sound before the Maintenance save/restart boundary.
 void audio_stop_for_maintenance();
 
-// Play "Test" for volume confirmation
+// Play "Ka ahead" to confirm the volume adjustment.
 void play_test_voice();
 
-// Returns immediately if already playing or audio disabled
-void play_alert_voice(AlertBand band, AlertDirection direction);
-
-// Play frequency announcement from SD card audio clips
-// Format depends on mode:
-//   BAND_ONLY: "Ka"
-//   FREQ_ONLY: "34 7 49"
-//   BAND_FREQ: "Ka 34 7 49"
-// direction appended if includeDirection is true: "ahead", "behind", "side"
-// bogeyCount appended if > 1: "2 bogeys", "3 bogeys", etc.
-// freqMHz: frequency in MHz (e.g., 34749 for 34.749 GHz)
-// Returns immediately if already playing, audio disabled, or SD not available
-void play_frequency_voice(AlertBand band, uint16_t freqMHz, AlertDirection direction, VoiceAlertMode mode,
-                          bool includeDirection, uint8_t bogeyCount = 1);
+// Announce the configured band and/or frequency, then optional direction and count.
+// A zero frequency omits the number. Photo and laser always use their names.
 AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t freqMHz, AlertDirection direction,
                                              VoiceAlertMode mode, bool includeDirection, uint8_t bogeyCount = 1,
                                              AudioPlaybackReceipt* receipt = nullptr);
 
-// Play direction-only announcement (used when same alert changes direction)
-// Says "ahead", "behind", or "side", optionally with bogey count if > 1
-void play_direction_only(AlertDirection direction, uint8_t bogeyCount = 0);
+// Announce a direction change for the same alert, with an optional bogey count.
 AudioPlaybackResult try_play_direction_only(AlertDirection direction, uint8_t bogeyCount = 0,
                                             AudioPlaybackReceipt* receipt = nullptr);
 
-// Play threat escalation announcement, with configured content controls:
-// "[Band] [freq] [direction] [N] bogeys, [X] ahead, [Y] behind"
+// Announce a secondary alert that has grown from weak to strong.
 // Directional counts require both direction and bogey-count announcements.
-// Used when a secondary alert ramps up from weak (≤2 bars) to strong (≥4 bars)
-void play_threat_escalation(AlertBand band, uint16_t freqMHz, AlertDirection direction, uint8_t total, uint8_t ahead,
-                            uint8_t behind, uint8_t side);
 AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t freqMHz, AlertDirection direction,
                                                uint8_t total, uint8_t ahead, uint8_t behind, uint8_t side,
                                                VoiceAlertMode mode = VOICE_MODE_BAND_FREQ,
                                                bool includeDirection = true, bool announceBogeyCount = true,
                                                AudioPlaybackReceipt* receipt = nullptr);
-
-void play_band_only(AlertBand band);
 
 // Initialize SD audio (call after storage manager is ready)
 class StorageManager;
@@ -74,6 +54,3 @@ void audio_init_buffers();
 
 // Called from the main loop; disables the amp after three seconds of inactivity.
 void audio_process_amp_timeout();
-
-// Minimum free stack observed at audio task/job completion.  Zero means that
-// the corresponding playback path has not completed since boot.

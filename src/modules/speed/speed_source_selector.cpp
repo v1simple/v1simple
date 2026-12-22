@@ -13,11 +13,6 @@ void SpeedSourceSelector::begin(ObdRuntimeModule* obd, bool obdEnabled, GpsRunti
     obd_ = obd;
     gps_ = gps;
     syncEnabledInputs(obdEnabled, gpsEnabled);
-    lastSource_ = SpeedSource::NONE;
-    sourceSwitches_ = 0;
-    obdSelections_ = 0;
-    gpsSelections_ = 0;
-    noSourceSelections_ = 0;
     selectedSpeed_ = SpeedSelection{};
 }
 
@@ -26,108 +21,27 @@ void SpeedSourceSelector::syncEnabledInputs(bool obdEnabled, bool gpsEnabled) {
     gpsEnabled_ = gpsEnabled;
 }
 
-SpeedSelectorStatus SpeedSourceSelector::buildStatus(uint32_t nowMs) const {
+SpeedSelectorStatus SpeedSourceSelector::snapshotAt(uint32_t nowMs) const {
     SpeedSelectorStatus status;
-    status.obdEnabled = obdEnabled_;
-    status.gpsEnabled = gpsEnabled_;
-
-    // --- OBD (primary) ---
-    float obdSpeed = 0.0f;
-    uint32_t obdTs = 0;
-    if (obdEnabled_ && obd_ && obd_->getFreshSpeed(nowMs, obdSpeed, obdTs) && SpeedValidity::isValidMph(obdSpeed)) {
-        status.obdFresh = true;
-        status.obdSpeedMph = obdSpeed;
-        status.obdAgeMs = nowMs - obdTs;
+    float mph = 0.0f;
+    uint32_t timestamp = 0;
+    if (obdEnabled_ && obd_ && obd_->getFreshSpeed(nowMs, mph, timestamp) && SpeedValidity::isValidMph(mph)) {
+        status.selected = {SpeedSource::OBD, mph, timestamp, nowMs - timestamp, true};
     }
 
-    // --- GPS (secondary) ---
-    if (gpsEnabled_ && gps_) {
-        float gpsSpeed = 0.0f;
-        uint32_t gpsTs = 0;
-        const bool freshSpeed = gps_->getFreshSpeed(nowMs, gpsSpeed, gpsTs);
-        if (freshSpeed && SpeedValidity::isValidMph(gpsSpeed)) {
-            status.gpsFresh = true;
-            status.gpsSpeedMph = gpsSpeed;
-            status.gpsAgeMs = nowMs - gpsTs;
-        }
-        const GpsRuntimeStatus gpsStatus = gps_->snapshot(nowMs);
-        status.gpsSatellites = gpsStatus.satellites;
-        status.gpsHdop = gpsStatus.hdop;
-        // "Good signal" gate: fresh speed and GGA quality, stable fix, enough satellites,
-        // and HDOP within a reasonable bound. NaN HDOP fails the comparison.
-        status.gpsGoodSignal = status.gpsFresh && gpsStatus.qualityFresh && gpsStatus.stableHasFix &&
-                               gpsStatus.satellites >= GPS_MIN_SATELLITES && gpsStatus.hdop > 0.0f &&
-                               gpsStatus.hdop <= GPS_MAX_HDOP;
-    }
+    status.gpsFresh = gpsEnabled_ && gps_ && gps_->getFreshSpeed(nowMs, mph, timestamp) &&
+                      SpeedValidity::isValidMph(mph);
+    if (status.selected.valid || !status.gpsFresh) return status;
 
-    // --- Priority: OBD beats GPS. GPS only used when OBD is not present. ---
-    if (status.obdFresh) {
-        status.selectedSource = SpeedSource::OBD;
-        status.selectedSpeedMph = status.obdSpeedMph;
-        status.selectedAgeMs = status.obdAgeMs;
-    } else if (status.gpsGoodSignal) {
-        status.selectedSource = SpeedSource::GPS;
-        status.selectedSpeedMph = status.gpsSpeedMph;
-        status.selectedAgeMs = status.gpsAgeMs;
+    // GPS is the fallback and requires both a fresh speed and a good fix.
+    const GpsRuntimeStatus fix = gps_->snapshot(nowMs);
+    if (fix.qualityFresh && fix.stableHasFix && fix.satellites >= GPS_MIN_SATELLITES &&
+        fix.hdop > 0.0f && fix.hdop <= GPS_MAX_HDOP) {
+        status.selected = {SpeedSource::GPS, mph, timestamp, nowMs - timestamp, true};
     }
-
-    status.sourceSwitches = sourceSwitches_;
-    status.obdSelections = obdSelections_;
-    status.gpsSelections = gpsSelections_;
-    status.noSourceSelections = noSourceSelections_;
     return status;
 }
 
 void SpeedSourceSelector::update(uint32_t nowMs) {
-    // No enabled source can produce a valid committed selection.
-    if (!obdEnabled_ && !gpsEnabled_) {
-        if (selectedSpeed_.valid) {
-            selectedSpeed_ = SpeedSelection{};
-        }
-        lastSource_ = SpeedSource::NONE;
-        return;
-    }
-
-    SpeedSelectorStatus next = buildStatus(nowMs);
-    const SpeedSource picked = next.selectedSource;
-
-    if (picked == SpeedSource::OBD) {
-        obdSelections_++;
-        selectedSpeed_.source = SpeedSource::OBD;
-        selectedSpeed_.speedMph = next.selectedSpeedMph;
-        selectedSpeed_.timestampMs = nowMs - next.selectedAgeMs;
-        selectedSpeed_.ageMs = next.selectedAgeMs;
-        selectedSpeed_.valid = true;
-    } else if (picked == SpeedSource::GPS) {
-        gpsSelections_++;
-        selectedSpeed_.source = SpeedSource::GPS;
-        selectedSpeed_.speedMph = next.selectedSpeedMph;
-        selectedSpeed_.timestampMs = nowMs - next.selectedAgeMs;
-        selectedSpeed_.ageMs = next.selectedAgeMs;
-        selectedSpeed_.valid = true;
-    } else {
-        noSourceSelections_++;
-        selectedSpeed_ = SpeedSelection{};
-    }
-
-    if (picked != lastSource_ && lastSource_ != SpeedSource::NONE) {
-        sourceSwitches_++;
-    }
-    lastSource_ = picked;
-}
-
-SpeedSelectorStatus SpeedSourceSelector::snapshotAt(uint32_t nowMs) const {
-    return buildStatus(nowMs);
-}
-
-const char* SpeedSourceSelector::sourceName(SpeedSource source) {
-    switch (source) {
-    case SpeedSource::OBD:
-        return "obd";
-    case SpeedSource::GPS:
-        return "gps";
-    case SpeedSource::NONE:
-    default:
-        return "none";
-    }
+    selectedSpeed_ = snapshotAt(nowMs).selected;
 }

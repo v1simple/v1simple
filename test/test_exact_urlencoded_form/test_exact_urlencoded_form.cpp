@@ -32,14 +32,10 @@ void test_exact_form_rejects_duplicate_and_escaped_equivalent_keys() {
 }
 
 void test_exact_form_rejects_truncation_invalid_utf8_and_unsafe_controls() {
-    const char percent[] = "slot=%";
-    TEST_ASSERT_FALSE(ExactUrlEncodedForm(reinterpret_cast<const uint8_t*>(percent),
-                                          sizeof(percent) - 1u).valid());
-    const uint8_t utf8[] = {'n','a','m','e','=',0xC0,0xAF};
-    TEST_ASSERT_FALSE(ExactUrlEncodedForm(utf8, sizeof(utf8)).valid());
-    const char control[] = "name=%01";
-    TEST_ASSERT_FALSE(ExactUrlEncodedForm(reinterpret_cast<const uint8_t*>(control),
-                                          sizeof(control) - 1u).valid());
+    for (const char* body : {"slot=%", "name=\xC0\xAF", "name=%01", "name=%ED%A0%80",
+                             "name=%F0%9F%9A", "name=%F4%90%80%80", "name=%E2%98x"}) {
+        TEST_ASSERT_FALSE(ExactUrlEncodedForm(reinterpret_cast<const uint8_t*>(body), std::strlen(body)).valid());
+    }
 }
 
 void test_exact_form_allows_valid_unicode_and_intentional_empty_value() {

@@ -37,38 +37,13 @@ inline bool parseV1ProfileInTheBox(JsonObjectConst object, int version, V1InTheB
                ? parseV1InTheBoxSettings(object["inTheBox"], settings)
                : object["inTheBox"].isUnbound();
 }
+
 inline bool validV1Utf8(const char* data, size_t length) {
     if (!data && length != 0) return false;
     size_t position = 0;
     while (position < length) {
-        const uint8_t first = static_cast<uint8_t>(data[position++]);
-        if (first < 0x80u) continue;
-        uint8_t continuationCount = 0;
-        uint32_t codePoint = 0;
-        uint32_t minimum = 0;
-        if ((first & 0xe0u) == 0xc0u) {
-            continuationCount = 1;
-            codePoint = first & 0x1fu;
-            minimum = 0x80u;
-        } else if ((first & 0xf0u) == 0xe0u) {
-            continuationCount = 2;
-            codePoint = first & 0x0fu;
-            minimum = 0x800u;
-        } else if ((first & 0xf8u) == 0xf0u) {
-            continuationCount = 3;
-            codePoint = first & 0x07u;
-            minimum = 0x10000u;
-        } else {
-            return false;
-        }
-        if (position + continuationCount > length) return false;
-        for (uint8_t index = 0; index < continuationCount; ++index) {
-            const uint8_t byte = static_cast<uint8_t>(data[position++]);
-            if ((byte & 0xc0u) != 0x80u) return false;
-            codePoint = (codePoint << 6u) | (byte & 0x3fu);
-        }
-        if (codePoint < minimum || codePoint > 0x10ffffu ||
-            (codePoint >= 0xd800u && codePoint <= 0xdfffu)) return false;
+        uint32_t codePoint;
+        if (!ExactJsonInput::readUtf8(data, position, length, codePoint)) return false;
     }
     return true;
 }

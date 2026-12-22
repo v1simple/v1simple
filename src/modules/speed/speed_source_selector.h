@@ -17,32 +17,12 @@ struct SpeedSelection {
 };
 
 struct SpeedSelectorStatus {
-    bool obdEnabled = false;
-    bool gpsEnabled = false;
-    SpeedSource selectedSource = SpeedSource::NONE;
-    float selectedSpeedMph = 0.0f;
-    uint32_t selectedAgeMs = UINT32_MAX;
-
-    bool obdFresh = false;
-    float obdSpeedMph = 0.0f;
-    uint32_t obdAgeMs = UINT32_MAX;
-
-    bool gpsFresh = false;      // Fresh sample with valid speed
-    bool gpsGoodSignal = false; // Fresh + stable fix + sats/HDOP thresholds
-    float gpsSpeedMph = 0.0f;
-    uint32_t gpsAgeMs = UINT32_MAX;
-    uint8_t gpsSatellites = 0;
-    float gpsHdop = 0.0f;
-
-    uint32_t sourceSwitches = 0;
-    uint32_t obdSelections = 0;
-    uint32_t gpsSelections = 0;
-    uint32_t noSourceSelections = 0;
+    SpeedSelection selected;
+    bool gpsFresh = false; // A valid speed sample can still lack current fix quality.
 };
 
 class SpeedSourceSelector {
   public:
-    static constexpr float MAX_VALID_SPEED_MPH = SpeedValidity::MAX_VALID_SPEED_MPH;
     // GPS "good signal" thresholds — secondary source quality gate.
     static constexpr uint8_t GPS_MIN_SATELLITES = 4;
     static constexpr float GPS_MAX_HDOP = 5.0f;
@@ -51,27 +31,17 @@ class SpeedSourceSelector {
     void syncEnabledInputs(bool obdEnabled, bool gpsEnabled = false);
     void update(uint32_t nowMs);
 
-    // Producers call update(nowMs) once per loop to commit state.
-    // Consumers read selectedSpeed() for committed selection; snapshotAt(nowMs)
-    // provides a pure diagnostic view without mutating counters/state.
+    // update() commits the selection once per loop. snapshotAt() evaluates
+    // freshness at the requested time without changing that selection.
     SpeedSelectorStatus snapshotAt(uint32_t nowMs) const;
     SpeedSelection selectedSpeed() const { return selectedSpeed_; }
 
-    static const char* sourceName(SpeedSource source);
-
   private:
-    SpeedSelectorStatus buildStatus(uint32_t nowMs) const;
-
     bool obdEnabled_ = false;
     bool gpsEnabled_ = false;
 
     ObdRuntimeModule* obd_ = nullptr;
     GpsRuntimeModule* gps_ = nullptr;
 
-    SpeedSource lastSource_ = SpeedSource::NONE;
-    uint32_t sourceSwitches_ = 0;
-    uint32_t obdSelections_ = 0;
-    uint32_t gpsSelections_ = 0;
-    uint32_t noSourceSelections_ = 0;
     SpeedSelection selectedSpeed_ = {};
 };

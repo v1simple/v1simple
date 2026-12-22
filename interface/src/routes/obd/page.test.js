@@ -77,6 +77,36 @@ describe('obd route page', () => {
         unmount();
     });
 
+    it.each([
+        ['obdScanWindowMs', 'obd-scan-window-ms', 'OBD Scan Window', 1000, 60000],
+        ['obdRetryIntervalMs', 'obd-retry-interval-ms', 'OBD Retry Interval', 30000, 600000],
+        ['proxyOpenWindowMs', 'proxy-open-window-ms', 'Proxy Open Window', 1000, 300000],
+        ['v1SettleQuietMs', 'v1-settle-quiet-ms', 'V1 Settle Quiet', 100, 5000],
+        ['v1SettleFallbackMs', 'v1-settle-fallback-ms', 'V1 Settle Fallback', 500, 10000],
+        ['cycleTeardownAckTimeoutMs', 'cycle-teardown-ack-timeout-ms', 'Teardown Ack Timeout', 25, 1000]
+    ])('edits only %s and restores its reported value', async (key, id, label, min, max) => {
+        const stored = obdConfig({ enabled: true });
+        const fetchMock = installDefaultFetch([
+            { method: 'GET', match: '/api/obd/config', respond: jsonResponse(stored) }
+        ]);
+        const { unmount } = render(Page);
+        try {
+            const input = await screen.findByLabelText(`${label} (ms)`);
+            expect(input).toHaveAttribute('id', id);
+            expect(input).toHaveAttribute('min', String(min));
+            expect(input).toHaveAttribute('max', String(max));
+            expect(input).toHaveValue(stored[key]);
+            await fireEvent.input(input, { target: { value: String(min + 0.5) } });
+            await fireEvent.change(input);
+            await screen.findByText(/The device reports different OBD settings/);
+            expect(input).toHaveValue(stored[key]);
+            const posts = fetchMock.mock.calls.filter(([, init]) => init.method === 'POST');
+            expect(posts).toHaveLength(1);
+            expect(posts[0][0]).toBe('/api/obd/config');
+            expect(JSON.parse(posts[0][1].body)).toEqual({ [key]: min });
+        } finally { unmount(); }
+    });
+
     it('shows an OBD settings error when the OBD settings fetch fails on mount', async () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         installFetchMock(

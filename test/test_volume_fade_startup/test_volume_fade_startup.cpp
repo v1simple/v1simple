@@ -15,27 +15,7 @@ SerialClass Serial;
 unsigned long mockMillis = 0;
 unsigned long mockMicros = 0;
 
-// Native parser compilation needs protocol constants without display wiring.
-#ifndef CONFIG_H
-#define CONFIG_H
-#define ESP_PACKET_START 0xAA
-#define ESP_PACKET_END 0xAB
-#define PACKET_ID_DISPLAY_DATA 0x31
-#define PACKET_ID_ALERT_DATA 0x43
-#define PACKET_ID_WRITE_USER_BYTES 0x13
-#define PACKET_ID_TURN_OFF_DISPLAY 0x32
-#define PACKET_ID_TURN_ON_DISPLAY 0x33
-#define PACKET_ID_MUTE_ON 0x34
-#define PACKET_ID_MUTE_OFF 0x35
-#define PACKET_ID_REQ_WRITE_VOLUME 0x39
-#define PACKET_ID_REQ_CURRENT_VOLUME 0x37
-#define PACKET_ID_RESP_CURRENT_VOLUME 0x38
-#define PACKET_ID_RESP_USER_BYTES 0x12
-#define PACKET_ID_VERSION 0x01
-#define PACKET_ID_RESP_VERSION 0x02
-#define PACKET_ID_REQ_ALL_VOLUME 0x3C
-#define PACKET_ID_RESP_ALL_VOLUME 0x3D
-#endif
+#include "../../include/config.h"
 
 // Include the production parser before the quiet module's mock include: its
 // canonical include guard keeps this entire path on the actual parser type.

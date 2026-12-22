@@ -144,6 +144,12 @@
         return 'failed';
     }
 
+    function postDeviceMutation(url, fields) {
+        const body = new FormData();
+        for (const [key, value] of Object.entries(fields)) body.append(key, value);
+        return fetchWithTimeout(url, { method: 'POST', body }, undefined, readMutationResult);
+    }
+
     function saveName(address) {
         if (nameError) return;
         return trackDeviceSettingsSave(renameDevice(address));
@@ -155,15 +161,7 @@
         const submittedName = submittedDraft.trim();
         const submittedRenameGeneration = renameGeneration;
         try {
-            const formData = new FormData();
-            formData.append('address', address);
-            formData.append('name', submittedName);
-
-            const result = await fetchWithTimeout('/api/v1/devices/name', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                body: new URLSearchParams(formData)
-            }, undefined, readMutationResult);
+            const result = await postDeviceMutation('/api/v1/devices/name', { address, name: submittedName });
             if (result === 'failed' || result === 'operation-pending') {
                 message = { type: 'error', text: 'Failed to save device name.' };
                 return;
@@ -194,15 +192,7 @@
         if (!beginDeviceOperation(address)) return;
         try {
             const selected = Math.max(0, Math.min(3, Number(profile)));
-            const formData = new FormData();
-            formData.append('address', address);
-            formData.append('profile', String(selected));
-
-            const result = await fetchWithTimeout('/api/v1/devices/profile', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                body: new URLSearchParams(formData)
-            }, undefined, readMutationResult);
+            const result = await postDeviceMutation('/api/v1/devices/profile', { address, profile: String(selected) });
             if (result === 'failed' || result === 'operation-pending') {
                 message = { type: 'error', text: 'Failed to save default profile.' };
                 await fetchDevices();
@@ -233,14 +223,7 @@
             const device = devices.find((d) => d.address === address);
             const displayName = device?.name || address;
             if (!confirm(`Remove ${displayName} from saved devices?`)) return;
-            const formData = new FormData();
-            formData.append('address', address);
-
-            const result = await fetchWithTimeout('/api/v1/devices/delete', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-                body: new URLSearchParams(formData)
-            }, undefined, readMutationResult);
+            const result = await postDeviceMutation('/api/v1/devices/delete', { address });
             if (result === 'operation-pending') {
                 message = {
                     type: 'warning',

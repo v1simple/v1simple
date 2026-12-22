@@ -24,14 +24,6 @@ static AudioPlaybackResult recordVoiceAttempt(AudioPlaybackReceipt* receipt) {
     return g_voicePlaybackResult;
 }
 
-void play_frequency_voice(AlertBand,
-                          uint16_t,
-                          AlertDirection,
-                          VoiceAlertMode,
-                          bool,
-                          uint8_t) {}
-void play_direction_only(AlertDirection, uint8_t) {}
-void play_threat_escalation(AlertBand, uint16_t, AlertDirection, uint8_t, uint8_t, uint8_t, uint8_t) {}
 AudioPlaybackResult try_play_frequency_voice(AlertBand band, uint16_t freq, AlertDirection, VoiceAlertMode, bool,
                                              uint8_t, AudioPlaybackReceipt* receipt) {
     g_lastVoiceBand = band;

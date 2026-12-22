@@ -836,13 +836,10 @@ void test_discovery_recovery_does_not_announce_an_ended_or_replaced_episode() {
 void test_all_voice_entry_points_recover_asset_discovery_without_boot_reinitialization() {
     const std::function<void()> playback[] = {
         [] { play_test_voice(); },
-        [] { play_alert_voice(AlertBand::KA, AlertDirection::AHEAD); },
-        [] { play_band_only(AlertBand::KA); },
-        [] { play_frequency_voice(AlertBand::KA, 34700, AlertDirection::AHEAD, VOICE_MODE_BAND_FREQ, true, 2); },
+        [] { (void)try_play_frequency_voice(AlertBand::KA, 0, AlertDirection::UNKNOWN, VOICE_MODE_BAND_ONLY, false); },
+        [] { (void)try_play_frequency_voice(AlertBand::KA, 34700, AlertDirection::AHEAD, VOICE_MODE_BAND_FREQ, true, 2); },
         [] { (void)try_play_frequency_voice(AlertBand::KA, 34700, AlertDirection::AHEAD, VOICE_MODE_BAND_ONLY, false); },
-        [] { play_direction_only(AlertDirection::BEHIND, 2); },
         [] { (void)try_play_direction_only(AlertDirection::BEHIND, 2); },
-        [] { play_threat_escalation(AlertBand::KA, 34700, AlertDirection::AHEAD, 3, 1, 1, 1); },
         [] { (void)try_play_threat_escalation(AlertBand::KA, 34700, AlertDirection::AHEAD, 3, 1, 1, 1); },
     };
     for (const auto& play : playback) {

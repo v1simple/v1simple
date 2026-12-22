@@ -205,7 +205,6 @@ GIT_SHA="${DEVICE_GIT_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 GIT_REF="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 RUN_ID="device_${timestamp}_${GIT_SHA}"
 BOARD_ID="${DEVICE_BOARD_ID:-unknown}"
-LANE="device-tests"
 STRESS_CLASS="core"
 
 # Boot must run first to prove the board is alive before later suites.
@@ -237,81 +236,49 @@ done
 echo "==> Inter-suite cooldown: ${SUITE_COOLDOWN_SECONDS}s"
 
 summarize_json() {
-  local json_path="$1"
-  local command_status="$2"
-  local expected_suite="$3"
-  python3 - "device" "$json_path" "$command_status" "$expected_suite" <<'PY'
+  python3 - "$1" "$2" "$3" <<'PY'
 import json
 import sys
 
-env_name = sys.argv[1]
-json_path = sys.argv[2]
-command_status = int(sys.argv[3])
-expected_suite = sys.argv[4]
+json_path, expected_suite, transport_status = sys.argv[1:]
+try:
+    with open(json_path, encoding="utf-8") as f:
+        report = json.load(f)
+    # PlatformIO includes skipped suites outside the selected filter.
+    suites = [s for s in report["test_suites"]
+              if s["env_name"] == "device" and s["status"] != "SKIPPED"]
+    if not suites:
+        print(f"Suite '{expected_suite}' produced no executed test evidence.", file=sys.stderr)
+        raise ValueError(f"expected suite {expected_suite!r} did not execute any tests")
+    if len(suites) != 1 or suites[0]["test_name"] != expected_suite:
+        raise ValueError(f"expected only device suite {expected_suite!r}")
+    suite = suites[0]
+    cases = [case["status"] for case in suite["test_cases"]]
+    duration = float(suite["duration"])
+except (KeyError, OSError, TypeError, ValueError) as error:
+    print(f"  Device Test Summary: FAIL\n  FAILED: {error}")
+    sys.exit(1)
 
-with open(json_path, "r", encoding="utf-8") as f:
-    data = json.load(f)
-
-suites = [
-    s for s in data.get("test_suites", [])
-    if s.get("env_name") == env_name
-    and s.get("test_name") == expected_suite
-    and s.get("status") != "SKIPPED"
-]
-
-suite_count = len(suites)
-test_count = sum(int(s.get("testcase_nums", 0)) for s in suites)
-pass_count = sum(
-    1
-    for s in suites
-    for case in s.get("test_cases", [])
-    if isinstance(case, dict) and case.get("status") == "PASSED"
-)
-skipped_count = sum(int(s.get("skipped_nums", 0)) for s in suites)
-failure_count = sum(int(s.get("failure_nums", 0)) for s in suites)
-error_count = sum(int(s.get("error_nums", 0)) for s in suites)
-duration_s = sum(float(s.get("duration", 0.0)) for s in suites)
-empty_selection = suite_count != 1 or test_count <= 0 or pass_count <= 0
-
-# Infra errors (serial disconnect, timeout) with all assertions passing = PASS
-if empty_selection or failure_count > 0:
-    status = "FAIL"
-elif (
-    error_count > 0
-    and pass_count > 0
-    and pass_count + skipped_count == test_count
-):
-    status = "PASS"
-elif error_count > 0:
-    status = "FAIL"
-else:
-    status = "PASS"
+# A transport exit can be tolerated only after every case is accounted for.
+counts = {
+    "testcase_nums": len(cases),
+    "failure_nums": cases.count("FAILED"),
+    "error_nums": cases.count("ERRORED"),
+    "skipped_nums": cases.count("SKIPPED"),
+}
+passed = (suite["status"] == "PASSED" and "PASSED" in cases
+          and all(status in ("PASSED", "SKIPPED") for status in cases)
+          and all(type(suite.get(key)) is int and suite[key] == value for key, value in counts.items()))
 
 print(f"\n{'='*60}")
-print(f"  Device Test Summary: {status}")
-print(f"  Suites: {suite_count}  Tests: {test_count}"
-      f"  Failures: {failure_count}  Errors: {error_count}")
-print(f"  Duration: {duration_s:.3f}s")
+print(f"  Device Test Summary: {transport_status if passed else 'FAIL'}")
+print(f"  Suites: 1  Tests: {len(cases)}"
+      f"  Failures: {counts['failure_nums']}  Errors: {counts['error_nums']}")
+print(f"  Duration: {duration:.3f}s")
 print(f"{'='*60}\n")
-
-if empty_selection:
-    print(f"  FAILED: expected suite {expected_suite!r} did not execute any tests\n")
+if not passed:
+    print(f"  FAILED: {expected_suite} lacks a complete passing report")
     sys.exit(1)
-
-if failure_count > 0 or (error_count > 0 and command_status == 0):
-    for s in suites:
-        if int(s.get("failure_nums", 0)) > 0:
-            print(f"  FAILED: {s.get('test_name', 'unknown')}")
-        if command_status == 0 and int(s.get("error_nums", 0)) > 0:
-            print(f"  ERROR: {s.get('test_name', 'unknown')}")
-    print()
-    sys.exit(1)
-
-if error_count > 0:
-    for s in suites:
-        if int(s.get("error_nums", 0)) > 0:
-            print(f"  INFRA ERROR: {s.get('test_name', 'unknown')} (all assertions passed)")
-    print()
 PY
 }
 
@@ -447,62 +414,32 @@ run_suite() {
   cat "$suite_log" >> "$MAIN_LOG"
   metric_count="$(extract_suite_metrics "$suite" "$suite_log")" || return 1
 
-  if [[ $cmd_status -ne 0 ]]; then
-    # Check JSON: if all test assertions passed, this is an infra error
-    # (e.g. serial disconnect during teardown), not a real test failure.
-    local tests_all_passed
-    tests_all_passed="$(python3 -c "
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        data = json.load(f)
-    suites = [s for s in data.get('test_suites', []) if s.get('env_name') == 'device' and s.get('status') != 'SKIPPED']
-    total = sum(int(s.get('testcase_nums', 0)) for s in suites)
-    fails = sum(int(s.get('failure_nums', 0)) for s in suites)
-    cases = [case for s in suites for case in s.get('test_cases', []) if isinstance(case, dict)]
-    passes = sum(case.get('status') == 'PASSED' for case in cases)
-    skipped = sum(case.get('status') == 'SKIPPED' for case in cases)
-    print(
-        'yes'
-        if total > 0 and passes > 0 and fails == 0
-        and len(cases) == total and passes + skipped == total
-        else 'no'
-    )
-except Exception:
-    print('no')
-" "$suite_json" 2>/dev/null || echo "no")"
+  if [[ $cmd_status -ne 0 && "${DEVICE_FAIL_CLOSED_TRANSPORT:-0}" == "1" ]]; then
+    suite_status="INFRA_ERROR"
+  fi
+  if ! summarize_json "$suite_json" "$suite" "$suite_status"; then
+    suite_status="FAIL"
+  fi
 
-    if [[ "$tests_all_passed" != "yes" ]]; then
-      suite_status="FAIL"
-      printf "%s\t%s\t%s\t%s\t%s\t%s\n" \
-        "$suite" "$suite_status" "$suite_json" "$suite_xml" "$suite_log" "$metric_count" >> "$SUITE_INDEX_TSV"
-      echo "" >&2
+  printf "%s\t%s\t%s\t%s\t%s\t%s\n" \
+    "$suite" "$suite_status" "$suite_json" "$suite_xml" "$suite_log" "$metric_count" >> "$SUITE_INDEX_TSV" || return 1
+
+  if [[ "$suite_status" == "FAIL" ]]; then
+    if [[ $cmd_status -ne 0 ]]; then
       echo "Suite '$suite' failed (exit $cmd_status)." >&2
       echo "Last 40 log lines:" >&2
       tail -n 40 "$suite_log" >&2 || true
       return "$cmd_status"
     fi
-    if [[ "${DEVICE_FAIL_CLOSED_TRANSPORT:-0}" == "1" ]]; then
-      suite_status="INFRA_ERROR"
-      printf "%s\t%s\t%s\t%s\t%s\t%s\n" \
-        "$suite" "$suite_status" "$suite_json" "$suite_xml" "$suite_log" "$metric_count" >> "$SUITE_INDEX_TSV"
-      echo "Suite '$suite' had a nonzero transport exit despite passing assertions; fail-closed mode rejects the run." >&2
-      return "$cmd_status"
-    fi
-    echo "" >&2
-    echo "Warning: Suite '$suite' exited $cmd_status but all assertions passed (infra error)." >&2
-  fi
-
-  if ! summarize_json "$suite_json" "$cmd_status" "$suite"; then
-    suite_status="FAIL"
-    printf "%s\t%s\t%s\t%s\t%s\t%s\n" \
-      "$suite" "$suite_status" "$suite_json" "$suite_xml" "$suite_log" "$metric_count" >> "$SUITE_INDEX_TSV"
-    echo "Suite '$suite' produced no executed test evidence." >&2
     return 1
   fi
-
-  printf "%s\t%s\t%s\t%s\t%s\t%s\n" \
-    "$suite" "$suite_status" "$suite_json" "$suite_xml" "$suite_log" "$metric_count" >> "$SUITE_INDEX_TSV"
+  if [[ "$suite_status" == "INFRA_ERROR" ]]; then
+    echo "Suite '$suite' had a nonzero transport exit despite passing assertions; fail-closed mode rejects the run." >&2
+    return "$cmd_status"
+  fi
+  if [[ $cmd_status -ne 0 ]]; then
+    echo "Warning: Suite '$suite' exited $cmd_status but all assertions passed (infra error)." >&2
+  fi
 }
 
 failed_suite=""

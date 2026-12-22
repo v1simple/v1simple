@@ -42,34 +42,38 @@ class DeviceRunOutputTests(unittest.TestCase):
                 sys.exit(1)
             args = sys.argv[1:]
             name = args[args.index('-f') + 1]
-            if os.environ.get('PIO_ZERO_TEST_SUITE') == name:
-                report = {'test_suites': [{
-                    'env_name': 'device', 'test_name': name, 'status': 'SKIPPED',
-                    'testcase_nums': 0, 'failure_nums': 0, 'error_nums': 0,
-                    'skipped_nums': 0, 'duration': 0.0, 'test_cases': [],
-                }]}
-                Path(args[args.index('--json-output-path') + 1]).write_text(json.dumps(report))
-                Path(args[args.index('--junit-output-path') + 1]).write_text('<testsuites/>')
-                sys.exit(0)
-            report = {'test_suites': [{
+            skipped = {
+                'env_name': 'device', 'test_name': 'test_device_event_bus', 'status': 'SKIPPED',
+                'testcase_nums': 0, 'failure_nums': 0, 'error_nums': 0,
+                'skipped_nums': 0, 'duration': 0.0, 'test_cases': [],
+            }
+            selected = {
                 'env_name': 'device', 'test_name': name, 'status': 'PASSED',
                 'testcase_nums': 1, 'failure_nums': 0, 'error_nums': 0,
                 'skipped_nums': 0, 'duration': 0.01,
                 'test_cases': [{'name': 'current_assertion', 'status': 'PASSED'}],
-            }]}
+            }
+            if os.environ.get('PIO_ZERO_TEST_SUITE') == name:
+                selected = dict(skipped, test_name=name)
+            if name == 'test_device_boot':
+                selected.update(json.loads(os.environ['PIO_BOOT_REPORT_PATCH']))
+            report = {'test_suites': [skipped, selected]}
             Path(args[args.index('--json-output-path') + 1]).write_text(json.dumps(report))
             Path(args[args.index('--junit-output-path') + 1]).write_text('<testsuites/>')
+            if name == 'test_device_boot':
+                sys.exit(int(os.environ['PIO_BOOT_EXIT']))
         """))
         self.pio.chmod(0o755)
 
-    def run_device(self, out, fail=False, zero_test_suite=""):
+    def run_device(self, out, fail=False, zero_test_suite="", *, boot_patch=None, boot_exit=0, strict=False):
         environment = os.environ.copy()
         environment.update(
             PIO_CMD=str(self.pio), PIO_CALLS=str(self.calls),
             PIO_FAIL_BEFORE_REPORT="1" if fail else "0",
             PIO_ZERO_TEST_SUITE=zero_test_suite,
+            PIO_BOOT_REPORT_PATCH=json.dumps(boot_patch or {}), PIO_BOOT_EXIT=str(boot_exit),
             DEVICE_PORT=str(self.port), DEVICE_GIT_SHA="test-revision",
-            PLATFORMIO_SKIP_CA_BOOTSTRAP="1", DEVICE_FAIL_CLOSED_TRANSPORT="0",
+            PLATFORMIO_SKIP_CA_BOOTSTRAP="1", DEVICE_FAIL_CLOSED_TRANSPORT="1" if strict else "0",
         )
         return subprocess.run(
             ["bash", str(self.root / "scripts/run_device_tests.sh"),
@@ -130,6 +134,44 @@ class DeviceRunOutputTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads((out / "manifest.json").read_text())["result"], "FAIL")
         self.assertFalse((out / "test_device_boot.json").exists())
+
+    def test_incomplete_or_contradictory_report_cannot_pass(self):
+        passed = {"status": "PASSED"}
+        cases = [
+            ({"testcase_nums": 2}, 0),
+            ({"testcase_nums": True}, 0),
+            ({"testcase_nums": 2, "test_cases": [passed, {"status": "FAILED"}]}, 0),
+            ({"status": "FAILED"}, 0),
+            ({"error_nums": 1}, 0),
+            ({"test_name": "test_device_heap"}, 1),
+            ({"testcase_nums": 2}, 1),
+            ({"status": "ERRORED", "testcase_nums": 2, "error_nums": 1,
+              "test_cases": [passed, {"status": "ERRORED"}]}, 1),
+        ]
+        for index, (patch, code) in enumerate(cases):
+            with self.subTest(patch=patch, code=code):
+                out = self.root / f"invalid-{index}"
+                result = self.run_device(out, boot_patch=patch, boot_exit=code)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Device Test Summary: PASS", result.stdout)
+                manifest = json.loads((out / "manifest.json").read_text())
+                self.assertEqual(manifest["result"], "FAIL")
+                self.assertEqual([row["status"] for row in manifest["suite_results"]], ["FAIL"])
+
+    def test_complete_report_with_skips_respects_transport_policy(self):
+        report = {"testcase_nums": 2, "skipped_nums": 1,
+                  "test_cases": [{"status": "PASSED"}, {"status": "SKIPPED"}]}
+        for code, strict, status in ((0, True, "PASS"), (1, False, "PASS"), (1, True, "INFRA_ERROR")):
+            with self.subTest(code=code, strict=strict):
+                out = self.root / f"transport-{code}-{strict}"
+                result = self.run_device(out, boot_patch=report, boot_exit=code, strict=strict)
+                self.assertEqual(result.returncode, 0 if status == "PASS" else 1, result.stderr)
+                self.assertIn(f"Device Test Summary: {status}", result.stdout)
+                manifest = json.loads((out / "manifest.json").read_text())
+                self.assertEqual(manifest["suite_results"][0]["status"], status)
+                self.assertEqual(manifest["result"], "PASS" if status == "PASS" else "FAIL")
+                if code:
+                    self.assertIn("fail-closed" if strict else "Warning", result.stderr)
 
     def test_selected_suite_with_zero_executed_tests_fails_closed(self):
         out = self.root / "output"

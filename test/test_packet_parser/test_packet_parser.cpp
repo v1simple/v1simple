@@ -9,32 +9,7 @@ unsigned long mockMillis = 0;
 unsigned long mockMicros = 0;
 #endif
 
-// packet_parser.cpp pulls ../include/config.h. In native tests we only need the
-// protocol constants, not the full display wiring config.
-#ifndef CONFIG_H
-#define CONFIG_H
-#define ESP_PACKET_START 0xAA
-#define ESP_PACKET_END 0xAB
-#define PACKET_ID_DISPLAY_DATA 0x31
-#define PACKET_ID_ALERT_DATA 0x43
-#define PACKET_ID_WRITE_USER_BYTES 0x13
-#define PACKET_ID_TURN_OFF_DISPLAY 0x32
-#define PACKET_ID_TURN_ON_DISPLAY 0x33
-#define PACKET_ID_MUTE_ON 0x34
-#define PACKET_ID_MUTE_OFF 0x35
-#define PACKET_ID_REQ_WRITE_VOLUME 0x39
-#define PACKET_ID_REQ_CURRENT_VOLUME 0x37
-#define PACKET_ID_RESP_CURRENT_VOLUME 0x38
-#define PACKET_ID_RESP_USER_BYTES 0x12
-#define PACKET_ID_VERSION 0x01
-#define PACKET_ID_RESP_VERSION 0x02
-#define PACKET_ID_REQ_ALL_VOLUME 0x3C
-#define PACKET_ID_RESP_ALL_VOLUME 0x3D
-#define PACKET_ID_RESP_SWEEP_DEFINITION 0x17
-#define PACKET_ID_RESP_MAX_SWEEP_INDEX 0x20
-#define PACKET_ID_RESP_SWEEP_SECTIONS 0x23
-#define PACKET_ID_RESP_SWEEP_WRITE_RESULT 0x21
-#endif
+#include "../../include/config.h"
 
 #include "../../src/packet_parser.h"
 #include "../../src/packet_parser.cpp"
@@ -326,6 +301,7 @@ void test_parse_packet_rejects_bad_framing() {
 }
 
 void test_parse_version_packet_updates_supported_volume_version() {
+    static_assert(PACKET_ID_VERSION == 0x01 && PACKET_ID_RESP_VERSION == 0x02);
     PacketParser parser;
     const auto packet = makePacket(PACKET_ID_RESP_VERSION, makeVersionPayload('4', '1', '0', '2', '8'));
 

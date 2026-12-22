@@ -128,40 +128,13 @@ class ExactUrlEncodedForm {
     bool decodedSemanticSpanValid(size_t offset, size_t length) const {
         size_t cursor = offset;
         const size_t end = offset + length;
-        uint32_t codePoint = 0;
-        uint8_t continuation = 0;
-        uint32_t minimum = 0;
+        auto next = [&](uint8_t& byte) { return decodeOne(cursor, end, byte); };
         while (cursor < end) {
-            uint8_t value = 0;
-            if (!decodeOne(cursor, end, value)) return false;
-            if (continuation != 0) {
-                if ((value & 0xC0u) != 0x80u) return false;
-                codePoint = (codePoint << 6u) | (value & 0x3Fu);
-                if (--continuation == 0 &&
-                    (codePoint < minimum || codePoint > 0x10FFFFu ||
-                     (codePoint >= 0xD800u && codePoint <= 0xDFFFu))) return false;
-                continue;
-            }
-            if (value < 0x80u) {
-                if (value < 0x20u && value != '\b' && value != '\t' && value != '\n' &&
-                    value != '\f' && value != '\r') return false;
-            } else if ((value & 0xE0u) == 0xC0u) {
-                codePoint = value & 0x1Fu;
-                continuation = 1;
-                minimum = 0x80u;
-            } else if ((value & 0xF0u) == 0xE0u) {
-                codePoint = value & 0x0Fu;
-                continuation = 2;
-                minimum = 0x800u;
-            } else if ((value & 0xF8u) == 0xF0u) {
-                codePoint = value & 0x07u;
-                continuation = 3;
-                minimum = 0x10000u;
-            } else {
+            uint32_t codePoint;
+            if (!ExactJsonInput::readUtf8(next, codePoint) || !ExactJsonInput::serializableCodePoint(codePoint))
                 return false;
-            }
         }
-        return continuation == 0;
+        return true;
     }
 
     bool decodedEquals(size_t offset, size_t length, const char* expected) const {

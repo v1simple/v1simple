@@ -11,6 +11,16 @@ function installDefaultFetch(overrides = []) {
     );
 }
 
+function expectDeviceForm(fetchMock, action, suffix) {
+    const posts = fetchMock.mock.calls.filter(([, init]) => init.method === 'POST');
+    expect(posts).toHaveLength(1);
+    const [[url, { headers, body }]] = posts;
+    expect(url).toBe(`/api/v1/devices/${action}`);
+    expect(headers['Content-Type']).toBe('application/x-www-form-urlencoded;charset=UTF-8');
+    expect(headers['X-V1Simple-Request']).toBe('maintenance-ui');
+    expect(body.toString()).toBe(`address=AA%3ABB%3ACC%3ADD%3AEE%3AFF${suffix}`);
+}
+
 describe('devices route page', () => {
     beforeEach(() => {
         global.confirm = vi.fn(() => true);
@@ -413,7 +423,7 @@ describe('devices route page', () => {
     });
 
     it('discloses pending mirror sync after the primary name update commits', async () => {
-        installDefaultFetch([
+        const fetchMock = installDefaultFetch([
             {
                 method: 'POST',
                 match: '/api/v1/devices/name',
@@ -432,12 +442,13 @@ describe('devices route page', () => {
         await screen.findByText('Device name saved on primary storage; mirror sync is pending.');
         expect(await screen.findByRole('heading', { name: 'Track Car' })).toBeInTheDocument();
         expect(screen.queryByText('Device name saved.')).not.toBeInTheDocument();
+        expectDeviceForm(fetchMock, 'name', '&name=Track+Car');
 
         unmount();
     });
 
     it('discloses pending mirror sync after the primary profile update commits', async () => {
-        installDefaultFetch([
+        const fetchMock = installDefaultFetch([
             {
                 method: 'POST',
                 match: '/api/v1/devices/profile',
@@ -453,6 +464,7 @@ describe('devices route page', () => {
         await screen.findByText('Default profile saved on primary storage; mirror sync is pending.');
         expect(select).toHaveValue('1');
         expect(screen.queryByText('Default profile updated.')).not.toBeInTheDocument();
+        expectDeviceForm(fetchMock, 'profile', '&profile=1');
 
         unmount();
     });
@@ -670,7 +682,7 @@ describe('devices route page', () => {
     });
 
     it('keeps the device listed while a durable delete operation is pending', async () => {
-        installDefaultFetch([
+        const fetchMock = installDefaultFetch([
             {
                 method: 'POST',
                 match: '/api/v1/devices/delete',
@@ -686,6 +698,7 @@ describe('devices route page', () => {
         expect(screen.getByText('Daily Driver')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /^delete$/i })).toBeInTheDocument();
         expect(screen.queryByText('Device removed.')).not.toBeInTheDocument();
+        expectDeviceForm(fetchMock, 'delete', '');
 
         unmount();
     });

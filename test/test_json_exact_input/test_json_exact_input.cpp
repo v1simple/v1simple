@@ -53,10 +53,23 @@ void test_rejects_unserializable_c0_but_accepts_json_escaped_controls() {
                           static_cast<int>(ExactJsonInput::validate(safe, sizeof(safe) - 1u)));
 }
 
-void test_hash_prefilter_never_replaces_exact_decoded_key_comparison() {
-    // Distinct same-length keys exercise the exact comparison after the shared
-    // object/hash-table bookkeeping path; lexical uniqueness is deterministic,
-    // not a hash-only probabilistic decision.
+void test_unicode_keys_compare_decoded_scalars_and_reject_unpaired_surrogates() {
+    const char distinct[] = "{\"\\uD83D\\uDE80\":1,\"\xF0\x9F\x9A\x81\":2}";
+    TEST_ASSERT_TRUE(ExactJsonInput::validate(distinct, sizeof(distinct) - 1u) == ExactJsonInput::Status::Ok);
+    for (const char* input : {"{\"\\uD83D\\uDE80\":1,\"\xF0\x9F\x9A\x80\":2}",
+                              "\"\\uDE80\"", "\"\\uD83D\"", "\"\\uD83D\\u0041\"", "\"\\uD83D\\uDE8\""}) {
+        TEST_ASSERT_TRUE(ExactJsonInput::validate(input, std::strlen(input)) == ExactJsonInput::Status::Invalid);
+    }
+}
+
+void test_semantic_string_recovery_stops_before_an_incomplete_character() {
+    const char label[] = "K\xE2\x98\x83\xF0\x9F";
+    size_t prefix = 0;
+    TEST_ASSERT_FALSE(ExactJsonInput::validSemanticString(label, sizeof(label) - 1u, &prefix));
+    TEST_ASSERT_EQUAL_UINT(4, prefix);
+}
+
+void test_distinct_keys_with_a_shared_prefix_are_valid() {
     const char distinct[] = "{\"aaaa\":1,\"aaab\":2,\"aaba\":3,\"abaa\":4}";
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ExactJsonInput::Status::Ok),
                           static_cast<int>(ExactJsonInput::validate(distinct, sizeof(distinct) - 1u)));
@@ -141,7 +154,9 @@ int main() {
     RUN_TEST(test_rejects_trailing_second_root_raw_nul_and_malformed_utf8);
     RUN_TEST(test_rejects_decoded_nul_and_duplicate_keys_including_escaped_equivalent);
     RUN_TEST(test_rejects_unserializable_c0_but_accepts_json_escaped_controls);
-    RUN_TEST(test_hash_prefilter_never_replaces_exact_decoded_key_comparison);
+    RUN_TEST(test_unicode_keys_compare_decoded_scalars_and_reject_unpaired_surrogates);
+    RUN_TEST(test_semantic_string_recovery_stops_before_an_incomplete_character);
+    RUN_TEST(test_distinct_keys_with_a_shared_prefix_are_valid);
     RUN_TEST(test_key_bookkeeping_psram_exhaustion_is_distinct_and_leak_free);
     RUN_TEST(test_object_keys_remain_unique_after_nested_values);
     RUN_TEST(test_nested_sibling_and_empty_objects_have_independent_key_scopes);

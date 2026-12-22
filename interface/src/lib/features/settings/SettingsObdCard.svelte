@@ -8,8 +8,9 @@
 
     let savedDevices = $state([]);
     let enabled = $state();
-    let minRssi = $state();
-    let timings = $state({});
+    let savedNumbers = {};
+    let draftNumbers = $state({});
+    const rssiField = { key: 'minRssi', min: -100, max: -40 };
     const timingFields = [
         { key: 'obdScanWindowMs', id: 'obd-scan-window-ms', label: 'OBD Scan Window', min: 1000, max: 60000 },
         { key: 'obdRetryIntervalMs', id: 'obd-retry-interval-ms', label: 'OBD Retry Interval', min: 30000, max: 600000 },
@@ -18,7 +19,7 @@
         { key: 'v1SettleFallbackMs', id: 'v1-settle-fallback-ms', label: 'V1 Settle Fallback', min: 500, max: 10000 },
         { key: 'cycleTeardownAckTimeoutMs', id: 'cycle-teardown-ack-timeout-ms', label: 'Teardown Ack Timeout', min: 25, max: 1000 }
     ];
-    const numericFields = [{ key: 'minRssi', min: -100, max: -40 }, ...timingFields];
+    const numericFields = [rssiField, ...timingFields];
     let forgetting = $state(false);
     let renaming = $state(false);
     let devicesLoaded = $state(false);
@@ -40,8 +41,8 @@
             throw new Error('Incomplete OBD settings');
         }
         enabled = data.enabled;
-        minRssi = data.minRssi;
-        timings = Object.fromEntries(timingFields.map(({ key }) => [key, data[key]]));
+        savedNumbers = Object.fromEntries(numericFields.map(({ key }) => [key, data[key]]));
+        draftNumbers = { ...savedNumbers };
     }
 
     async function fetchObdDevices() {
@@ -77,16 +78,13 @@
         await config.save({ enabled });
     }
 
-    async function handleMinRssiChange() {
-        await config.save({ minRssi });
-    }
-
-    async function handleTimingChange(field, value) {
-        const parsed = Number(value);
-        if (!Number.isFinite(parsed)) {
+    function saveNumber(key) {
+        const value = draftNumbers[key];
+        if (!Number.isFinite(value)) {
+            draftNumbers[key] = savedNumbers[key];
             return;
         }
-        await config.save({ [field]: Math.trunc(parsed) });
+        return config.save({ [key]: key === 'minRssi' ? value : Math.trunc(value) });
     }
 
     function trackCatalogChange(operation) {
@@ -199,11 +197,11 @@
                         id="obd-min-rssi"
                         type="number"
                         class="input w-24"
-                        bind:value={minRssi}
-                        min="-100"
-                        max="-40"
+                        bind:value={draftNumbers.minRssi}
+                        min={rssiField.min}
+                        max={rssiField.max}
                         disabled={config.saving}
-                        onchange={handleMinRssiChange}
+                        onchange={() => saveNumber(rssiField.key)}
                     />
                 </div>
 
@@ -221,11 +219,11 @@
                                     id={field.id}
                                     type="number"
                                     class="input w-full"
-                                    bind:value={timings[field.key]}
+                                    bind:value={draftNumbers[field.key]}
                                     min={field.min}
                                     max={field.max}
                                     disabled={config.saving}
-                                    onchange={() => handleTimingChange(field.key, timings[field.key])}
+                                    onchange={() => saveNumber(field.key)}
                                 />
                             </div>
                         {/each}

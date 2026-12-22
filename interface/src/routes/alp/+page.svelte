@@ -17,6 +17,7 @@
         alpAlertPersistSec: 0,
         alpDisableV1LaserOnPush: true
     });
+    let savedPersistSec;
     const config = createImmediateConfig({
         name: 'ALP',
         read: ({ fresh }) => fresh ? invalidateDeviceSettings() : refreshDeviceSettings(),
@@ -42,6 +43,7 @@
             data.alpAlertPersistSec < 0 || data.alpAlertPersistSec > 5) {
             throw new Error('Incomplete ALP settings');
         }
+        savedPersistSec = data.alpAlertPersistSec;
         settings = {
             alpEnabled: data.alpEnabled,
             alpAlertPersistSec: data.alpAlertPersistSec,
@@ -66,9 +68,13 @@
         await config.save({ alpDisableV1LaserOnPush: checked }, 'ALP setting saved.');
     }
 
-    async function handlePersistChange(event) {
+    async function handlePersistChange() {
         if (!config.canEdit) return;
-        const value = Math.max(0, Math.min(5, Number(event.currentTarget.value) || 0));
+        if (!Number.isFinite(settings.alpAlertPersistSec)) {
+            settings.alpAlertPersistSec = savedPersistSec;
+            return;
+        }
+        const value = Math.max(0, Math.min(5, settings.alpAlertPersistSec));
         settings.alpAlertPersistSec = value;
         await config.save({ alpAlertPersistSec: value }, 'ALP setting saved.');
     }

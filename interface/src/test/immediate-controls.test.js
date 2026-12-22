@@ -202,6 +202,20 @@ it.each([-1, 6, 0.5, '0', null])('ALP persistence rejects invalid initial value 
     expect(writes(fetchMock, '/api/device/settings')).toHaveLength(0);
 });
 
+it.each([
+    ['OBD Scan Window (ms)', resources[1], { ...obd, enabled: true }, 15000],
+    ['Min RSSI (dBm)', resources[1], { ...obd, enabled: true }, -80],
+    ['ALP display persistence (seconds)', resources[2], { ...alp, alpAlertPersistSec: 3 }, 3]
+])('restores a cleared %s without saving it', async (label, resource, stored, expected) => {
+    const fetchMock = install(resource, () => jsonResponse(stored));
+    render(resource.Page);
+    const input = await screen.findByLabelText(label);
+    await fireEvent.input(input, { target: { value: '' } });
+    await fireEvent.change(input);
+    expect(writes(fetchMock, resource.url)).toHaveLength(0);
+    expect(input).toHaveValue(expected);
+});
+
 it('ALP persistence sends and accepts an explicit zero once', async () => {
     let stored = { ...alp, alpAlertPersistSec: 5 };
     const fetchMock = install(resources[2], () => jsonResponse(stored), ({ init }) => {
@@ -213,6 +227,9 @@ it('ALP persistence sends and accepts an explicit zero once', async () => {
     await fireEvent.input(input, { target: { value: '0' } });
     await fireEvent.change(input);
     expect(await screen.findByText('ALP setting saved.')).toBeInTheDocument();
+    expect(input).toHaveValue(0);
+    await fireEvent.input(input, { target: { value: '' } });
+    await fireEvent.change(input);
     expect(input).toHaveValue(0);
     const posts = writes(fetchMock, '/api/device/settings');
     expect(posts).toHaveLength(1);

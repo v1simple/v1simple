@@ -10,7 +10,6 @@ from __future__ import annotations
 import numpy as np
 
 
-LASER_RESOURCE_ID = "com.johnboysoftware.jbv1:id/tvLaserEnabled"
 SUPPORTED_LASER_TEXTS = ("FL",)
 ACTIVE_RGB = (204, 0, 0)
 # The qualified black background composites ARGB 0x60808080 to RGB 48.

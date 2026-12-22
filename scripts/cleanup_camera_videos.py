@@ -14,7 +14,11 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-DEFAULT_ROOT = Path(__file__).resolve().parents[1] / ".artifacts" / "bench"
+if __package__:
+    from .bench.artifact_privacy import default_capture_root
+else:
+    from bench.artifact_privacy import default_capture_root
+
 RUN_NAME = re.compile(r"(\d{8}_\d{6})_[0-9a-f]+(?:_[2-9]\d*|_1\d+)?")
 VIDEO_NAME = re.compile(r"(?:\.camera_preflight|evidence_exp\d+)\.mov")
 
@@ -166,7 +170,8 @@ def cleanup(root: Path, *, apply: bool = False, now: datetime | None = None) -> 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="bench artifact root")
+    parser.add_argument("--root", type=Path, default=default_capture_root(),
+                        help="recording root (default ~/.local/share/v1simple/bench)")
     parser.add_argument("--apply", action="store_true", help="delete eligible videos (default: preview)")
     args = parser.parse_args()
     try:

@@ -10,12 +10,12 @@ import math
 
 if __package__:
     from .behavior_capture import CaptureError
-    from .behavior_visual import _absent, _reference, _visible, _image, observe_frame, observe_registered_frame, observe_warning_frame
+    from .behavior_visual import _absent, _reference, _visible, _image, observe_frame, observe_registered_frame
     from .read_replay_fields import (orange_mask, read_band, read_counter,
                                      read_direction, registered_pixels)
 else:
     from behavior_capture import CaptureError
-    from behavior_visual import _absent, _reference, _visible, _image, observe_frame, observe_registered_frame, observe_warning_frame
+    from behavior_visual import _absent, _reference, _visible, _image, observe_frame, observe_registered_frame
     from read_replay_fields import (orange_mask, read_band, read_counter,
                                     read_direction, registered_pixels)
 
@@ -240,29 +240,6 @@ def grade_clear(rows, idle_reference, *, table_clear_ns, idle_accepted_ns, allow
             "reason": "missing source exposure or missing preceding live endpoint" if incomplete else None,
             "observations": classified,
             "timing_scope": "camera disappearance interval; independent of host packet acceptance and of physical DUT receipt"}
-
-
-def encounter_clear(frames, proof, delivery, *, idle_reference=None, witness_directory=None):
-    """Read the native terminal clear against an independently visible idle."""
-    if idle_reference is None:
-        idle = proof["idle"]["idle_started_ns"]
-        idle_reference = [{"time_s": row["host_monotonic_ns"]/1e9,
-                           **observe_frame(row["rgb"], frames.registration)}
-                          for row in frames.decoded_samples(idle+1_000_000_000,idle+2_200_000_000)]
-    tail = proof["tail"]
-    anchor = tail["idle_accepted_ns"]
-    zero = proof["case"]["detector"] == 0
-    observe = observe_warning_frame if zero else observe_frame
-    rows = frames.native_observations(anchor-ONSET_BEFORE_NS,anchor+ONSET_AFTER_NS,observe,allow_missing=True)
-    result = grade_clear(rows,idle_reference,table_clear_ns=tail["clear_accepted_ns"],
-                         idle_accepted_ns=anchor,allow_volume_warning=zero)
-    result.update({"capture_id":frames.manifest["capture_id"],"boot":proof["normal_before"]["boot"],
-                   "search_window_relative_to_idle_display_ms":[-50,450],
-                   "notification_acceptance_is_dut_ack":False})
-    if witness_directory is not None:
-        witnesses = [result[key] for key in ("last_present_exposure","first_clear_exposure") if result.get(key)]
-        result["image_witnesses"] = _save_witnesses(frames,witnesses,witness_directory,observe)
-    return result
 
 
 def speech_live(frames, proof, onset_bounds_ns, *, idle_reference=None):

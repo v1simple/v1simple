@@ -107,6 +107,11 @@ PRIVATE_DATA_PATH_PARTS = frozenset(
         ".private",
         "captures",
         "encounters",
+        "runs",
+        ".jbv1-obd.json",
+        ".jbv1-obd.tmp",
+        "original-settings.json",
+        "agent_review_handoff.md",
         "recordings",
         "replay-input",
         "replay-exports",
@@ -139,7 +144,10 @@ REPLAY_CAPTURE_FIELDS = (
     b'"timestamp"',
 )
 PRIVATE_BINARY_SUFFIXES = frozenset(
-    {".btsnoop", ".heic", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4", ".pcap", ".pcapng", ".png"}
+    {
+        ".apk", ".btsnoop", ".heic", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4",
+        ".nut", ".pcap", ".pcapng", ".png", ".wav",
+    }
 )
 PUBLIC_BINARY_MEDIA_ALLOWED = frozenset(
     {

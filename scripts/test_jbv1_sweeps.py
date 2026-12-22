@@ -522,7 +522,7 @@ class NavigationDevice:
             raw='<hierarchy>'+node(subject.PACKAGE + ':id/tvMessageTitle','Current Sweeps')+node(subject.PACKAGE + ':id/tvMessage',
                 '1:  24050 - 24150\n2:  34100 - 34200')+'</hierarchy>'
         if self.counter==3 and self.fault=='context':raw=raw.replace('Unknown','Different')
-        if self.counter==3 and self.fault=='version':raw=raw.replace(subject.SUPPORTED_VERSION,'2099.01.01')
+        if self.counter==3 and self.fault=='version':raw=raw.replace(SUPPORTED_VERSION,'2099.01.01')
         if self.counter==3 and self.fault=='generation':raw=raw.replace('GN2','GN1')
         start=1000+self.counter*100
         if self.counter==3 and self.fault=='expired':start=10_000_001

@@ -139,11 +139,8 @@ void test_top_counter_mode_and_volume_symbols_share_locked_cell() {
 }
 
 void test_top_counter_cursor_ignores_corrupted_live_measure() {
-    // Regression: bench runs 8a599c91/1533471d rendered the same '1' 22 px
-    // apart because OFR's live calculateBoundingBox returned a corrupted
-    // xMin under FreeType cache pressure and the cursor clamp consumed it.
-    // Single-glyph layout must take bounds from the boot-primed cache, so a
-    // later live-measure corruption cannot move the digit.
+    // Under FreeType cache pressure, an incorrect live xMin shifted the
+    // same '1' by 22 px. The cursor must use the bounds cached at startup.
     const int16_t cleanCursor = cursorAfterDrawing('1');  // primes the stub cache
 
     display.ut_fontMgr().segment7.bboxShiftX = -40;

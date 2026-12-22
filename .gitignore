@@ -116,6 +116,10 @@ alp_captures/
 captures/
 **/captures/
 encounters/
+runs/
+.jbv1-obd.json
+original-settings.json
+agent_review_handoff.md
 recordings/
 **/recordings/
 replay-input/
@@ -134,6 +138,8 @@ replay-exports/
 *.mov
 *.mp4
 *.m4v
+*.nut
+*.apk
 
 # Local research docs (not tracked)
 docs/CODEBASE_LEARNING_BRIEF.local.md
@@ -150,7 +156,7 @@ docs/CONSTITUTIONAL_FAILURES.md
 .~lock.*
 CLAUDE.md
 
-# Local hardware lab config (template checked in, local values are not)
+# Local hardware inventory and serial port settings
 test/device/board_inventory.local.json
 test/device/board_inventory.local.json.sig
 test/device/board_inventory_signing_key.local

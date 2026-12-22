@@ -4,10 +4,8 @@ Upstream OpenFontRender (pinned commit a9acf54) adjusts the first character
 of every drawn/measured line by ``aface->glyph->metrics.horiBearingX`` — the
 FT_Face glyph SLOT. FTC image-cache lookups do not populate that slot, so the
 value belongs to whatever glyph the most recent cache MISS happened to load,
-making first-character placement depend on render history. Measured on
-hardware: the Segment7 '1' bogey counter drifted 22 px between bench phases
-(runs 8a599c91 / 1533471d / 8f3a47bb), and OFR text measurements drifted the
-same way.
+making first-character placement depend on render history. On hardware the
+Segment7 '1' moved 22 px between draws. OFR text measurements also drifted.
 
 The patch REMOVES the first-character adjustment at both sites (measure and
 render) rather than correcting it. This project's layout math assumes

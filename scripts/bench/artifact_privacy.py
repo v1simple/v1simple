@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Redact private operational values before bench text leaves a process."""
+"""Protect raw bench captures and redact private operational values."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import hmac
 import os
 import re
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -342,6 +343,37 @@ def privacy_safe_identifier(value: Any, *, namespace: str) -> str:
         ).hexdigest()
         return f"private-{safe_namespace}-{digest}"
     return text
+
+
+def default_capture_root() -> Path:
+    return Path.home() / ".local" / "share" / "v1simple" / "bench"
+
+
+def create_capture_run(board: str, revision: str) -> Path:
+    """Reserve a private raw run without reusing a previous capture."""
+    if board in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", board):
+        raise ValueError("invalid board identifier")
+    if not re.fullmatch(r"[0-9a-f]+", revision):
+        raise ValueError("invalid revision")
+    root = Path(os.environ.get("BENCH_ARTIFACT_ROOT") or default_capture_root())
+    requested = root.expanduser() / board / "runs"
+    runs = Path(os.path.abspath(requested))
+    if requested.resolve() != runs or any(c in str(runs) for c in "\r\n"):
+        raise ValueError("invalid capture path")
+    if any((parent / ".git").exists() for parent in (runs, *runs.parents)):
+        raise ValueError("private captures must be outside Git checkouts")
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    name = f"{stamp}_{revision}"
+    directory = runs / name
+    suffix = 2
+    while True:
+        try:
+            directory.mkdir(mode=0o700, parents=True)
+            return directory
+        except FileExistsError:
+            directory = runs / f"{name}_{suffix}"
+            suffix += 1
 
 
 def redact_artifact_bytes(data: bytes) -> bytes:

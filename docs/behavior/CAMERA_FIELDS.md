@@ -39,4 +39,8 @@ PYTHONPATH=scripts "$visual_python" -m unittest scripts.test_read_replay_fields
 "$visual_python" scripts/test_camera_preflight.py
 ```
 
-Preview old recordings with `python3 scripts/cleanup_camera_videos.py`. **`--apply` deletes eligible videos older than 14 days** under `.artifacts/bench`. It requires `lsof` and retains reports, logs, stills and timing files.
+## Video retention
+
+Run `python3 scripts/cleanup_camera_videos.py` to preview eligible videos under `~/.local/share/v1simple/bench`. For an older or custom recording directory, pass `--root "$capture_root"` explicitly. The cleanup tool ignores `BENCH_ARTIFACT_ROOT`.
+
+Review the preview before adding `--apply`. **This deletes eligible videos older than 14 days** and requires `lsof`. Reports, logs, stills and timing files remain.

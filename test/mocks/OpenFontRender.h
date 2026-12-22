@@ -40,13 +40,9 @@ public:
         lastPrinted[0] = '\0';
     }
 
-    // Simulates the hardware failure mode where OFR's live
-    // calculateBoundingBox returns a corrupted bounding box under FreeType
-    // cache pressure (bench runs 8a599c91/1533471d: bogus xMin shifted the
-    // top-counter digit 22 px). Applied to every subsequent measure; layout
-    // code that consumes boot-primed cached bounds must be immune to it.
-    // Deliberately NOT cleared by resetRecordedCalls() so a test can hold
-    // the poison across draw helpers; tests reset it explicitly.
+    // Simulate an incorrect live xMin under FreeType cache pressure.
+    // This offset survives resetRecordedCalls() so tests can hold it across
+    // draws. Reset it explicitly after checking the cached layout.
     int32_t bboxShiftX = 0;
 
     FT_Error loadFont(const uint8_t* /*fontData*/, size_t /*fontDataSize*/) { return 0; }

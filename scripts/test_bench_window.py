@@ -8,19 +8,15 @@ import fcntl
 import hashlib
 import inspect
 import io
-import itertools
 import json
 import os
 import resource
-import select
 import shlex
 import signal
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
-import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +25,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "bench"))
 
+import artifact_privacy  # noqa: E402
 import run_window as run_window_module  # noqa: E402
 from run_window import (  # noqa: E402
     BENCH_TIMELINE_NAME,
@@ -778,29 +775,66 @@ exit 23
         )
 
 
+def test_raw_capture_destinations() -> None:
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+        root = Path(tmp).resolve()
+        os.environ["HOME"] = str(root)
+        os.environ.pop("BENCH_ARTIFACT_ROOT", None)
+        with mock.patch.object(artifact_privacy, "datetime") as clock:
+            clock.now.return_value.strftime.return_value = "20261201_120000"
+            first = artifact_privacy.create_capture_run("release", "abc123")
+            expected = root / ".local/share/v1simple/bench/release/runs/20261201_120000_abc123"
+            assert_true(first == expected, "unexpected default run directory")
+            assert_true(stat.S_IMODE(first.stat().st_mode) == 0o700, "run must be private")
+            (first / "bench.log").write_text("original", encoding="utf-8")
+            second = artifact_privacy.create_capture_run("release", "abc123")
+            assert_true(second == first.with_name(first.name + "_2"), "run directory reused")
+            assert_true((first / "bench.log").read_text() == "original", "previous log overwritten")
+
+        custom = root / "external disk"
+        os.environ["BENCH_ARTIFACT_ROOT"] = "../external disk"
+        with mock.patch("os.getcwd", return_value=str(root / "source")):
+            run = artifact_privacy.create_capture_run("v2", "abc123")
+        assert_true(run.parent == custom / "v2/runs", "explicit private root ignored")
+
+        checkout = root / "checkout"
+        checkout.mkdir()
+        (checkout / ".git").touch()  # A linked worktree uses a file.
+        (custom / "release").symlink_to(checkout, target_is_directory=True)
+        for location in (checkout / "nested", custom):
+            os.environ["BENCH_ARTIFACT_ROOT"] = str(location)
+            try:
+                artifact_privacy.create_capture_run("release", "abc123")
+            except ValueError:
+                continue
+            raise AssertionError("accepted a capture inside a Git checkout")
+        assert_true(list(checkout.iterdir()) == [checkout / ".git"], "wrote to the checkout")
+
+
 def test_agent_handoff_requires_local_prompt_before_collection() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         temp_root = Path(tmp)
-        completed = subprocess.run(
-            ["bash", str(ROOT / "bench.sh"), "--replay", "--camera", "--agent-review-handoff"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-            env={
-                **os.environ,
-                "BENCH_AGENT_REVIEW_PROMPT": str(temp_root / "missing-prompt.md"),
-                "BENCH_ARTIFACT_ROOT": str(temp_root / "artifacts"),
-            },
-        )
-        assert_true(completed.returncode == 2, str(completed))
-        assert_true(
-            "COLLECTION_FAILED: local agent-review prompt is missing or unreadable"
-            in completed.stdout,
-            completed.stdout + completed.stderr,
-        )
-        assert_true(not (temp_root / "artifacts").exists(),
-                    "agent handoff started a collection without its private prompt")
+        script = temp_root / "source" / "bench.sh"
+        script.parent.mkdir()
+        script.write_bytes((ROOT / "bench.sh").read_bytes())
+        legacy = temp_root / ".private" / "bench-agent-review" / "prompt.md"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("unselected prompt", encoding="utf-8")
+        env = dict(os.environ)
+        env.pop("BENCH_AGENT_REVIEW_PROMPT", None)
+        for prompt in (None, temp_root / "missing-prompt.md"):
+            if prompt:
+                env["BENCH_AGENT_REVIEW_PROMPT"] = str(prompt)
+            completed = subprocess.run(
+                ["bash", str(script), "--replay", "--camera", "--agent-review-handoff"],
+                capture_output=True, text=True, check=False, env=env,
+            )
+            assert_true(completed.returncode == 2, str(completed))
+            assert_true(
+                "COLLECTION_FAILED: local agent-review prompt is missing or unreadable"
+                in completed.stdout,
+                completed.stdout + completed.stderr,
+            )
 
 
 def test_source_identity_check_requires_successful_git_inspection() -> None:
@@ -1918,6 +1952,7 @@ def main() -> int:
     test_bench_terminal_filters_show_sanitized_upload_failure()
     test_bench_refuses_incomplete_combined_log()
     test_raw_bench_refuses_a_failed_git_status_check()
+    test_raw_capture_destinations()
     test_agent_handoff_requires_local_prompt_before_collection()
     test_source_identity_check_requires_successful_git_inspection()
     test_upload_exact_match_is_qualified()

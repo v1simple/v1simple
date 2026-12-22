@@ -4,7 +4,7 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR" || exit 2
 
-ARTIFACT_ROOT="${BENCH_ARTIFACT_ROOT:-$ROOT_DIR/.artifacts/bench}"
+umask 077
 BOARD_ID="${BENCH_BOARD_ID:-release}"
 DURATION_SECONDS="${BENCH_REPLAY_DURATION_SECONDS:-300}"
 POST_UPLOAD_SETTLE_SECONDS="${BENCH_POST_UPLOAD_SETTLE_SECONDS:-90}"
@@ -26,7 +26,8 @@ usage() {
   printf 'Builds and flashes the current firmware, sends the generated replay stimuli, and retains raw synchronized capture.\n'
   printf 'With the DUT in maintenance, the bench joins V1-Simple and captures settings before serial discovery or upload.\n'
   printf 'Set DEVICE_PORT to choose a specific ESP32-S3 USB Serial/JTAG device if several are attached.\n'
-  printf 'Optional agent handoff uses a local private prompt; it does not run or grade with a model.\n'
+  printf 'Set BENCH_ARTIFACT_ROOT to a private folder outside Git (default ~/.local/share/v1simple/bench).\n'
+  printf 'Optional handoff requires BENCH_AGENT_REVIEW_PROMPT and never invokes a model.\n'
   printf 'Bench fault: --command-ack-hold-ms 7000 holds one acknowledged START; 0 is the healthy ACK control.\n'
 }
 
@@ -70,8 +71,9 @@ done
 [[ "$DURATION_SECONDS" =~ ^[1-9][0-9]*$ ]] || fail 'duration must be a positive integer'
 [[ "$POST_UPLOAD_SETTLE_SECONDS" =~ ^[0-9]+$ ]] || fail 'post-upload settle time must be an integer'
 if [[ -n "$COMMAND_ACK_HOLD_MS" ]]; then
-  [[ "$COMMAND_ACK_HOLD_MS" =~ ^[0-9]{1,5}$ ]] && (( 10#$COMMAND_ACK_HOLD_MS <= 10000 )) \
-    || fail 'command ACK hold must be an integer from 0 through 10000'
+  if ! [[ "$COMMAND_ACK_HOLD_MS" =~ ^[0-9]{1,5}$ ]] || (( 10#$COMMAND_ACK_HOLD_MS > 10000 )); then
+    fail 'command ACK hold must be an integer from 0 through 10000'
+  fi
 fi
 if [[ "$KU_QUALIFICATION" -eq 1 && -z "${BENCH_REPLAY_DURATION_SECONDS+x}" ]]; then
   DURATION_SECONDS=25
@@ -88,10 +90,9 @@ fi
 [[ "$((KU_QUALIFICATION + PHOTO_LABEL_QUALIFICATION + JUNK_QUALIFICATION + PROFILE_CONTROLS_QUALIFICATION))" -le 1 ]] \
   || fail 'choose only one focused replay qualification'
 if [[ "$AGENT_REVIEW_HANDOFF" -eq 1 ]]; then
-  AGENT_REVIEW_PROMPT="${BENCH_AGENT_REVIEW_PROMPT:-$ROOT_DIR/../.private/bench-agent-review/prompt.md}"
+  AGENT_REVIEW_PROMPT="${BENCH_AGENT_REVIEW_PROMPT:-}"
   [[ -f "$AGENT_REVIEW_PROMPT" && -r "$AGENT_REVIEW_PROMPT" && -s "$AGENT_REVIEW_PROMPT" ]] \
     || fail 'local agent-review prompt is missing or unreadable'
-  umask 077
 fi
 
 BENCH_PYTHON="$("$ROOT_DIR/scripts/bench_python.sh")" || fail 'could not prepare the bench Python environment'
@@ -110,16 +111,10 @@ GIT_STATUS="$(git status --porcelain=v1 --untracked-files=all --ignore-submodule
 [[ -z "$GIT_STATUS" ]] || fail 'source worktree is dirty; raw capture requires an exact source identity'
 unset GIT_STATUS
 
-TIMESTAMP="$(date -u +%Y%m%d_%H%M%S)"
-RUN_DIR="$ARTIFACT_ROOT/$SAFE_BOARD_ID/runs/${TIMESTAMP}_${GIT_SHA_SHORT}"
-if [[ -e "$RUN_DIR" ]]; then
-  suffix=2
-  while [[ -e "${RUN_DIR}_${suffix}" ]]; do
-    suffix=$((suffix + 1))
-  done
-  RUN_DIR="${RUN_DIR}_${suffix}"
-fi
-mkdir -p "$RUN_DIR" || fail 'could not create the raw-capture directory'
+RUN_DIR="$(PYTHONPATH="$ROOT_DIR/scripts/bench" "$BENCH_PYTHON" -c \
+  'import sys; from artifact_privacy import create_capture_run; print(create_capture_run(*sys.argv[1:]))' \
+  "$SAFE_BOARD_ID" "$GIT_SHA_SHORT" 2>/dev/null)" \
+  || fail 'cannot create private run directory; choose a writable BENCH_ARTIFACT_ROOT outside Git without symlinks'
 RUN_LOG="$RUN_DIR/bench.log"
 : > "$RUN_LOG" || fail 'could not initialize the raw-capture log'
 

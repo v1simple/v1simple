@@ -1,23 +1,29 @@
 # Bench testing
 
-[Check installed firmware](behavior/UNATTENDED_BENCH.md) · [Read a recording](behavior/CAMERA_FIELDS.md) · [Build and upload](DEVELOPMENT.md#verify-a-change)
+| Goal | Tool | Effect on the board |
+| --- | --- | --- |
+| [Check installed firmware](behavior/UNATTENDED_BENCH.md) | `./behavior-bench.sh run` | Uses the installed image. Tests can change settings, reboot the board and operate a connected tablet. |
+| [Build and record a replay](DEVELOPMENT.md#verify-a-change) | `./bench.sh --replay --camera` | **Flashes firmware** from a clean checkout. Select the board with `DEVICE_PORT` first. |
+| [Read a recording](behavior/CAMERA_FIELDS.md) | Open `visual_fields_result.json` beside `replay/` | Offline. No board required. |
 
-![Bench layout with two V1Simple boards, the detector, tablet, cameras, CAN adapter and power controls](images/bench-layout.svg)
+Use a parked setup. Maintenance and reboots interrupt alerts. For [controlled replay](../tools/v1replay/README.md), switch off the physical detector and keep other boards out of range.
+
+## Recordings
+
+Keep recordings, settings and tablet screens outside Git. Give `behavior-bench.sh run` a new absolute directory with `--out-dir`. Raw replay creates a separate directory per run under `~/.local/share/v1simple/bench/<board>/runs/`. Set `BENCH_ARTIFACT_ROOT` to use another private location. Use a path without symlinks.
+
+Keep the board and firmware identity, input source and independent observations with each result. For example, check the microphone recording to confirm which words the driver heard. Report missing measurements separately from observed failures. Restore the equipment and verify its original settings.
 
 ## Equipment
 
-| What we check | Equipment |
+This example shows one way to connect the board, detector, tablet, cameras and speed simulator. Choose the equipment for the check you plan to run.
+
+![Example bench layout with two V1Simple boards, detector, tablet, cameras, CAN adapter and power controls](images/bench-layout.svg)
+
+| Check | Example equipment |
 | --- | --- |
-| Display and saved data | Waveshare ESP32-S3-Touch-LCD-3.49 V2, V1 comparison board and Gigastone 8 GB microSDHC |
-| Pairing and live Ka | Valentine One Gen2 and a Razer Kiyo aimed at its display |
-| Controlled alerts | Mac running [v1replay](../tools/v1replay/README.md) with the physical detector off |
-| Phone control | Lenovo Tab One TB305FU running JBV1 |
+| Display and saved data | Waveshare ESP32-S3-Touch-LCD-3.49 V2 with microSDHC, plus a V1 board for comparison |
+| Pairing and live Ka | Valentine One Gen2 with a camera aimed at its display |
+| Phone control | Android tablet running JBV1 |
 | Simulated speed | CANable 2.0 at 500 kbit/s, J1962 harness and powered OBDLink CX |
-| Screen and speech | ELP global-shutter camera at 720p, nominal 200 fps, and Antlion ModMic USB recording mono 16-bit PCM at 22.05 kHz |
-| Power and control | Plugable USBC-HUB7BC and Atolla CH-207U3 hubs, DSD TECH SH-UR04A relay, 12 V supply and Flipper Zero remote |
-
-## Method
-
-Identify the board, firmware and source of the input. Compare the expected behavior with an independent observation. For example, listen to the microphone recording to confirm the words a driver hears. A playback request alone cannot confirm them.
-
-Keep the recording or readback with the result. Distinguish a contradictory observation from a missing measurement. Restore the equipment and verify its original settings.
+| Screen and speech | Global-shutter camera at 720p and nominal 200 fps, USB microphone recording mono 16-bit PCM at 22.05 kHz |

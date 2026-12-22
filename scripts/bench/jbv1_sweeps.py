@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from android import AndroidControlError, AndroidDevice, OBSERVER_VERSION, Selector, parse_ui
 from behavior_state import BehaviorFailure, Incomplete, atomic_json
-from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE, SUPPORTED_VERSION,
+from jbv1 import (SELECTED_APP_BUILD, Jbv1Driver, PACKAGE, RECOVERY_FILE as APP_RECOVERY_FILE,
                   _bounds, _disconnected_main, _identity, _prepare_awake, _pump, _require_pass,
                   _selector, _wait_app, grade_state, read_v1_fields)
 from jbv1_controls import _command_valid
@@ -928,21 +928,6 @@ class _Owner:
             raise
 
 
-def restore_sweeps(runner):
-    """Recover the admitted live owner; no detector factory seed is inferred."""
-    path = Path(runner.directory) / RECOVERY_FILE
-    if not path.exists():
-        return "not_needed"
-    owner = getattr(runner, "_jbv1_sweeps_owner", None)
-    if owner is None:
-        raise Incomplete("sweep recovery requires its admitted owner; automatic crash resumption is not selected")
-    if runner.replay is not None:
-        owner.restore_live()
-    else:
-        owner.cleanup_cache()
-    return owner.data["restoration"]
-
-
 def run_sweeps(runner):
     """Run one controlled CF read and recover both protocol and generated cache."""
     from behavior_capture import ReplaySession, jbv1_programming_scenario
@@ -1014,7 +999,6 @@ def run_sweeps(runner):
                    "version_name": app.version_name, "version_code": app.version_code,
                    "observer_apk_sha256": original["witness"]["observer_apk_sha256"]}
         owner = _Owner(runner, navigation, original, catalog, binding)
-        runner._jbv1_sweeps_owner = owner
         owner.current()
         proof["checks"].append({"check": SNAPSHOT_CHECK, "result": "PASS", "scope": "original six bytes, sweeps, main context and complete pre-input app catalog", "evidence": RECOVERY_FILE})
         read_result = owner.read()

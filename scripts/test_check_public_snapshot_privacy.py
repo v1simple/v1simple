@@ -274,6 +274,32 @@ def test_force_added_bench_artifacts_are_rejected_by_path() -> None:
         assert [finding.rule for finding in findings] == ["tracked-private-data-path"]
 
 
+def test_loose_bench_files_are_ignored_and_rejected_if_forced() -> None:
+    paths = (
+        "runs/01-mixed/settings.txt",
+        "work/.jbv1-obd.json",
+        "work/.jbv1-obd.tmp",
+        "work/original-settings.json",
+        "work/agent_review_handoff.md",
+    )
+    media = ("camera/video.nut", "audio/microphone.wav", "android/observer.apk")
+    with tempfile.TemporaryDirectory(prefix="snapshot-privacy-") as raw:
+        repo = make_repo(Path(raw))
+        rules = Path(__file__).resolve().parents[1] / ".gitignore"
+        (repo / ".gitignore").write_bytes(rules.read_bytes())
+        for name in paths + media:
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+            git(repo, "check-ignore", "-q", "--", name)
+        git(repo, "add", "-f", "--", *paths, *media)
+        findings = checker.scan_repository(repo, index=True, local_terms=[])
+        assert sorted(f.rule for f in findings) == (
+            ["tracked-private-data-path"] * len(paths)
+            + ["unreviewed-binary-media"] * len(media)
+        )
+
+
 def test_revision_mode_scans_committed_binary_metadata() -> None:
     with tempfile.TemporaryDirectory(prefix="snapshot-privacy-") as raw:
         repo = make_repo(Path(raw))
@@ -585,6 +611,7 @@ def main() -> int:
         test_new_binary_media_requires_an_explicit_public_allowlist_entry,
         test_index_mode_scans_staged_content_not_head,
         test_force_added_bench_artifacts_are_rejected_by_path,
+        test_loose_bench_files_are_ignored_and_rejected_if_forced,
         test_revision_mode_scans_committed_binary_metadata,
         test_local_blocklist_matches_are_reported_without_the_term,
         test_absent_local_blocklist_is_silently_skipped,

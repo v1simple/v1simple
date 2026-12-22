@@ -240,16 +240,9 @@ bool V1Display::drawBandIndicators(const ResolvedPaintStatus& paint, uint8_t ban
         int labelY = startY + i * spacing;
         labelY += s_bandBaselineAdjust;
         uint16_t col = isActive ? (muted ? PALETTE_MUTED_OR_PERSISTED : cells[i].color) : TFT_DARKGREY;
-        // Draw foreground only. Arduino_GFX custom-font drawChar() fills the full
-        // xAdvance × yAdvance advance box from the line top. FreeSansBold24's
-        // yAdvance (~56 px) exceeds the 43 px cell pitch, so a two-arg
-        // setTextColor(col, PALETTE_BG) here erased the top ~9 rows of the
-        // next cell's glyph on every per-cell repaint. Full-stack repaints
-        // self-healed (cells draw top-to-bottom), but dirty-path repaints of
-        // a single cell clipped the unchanged letter below, as reproduced in
-        // bench runs 8a599c91 and 3d3e4114. The FILL_RECT calls above already
-        // provide the background for every repainted cell; the glyph itself
-        // must not paint background pixels.
+        // FILL_RECT already clears this cell. Draw only the foreground because
+        // FreeSansBold24 advances ~56 px on a 43 px pitch. Filling the advance
+        // box during a single-cell repaint clips the glyph in the next cell.
         TFT_CALL(setTextColor)(col);
         if (i == 2 && kuIdentity) {
             GFX_drawString(tft_, "K", kKuLabelX, labelY);

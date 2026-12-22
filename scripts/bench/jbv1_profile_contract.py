@@ -26,7 +26,6 @@ from jbv1_programming_contract import (
 )
 
 CHECK = "jbv1_profile_laser_save"
-BODY_KEYS = ("name", "user_bytes", "profile_mode", "sweep_association")
 CF_TARGET = {"resource_id": PACKAGE+":id/cbCustomFrequencies", "package": PACKAGE,
              "class_name": "android.widget.CheckBox", "enabled": True, "clickable": True}
 

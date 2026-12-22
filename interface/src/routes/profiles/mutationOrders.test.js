@@ -8,12 +8,6 @@ import { createDefaultInTheBoxSettings } from '#lib/features/profiles/inTheBoxSe
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 }
-function deferred() {
-    let resolve;
-    let reject;
-    const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
-    return { promise, resolve, reject };
-}
 function installCatalog({ commitDelete = true, readCatalog = (data) => json(data) } = {}) {
     let durable = savedProfileBody({
         name: 'Daily', description: 'original', schemaVersion: 4,
@@ -33,7 +27,7 @@ function installCatalog({ commitDelete = true, readCatalog = (data) => json(data
             observations: { userBytes: { available: true, value: [255,255,255,255,255,255] } } });
         if (url === '/api/v1/profile?name=Daily') return json(durable);
         if (init.method === 'POST' && ['/api/v1/profile', '/api/v1/profile/delete'].includes(url)) {
-            const response = deferred();
+            const response = Promise.withResolvers();
             const payload = JSON.parse(init.body);
             // Persistence order is independent of response arrival, as on the device.
             if (!url.endsWith('/delete')) durable = { ...payload, editRevision: '0123456789abcde0' };
@@ -169,7 +163,7 @@ describe('profile mutation ordering', () => {
     });
 
     it.each(['lost response', '404'])('reconciles a committed Delete after a %s without repeating it', async (outcome) => {
-        const readback = deferred();
+        const readback = Promise.withResolvers();
         const state = installCatalog({
             readCatalog: (data, count) => count === 2 ? readback.promise : json(data)
         });

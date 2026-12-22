@@ -238,7 +238,8 @@ class AlpRuntimeModule {
 
     // Live ALERT_ACTIVE/NOISE_WINDOW or identified TEARDOWN; never warm-up.
     bool hasLaserEvent() const {
-        // Keep this predicate aligned with updateCurrentEvent().
+        // A targeted/idle heartbeat change can briefly enter teardown mid-engagement.
+        // Keep an identified gun visible through that gap until the session closes.
         const bool teardownDisplayable = (state_ == AlpState::TEARDOWN) && (session_.gun != AlpGunType::UNKNOWN);
         return session_.active && !session_.isWarmUp &&
                (state_ == AlpState::ALERT_ACTIVE || state_ == AlpState::NOISE_WINDOW || teardownDisplayable);
@@ -252,33 +253,12 @@ class AlpRuntimeModule {
     bool ownsLaserDisplay() const { return enabled_ && state_ != AlpState::OFF && state_ != AlpState::IDLE; }
 
 #ifdef UNIT_TEST
-    void testSyncCurrentEvent(uint32_t nowMs = 0) {
-        AlpLaserEvent next;
-        const bool teardownDisplayable = (state_ == AlpState::TEARDOWN) && (session_.gun != AlpGunType::UNKNOWN);
-        next.active = session_.active && !session_.isWarmUp &&
-                      (state_ == AlpState::ALERT_ACTIVE || state_ == AlpState::NOISE_WINDOW || teardownDisplayable);
-        next.gun = next.active ? session_.gun : AlpGunType::UNKNOWN;
-        next.direction = next.active ? session_.direction : AlpLaserDirection::UNKNOWN;
-        next.lidActive = (lastHbByte1_ == 0x04);
-        next.openedAtMs = currentEvent_.openedAtMs;
-        next.closedAtMs = currentEvent_.closedAtMs;
-        next.sessionGeneration = sessionGeneration_;
-        if (next.active && !currentEvent_.active) {
-            next.openedAtMs = nowMs;
-            next.closedAtMs = 0;
-        }
-        if (!next.active && currentEvent_.active) {
-            next.closedAtMs = nowMs;
-        }
-        retainEndedEvent(next, nowMs);
-        currentEvent_ = next;
-    }
     void testInjectBytes(const uint8_t* data, size_t len);
     void testSetLastUartByteMs(uint32_t ms);
     uint32_t testGetLastFrameMs() const { return lastFrameMs_; }
     void testSetState(AlpState s, uint32_t nowMs = 0) {
         state_ = s;
-        testSyncCurrentEvent(nowMs);
+        syncCurrentEvent(nowMs);
     }
     void testSetLastHbByte1(uint8_t byte1) { lastHbByte1_ = byte1; }
     void testSetLastHeartbeat(uint32_t ms) {
@@ -291,11 +271,10 @@ class AlpRuntimeModule {
     size_t testGetRingLen() const { return ringLen_; }
     uint32_t testGetFirstFrameMs() const { return firstFrameMs_; }
     bool testSawWarmUpPreamble() const { return warmUpPreambleSeen_; }
-    // Display-test seam for consumers that do not link the runtime implementation.
     void testSetEnabled(bool e) {
         enabled_ = e;
         begun_ = true;
-        testSyncCurrentEvent();
+        syncCurrentEvent(0);
     }
     void testOpenSession(AlpGunType gun, bool isWarmUp = false,
                          AlpLaserDirection direction = AlpLaserDirection::UNKNOWN, uint32_t nowMs = 0) {
@@ -306,11 +285,11 @@ class AlpRuntimeModule {
         session_.isWarmUp = isWarmUp;
         session_.direction = direction;
         session_.gun = gun;
-        testSyncCurrentEvent(nowMs);
+        syncCurrentEvent(nowMs);
     }
     void testCloseSession(uint32_t nowMs = 0) {
         session_.active = false;
-        testSyncCurrentEvent(nowMs);
+        syncCurrentEvent(nowMs);
     }
     void testTransitionTo(AlpState state, uint32_t nowMs) { transitionTo(state, nowMs); }
 #endif
@@ -372,13 +351,8 @@ class AlpRuntimeModule {
     AlpLaserEvent currentEvent_{};
     AlpLaserEvent endedEvent_{};
     uint32_t endedEventRevision_ = 0;
-    void retainEndedEvent(const AlpLaserEvent& next, uint32_t nowMs) {
-        if (!next.active && currentEvent_.active) {
-            endedEvent_ = currentEvent_;
-            endedEvent_.closedAtMs = nowMs;
-            ++endedEventRevision_;
-        }
-    }
+    // Returns true on a close. Only runtime updates notify the observer.
+    bool syncCurrentEvent(uint32_t nowMs);
     void updateCurrentEvent(uint32_t nowMs);
 
     void publishDisplayEdge();

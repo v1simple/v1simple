@@ -13,7 +13,6 @@ import Obd from '../lib/features/settings/SettingsObdCard.svelte';
 import { retainRuntimeStatus, runtimeStatus } from '../lib/stores/runtimeStatus.svelte.js';
 import { installFetchMock, installFixtureFetchMock, jsonResponse } from './fetch-mock.js';
 import fixtures from './fixtures/wifi-api.json';
-const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
 const settle = async (d, r) => { await act(async () => { d.resolve(r); await d.promise; }); await act(); };
 const slots = [{ index: 0, ssid: 'HomeWifi', label: 'Home', priority: 0, hasPassword: true, configured: true, lastConnectedAtSec: 0 }];
 const wifi = (state) => state === 'connected' ? { enabled: true, state, connectedSSID: 'HomeWifi', connectedSlotIndex: 0, ip: '192.168.1.2', rssi: -50 } : { enabled: state !== 'disabled', state, savedSSID: 'HomeWifi' };
@@ -103,7 +102,7 @@ describe('automatic WiFi status refresh boundary', () => {
 describe('mounted WiFi refresh lifecycle', () => {
     it('deduplicates a delayed background read, ignores it after unmount, and recovers on remount', async () => {
         vi.useFakeTimers();
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         let reads = 0;
         settingsFetch([{ method: 'GET', match: '/api/wifi/status', respond: () => {
                     reads++;
@@ -126,7 +125,7 @@ describe('mounted WiFi refresh lifecycle', () => {
 });
 describe('same-session editable draft during pending save', () => {
     it.each(['save', 'reset'])('display %s preserves a later brightness edit through canonical readback', async (action) => {
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         let stored = cloneDefaultColors();
         let posted;
         installFixtureFetchMock(['display_colors_success', 'quiet_settings_success'], [
@@ -153,7 +152,7 @@ describe('same-session editable draft during pending save', () => {
             expect(posted.get('brightness')).toBe('100');
     });
     it('audio preserves a later volume edit through canonical readback', async () => {
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         let stored = { ...fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body, voiceVolume: 50 };
         let sent;
         installFixtureFetchMock('audio_settings_success', [
@@ -176,7 +175,7 @@ describe('same-session editable draft during pending save', () => {
         expect(screen.getByRole('checkbox', { name: /include direction/i })).not.toBeChecked();
     });
     it.each(['name', 'color picker'])('Auto-Push preserves a later unsent %s draft in the same editor', async (field) => {
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         const stored = slotCatalog();
         let sent;
         installFixtureFetchMock(['frontend_core_routes', 'autopush_routes', 'v1_profile_routes'], [
@@ -214,7 +213,7 @@ describe('same-session editable draft during pending save', () => {
         }
     });
     it.each(['SSID', 'Label', 'Password', 'Priority', 'scan'])('WiFi %s save preserves a later unsent draft', async (kind) => {
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         let sent;
         settingsFetch([
             { method: 'POST', match: u => u === '/api/wifi/networks', respond: ({ init }) => { sent = JSON.parse(init.body); return pending.promise; } },
@@ -247,7 +246,7 @@ describe('same-session editable draft during pending save', () => {
 });
 describe('peripheral configuration concurrent readback', () => {
     it('GPS blocks overlapping edits until failed-save reconciliation finishes', async () => {
-        const stale = deferred();
+        const stale = Promise.withResolvers();
         let reads = 0, posts = 0, stored = { gpsEnabled: true, gpsBaud: 9600 };
         installFetchMock([
             { method: 'GET', match: '/api/gps/config', respond: () => { reads++; return reads === 2 ? stale.promise : jsonResponse(stored); } },
@@ -269,7 +268,7 @@ describe('peripheral configuration concurrent readback', () => {
         expect(baud).toHaveValue('115200');
     });
     it('OBD locks RSSI and timing until canonical readback finishes', async () => {
-        const stale = deferred();
+        const stale = Promise.withResolvers();
         let reads = 0, stored = { enabled: true, minRssi: -80,
             obdScanWindowMs: 15000, obdRetryIntervalMs: 120000, proxyOpenWindowMs: 60000,
             v1SettleQuietMs: 500, v1SettleFallbackMs: 1500, cycleTeardownAckTimeoutMs: 100 };
@@ -298,7 +297,7 @@ describe('peripheral configuration concurrent readback', () => {
 });
 describe('profile catalog ownership', () => {
     it.each(['initial', 'paginated', 'failed'])('an older %s catalog cannot remove a newly saved profile', async (kind) => {
-        const stale = deferred();
+        const stale = Promise.withResolvers();
         let sent;
         let reads = 0;
         installFixtureFetchMock(['frontend_core_routes', 'v1_profile_routes'], [

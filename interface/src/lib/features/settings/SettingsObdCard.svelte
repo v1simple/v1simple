@@ -1,8 +1,8 @@
 <script>
     import { onMount } from 'svelte';
-    import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
+    import { fetchJsonWithTimeout } from '#lib/utils/poll.js';
     import { trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
-    import { createImmediateConfig } from './immediateConfig.svelte.js';
+    import { createJsonConfig } from './immediateConfig.svelte.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
 
@@ -26,22 +26,7 @@
     let devicesMessage = $state(null);
     let editingAddress = $state('');
     let editName = $state('');
-    const config = createImmediateConfig({
-        name: 'OBD',
-        async read() {
-            const response = await fetchJsonWithTimeout('/api/obd/config');
-            if (!response.ok) throw new Error(`OBD config request failed with status ${response.status}`);
-            return response.data;
-        },
-        async write(fields) {
-            return (await fetchWithTimeout('/api/obd/config', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(fields)
-            })).ok;
-        },
-        validateAndApply: applyConfig
-    });
+    const config = createJsonConfig('OBD', '/api/obd/config', applyConfig);
 
     onMount(() => {
         void config.load();

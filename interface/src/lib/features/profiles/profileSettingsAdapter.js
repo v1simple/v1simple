@@ -38,7 +38,7 @@ export function createDefaultProfileSettings() {
     return { ...DEFAULT_PROFILE_SETTINGS };
 }
 
-export function createDefaultDetectorConfiguration() {
+function createDefaultDetectorConfiguration() {
     return {
         userSettings: 'value',
         modePolicy: 'unchanged',
@@ -55,7 +55,7 @@ export function createDefaultDetectorConfiguration() {
     };
 }
 
-export function createDefaultCustomFrequencyDefinitions() {
+function createDefaultCustomFrequencyDefinitions() {
     return [
         { index: 0, lowerMHz: 23910, upperMHz: 24250 },
         { index: 1, lowerMHz: 33400, upperMHz: 36002 }

@@ -1,7 +1,6 @@
 <script>
     import { onMount } from 'svelte';
-    import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
-    import { createImmediateConfig } from './immediateConfig.svelte.js';
+    import { createJsonConfig } from './immediateConfig.svelte.js';
     import CardSectionHead from '#lib/components/CardSectionHead.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
     import ToggleSetting from '#lib/components/ToggleSetting.svelte';
@@ -10,22 +9,7 @@
 
     let gpsEnabled = $state(false);
     let gpsBaud = $state(9600);
-    const config = createImmediateConfig({
-        name: 'GPS',
-        async read() {
-            const response = await fetchJsonWithTimeout('/api/gps/config');
-            if (!response.ok) throw new Error(`GPS config request failed with status ${response.status}`);
-            return response.data;
-        },
-        async write(fields) {
-            return (await fetchWithTimeout('/api/gps/config', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(fields)
-            })).ok;
-        },
-        validateAndApply: applyConfig
-    });
+    const config = createJsonConfig('GPS', '/api/gps/config', applyConfig);
 
     onMount(() => {
         void config.load();

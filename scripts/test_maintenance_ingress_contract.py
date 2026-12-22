@@ -143,6 +143,8 @@ class MaintenanceIngressContractTest(unittest.TestCase):
         self.assertTrue(string_patched.splitlines()[1].lstrip().startswith("arg.value ="))
 
     def test_all_formdata_callers_flow_through_the_shared_fetch_wrapper(self) -> None:
+        poll = (FRONTEND_SRC / "lib/utils/poll.js").read_text(encoding="utf-8")
+        self.assertRegex(poll, r"function fetchJsonWithTimeout\([^\n]*\) \{\s*return fetchWithTimeout\(url, opts,")
         callers: list[str] = []
         direct_fetches: list[str] = []
         for path in FRONTEND_SRC.rglob("*"):
@@ -152,8 +154,8 @@ class MaintenanceIngressContractTest(unittest.TestCase):
             relative = str(path.relative_to(ROOT))
             if "new FormData(" in source:
                 callers.append(relative)
-                self.assertTrue(
-                    "fetchWithTimeout" in source or "postSettingsForm" in source,
+                self.assertRegex(
+                    source, r"\b(?:fetchWithTimeout|fetchJsonWithTimeout|postSettingsForm)\s*\(",
                     f"FormData caller bypasses the normalized request wrapper: {relative}",
                 )
             if path.name != "poll.js" and re.search(r"\bfetch\s*\(", source):

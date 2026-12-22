@@ -22,29 +22,8 @@ unsigned long mockMicros = 0;
 
 #include "../../src/modules/alert_persistence/alert_persistence_module.cpp"
 
-// ALP module stubs — pipeline calls alpGunAbbrev() and uses AlpRuntimeModule pointer
-#include "../../src/modules/alp/alp_runtime_module.h"
+#include "../../src/modules/alp/alp_runtime_module.cpp"
 #include "../../src/modules/alp/alp_event_latch.h"
-const char* alpStateName(AlpState) { return "OFF"; }
-const char* alpGunName(AlpGunType) { return "Unknown"; }
-const char* alpGunAbbrev(AlpGunType gun) {
-    switch (gun) {
-        case AlpGunType::MARKSMAN_ULTRALYTE: return "ULT";
-        case AlpGunType::PL3_PROLITE:        return "PL3";
-        case AlpGunType::DRAGONEYE_COMPACT:  return "DE";
-        default:                             return "LASER";
-    }
-}
-const char* alpLaserDirectionName(AlpLaserDirection direction) {
-    switch (direction) {
-        case AlpLaserDirection::FRONT:   return "FRONT";
-        case AlpLaserDirection::REAR:    return "REAR";
-        case AlpLaserDirection::UNKNOWN:
-        default:                         return "UNKNOWN";
-    }
-}
-AlpGunType alpLookupGun(uint8_t, uint8_t) { return AlpGunType::UNKNOWN; }
-AlpGunType alpLookupGunDetect(uint8_t, uint8_t) { return AlpGunType::UNKNOWN; }
 #include "../../src/modules/speed_mute/speed_mute_module.cpp"
 #include "../../src/modules/quiet/quiet_coordinator_module.cpp"
 #include "../../src/modules/voice/voice_module.cpp"

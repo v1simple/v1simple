@@ -300,31 +300,27 @@ void V1BLEClient::onV1FirmwareVersionReceived(uint32_t version) {
     }
 }
 
-SendResult V1BLEClient::requestAllVolumeResult() {
-    // The empty request returns [main, muted, savedMain, savedMuted].
+namespace {
+SendResult sendEmptyV1Request(V1BLEClient& client, uint8_t packetId) {
     uint8_t packet[] = {ESP_PACKET_START,
                         static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
                         static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        PACKET_ID_REQ_ALL_VOLUME,
-                        0x01, // payload length byte (1 = no payload, only checksum follows)
-                        0x00, // checksum placeholder
-                        ESP_PACKET_END};
-
-    packet[5] = calcV1Checksum(packet, 5);
-
-    return sendCommandWithResult(packet, sizeof(packet));
-}
-
-bool V1BLEClient::requestCurrentVolume() {
-    uint8_t packet[] = {ESP_PACKET_START,
-                        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-                        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        PACKET_ID_REQ_CURRENT_VOLUME,
+                        packetId,
                         0x01,
                         0x00,
                         ESP_PACKET_END};
     packet[5] = calcV1Checksum(packet, 5);
-    return sendCommand(packet, sizeof(packet));
+    return client.sendCommandWithResult(packet, sizeof(packet));
+}
+}
+
+SendResult V1BLEClient::requestAllVolumeResult() {
+    // The empty request returns [main, muted, savedMain, savedMuted].
+    return sendEmptyV1Request(*this, PACKET_ID_REQ_ALL_VOLUME);
+}
+
+bool V1BLEClient::requestCurrentVolume() {
+    return sendEmptyV1Request(*this, PACKET_ID_REQ_CURRENT_VOLUME) == SendResult::SENT;
 }
 
 SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorOn) {
@@ -447,20 +443,6 @@ SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume,
     return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
-namespace {
-SendResult sendEmptyV1Request(V1BLEClient& client, uint8_t packetId) {
-    uint8_t packet[] = {ESP_PACKET_START,
-                        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-                        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        packetId,
-                        0x01,
-                        0x00,
-                        ESP_PACKET_END};
-    packet[5] = calcV1Checksum(packet, 5);
-    return client.sendCommandWithResult(packet, sizeof(packet));
-}
-}
-
 SendResult V1BLEClient::requestMaxSweepIndexResult() {
     return sendEmptyV1Request(*this, PACKET_ID_REQ_MAX_SWEEP_INDEX);
 }
@@ -510,19 +492,8 @@ SendResult V1BLEClient::factoryResetDetector() {
     return sendLocalCommand(packet, sizeof(packet), LocalAccess::Exclusive);
 }
 
-
 SendResult V1BLEClient::requestUserBytesResult() {
-    uint8_t packet[] = {ESP_PACKET_START,
-                        static_cast<uint8_t>(0xD0 + ESP_PACKET_DEST_V1),
-                        static_cast<uint8_t>(0xE0 + ESP_PACKET_REMOTE),
-                        PACKET_ID_REQ_USER_BYTES,
-                        0x01, // length
-                        0x00, // checksum placeholder
-                        ESP_PACKET_END};
-
-    packet[5] = calcV1Checksum(packet, 5);
-
-    return sendCommandWithResult(packet, sizeof(packet));
+    return sendEmptyV1Request(*this, PACKET_ID_REQ_USER_BYTES);
 }
 
 SendResult V1BLEClient::writeUserBytesExactResult(const uint8_t* bytes) {

@@ -113,72 +113,36 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
         return action;
     }
 
-    // No active alerts -> restore if needed, retry until V1 confirms
-    if (!ctx.hasAlert) {
-        const bool restoreInFlight = (pendingRestoreVolume_ != 0xFF);
-        const bool firstRestoreAttempt = fadeActive_ && !restoreInFlight;
-        const bool retryRestore = restoreInFlight;
-        const bool shouldRestore = (originalVolume_ != 0xFF) && (firstRestoreAttempt || retryRestore);
-        if (shouldRestore) {
-            clearedDuringRestore_ = true;
-            const bool retryWindowOpen =
-                firstRestoreAttempt || static_cast<uint32_t>(ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS;
-            if (!retryWindowOpen) {
+    // A fade can light the mute indicator itself. Treat a mute as external
+    // only when no fade is active. Suppression always requests a restore check.
+    const bool cleared = !ctx.hasAlert;
+    if (cleared || (ctx.alertMuted && !fadeActive_) || ctx.alertSuppressed) {
+        const bool pending = pendingRestoreVolume_ != 0xFF;
+        const bool atBaseline = ctx.currentVolume == originalVolume_ && ctx.currentMuteVolume == originalMuteVolume_;
+        const bool needsRestore = cleared ? fadeActive_ : !atBaseline;
+        if (originalVolume_ != 0xFF && (pending || needsRestore)) {
+            if (cleared) clearedDuringRestore_ = true;
+            if (pending && static_cast<uint32_t>(ctx.now - lastRestoreAttemptMs_) < RESTORE_RETRY_MIN_INTERVAL_MS) {
                 return action;
             }
             lastRestoreAttemptMs_ = ctx.now;
             action.type = VolumeFadeAction::Type::RESTORE;
             action.restoreVolume = originalVolume_;
             action.restoreMuteVolume = originalMuteVolume_;
-            if (pendingRestoreVolume_ == 0xFF) {
+            if (!pending) {
                 restoreSent_ = false;
                 pendingRestoreVolume_ = originalVolume_;
                 pendingRestoreMuteVolume_ = originalMuteVolume_;
             }
-            if (!restoreLogEmitted_) {
+            if (cleared && !restoreLogEmitted_) {
                 Serial.printf("[VolumeFade] RESTORE: current=%d -> original=%d\n", ctx.currentVolume, originalVolume_);
-                restoreLogEmitted_ = true;
             }
-            // Keep state — retry until V1 confirms volume restored.
+            restoreLogEmitted_ = true;
             return action;
         }
-        if (originalVolume_ != 0xFF && ctx.currentVolume == originalVolume_ &&
-            ctx.currentMuteVolume == originalMuteVolume_) {
+        if (cleared && originalVolume_ != 0xFF && atBaseline) {
             Serial.printf("[VolumeFade] Restore confirmed: current=%d == original=%d\n", ctx.currentVolume,
                           originalVolume_);
-        }
-        resetSessionState();
-        return action;
-    }
-
-    // Restore for external mute/suppression, not our own fade-induced mute
-    // indicator; retry restoration until confirmed.
-    if ((ctx.alertMuted && !fadeActive_) || ctx.alertSuppressed) {
-        const bool restoreInFlight = (pendingRestoreVolume_ != 0xFF);
-        const bool firstRestoreAttempt = !restoreInFlight &&
-                                         (ctx.currentVolume != originalVolume_ ||
-                                          ctx.currentMuteVolume != originalMuteVolume_);
-        const bool retryRestore = restoreInFlight;
-        if (originalVolume_ != 0xFF && (firstRestoreAttempt || retryRestore)) {
-            const bool retryWindowOpen =
-                firstRestoreAttempt || static_cast<uint32_t>(ctx.now - lastRestoreAttemptMs_) >= RESTORE_RETRY_MIN_INTERVAL_MS;
-            if (!retryWindowOpen) {
-                return action;
-            }
-            lastRestoreAttemptMs_ = ctx.now;
-            action.type = VolumeFadeAction::Type::RESTORE;
-            action.restoreVolume = originalVolume_;
-            action.restoreMuteVolume = originalMuteVolume_;
-            if (pendingRestoreVolume_ == 0xFF) {
-                restoreSent_ = false;
-                pendingRestoreVolume_ = originalVolume_;
-                pendingRestoreMuteVolume_ = originalMuteVolume_;
-            }
-            if (!restoreLogEmitted_) {
-                restoreLogEmitted_ = true;
-            }
-            // Keep state — retry until V1 confirms volume restored.
-            return action;
         }
         resetSessionState();
         return action;

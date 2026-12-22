@@ -51,16 +51,6 @@ function jsonBodies(fetchMock, url, method = 'POST') {
         .map(([, init]) => JSON.parse(init?.body || '{}'));
 }
 
-function createDeferred() {
-    let resolve;
-    let reject;
-    const promise = new Promise((res, rej) => {
-        resolve = res;
-        reject = rej;
-    });
-    return { promise, resolve, reject };
-}
-
 function rejectUnexpectedRequest({ method, url }) {
     const path = new URL(String(url), 'http://v1simple.test').pathname;
     throw new Error(`Unexpected settings fixture request: ${method} ${path}`);
@@ -227,7 +217,7 @@ function installWifiStatusMutationFetch(operation, {
     outcome = 'success',
     pendingMutation = null
 } = {}) {
-    const oldStatus = createDeferred();
+    const oldStatus = Promise.withResolvers();
     const state = { committed: false, statusReads: 0, mutations: 0 };
     const mutationUrl = {
         'manual save': '/api/wifi/networks',
@@ -753,7 +743,7 @@ describe('settings route page', () => {
 
     it('starts subsequent typing from the acknowledged label without replaying the password', async () => {
         const slots = defaultSlots.map((slot) => ({ ...slot }));
-        const firstReply = createDeferred();
+        const firstReply = Promise.withResolvers();
         let writes = 0;
         const fetchMock = installDefaultFetch([
             { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
@@ -790,7 +780,7 @@ describe('settings route page', () => {
     it.each(['rename', 'password', 'competing rename', 'partial receipt'])(
         'continues a cleared-label save from the committed device default for %s', async (next) => {
         const slots = defaultSlots.map((slot) => ({ ...slot }));
-        const first = createDeferred();
+        const first = Promise.withResolvers();
         let writes = 0;
         const fetchMock = installDefaultFetch([
             { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
@@ -1001,7 +991,7 @@ describe('settings route page', () => {
         { label: 'Test', action: 'test', failReadback: false },
         { label: 'Test', action: 'test', failReadback: true }
     ])('refreshes a stale $label target without replaying it (readback failure $failReadback)', async ({ label, action, failReadback }) => {
-        const readback = createDeferred();
+        const readback = Promise.withResolvers();
         const initialSlots = defaultSlots.map((slot) => slot.index === 0 ? { ...slot, ssid: ' HomeWifi ' } : slot);
         const currentSlots = initialSlots.map((slot) => slot.index === 0
             ? { ...slot, ssid: 'ReplacementWifi', label: 'Replacement' } : slot);
@@ -1054,7 +1044,7 @@ describe('settings route page', () => {
     it.each(['success', 'HTTP error', 'transport error'])(
         'keeps both completed deletions after an older saved-network read returns %s',
         async (outcome) => {
-            const oldRead = createDeferred();
+            const oldRead = Promise.withResolvers();
             let reads = 0;
             let statusReads = 0;
             const emptySlots = defaultSlots.map((slot) => ({ ...slot, ssid: '', label: '', configured: false }));
@@ -1093,8 +1083,8 @@ describe('settings route page', () => {
     );
 
     it('invalidates an old saved-network read before the next mutation finishes', async () => {
-        const oldRead = createDeferred();
-        const secondDelete = createDeferred();
+        const oldRead = Promise.withResolvers();
+        const secondDelete = Promise.withResolvers();
         let reads = 0;
         let deletes = 0;
         let statusReads = 0;
@@ -1137,7 +1127,7 @@ describe('settings route page', () => {
     });
 
     it('reconciles an earlier-started deletion that commits after a newer deletion', async () => {
-        const firstDelete = createDeferred();
+        const firstDelete = Promise.withResolvers();
         let reads = 0;
         let deletes = 0;
         const emptySlots = defaultSlots.map((slot) => ({ ...slot, ssid: '', label: '', configured: false }));
@@ -1169,7 +1159,7 @@ describe('settings route page', () => {
     });
 
     it('keeps the latest saved-network read error when an older success arrives, then recovers', async () => {
-        const oldRead = createDeferred();
+        const oldRead = Promise.withResolvers();
         let reads = 0;
         let statusReads = 0;
         const emptySlots = defaultSlots.map((slot) => ({ ...slot, ssid: '', label: '', configured: false }));
@@ -1213,7 +1203,7 @@ describe('settings route page', () => {
     it.each(['manual save', 'scan save', 'reorder', 'toggle'])(
         'protects the saved-network refresh from %s against a stale sibling read',
         async (operation) => {
-            const oldRead = createDeferred();
+            const oldRead = Promise.withResolvers();
             let reads = 0;
             let statusReads = 0;
             const initialIsOrder = operation === 'manual save';
@@ -1344,8 +1334,8 @@ describe('settings route page', () => {
     );
 
     it('keeps a changed slot protected when its catalog read is superseded by another slot write', async () => {
-        const firstRead = createDeferred();
-        const otherWrite = createDeferred();
+        const firstRead = Promise.withResolvers();
+        const otherWrite = Promise.withResolvers();
         const updatedSlots = defaultSlots.map((slot) => slot.index === 2
             ? { ...slot, ssid: 'First network', configured: true, hasPassword: true }
             : slot);
@@ -1451,8 +1441,8 @@ describe('settings route page', () => {
     });
 
     it('reconciles saved slots even when a later Test supersedes toggle status', async () => {
-        const oldCatalog = createDeferred();
-        const toggleStatus = createDeferred();
+        const oldCatalog = Promise.withResolvers();
+        const toggleStatus = Promise.withResolvers();
         const updatedSlots = defaultSlots.map((slot) => slot.index === 2
             ? { ...slot, ssid: 'First network', configured: true }
             : slot);
@@ -1498,7 +1488,7 @@ describe('settings route page', () => {
     });
 
     it('keeps restore blocked after a scan save closes while catalog readback is pending', async () => {
-        const catalog = createDeferred();
+        const catalog = Promise.withResolvers();
         let reads = 0;
         const fetchMock = installDefaultFetch([
             { method: 'GET', match: '/api/wifi/networks', respond: () =>
@@ -1529,7 +1519,7 @@ describe('settings route page', () => {
     });
 
     it('keeps a manual save newer than the initial saved-network load', async () => {
-        const initialRead = createDeferred();
+        const initialRead = Promise.withResolvers();
         let reads = 0;
         const fetchMock = installDefaultFetch([
             { method: 'GET', match: '/api/wifi/networks', respond: () => {
@@ -1620,7 +1610,7 @@ describe('settings route page', () => {
     it.each(['read', 'mutation'])(
         'does not continue saved-network work after navigation during a pending %s',
         async (pending) => {
-            const response = createDeferred();
+            const response = Promise.withResolvers();
             let reads = 0;
             const fetchMock = installDefaultFetch([
                 { method: 'GET', match: '/api/wifi/networks', respond: () => {
@@ -1705,7 +1695,7 @@ describe('settings route page', () => {
     it.each(wifiStatusMutationPaths.filter((operation) => operation !== 'restore'))(
         'reads status after Test when %s has an older status request pending',
         async (operation) => {
-            const testStatus = createDeferred();
+            const testStatus = Promise.withResolvers();
             const { fetchMock, oldStatus, state } = installWifiStatusMutationFetch(operation, {
                 pendingStatus: true
             });
@@ -1793,7 +1783,7 @@ describe('settings route page', () => {
 
     it('does not report the original network connected when its tested slot is replaced', async () => {
         vi.useFakeTimers();
-        const testRequest = createDeferred();
+        const testRequest = Promise.withResolvers();
         let savedSsid = 'HomeWifi';
         let testedSsid = null;
         let testStatusReads = 0;
@@ -1880,7 +1870,7 @@ describe('settings route page', () => {
     it.each(wifiStatusMutationPaths)(
         'does not launch WiFi status reconciliation when %s settles after unmount',
         async (operation) => {
-            const pendingMutation = createDeferred();
+            const pendingMutation = Promise.withResolvers();
             const { fetchMock, state } = installWifiStatusMutationFetch(operation, { pendingMutation });
             const { unmount } = render(Page);
             await screen.findByText(/Connected to HomeWifi • Slot 1/);
@@ -1898,7 +1888,7 @@ describe('settings route page', () => {
     it.each(Array.from({ length: 25 }, (_, gap) => gap))(
         'ignores obsolete Test success across status/mutation settlement gap %i',
         async (microtaskGap) => {
-            const pendingMutation = createDeferred();
+            const pendingMutation = Promise.withResolvers();
             const { oldStatus, state } = installWifiStatusMutationFetch('disconnect', {
                 pendingStatus: true,
                 pendingMutation
@@ -1925,9 +1915,9 @@ describe('settings route page', () => {
     it.each([0, 1, 24])(
         'waits for enable confirmation before admitting restore across settlement gap %i',
         async (microtaskGap) => {
-            const toggleStatus = createDeferred();
-            const oldNetworks = createDeferred();
-            const restore = createDeferred();
+            const toggleStatus = Promise.withResolvers();
+            const oldNetworks = Promise.withResolvers();
+            const restore = Promise.withResolvers();
             let statusReads = 0;
             let networkReads = 0;
             const fetchMock = installDefaultFetch([
@@ -1973,7 +1963,7 @@ describe('settings route page', () => {
     );
 
     it('refreshes WiFi status again when an earlier deletion commits after a later deletion', async () => {
-        const firstDeletion = createDeferred();
+        const firstDeletion = Promise.withResolvers();
         let deleteCalls = 0;
         let statusReads = 0;
         let activeNetworkDeleted = false;
@@ -2315,7 +2305,7 @@ describe('settings route page', () => {
 
     it.each(['acknowledged', 'lost'])('keeps a label-only draft from overwriting a reorder with %s reply', async (reply) => {
         let slots = defaultSlots;
-        const priorityAck = createDeferred();
+        const priorityAck = Promise.withResolvers();
         const calls = installDefaultFetch([
             { method: 'GET', match: '/api/wifi/networks', respond: () => jsonResponse({ slots }) },
             { method: 'POST', match: '/api/wifi/networks/priorities', respond: ({ init }) => {
@@ -2739,7 +2729,7 @@ describe('settings route page', () => {
     });
 
     it('does not publish a pre-mutation status when forced reconciliation fails', async () => {
-        const activeStatus = createDeferred();
+        const activeStatus = Promise.withResolvers();
         let statusCalls = 0;
         const fetchMock = installDefaultFetch([
             {
@@ -2777,7 +2767,7 @@ describe('settings route page', () => {
     });
 
     it('queues a fresh status read behind an older in-flight request', async () => {
-        const staleStatus = createDeferred();
+        const staleStatus = Promise.withResolvers();
         let statusCalls = 0;
         const fetchMock = installDefaultFetch([
             {
@@ -2921,7 +2911,7 @@ describe('settings route page', () => {
     });
 
     it('disables the WiFi toggle while one mutation is pending', async () => {
-        const enableResponse = createDeferred();
+        const enableResponse = Promise.withResolvers();
         const fetchMock = installDefaultFetch([
             {
                 method: 'GET',
@@ -2960,7 +2950,7 @@ describe('settings route page', () => {
     });
 
     it('does not reconcile a deferred toggle after unmount', async () => {
-        const enableResponse = createDeferred();
+        const enableResponse = Promise.withResolvers();
         const fetchMock = installDefaultFetch([
             {
                 method: 'GET',
@@ -3005,7 +2995,7 @@ describe('settings route page', () => {
     });
 
     it('does not launch a queued status reconciliation after unmount', async () => {
-        const activeStatus = createDeferred();
+        const activeStatus = Promise.withResolvers();
         let statusCalls = 0;
         const fetchMock = installDefaultFetch([
             {
@@ -3045,7 +3035,7 @@ describe('settings route page', () => {
     });
 
     it('uses native saved-network cancellation without abandoning a pending save', async () => {
-        const pending = createDeferred();
+        const pending = Promise.withResolvers();
         const fetchMock = installDefaultFetch([{
             method: 'POST', match: '/api/wifi/networks', respond: () => pending.promise
         }]);
@@ -3068,7 +3058,7 @@ describe('settings route page', () => {
     });
 
     it('cancels the native WiFi loading dialog without reopening when the chunk arrives', async () => {
-        const deferred = createDeferred();
+        const deferred = Promise.withResolvers();
         vi.spyOn(settingsLazyComponents, 'loadSettingsWifiModal').mockReturnValue(deferred.promise);
         installDefaultFetch();
         const view = render(Page);
@@ -3084,7 +3074,7 @@ describe('settings route page', () => {
     });
 
     it('lazy-loads the WiFi scan modal on first open and reuses it after closing', async () => {
-        const deferred = createDeferred();
+        const deferred = Promise.withResolvers();
         const wifiModalLoader = vi
             .spyOn(settingsLazyComponents, 'loadSettingsWifiModal')
             .mockReturnValue(deferred.promise);
@@ -3119,7 +3109,7 @@ describe('settings route page', () => {
 
     it('does not poll before the scan POST settles', async () => {
         vi.useFakeTimers();
-        const scanPost = createDeferred();
+        const scanPost = Promise.withResolvers();
         let getCalls = 0;
         installDefaultFetch([
             {
@@ -3161,8 +3151,8 @@ describe('settings route page', () => {
     it('ignores a stale scan response and polls the reopened scan', async () => {
         vi.useFakeTimers();
         let postCalls = 0;
-        const reopenedPost = createDeferred();
-        const staleGet = createDeferred();
+        const reopenedPost = Promise.withResolvers();
+        const staleGet = Promise.withResolvers();
         let getCalls = 0;
         installDefaultFetch([
             {
@@ -3375,8 +3365,8 @@ describe('settings route page', () => {
     it.each(['POST', 'readback'])(
         'locks settings controls during the pending %s without blocking WiFi editing',
         async (phase) => {
-            const saveResponse = createDeferred();
-            const readbackResponse = createDeferred();
+            const saveResponse = Promise.withResolvers();
+            const readbackResponse = Promise.withResolvers();
             let settingsReads = 0;
             const fetchMock = installDefaultFetch([
                 {
@@ -3565,7 +3555,7 @@ describe('settings route page', () => {
     });
 
     it.each(['save', 'restore'])('refreshes remaining device-settings consumers after leaving during %s', async (write) => {
-        const reply = createDeferred();
+        const reply = Promise.withResolvers();
         const endpoint = write === 'save' ? '/api/device/settings' : '/api/settings/restore';
         const fetchMock = installDefaultFetch([
             { method: 'POST', match: endpoint, respond: () => reply.promise }
@@ -3664,8 +3654,8 @@ describe('settings route page', () => {
     });
 
     it('locks the backup picker during restore, keeps a rejected selection, and clears it after success', async () => {
-        const rejected = createDeferred();
-        const accepted = createDeferred();
+        const rejected = Promise.withResolvers();
+        const accepted = Promise.withResolvers();
         const replies = [rejected.promise, accepted.promise];
         const fetchMock = installDefaultFetch([{
             method: 'POST', match: '/api/settings/restore', respond: () => replies.shift()
@@ -3812,8 +3802,8 @@ describe('settings route page', () => {
     );
 
     it('locks stale settings through the restore request and authoritative readback', async () => {
-        const restoreResponse = createDeferred();
-        const settingsResponse = createDeferred();
+        const restoreResponse = Promise.withResolvers();
+        const settingsResponse = Promise.withResolvers();
         let reads = 0;
         const fetchMock = installDefaultFetch([
             { method: 'GET', match: '/api/device/settings', respond: () => {
@@ -3863,8 +3853,8 @@ describe('settings route page', () => {
         'invalid label', 'invalid priority', 'missing credential status'])(
         'retires saved-network authority across restore %s and recovers through fresh readback',
         async (scenario) => {
-            const restoreResponse = createDeferred();
-            const networkResponse = createDeferred();
+            const restoreResponse = Promise.withResolvers();
+            const networkResponse = Promise.withResolvers();
             const restoredSlots = defaultSlots.map((slot) => slot.index === 0
                 ? { ...slot, ssid: 'RestoredWifi', label: 'Restored network' } : slot);
             let restored = false;
@@ -3940,7 +3930,7 @@ describe('settings route page', () => {
 
     it.each(['manual save', 'scan save', 'delete', 'reorder', 'test'])(
         'does not let restore overtake an already submitted WiFi %s', async (operation) => {
-            const pending = createDeferred();
+            const pending = Promise.withResolvers();
             const path = {
                 'manual save': '/api/wifi/networks', 'scan save': '/api/wifi/networks',
                 delete: '/api/wifi/networks/delete', reorder: '/api/wifi/networks/priorities',
@@ -3978,7 +3968,7 @@ describe('settings route page', () => {
     );
 
     it.each(['editor', 'scan'])('retires the old WiFi %s draft when restore begins', async (draft) => {
-        const scan = createDeferred();
+        const scan = Promise.withResolvers();
         let restored = false;
         const fetchMock = installDefaultFetch([
             { method: 'POST', match: '/api/wifi/scan', respond: () => scan.promise },
@@ -4020,8 +4010,8 @@ describe('settings route page', () => {
     });
 
     it('does not let a startup network read during restore clear required post-restore readback', async () => {
-        const initialStatus = createDeferred();
-        const restore = createDeferred();
+        const initialStatus = Promise.withResolvers();
+        const restore = Promise.withResolvers();
         let statusReads = 0;
         let networkReads = 0;
         installDefaultFetch([
@@ -4050,8 +4040,8 @@ describe('settings route page', () => {
     });
 
     it('does not claim a complete reload when a late startup read supersedes restore readback', async () => {
-        const initialStatus = createDeferred();
-        const restoreNetworks = createDeferred();
+        const initialStatus = Promise.withResolvers();
+        const restoreNetworks = Promise.withResolvers();
         let statusReads = 0;
         let networkReads = 0;
         installDefaultFetch([

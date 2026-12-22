@@ -18,12 +18,6 @@ function response(data, ok = true) {
     return { ok, status: ok ? 200 : 503, json: async () => data };
 }
 
-function deferred() {
-    let resolve;
-    const promise = new Promise((done) => { resolve = done; });
-    return { promise, resolve };
-}
-
 afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -66,7 +60,7 @@ describe('owner-visible recovery observations', () => {
     });
 
     it('discards a response from before a mutation and refreshes when it settles', async () => {
-        const old = deferred();
+        const old = Promise.withResolvers();
         const fetch = vi.fn()
             .mockImplementationOnce(() => old.promise)
             .mockResolvedValue(response(status({ backup_queued: true })));
@@ -105,7 +99,7 @@ describe('owner-visible recovery observations', () => {
 
     it('does not restart polling or accept a response after unmount', async () => {
         vi.useFakeTimers();
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         const fetch = vi.fn(() => pending.promise);
         vi.stubGlobal('fetch', fetch);
         const view = render(SettingsBackupCard);

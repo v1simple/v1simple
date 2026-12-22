@@ -107,30 +107,6 @@
         }
       ]
     },
-    "backup_routes": {
-      "GET /api/settings/backup": [
-        {
-          "body": {
-            "_type": "v1simple_backup",
-            "profiles": [],
-            "snapshotMs": 4242,
-            "version": 1
-          },
-          "contentType": "application/json",
-          "status": 200
-        }
-      ],
-      "POST /api/settings/backup-now": [
-        {
-          "body": {
-            "message": "Backup written to SD",
-            "success": true
-          },
-          "contentType": "application/json",
-          "status": 200
-        }
-      ]
-    },
     "display_colors_success": {
       "GET /api/display/settings": [
         {
@@ -857,51 +833,6 @@
         {
           "body": {
             "message": "WiFi client enabled",
-            "success": true
-          },
-          "contentType": "application/json",
-          "status": 200
-        }
-      ]
-    },
-    "wifi_network_mutations": {
-      "POST /api/wifi/disconnect": [
-        {
-          "body": {
-            "message": "Disconnected",
-            "success": true
-          },
-          "contentType": "application/json",
-          "status": 200
-        }
-      ],
-      "POST /api/wifi/networks": [
-        {
-          "body": {
-            "index": 1,
-            "message": "WiFi network saved",
-            "success": true
-          },
-          "contentType": "application/json",
-          "status": 200
-        }
-      ],
-      "POST /api/wifi/networks/delete": [
-        {
-          "body": {
-            "index": 1,
-            "message": "WiFi network deleted",
-            "success": true
-          },
-          "contentType": "application/json",
-          "status": 200
-        }
-      ],
-      "POST /api/wifi/networks/test": [
-        {
-          "body": {
-            "index": 1,
-            "message": "Connecting...",
             "success": true
           },
           "contentType": "application/json",

@@ -358,12 +358,6 @@ class WiFiManager {
     WifiV1ProfileApiService::Runtime makeV1ProfileRuntime();
     WifiV1DevicesApiService::Runtime makeV1DevicesRuntime();
     BackupApiService::BackupRuntime makeBackupRuntime();
-
-    // API endpoints
-    void handleNotFound();
-
-    // LittleFS file serving (new UI)
-    bool serveLittleFSFile(const char* path, const char* contentType);
 };
 
 #endif // WIFI_MANAGER_H

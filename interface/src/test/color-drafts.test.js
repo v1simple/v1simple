@@ -8,12 +8,6 @@ import AutoPush from '../routes/autopush/+page.svelte';
 import ColorControl from '../lib/components/ColorControl.svelte';
 import { installFixtureFetchMock, jsonResponse } from './fetch-mock.js';
 
-function deferred() {
-    let resolve;
-    const promise = new Promise((finish) => { resolve = finish; });
-    return { promise, resolve };
-}
-
 async function finish(request, response) {
     await act(async () => { request.resolve(response); await request.promise; });
     await act();
@@ -38,8 +32,8 @@ describe('raw color drafts during canonical readback', () => {
     it.each([
         ['save', '001F'], ['reset', '001F'], ['save', '#00'], ['reset', '#00']
     ])('preserves Display %s draft %s through a delayed GET and saves it only on a later submission', async (action, rawDraft) => {
-        const post = deferred();
-        const readback = deferred();
+        const post = Promise.withResolvers();
+        const readback = Promise.withResolvers();
         const posts = [];
         let reads = 0;
         let canonical = { ...cloneDefaultColors(), bar1: 0xf800, brightness: 99 };
@@ -97,8 +91,8 @@ describe('raw color drafts during canonical readback', () => {
     });
 
     it.each(['001F', '#00'])('preserves Auto-Push raw draft %s after a slot save and readback', async (rawDraft) => {
-        const post = deferred();
-        const readback = deferred();
+        const post = Promise.withResolvers();
+        const readback = Promise.withResolvers();
         const stored = slotCatalog();
         const posts = [];
         let reads = 0;

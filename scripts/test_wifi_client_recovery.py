@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from native_fixture import between, cxx
+from native_fixture import between, cxx, function
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,9 +64,8 @@ def build_and_run(build: Path) -> None:
     owner += between(lifecycle,
                      "    if (setupModeState_ == SETUP_MODE_AP_ON && !activeApSettingsCurrent()) {\n        stopSetupMode(false, \"ap_settings_unavailable\");\n        return;",
                      "    // Graceful shutdown runs as a staged sequence")
-    owner += between(lifecycle,
-                     "    // Continue serving HTTP while STA remains online even after AP is retired.",
-                     "// ============================================================================\n// API Endpoints")
+    process = function(lifecycle, "void WiFiManager::process()")
+    owner += process[process.index("    if (isWifiServiceActive()) {"):]
     (build / "owner.cpp").write_text(owner, encoding="utf-8")
 
     # Preserve the slot policy's relative ../../settings_types.h include. The scan

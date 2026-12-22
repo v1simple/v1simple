@@ -1,4 +1,25 @@
 import { pendingSettingsSave, trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
+import { fetchJsonWithTimeout, fetchWithTimeout } from '#lib/utils/poll.js';
+
+export function createJsonConfig(name, url, validateAndApply) {
+    return createImmediateConfig({
+        name,
+        validateAndApply,
+        async read() {
+            const response = await fetchJsonWithTimeout(url);
+            if (!response.ok) throw new Error(`${name} config request failed with status ${response.status}`);
+            return response.data;
+        },
+        async write(fields) {
+            const response = await fetchWithTimeout(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(fields)
+            });
+            return response.ok;
+        }
+    });
+}
 
 // Each page owns its values and validation. Each instance owns one immediate
 // write followed by authoritative readback, including ambiguous write results.

@@ -1,16 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createImmediateConfig } from './immediateConfig.svelte.js';
 
-function deferred() {
-    let resolve;
-    const promise = new Promise(done => { resolve = done; });
-    return { promise, resolve };
-}
-
 describe('immediate configuration publication', () => {
     it('captures the admitted fields and rejects competing intent through readback', async () => {
-        const writeResult = deferred();
-        const readback = deferred();
+        const writeResult = Promise.withResolvers();
+        const readback = Promise.withResolvers();
         const read = vi.fn().mockResolvedValueOnce({ enabled: false }).mockReturnValueOnce(readback.promise);
         let submitted;
         const write = vi.fn(fields => { submitted = fields; return writeResult.promise; });
@@ -39,7 +33,7 @@ describe('immediate configuration publication', () => {
     });
 
     it('never applies a read after the instance is retired', async () => {
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         const apply = vi.fn();
         const read = vi.fn(() => pending.promise);
         const write = vi.fn();
@@ -58,7 +52,7 @@ describe('immediate configuration publication', () => {
     });
 
     it('finishes an admitted freshness request after retirement without publishing or success text', async () => {
-        const pending = deferred();
+        const pending = Promise.withResolvers();
         const read = vi.fn().mockResolvedValue({ enabled: false });
         const apply = vi.fn();
         const config = createImmediateConfig({ name: 'Example', read,

@@ -11,8 +11,6 @@ struct Asset {
     size_t size;
 };
 
-// The current firmware owns these URLs even when a requested old asset is absent.
-bool isManagedPath(const char* path);
 const Asset* find(const char* path);
 const char* fingerprint();
 

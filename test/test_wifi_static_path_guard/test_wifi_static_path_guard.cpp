@@ -34,46 +34,62 @@ void test_safe_path_rejects_backslashes_anywhere() {
 }
 
 void test_html_allowlist_accepts_every_page_path() {
-    static constexpr const char* kPagePaths[] = {
-        "/",         "/index.html",    "/alp",      "/alp.html",      "/audio",   "/audio.html",
-        "/autopush", "/autopush.html", "/colors",   "/colors.html",   "/devices", "/devices.html",
-        "/gps",      "/gps.html",      "/obd",      "/obd.html",
-        "/profiles", "/profiles.html", "/settings", "/settings.html",
-        "/first-use", "/first-use.html",
+    static constexpr const char* pages[][2] = {
+        {"/", "/index.html"}, {"/alp", "/alp.html"}, {"/audio", "/audio.html"},
+        {"/autopush", "/autopush.html"}, {"/colors", "/colors.html"}, {"/devices", "/devices.html"},
+        {"/gps", "/gps.html"}, {"/obd", "/obd.html"}, {"/profiles", "/profiles.html"},
+        {"/settings", "/settings.html"}, {"/first-use", "/first-use.html"},
     };
-
-    for (const char* path : kPagePaths) {
-        TEST_ASSERT_TRUE_MESSAGE(WifiStaticPathGuard::isHtmlPagePath(path), path);
-        TEST_ASSERT_TRUE_MESSAGE(WifiStaticPathGuard::isAllowedServedPath(path), path);
+    for (const auto& page : pages) {
+        for (const char* path : page) {
+            const auto file = WifiStaticPathGuard::resolve(path);
+            TEST_ASSERT_TRUE_MESSAGE(file.has_value(), path);
+            TEST_ASSERT_EQUAL_STRING(page[1], file->path);
+            TEST_ASSERT_EQUAL_STRING("text/html", file->contentType);
+            TEST_ASSERT_FALSE(file->audio);
+        }
     }
 }
 
 void test_first_use_page_does_not_open_other_paths() {
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/dev"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/dev.html"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/undeclared.html"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/first-use/settings.json"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/first-use.json"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/first-use.html.bak"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/first-use/../settings.json"));
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/dev").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/dev.html").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/undeclared.html").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/first-use/settings.json").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/first-use.json").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/first-use.html.bak").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/first-use/../settings.json").has_value());
 }
 
 void test_app_assets_are_served() {
-    TEST_ASSERT_TRUE(WifiStaticPathGuard::isAllowedServedPath("/_app/env.js"));
-    TEST_ASSERT_TRUE(WifiStaticPathGuard::isAllowedServedPath("/_app/version.json"));
-    TEST_ASSERT_TRUE(WifiStaticPathGuard::isAllowedServedPath("/_app/immutable/chunks/app.js"));
+    const char* paths[][2] = {
+        {"/_app/env.js", "application/javascript"}, {"/_app/version.json", "application/json"},
+        {"/_app/immutable/chunks/app.js", "application/javascript"}, {"/_app/immutable/app.css", "text/css"},
+        {"/_app/immutable/font.woff2", "application/octet-stream"}
+    };
+    for (const auto& path : paths) {
+        const auto file = WifiStaticPathGuard::resolve(path[0]);
+        TEST_ASSERT_TRUE_MESSAGE(file.has_value(), path[0]);
+        TEST_ASSERT_EQUAL_STRING(path[0], file->path);
+        TEST_ASSERT_EQUAL_STRING(path[1], file->contentType);
+        TEST_ASSERT_FALSE(file->audio);
+    }
 }
 
 void test_single_file_audio_and_branding_assets_are_served() {
-    TEST_ASSERT_TRUE(WifiStaticPathGuard::isAllowedServedPath("/audio/x.mul"));
-    TEST_ASSERT_TRUE(WifiStaticPathGuard::isAllowedServedPath("/branding/x.png"));
+    const auto audio = WifiStaticPathGuard::resolve("/audio/x.mul");
+    TEST_ASSERT_TRUE(audio.has_value() && audio->audio);
+    TEST_ASSERT_EQUAL_STRING("application/octet-stream", audio->contentType);
+    const auto image = WifiStaticPathGuard::resolve("/branding/x.png");
+    TEST_ASSERT_TRUE(image.has_value() && !image->audio);
+    TEST_ASSERT_EQUAL_STRING("image/png", image->contentType);
 }
 
 void test_single_file_assets_reject_nested_paths_and_wrong_suffixes() {
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/audio/sub/x.mul"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/branding/sub/x.png"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/audio/x.png"));
-    TEST_ASSERT_FALSE(WifiStaticPathGuard::isAllowedServedPath("/branding/x.jpg"));
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/audio/sub/x.mul").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/branding/sub/x.png").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/audio/x.png").has_value());
+    TEST_ASSERT_FALSE(WifiStaticPathGuard::resolve("/branding/x.jpg").has_value());
 }
 
 int main() {

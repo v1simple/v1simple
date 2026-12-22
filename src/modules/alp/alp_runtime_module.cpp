@@ -329,14 +329,9 @@ AlpStatus AlpRuntimeModule::snapshot() const {
     return s;
 }
 
-void AlpRuntimeModule::updateCurrentEvent(uint32_t nowMs) {
+bool AlpRuntimeModule::syncCurrentEvent(uint32_t nowMs) {
     AlpLaserEvent next;
-    // Targeted (01) / idle (00) oscillation can enter TEARDOWN mid-engagement.
-    // Retain an identified gun through that gap until session close. Unknown
-    // teardown stays hidden so a transient cannot paint the full 5-second tail.
-    const bool teardownDisplayable = (state_ == AlpState::TEARDOWN) && (session_.gun != AlpGunType::UNKNOWN);
-    next.active = session_.active && !session_.isWarmUp &&
-                  (state_ == AlpState::ALERT_ACTIVE || state_ == AlpState::NOISE_WINDOW || teardownDisplayable);
+    next.active = hasLaserEvent();
     next.gun = next.active ? session_.gun : AlpGunType::UNKNOWN;
     next.direction = next.active ? session_.direction : AlpLaserDirection::UNKNOWN;
     next.lidActive = (lastHbByte1_ == 0x04);
@@ -348,14 +343,19 @@ void AlpRuntimeModule::updateCurrentEvent(uint32_t nowMs) {
         next.openedAtMs = nowMs;
         next.closedAtMs = 0;
     }
-    if (!next.active && currentEvent_.active) {
-        next.closedAtMs = nowMs;
-    }
-
     const bool ended = currentEvent_.active && !next.active;
-    retainEndedEvent(next, nowMs);
+    if (ended) {
+        next.closedAtMs = nowMs;
+        endedEvent_ = currentEvent_;
+        endedEvent_.closedAtMs = nowMs;
+        ++endedEventRevision_;
+    }
     currentEvent_ = next;
-    if (ended && endObserver_) endObserver_(nowMs, endObserverContext_);
+    return ended;
+}
+
+void AlpRuntimeModule::updateCurrentEvent(uint32_t nowMs) {
+    if (syncCurrentEvent(nowMs) && endObserver_) endObserver_(nowMs, endObserverContext_);
 }
 
 void AlpRuntimeModule::publishDisplayEdge() {

@@ -15,11 +15,6 @@ const resources = [
     { name: 'OBD', Page: Obd, url: '/api/obd/config', enabled: 'enabled', label: /Enable OBD/i, data: obd },
     { name: 'ALP', Page: Alp, url: '/api/device/settings', enabled: 'alpEnabled', label: /Enable ALP listener/i, data: alp }
 ];
-const deferred = () => {
-    let resolve;
-    const promise = new Promise(done => { resolve = done; });
-    return { promise, resolve };
-};
 async function settle(pending, response) {
     await act(async () => { pending.resolve(response); await pending.promise; });
     await act();
@@ -101,7 +96,7 @@ for (const resource of resources) {
         }
 
         it('blocks another write through the complete pending readback', async () => {
-            const pending = deferred();
+            const pending = Promise.withResolvers();
             let reads = 0;
             const fetchMock = install(resource, () => ++reads === 1 ? jsonResponse(resource.data) : pending.promise);
             render(resource.Page);
@@ -117,7 +112,7 @@ for (const resource of resources) {
         });
 
         it('does not let a retired initial read replace the remounted page', async () => {
-            const pending = deferred();
+            const pending = Promise.withResolvers();
             let reads = 0;
             install(resource, () => ++reads === 1 ? pending.promise : jsonResponse(resource.data));
             const first = render(resource.Page);
@@ -131,7 +126,7 @@ for (const resource of resources) {
         });
 
         it('loads the committed value when returning before an earlier save completes', async () => {
-            const pending = deferred();
+            const pending = Promise.withResolvers();
             let enabled = false;
             const fetchMock = install(resource,
                 () => jsonResponse({ ...resource.data, [resource.enabled]: enabled }),
@@ -151,7 +146,7 @@ for (const resource of resources) {
         });
 
         it('finishes admitted readback after navigation within the existing reader lifetime', async () => {
-            const pending = deferred();
+            const pending = Promise.withResolvers();
             let reads = 0;
             const fetchMock = install(resource, () => { reads++; return jsonResponse(resource.data); }, () => pending.promise);
             const view = render(resource.Page);
@@ -181,7 +176,7 @@ it('keeps independent resources editable when the OBD first read fails', async (
 });
 
 it('invalidates an admitted ALP write after navigation when another consumer remains', async () => {
-    const pending = deferred();
+    const pending = Promise.withResolvers();
     let reads = 0;
     const fetchMock = install(resources[2], () => { reads++; return jsonResponse(alp); }, () => pending.promise);
     const release = retainDeviceSettings();

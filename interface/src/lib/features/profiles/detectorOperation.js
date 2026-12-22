@@ -40,7 +40,7 @@ const COMPONENT_REASONS = [
     'factory_user_defaults_mismatch', 'factory_reset_write_failed', 'proxy_owns_detector', 'operation_timeout'
 ];
 
-export function validDetectorOperationId(value) {
+function validDetectorOperationId(value) {
     return Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff;
 }
 

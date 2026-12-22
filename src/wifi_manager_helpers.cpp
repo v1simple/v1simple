@@ -67,11 +67,11 @@ void sendStaticCacheHeaders(WebServer& server_, bool gzip, bool immutableCache, 
     server_.sendHeader("Expires", "0");
 }
 
-bool streamOpenFile(WebServer& server_, File& file, const char* path, const char* contentType, size_t fileSize,
-                    bool gzip, bool immutableCache, const String& etag) {
+bool streamAudioFile(WebServer& server_, File& file, const char* path, const char* contentType, bool gzip) {
+    const size_t fileSize = file.size();
     constexpr size_t kStreamChunkBytes = 256;
     server_.setContentLength(fileSize);
-    sendStaticCacheHeaders(server_, gzip, immutableCache, etag);
+    sendStaticCacheHeaders(server_, gzip, false, String());
     server_.send(200, contentType, "");
 
     auto client = server_.client();
@@ -128,14 +128,13 @@ bool streamEmbeddedAsset(WebServer& server_, const EmbeddedWebAssets::Asset& ass
 
 } // namespace
 
-bool serveLittleFSFileHelper(WebServer& server_, const char* path, const char* contentType) {
-    if (!WifiStaticPathGuard::isAllowedServedPath(path)) {
-        return false;
-    }
+bool serveStaticFile(WebServer& server_, const WifiStaticPathGuard::StaticFile& assetFile) {
+    const char* path = assetFile.path;
+    const char* contentType = assetFile.contentType;
     const bool clientAcceptsGzip = acceptsGzip(server_.header("Accept-Encoding"));
     const bool immutableCache = isImmutableWebAsset(path);
 
-    if (EmbeddedWebAssets::isManagedPath(path)) {
+    if (!assetFile.audio) {
         const EmbeddedWebAssets::Asset* asset = nullptr;
         bool gzip = false;
         if (clientAcceptsGzip) {
@@ -159,34 +158,17 @@ bool serveLittleFSFileHelper(WebServer& server_, const char* path, const char* c
         return true;
     }
 
+    File file;
     if (clientAcceptsGzip) {
-        String gzPath = String(path) + ".gz";
-        if (LittleFS.exists(gzPath.c_str())) {
-            File file = LittleFS.open(gzPath.c_str(), "r");
-            if (file) {
-                size_t fileSize = file.size();
-                const bool streamOk =
-                    streamOpenFile(server_, file, path, contentType, fileSize, true, false, String());
-                file.close();
-                if (!streamOk) {
-                    server_.send(500, "text/plain", "Stream error");
-                    return true;
-                }
-                return true;
-            }
-        }
+        const String gzPath = String(path) + ".gz";
+        if (LittleFS.exists(gzPath.c_str())) file = LittleFS.open(gzPath.c_str(), "r");
     }
+    const bool gzip = static_cast<bool>(file);
+    if (!file) file = LittleFS.open(path, "r");
+    if (!file) return false;
 
-    File file = LittleFS.open(path, "r");
-    if (!file) {
-        return false;
-    }
-    size_t fileSize = file.size();
-    const bool streamOk = streamOpenFile(server_, file, path, contentType, fileSize, false, false, String());
+    const bool streamOk = streamAudioFile(server_, file, path, contentType, gzip);
     file.close();
-    if (!streamOk) {
-        server_.send(500, "text/plain", "Stream error");
-        return true;
-    }
+    if (!streamOk) server_.send(500, "text/plain", "Stream error");
     return true;
 }

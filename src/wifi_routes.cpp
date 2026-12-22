@@ -148,61 +148,36 @@ bool WiFiManager::setupWebServer() {
         });
     };
 
-    // Serve the firmware's UI assets from the _app directory.
-    server_.on("/_app/env.js", HTTP_GET, [this]() {
-        if (!serveLittleFSFile("/_app/env.js", "application/javascript")) {
-            server_.send(404, "text/plain", "Not found");
-        }
-    });
-    server_.on("/_app/version.json", HTTP_GET, [this]() {
-        if (!serveLittleFSFile("/_app/version.json", "application/json")) {
-            server_.send(404, "text/plain", "Not found");
-        }
-    });
-
-    // Root serves /index.html (Svelte app)
-    server_.on("/", HTTP_GET, [this]() {
-        markUiActivity(); // Track UI activity
-        if (serveLittleFSFile("/index.html", "text/html")) {
-            return;
-        }
-        Serial.println("[HTTP] 500 / -> embedded web UI missing");
-        server_.send(500, "application/json",
-                     "{\"success\":false,\"error\":\"Web UI not found. Please reinstall the firmware update.\"}");
-    });
-
-    // Catch-all for the firmware's _app/immutable/* files.
-    server_.onNotFound([this]() {
-        markUiActivity(); // Track UI activity
-        String uri = server_.uri();
-
-        if (!WifiStaticPathGuard::isAllowedServedPath(uri.c_str())) {
-            if (!WifiStaticPathGuard::isSafe(uri.c_str())) {
-                Serial.printf("[HTTP] REJECT unsafe path %s\n", uri.c_str());
-            } else {
-                Serial.printf("[HTTP] REJECT unlisted static path %s\n", uri.c_str());
-            }
+    const auto serve = [this](const char* uri, bool rootRequest = false) {
+        const auto file = WifiStaticPathGuard::resolve(uri);
+        if (!file) {
+            Serial.printf("[HTTP] REJECT %s %s\n",
+                          WifiStaticPathGuard::isSafe(uri) ? "unlisted static path" : "unsafe path", uri);
             server_.send(404, "application/json", "{\"success\":false,\"error\":\"Not found\"}");
             return;
         }
-
-        // Serve _app files from firmware.
-        if (uri.startsWith("/_app/")) {
-            String contentType = "application/octet-stream";
-            if (uri.endsWith(".js"))
-                contentType = "application/javascript";
-            else if (uri.endsWith(".css"))
-                contentType = "text/css";
-            else if (uri.endsWith(".json"))
-                contentType = "application/json";
-
-            if (serveLittleFSFile(uri.c_str(), contentType.c_str())) {
-                return;
-            }
+        {
+            const auto localControls = server_.pollReadOnlyDownload(maintenanceBootMode_);
+            if (serveStaticFile(server_, *file)) return;
         }
+        if (rootRequest) {
+            Serial.println("[HTTP] 500 / -> embedded web UI missing");
+            server_.send(500, "application/json",
+                         "{\"success\":false,\"error\":\"Web UI not found. Please reinstall the firmware update.\"}");
+        } else {
+            server_.send(404, "text/plain", "Not found");
+        }
+    };
 
-        // Fall through to original not found handler
-        handleNotFound();
+    server_.on("/_app/env.js", HTTP_GET, [serve]() { serve("/_app/env.js"); });
+    server_.on("/_app/version.json", HTTP_GET, [serve]() { serve("/_app/version.json"); });
+    server_.on("/", HTTP_GET, [this, serve]() {
+        markUiActivity();
+        serve("/", true);
+    });
+    server_.onNotFound([this, serve]() {
+        markUiActivity();
+        serve(server_.uri().c_str());
     });
 
     // Device API routes.

@@ -26,19 +26,6 @@ bool hasNestedPathAfterPrefix(const char* path, const char* prefix) {
     return std::strchr(rest, '/') != nullptr;
 }
 
-bool equalsAny(const char* path, const char* const* allowed, size_t count) {
-    if (path == nullptr) {
-        return false;
-    }
-
-    for (size_t i = 0; i < count; ++i) {
-        if (std::strcmp(path, allowed[i]) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool isAllowedSingleFileAsset(const char* path, const char* prefix, const char* suffix) {
     return startsWith(path, prefix) && !hasNestedPathAfterPrefix(path, prefix) && endsWith(path, suffix);
 }
@@ -72,35 +59,33 @@ bool isSafe(const char* path) {
     return true;
 }
 
-bool isHtmlPagePath(const char* path) {
-    static constexpr const char* pagePaths[] = {
-#define WEB_PRODUCT_PAGE(stem, alias, html) alias, html,
+std::optional<StaticFile> resolve(const char* uri) {
+    if (!isSafe(uri)) return std::nullopt;
+
+    static constexpr struct Page {
+        const char* alias;
+        const char* html;
+    } pages[] = {
+#define WEB_PRODUCT_PAGE(stem, alias, html) {alias, html},
 #include "web_product_pages.def"
 #undef WEB_PRODUCT_PAGE
     };
-
-    return isSafe(path) && equalsAny(path, pagePaths, sizeof(pagePaths) / sizeof(pagePaths[0]));
-}
-
-bool isAllowedServedPath(const char* path) {
-    if (!isSafe(path)) {
-        return false;
+    for (const Page& page : pages) {
+        if (std::strcmp(uri, page.alias) == 0 || std::strcmp(uri, page.html) == 0) {
+            return StaticFile{page.html, "text/html"};
+        }
     }
 
-    if (isHtmlPagePath(path)) {
-        return true;
+    if (std::strcmp(uri, "/_app/env.js") == 0 || std::strcmp(uri, "/_app/version.json") == 0 ||
+        startsWith(uri, "/_app/immutable/")) {
+        if (endsWith(uri, ".js")) return StaticFile{uri, "application/javascript"};
+        if (endsWith(uri, ".css")) return StaticFile{uri, "text/css"};
+        if (endsWith(uri, ".json")) return StaticFile{uri, "application/json"};
+        return StaticFile{uri, "application/octet-stream"};
     }
-
-    if (std::strcmp(path, "/_app/env.js") == 0 || std::strcmp(path, "/_app/version.json") == 0 ||
-        startsWith(path, "/_app/immutable/")) {
-        return true;
-    }
-
-    if (isAllowedSingleFileAsset(path, "/audio/", ".mul") || isAllowedSingleFileAsset(path, "/branding/", ".png")) {
-        return true;
-    }
-
-    return false;
+    if (isAllowedSingleFileAsset(uri, "/branding/", ".png")) return StaticFile{uri, "image/png"};
+    if (isAllowedSingleFileAsset(uri, "/audio/", ".mul")) return StaticFile{uri, "application/octet-stream", true};
+    return std::nullopt;
 }
 
 } // namespace WifiStaticPathGuard

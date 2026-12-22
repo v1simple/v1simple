@@ -35,8 +35,7 @@ function terminalStatus(kind = 'apply_profile', state = 'succeeded') {
 }
 
 function deferredResponse() {
-    let resolve;
-    const promise = new Promise((finish) => { resolve = finish; });
+    const { promise, resolve } = Promise.withResolvers();
     return { promise, async finish(response) {
         await act(async () => { resolve(response); await promise; });
         await act();

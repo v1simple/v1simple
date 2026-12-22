@@ -179,7 +179,7 @@ def production_sources(framework: Path, baseline: bool) -> dict[str, str]:
         "UPLOAD_WRITE": function(selected_parsing, "void WebServer::_uploadWriteByte("),
         "UPLOAD_ABORT": function(selected_parsing, "bool WebServer::_parseFormUploadAborted("),
         "FORM": function(selected_parsing, "bool WebServer::_parseForm("),
-        "STATIC": function((ROOT / "src/wifi_manager_helpers.cpp").read_text(), "bool streamOpenFile("),
+        "STATIC": function((ROOT / "src/wifi_manager_helpers.cpp").read_text(), "bool streamAudioFile("),
         "EMBEDDED_STATIC": function((ROOT / "src/wifi_manager_helpers.cpp").read_text(), "bool streamEmbeddedAsset("),
         "JSON_BUFFER": function(json, "template <typename ClientT, size_t kBufferSize = 512>"),
         "JSON": production_branch("inline void sendJsonStream("),
@@ -395,6 +395,7 @@ struct Receiver {
 struct File {
   std::string data;
   size_t at = 0;
+  size_t size() const { return data.size(); }
   bool available() const { return at < data.size(); }
   size_t read(uint8_t* out, size_t wanted) {
     const size_t n = std::min(data.size() - at, wanted);
@@ -589,8 +590,7 @@ int main() {
       if (owner == 0) {
         File file{std::string(32768, 'x')};
         expected = file.data;
-        check(streamOpenFile(server, file, "/asset.js", "application/javascript", file.data.size(),
-                             true, true, "etag"), "static stream must complete");
+        check(streamAudioFile(server, file, "/audio/alert.mul", "application/octet-stream", true), "static stream must complete");
       } else if (owner == 1 || owner == 2) {
         JsonDocument doc;
         doc["value"] = std::string(32768, 'x');
@@ -656,8 +656,7 @@ int main() {
       WebServer server(peer);
       if (owner == 0) {
         File file{std::string(8192, 'x')};
-        check(!streamOpenFile(server, file, "/asset.js", "application/javascript", file.data.size(),
-                              false, true, "etag"), "static stall must fail");
+        check(!streamAudioFile(server, file, "/audio/alert.mul", "application/octet-stream", false), "static stall must fail");
       } else if (owner == 1 || owner == 2) {
         JsonDocument doc;
         doc["value"] = std::string(8192, 'x');
@@ -894,9 +893,10 @@ static std::string bytes(const char* path) {
 static std::string body(const WebServer& server) {
   return std::string(server.lastBody.c_str(), server.lastBody.length());
 }
-static bool serve(WebServer& server, const char* path, const char* type = "application/javascript") {
+static bool serve(WebServer& server, const char* path) {
   const size_t before = LittleFS.accesses;
-  const bool result = serveLittleFSFileHelper(server, path, type);
+  const auto file = WifiStaticPathGuard::resolve(path);
+  const bool result = file && serveStaticFile(server, *file);
   check(LittleFS.accesses == before, "managed or rejected URL must never access LittleFS");
   return result;
 }
@@ -908,11 +908,17 @@ int main() {
                    {"/branding/mark.png", "old brand"}, {"/branding/old.png", "stale brand"},
                    {"/audio/alert.mul", "saved audio"}};
   // first-use.html intentionally has no filesystem copy: the firmware owns it.
+  for (const char* path : {"/", "/first-use"}) {
+    WebServer server;
+    check(serve(server, path), "page alias must resolve to firmware HTML");
+    check(body(server) == bytes(std::string(path) == "/" ? "/index.html" : "/first-use.html"),
+          "page alias must serve the corresponding HTML bytes");
+  }
   for (const char* path : {"/index.html", "/first-use.html"}) {
     for (const char* encoding : {"", "gzip"}) {
       WebServer server;
       server.setHeader("Accept-Encoding", encoding);
-      check(serve(server, path, "text/html"), "HTML must be available with or without gzip");
+      check(serve(server, path), "HTML must be available with or without gzip");
       check(body(server) == bytes(path), "current firmware HTML must override or work without filesystem HTML");
       check(server.lastContentType == "text/html", "HTML MIME type must remain exact");
       check(server.lastContentLength == bytes(path).size(), "HTML length must remain exact");
@@ -965,13 +971,13 @@ int main() {
   }
   for (const char* path : {"/branding/mark.png", "/_app/immutable/font.woff2"}) {
     WebServer server;
-    check(serve(server, path, "application/octet-stream"), "binary embedded asset must be served");
+    check(serve(server, path), "binary embedded asset must be served");
     check(body(server) == bytes(path), "binary assets must retain embedded NUL bytes");
   }
   {
     WebServer server;
     server.setClientMaxWriteSize(7);
-    check(serve(server, "/index.html", "text/html"), "short writes must finish the embedded response");
+    check(serve(server, "/index.html"), "short writes must finish the embedded response");
     check(body(server) == bytes("/index.html"), "short writes must not lose or duplicate bytes");
     check(server.clientWriteCalls() > 1, "short-write fixture must exercise repeated writes");
   }
@@ -979,21 +985,28 @@ int main() {
     WebServer server;
     server.setClientMaxWriteSize(31);
     server.setClientDisconnectAfterBytes(stop);
-    check(serve(server, "/index.html", "text/html"), "disconnected embedded request remains handled");
+    check(serve(server, "/index.html"), "disconnected embedded request remains handled");
     check(body(server) == bytes("/index.html").substr(0, stop), "disconnect must retain only actual progress");
     check(server.sendCount == 1, "stream failure must not append an error response after headers");
   }
   {
     WebServer server;
     server.setClientMaxWriteSize(0);
-    check(serve(server, "/index.html", "text/html"), "stalled embedded request remains handled");
+    check(serve(server, "/index.html"), "stalled embedded request remains handled");
     check(server.sendCount == 1 && server.lastBody.length() == 0, "stalled writes must stop without a second response");
   }
   {
     WebServer server;
     const size_t before = LittleFS.accesses;
-    check(serveLittleFSFileHelper(server, "/audio/alert.mul", "application/octet-stream"), "audio must retain filesystem serving");
+    const auto audio = WifiStaticPathGuard::resolve("/audio/alert.mul");
+    check(audio && serveStaticFile(server, *audio), "audio must retain filesystem serving");
     check(LittleFS.accesses > before && body(server) == "saved audio", "filesystem audio must remain unchanged");
+    LittleFS.files["/audio/alert.mul.gz"] = "compressed audio";
+    WebServer gzip;
+    gzip.setHeader("Accept-Encoding", "gzip");
+    check(audio && serveStaticFile(gzip, *audio), "audio gzip twin must be served when accepted");
+    check(gzip.sentHeader("Content-Encoding") == "gzip" && body(gzip) == "compressed audio",
+          "audio encoding must match the selected file");
   }
   printf("Embedded static dispatch: %u checks, %u failures\n", cases, failures);
   return failures ? 1 : 0;
@@ -1007,7 +1020,8 @@ def check_embedded_dispatch(compiler: list[str], out: Path) -> None:
     fixture.mkdir()
     (fixture / "wifi_manager_internals.h").write_text(
         '#pragma once\n#include "WebServer.h"\n'
-        'bool serveLittleFSFileHelper(WebServer&, const char*, const char*);\n'
+        '#include "modules/wifi/wifi_static_path_guard.h"\n'
+        'bool serveStaticFile(WebServer&, const WifiStaticPathGuard::StaticFile&);\n'
     )
     (fixture / "LittleFS.h").write_text(STATIC_FILESYSTEM)
     assets = {

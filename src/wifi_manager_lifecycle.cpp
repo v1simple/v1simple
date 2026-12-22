@@ -8,7 +8,6 @@
 #include "modules/wifi/wifi_setup_network_policy.h"
 #include "settings.h"
 #include "v1_settings_operation.h"
-#include "modules/wifi/wifi_static_path_guard.h"
 #include "modules/wifi/wifi_auto_timeout_module.h"
 #include "modules/wifi/wifi_stop_lifecycle_policy.h"
 #include "main_internals.h"
@@ -716,75 +715,6 @@ void WiFiManager::process() {
         lastStatusCheckMs_ = now;
     }
 }
-// ============================================================================
-// API Endpoints
-// ============================================================================
-
-void WiFiManager::handleNotFound() {
-    String uri = server_.uri();
-
-    if (!WifiStaticPathGuard::isAllowedServedPath(uri.c_str())) {
-        if (!WifiStaticPathGuard::isSafe(uri.c_str())) {
-            Serial.printf("[HTTP] REJECT unsafe path %s\n", uri.c_str());
-        } else {
-            Serial.printf("[HTTP] REJECT unlisted static path %s\n", uri.c_str());
-        }
-        server_.send(404, "text/plain", "Not found");
-        return;
-    }
-
-    if (WifiStaticPathGuard::isHtmlPagePath(uri.c_str())) {
-        String path = uri;
-        if (uri == "/") {
-            path = "/index.html";
-        } else if (uri.indexOf('.') == -1) {
-            path = uri + ".html";
-        }
-        if (serveLittleFSFile(path.c_str(), "text/html")) {
-            return;
-        }
-    }
-
-    // Try to serve static files (js, css, json, etc.)
-    String contentType = "application/octet-stream";
-    if (uri.endsWith(".js"))
-        contentType = "application/javascript";
-    else if (uri.endsWith(".css"))
-        contentType = "text/css";
-    else if (uri.endsWith(".json"))
-        contentType = "application/json";
-    else if (uri.endsWith(".html"))
-        contentType = "text/html";
-    else if (uri.endsWith(".svg"))
-        contentType = "image/svg+xml";
-    else if (uri.endsWith(".png"))
-        contentType = "image/png";
-    else if (uri.endsWith(".ico"))
-        contentType = "image/x-icon";
-
-    if (serveLittleFSFile(uri.c_str(), contentType.c_str())) {
-        return;
-    }
-
-    server_.send(404, "text/plain", "Not found");
-}
-
-bool WiFiManager::serveLittleFSFile(const char* path, const char* contentType) {
-    const auto localControls = server_.pollReadOnlyDownload(maintenanceBootMode_);
-    return serveLittleFSFileHelper(server_, path, contentType);
-}
-
-// ============================================================================
-// Auto-Push Handlers
-// ============================================================================
-
-// ============================================================================
-// Display Colors Handlers
-// ============================================================================
-
-// ============================================================================
-// Core WiFiManager methods
-// ============================================================================
 
 WiFiManager::WiFiManager(SettingsManager& settings, V1ProfileManager& profiles, V1DeviceStore& devices,
                          StorageManager& storage)

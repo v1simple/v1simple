@@ -932,14 +932,15 @@ def test_missing_upload_record_fails() -> None:
     )
 
 
-def test_dirty_source_vetoes_qualification_before_collection() -> None:
+def run_source_fixture(
+    *, worktree_clean: str, final_error: SourceProvenanceFailure | None = None,
+) -> tuple[int, dict[str, Any], list[str]]:
     with tempfile.TemporaryDirectory() as tmp:
-        out_dir = Path(tmp)
         args = SimpleNamespace(
             camera=False,
             board_id="fixture",
             blink_profile="steady",
-            out_dir=str(out_dir),
+            out_dir=tmp,
             runner_stdout_log="",
             runner_stderr_log="",
             duration_seconds=1,
@@ -950,168 +951,60 @@ def test_dirty_source_vetoes_qualification_before_collection() -> None:
             replay_executable="fixture-replay",
             git_sha=GIT_SHA,
             git_ref="main",
-            git_worktree_clean="0",
+            git_worktree_clean=worktree_clean,
         )
-        collected = False
-        originals = {
-            "parse_args": run_window_module.parse_args,
-            "install_signal_handlers": run_window_module.install_signal_handlers,
-            "collect_live": run_window_module.collect_live,
+        steps = mock.Mock()
+        steps.check_source.side_effect = [None, final_error]
+        steps.collect.return_value = {
+            "port": "fixture-port",
+            "completion": {},
+            "emulator": {},
+            "camera": {},
+            "runtime_identity": dict(RUNTIME_IDENTITY),
+            "runtime_qualification": {"status": "qualified"},
         }
-
-        def unexpected_collection(*_args: Any) -> dict[str, Any]:
-            nonlocal collected
-            collected = True
-            raise AssertionError("dirty source reached live collection")
-
-        run_window_module.parse_args = lambda: args  # type: ignore[assignment]
-        run_window_module.install_signal_handlers = lambda: None  # type: ignore[assignment]
-        run_window_module.collect_live = unexpected_collection  # type: ignore[assignment]
-        try:
+        with mock.patch.multiple(
+            run_window_module,
+            parse_args=lambda: args,
+            install_signal_handlers=lambda: None,
+            collect_live=steps.collect,
+            require_current_source_identity=steps.check_source,
+            serial=object(),
+        ):
             status = run_window_module.main()
-        finally:
-            for name, value in originals.items():
-                setattr(run_window_module, name, value)
+        payload = json.loads((Path(tmp) / "window_result.json").read_text(encoding="utf-8"))
+        return status, payload, [name for name, _, _ in steps.mock_calls]
 
-        payload = json.loads((out_dir / "window_result.json").read_text(encoding="utf-8"))
-        assert_true(status == 2, f"dirty qualification exit changed: {status}")
-        assert_true(collected is False, "dirty source began live collection")
-        assert_true(payload["result"] == "FAIL", str(payload))
-        assert_true(payload["failure_kind"] == "source_provenance", str(payload))
-        assert_true(payload["runtime_qualification"]["status"] == "unqualified", str(payload))
+
+def test_dirty_source_vetoes_qualification_before_collection() -> None:
+    status, payload, steps = run_source_fixture(worktree_clean="0")
+    assert_true(status == 2, f"dirty qualification exit changed: {status}")
+    assert_true(steps == [], f"dirty source reached {steps}")
+    assert_true(payload["result"] == "FAIL", str(payload))
+    assert_true(payload["failure_kind"] == "source_provenance", str(payload))
+    assert_true(payload["runtime_qualification"]["status"] == "unqualified", str(payload))
 
 
 def test_clean_source_returns_complete_without_grading_artifacts() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        out_dir = Path(tmp)
-        args = SimpleNamespace(
-            camera=False,
-            board_id="fixture",
-            blink_profile="steady",
-            out_dir=str(out_dir),
-            runner_stdout_log="",
-            runner_stderr_log="",
-            duration_seconds=1,
-            ready_timeout_seconds=1,
-            post_upload_settle_seconds=0,
-            suite="core",
-            scenario="",
-            replay_executable="fixture-replay",
-            git_sha=GIT_SHA,
-            git_ref="main",
-            git_worktree_clean="1",
-        )
-        collected = {
-            "port": "fixture-port",
-            "completion": {},
-            "emulator": {},
-            "camera": {},
-            "runtime_identity": dict(RUNTIME_IDENTITY),
-            "runtime_qualification": {"status": "qualified"},
-        }
-        originals = {
-            "parse_args": run_window_module.parse_args,
-            "install_signal_handlers": run_window_module.install_signal_handlers,
-            "collect_live": run_window_module.collect_live,
-            "require_current_source_identity": run_window_module.require_current_source_identity,
-            "serial": run_window_module.serial,
-        }
-        source_checks = 0
-
-        def verified_source(**_kwargs: Any) -> None:
-            nonlocal source_checks
-            source_checks += 1
-
-        run_window_module.parse_args = lambda: args  # type: ignore[assignment]
-        run_window_module.install_signal_handlers = lambda: None  # type: ignore[assignment]
-        run_window_module.collect_live = (  # type: ignore[assignment]
-            lambda _args, _out_dir, _artifacts: collected
-        )
-        run_window_module.require_current_source_identity = verified_source  # type: ignore[assignment]
-        run_window_module.serial = object()  # type: ignore[assignment]
-        try:
-            status = run_window_module.main()
-        finally:
-            for name, value in originals.items():
-                setattr(run_window_module, name, value)
-
-        payload = json.loads((out_dir / "window_result.json").read_text(encoding="utf-8"))
-        assert_true(status == 0, f"clean qualified exit changed: {status}")
-        assert_true(payload["result"] == "COMPLETE", str(payload))
-        assert_true(source_checks == 2, f"source was checked {source_checks} times")
+    status, payload, steps = run_source_fixture(worktree_clean="1")
+    assert_true(status == 0, f"clean qualified exit changed: {status}")
+    assert_true(payload["result"] == "COMPLETE", str(payload))
+    assert_true(steps == ["check_source", "collect", "check_source"], str(steps))
 
 
 def test_source_change_after_collection_vetoes_completion() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        out_dir = Path(tmp)
-        args = SimpleNamespace(
-            camera=False,
-            board_id="fixture",
-            blink_profile="steady",
-            out_dir=str(out_dir),
-            runner_stdout_log="",
-            runner_stderr_log="",
-            duration_seconds=1,
-            ready_timeout_seconds=1,
-            post_upload_settle_seconds=0,
-            suite="core",
-            scenario="",
-            replay_executable="fixture-replay",
-            git_sha=GIT_SHA,
-            git_ref="main",
-            git_worktree_clean="1",
-        )
-        collected = {
-            "port": "fixture-port",
-            "completion": {},
-            "emulator": {},
-            "camera": {},
-            "runtime_identity": dict(RUNTIME_IDENTITY),
-            "runtime_qualification": {"status": "qualified"},
-        }
-        source_checks = iter(
-            [
-                None,
-                SourceProvenanceFailure(
-                    "source worktree changed during raw collection",
-                    reason="source_worktree_dirty",
-                ),
-            ]
-        )
-        originals = {
-            "parse_args": run_window_module.parse_args,
-            "install_signal_handlers": run_window_module.install_signal_handlers,
-            "collect_live": run_window_module.collect_live,
-            "require_current_source_identity": run_window_module.require_current_source_identity,
-            "serial": run_window_module.serial,
-        }
-
-        def verify_source(**_kwargs: Any) -> None:
-            outcome = next(source_checks)
-            if outcome is not None:
-                raise outcome
-
-        run_window_module.parse_args = lambda: args  # type: ignore[assignment]
-        run_window_module.install_signal_handlers = lambda: None  # type: ignore[assignment]
-        run_window_module.collect_live = (  # type: ignore[assignment]
-            lambda _args, _out_dir, _artifacts: collected
-        )
-        run_window_module.require_current_source_identity = verify_source  # type: ignore[assignment]
-        run_window_module.serial = object()  # type: ignore[assignment]
-        try:
-            status = run_window_module.main()
-        finally:
-            for name, value in originals.items():
-                setattr(run_window_module, name, value)
-
-        payload = json.loads((out_dir / "window_result.json").read_text(encoding="utf-8"))
-        assert_true(status == 2, f"changed source exit changed: {status}")
-        assert_true(payload["result"] == "FAIL", str(payload))
-        assert_true(payload["failure_kind"] == "source_provenance", str(payload))
-        assert_true(
-            payload["runtime_qualification"]["reason"] == "source_worktree_dirty",
-            str(payload),
-        )
+    status, payload, steps = run_source_fixture(
+        worktree_clean="1",
+        final_error=SourceProvenanceFailure(
+            "source worktree changed during raw collection",
+            reason="source_worktree_dirty",
+        ),
+    )
+    assert_true(status == 2, f"changed source exit changed: {status}")
+    assert_true(steps == ["check_source", "collect", "check_source"], str(steps))
+    assert_true(payload["result"] == "FAIL", str(payload))
+    assert_true(payload["failure_kind"] == "source_provenance", str(payload))
+    assert_true(payload["runtime_qualification"]["reason"] == "source_worktree_dirty", str(payload))
 
 
 class FakeClock:
@@ -1421,6 +1314,46 @@ def test_explicit_boundary_requires_fresh_usb_reset_and_refuses_intervening_fail
                             "explicit serial reset did not complete")
 
 
+def assert_serial_framing(
+    chunks: list[bytes], expected_lines: list[str] | None, error: str | None,
+) -> None:
+    incoming = iter(chunks)
+    clock = FakeClock()
+    received = []
+
+    def read() -> bytes:
+        clock.now += 0.01
+        return next(incoming, b"")
+
+    def record(event, **fields):
+        received.append((event, fields))
+        return {"host_monotonic_ns": int(clock.now * 1e9)}
+
+    observer = run_window_module.BenchSerial.__new__(run_window_module.BenchSerial)
+    observer.ser = SimpleNamespace(timeout=0.25, readline=read)
+    observer.log = io.StringIO()
+    observer.timeline = SimpleNamespace(record=record)
+    observer.identity_tracker = RuntimeIdentityTracker()
+    observer.line_count = 0
+    observer._pending_lines = []
+    observer.reset_performed = True
+
+    def qualify():
+        return establish_serial_boundary(observer, 5, monotonic=clock.monotonic, require_explicit_reset=True)
+
+    if error:
+        assert_identity_failure(qualify, error)
+        assert_true(not any(event == "serial_boundary_established" for event, _ in received),
+                    f"framing hid a failed reset boundary for {chunks!r}")
+        return
+
+    result = qualify()
+    assert_true(result["reset_anchored"] and observer.boot_marker_count == 1, str(result))
+    lines = [fields["line"] for event, fields in received if event == "serial_receive"]
+    assert_true(lines == expected_lines, f"{lines!r} != {expected_lines!r}")
+    assert_true(observer.log.getvalue().splitlines() == lines, "serial log dropped a fragment")
+
+
 def test_serial_carriage_return_framing_preserves_reset_evidence_and_failures() -> None:
     rom = "ESP-ROM:esp32s3-20210327"
     suffix = ["rst:0x15 (USB_UART_CHIP_RESET),boot:0xa (SPI_FAST_FLASH_BOOT)",
@@ -1432,39 +1365,8 @@ def test_serial_carriage_return_framing_preserves_reset_evidence_and_failures() 
                           ("load:0x3fce2820,len:0x10cc", rom, "repeated ROM start"),
                           ("load:0x3fce2820,len:0x10cc", "Guru Meditation Error: panic", "panic or brownout")):
         ending = suffix[:-1] + [suffix[-1] + ("\r" + trailing if trailing else "")]
-        chunks = iter([(prefix + "\r" + rom + "\n").encode(),
-                       *[(line + "\r\n").encode() for line in ending]])
-        observer = run_window_module.BenchSerial.__new__(run_window_module.BenchSerial)
-        clock = FakeClock()
-        received = []
-
-        def read() -> bytes:
-            clock.now += 0.01
-            return next(chunks, b"")
-
-        def record(event, **fields):
-            received.append((event, fields))
-            return {"host_monotonic_ns": int(clock.now * 1e9)}
-
-        observer.ser = SimpleNamespace(timeout=0.25, readline=read)
-        observer.log = io.StringIO()
-        observer.timeline = SimpleNamespace(record=record)
-        observer.identity_tracker = RuntimeIdentityTracker()
-        observer.line_count = 0
-        observer._pending_lines = []
-        observer.reset_performed = True
-        action = lambda: establish_serial_boundary(observer, 5, monotonic=clock.monotonic,
-                                                    require_explicit_reset=True)
-        if error:
-            assert_identity_failure(action, error)
-            assert_true(not any(event == "serial_boundary_established" for event, _ in received),
-                        "framing hid a failed reset boundary")
-        else:
-            result = action()
-            assert_true(result["reset_anchored"] and observer.boot_marker_count == 1, str(result))
-            lines = [fields["line"] for event, fields in received if event == "serial_receive"]
-            assert_true(lines == [prefix, rom, *suffix], str(lines))
-            assert_true(observer.log.getvalue().splitlines() == lines, "serial log dropped a fragment")
+        chunks = [(prefix + "\r" + rom + "\n").encode(), *[(line + "\r\n").encode() for line in ending]]
+        assert_serial_framing(chunks, [prefix, rom, *suffix], error)
 
 
 def test_serial_interrupted_loader_framing_requires_one_exact_rom_banner() -> None:
@@ -1514,40 +1416,9 @@ def test_serial_interrupted_loader_framing_requires_one_exact_rom_banner() -> No
          None, "unexpected or repeated ROM start"),
     ]
     for first, ending, expected_prefix, error in cases:
-        chunks = iter([(first + "\r\n").encode(),
-                       *[(line + "\r\n").encode() for line in ending]])
-        observer = run_window_module.BenchSerial.__new__(run_window_module.BenchSerial)
-        clock = FakeClock()
-        received = []
-
-        def read() -> bytes:
-            clock.now += 0.01
-            return next(chunks, b"")
-
-        def record(event, **fields):
-            received.append((event, fields))
-            return {"host_monotonic_ns": int(clock.now * 1e9)}
-
-        observer.ser = SimpleNamespace(timeout=0.25, readline=read)
-        observer.log = io.StringIO()
-        observer.timeline = SimpleNamespace(record=record)
-        observer.identity_tracker = RuntimeIdentityTracker()
-        observer.line_count = 0
-        observer._pending_lines = []
-        observer.reset_performed = True
-        action = lambda: establish_serial_boundary(observer, 5, monotonic=clock.monotonic,
-                                                    require_explicit_reset=True)
-        if error:
-            assert_identity_failure(action, error)
-            assert_true(not any(event == "serial_boundary_established" for event, _ in received),
-                        "interrupted-loader framing hid a failed reset boundary")
-        else:
-            result = action()
-            assert_true(result["reset_anchored"] and observer.boot_marker_count == 1, str(result))
-            lines = [fields["line"] for event, fields in received if event == "serial_receive"]
-            assert_true(lines == [*expected_prefix, *ending], str(lines))
-            assert_true(observer.log.getvalue().splitlines() == lines,
-                        "interrupted loader or fresh ROM evidence was discarded")
+        chunks = [(line + "\r\n").encode() for line in [first, *ending]]
+        expected_lines = None if expected_prefix is None else [*expected_prefix, *ending]
+        assert_serial_framing(chunks, expected_lines, error)
 
 
 def sample_presentation_api():

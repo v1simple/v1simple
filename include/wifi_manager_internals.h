@@ -8,6 +8,7 @@
 #pragma once
 
 #include "wifi_manager.h"
+#include "modules/wifi/wifi_static_path_guard.h"
 
 // --- Promoted helper declarations ---
 
@@ -29,4 +30,4 @@ inline const char* wifiClientStateApiName(WifiClientState state) {
 }
 
 /// Serve firmware web assets or LittleFS audio with ETag/gzip support.
-bool serveLittleFSFileHelper(WebServer& server, const char* path, const char* contentType);
+bool serveStaticFile(WebServer& server, const WifiStaticPathGuard::StaticFile& file);

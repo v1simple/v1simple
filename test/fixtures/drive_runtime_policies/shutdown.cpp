@@ -68,7 +68,7 @@ void exercise_shutdown(bool sd, bool released, bool lockAvailable,
     storage.setFilesystem(&filesystem, sd);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager owner(storage, profiles);
-    makeCurrentV21Source(owner.mutableSettings());
+    prepareCurrentBackupSource(owner.mutableSettings());
     TEST_ASSERT_TRUE(owner.save());
     const String originalNamespace = activeNamespaceOrEmpty();
     DriveRuntime runtime(owner);

@@ -35,18 +35,8 @@ unsigned long mockMillis = 0;
 unsigned long mockMicros = 0;
 #endif
 
-namespace ArduinoJson {
-
-inline void convertFromJson(JsonVariantConst src, ::String& dst) {
-    const char* raw = src.as<const char*>();
-    dst = ::String(raw ? raw : "");
-}
-
-inline bool canConvertFromJson(JsonVariantConst src, const ::String&) {
-    return src.is<const char*>();
-}
-
-}  // namespace ArduinoJson
+#include "../support/arduino_json_string.h"
+#include "../support/current_backup_source.h"
 
 V1ProfileManager profiles;
 SettingsManager settings(storage, profiles);
@@ -153,25 +143,6 @@ void resetRuntimeState() {
     resetDeferredSettingsBackupStateForTest();
     mockMillis = 1000;
     mockMicros = 1000000;
-}
-
-void makeCurrentV21Source(V1Settings& value) {
-    value.autoPushProfileSchemaVersion = V1_PROFILE_SCHEMA_VERSION;
-    value.slot0_default.mode = V1_MODE_UNKNOWN;
-    value.slot1_highway.mode = V1_MODE_UNKNOWN;
-    value.slot2_comfort.mode = V1_MODE_UNKNOWN;
-    value.slot0Volume = 0xFF;
-    value.slot0MuteVolume = 0xFF;
-    value.slot1Volume = 0xFF;
-    value.slot1MuteVolume = 0xFF;
-    value.slot2Volume = 0xFF;
-    value.slot2MuteVolume = 0xFF;
-    value.slot0DarkMode = false;
-    value.slot1DarkMode = false;
-    value.slot2DarkMode = false;
-    value.slot0MuteToZero = false;
-    value.slot1MuteToZero = false;
-    value.slot2MuteToZero = false;
 }
 
 String activeNamespaceOrEmpty() {
@@ -461,7 +432,7 @@ void test_maintenance_ap_defers_existing_provisional_flash_until_authoritative_c
     storage.setFilesystem(&card, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().apSSID = "Owner";
     source.mutableSettings().apPassword = "restored-fixture";
     TEST_ASSERT_TRUE(source.save());
@@ -622,7 +593,7 @@ void exercise_unavailable_newest_settings_copy(bool withSd, bool probeFailure) {
     if (withSd) {
         storage.setFilesystem(&filesystem, true);
         TEST_ASSERT_TRUE(profiles.begin(storage));
-        makeCurrentV21Source(settings.mutableSettings());
+        prepareCurrentBackupSource(settings.mutableSettings());
     }
     DisplaySettingsUpdate update;
     update.hasBrightness = true;
@@ -941,7 +912,7 @@ void test_save_load_and_backup_round_trip_current_shape_fields() {
     settings.alpEnabled = true;
     settings.alpAlertPersistSec = 4;
     settings.alpDisableV1LaserOnPush = false;
-    makeCurrentV21Source(settings);
+    prepareCurrentBackupSource(settings);
 
     original.save();
 
@@ -1107,7 +1078,7 @@ void test_ap_password_restored_from_backup_when_key_present() {
 
     // Build a backup document containing an obfuscated apPassword.
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().apPassword = "RoadRig2026";
     JsonDocument backupDoc;
     BackupPayloadBuilder::buildBackupDocument(
@@ -1149,7 +1120,7 @@ void test_http_backup_omits_all_wifi_credentials() {
     TEST_ASSERT_TRUE(profiles.begin(&fs));
 
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.setWifiClientCredentials("GarageNet", "garage-secret-2026");
 
     JsonDocument backupDoc;
@@ -1182,7 +1153,7 @@ void test_wifi_client_password_restores_from_sd_backup_to_nvs() {
     TEST_ASSERT_TRUE(profiles.begin(&fs));
 
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.setWifiClientCredentials("GarageNet", "garage-secret-2026");
 
     // Simulate clean flash while retaining the SD backup file.
@@ -1203,7 +1174,7 @@ void test_restore_preserves_sta_password_when_sanitized_backup_ssid_matches() {
     TEST_ASSERT_TRUE(profiles.begin(&fs));
 
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.setWifiStaSlotCredentials(0, "GarageNet", "garage-secret-2026", "Garage", 0);
 
     // Default HTTP export is sanitized: slots carry no passwordObf.
@@ -1396,7 +1367,7 @@ void test_wifi_sta_slot_sd_secret_retains_multiple_passwords() {
     TEST_ASSERT_TRUE(profiles.begin(&fs));
 
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.setWifiStaSlotCredentials(0, "ghost", "ghost-secret", "Garage", 0);
     source.setWifiStaSlotCredentials(1, "ghost-e", "extender-secret", "Extender", 1);
 
@@ -1559,7 +1530,7 @@ void test_wifi_sta_slots_round_trip_and_primary_alias() {
 
     SettingsManager original(storage, profiles);
     V1Settings& settings = original.mutableSettings();
-    makeCurrentV21Source(settings);
+    prepareCurrentBackupSource(settings);
     settings.wifiClientEnabled = true;
     settings.wifiStaSlots[0].ssid = "GarageNet";
     settings.wifiStaSlots[0].label = "Garage";
@@ -1840,7 +1811,7 @@ void test_migrated_open_wifi_password_allows_full_restore_and_exact_rollback() {
     TEST_ASSERT_TRUE(profiles.begin(storage));
 
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "OpenNetwork", "", "Open", 0));
     Preferences wifi;
     TEST_ASSERT_TRUE(wifi.begin(WIFI_CLIENT_NS, false));
@@ -2181,7 +2152,7 @@ void test_serialized_backup_payload_matches_builder_and_writes_same_json() {
 
     SettingsManager manager(storage, profiles);
     V1Settings& settings = manager.mutableSettings();
-    makeCurrentV21Source(settings);
+    prepareCurrentBackupSource(settings);
     settings.apSSID = "PayloadTest";
     settings.brightness = 77;
     settings.proxyBLE = false;
@@ -2453,7 +2424,7 @@ void test_immediate_nvs_deferred_backup_mode_survives_reboot_before_backup_write
 
 void exercise_pending_backup_intent_after_load(bool delayedLoad, bool setterFirst) {
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.updateBrightness(77);
     TEST_ASSERT_TRUE(source.saveDeferredBackup());
     const String newest = activeNamespaceOrEmpty();
@@ -2649,7 +2620,7 @@ void test_partial_recovery_restores_both_speed_mute_fields() {
     // Build and write a backup with non-default speed-mute values.
     SettingsManager source(storage, profiles);
     V1Settings& src = source.mutableSettings();
-    makeCurrentV21Source(src);
+    prepareCurrentBackupSource(src);
     src.speedMuteEnabled = true;
     src.speedMuteThresholdMph = 45;
     src.speedMuteHysteresisMph = 7;
@@ -2732,7 +2703,7 @@ void test_restore_pending_survives_no_sd_save_and_sd_backup_wins_next_boot() {
 
     SettingsManager source(storage, profiles);
     V1Settings& sourceSettings = source.mutableSettings();
-    makeCurrentV21Source(sourceSettings);
+    prepareCurrentBackupSource(sourceSettings);
     sourceSettings.apSSID = "SD-Rig";
     sourceSettings.proxyName = "SD-Proxy";
     sourceSettings.proxyDisplayLabel = "SD label";
@@ -2833,7 +2804,7 @@ void test_gps_fields_round_trip_through_backup_and_restore() {
 
     SettingsManager source(storage, profiles);
     V1Settings& src = source.mutableSettings();
-    makeCurrentV21Source(src);
+    prepareCurrentBackupSource(src);
     src.gpsEnabled = true;
     src.gpsBaud = 38400;
 
@@ -2864,7 +2835,7 @@ void test_voice_fields_round_trip_through_sd_backup_and_restore() {
 
     SettingsManager source(storage, profiles);
     V1Settings& src = source.mutableSettings();
-    makeCurrentV21Source(src);
+    prepareCurrentBackupSource(src);
     src.voiceAlertMode = VOICE_MODE_FREQ_ONLY;
     src.voiceDirectionEnabled = false;
     src.announceBogeyCount = false;
@@ -2921,7 +2892,7 @@ void test_gps_fields_partial_recovery() {
 
     SettingsManager source(storage, profiles);
     V1Settings& src = source.mutableSettings();
-    makeCurrentV21Source(src);
+    prepareCurrentBackupSource(src);
     src.gpsEnabled = true;
     src.gpsBaud = 115200;
 
@@ -3029,7 +3000,7 @@ void test_delete_clears_only_dependent_volume_overrides_before_reassignment() {
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     for (const char* name : {"Road", "City"}) {
         V1Profile profile(name);
         profile.detector.volumePolicy = V1VolumePolicy::Temporary;
@@ -3093,7 +3064,7 @@ void verify_healthy_nvs_recovers_referenced_profile(bool usePreviousBackup) {
     TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
 
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().slot0_default.profileName = "Road";
     TEST_ASSERT_TRUE(source.save());
     if (usePreviousBackup) {
@@ -3127,7 +3098,7 @@ void exercise_delayed_nvs_profile_recovery(bool setterFirst, SettingsPersistMode
     V1Profile road("Road");
     TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().slot0_default.profileName = "Road";
     TEST_ASSERT_TRUE(source.save());
     const String newest = activeNamespaceOrEmpty();
@@ -3183,7 +3154,7 @@ void test_delayed_nvs_recovery_retries_unavailable_profile_source_before_mutatio
     TEST_ASSERT_TRUE(profiles.begin(storage));
     TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().slot0_default.profileName = "Road";
     TEST_ASSERT_TRUE(source.save());
     const String newest = activeNamespaceOrEmpty();
@@ -3222,7 +3193,7 @@ void verify_incomplete_profile_recovery_preserves_boot_assignment(ProfileRecover
     TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("City")).success);
 
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().slot0_default.profileName = "Road";
     source.mutableSettings().slot1_highway.profileName = "City";
     TEST_ASSERT_TRUE(source.save());
@@ -4178,7 +4149,7 @@ void check_successful_wifi_forget_survives_boot(bool failBackupWrite) {
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(&fs));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "SavedOpenNetwork", "", "Saved", 0));
     const std::string backupBefore = readFileToString(fs, SETTINGS_BACKUP_PATH);
 
@@ -4252,7 +4223,7 @@ void test_restore_crc_mismatch_rejects_before_any_mutation() {
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(&fs));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     const uint8_t brightnessBefore = manager.get().brightness;
     JsonDocument doc;
     BackupPayloadBuilder::buildBackupDocument(
@@ -4371,7 +4342,7 @@ void test_restore_feeds_watchdog_between_mirrored_profile_transactions() {
         TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile(name)).success);
     }
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     JsonDocument backup;
     TEST_ASSERT_TRUE(manager.buildHttpBackupDocument(backup, 2000));
     backup["brightness"] = 77;
@@ -4558,7 +4529,7 @@ void test_proxy_display_label_round_trips_and_keeps_radio_name_independent() {
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(&fs));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.mutableSettings().proxyName = "Advertised name";
     TEST_ASSERT_TRUE(manager.save());
     Preferences previous;
@@ -6142,7 +6113,7 @@ void assertRestoreAliasFailurePreservesState(bool sdCard) {
     incomingProfile.settings.bytes[0] = 61;
     TEST_ASSERT_TRUE(profiles.saveProfile(incomingProfile).success);
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().slot0_default.profileName = "Road";
     source.mutableSettings().brightness = 88;
     TEST_ASSERT_TRUE(source.setWifiStaSlotCredentials(0, "LongPrimaryNetwork", "password-one", "Long", 0));
@@ -6252,7 +6223,7 @@ void seedBackupJournalFixture(fs::FS& filesystem, SettingsManager& manager, Json
     original.description = "before";
     original.settings.bytes[0] = 17;
     TEST_ASSERT_TRUE(profiles.saveProfile(original).success);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.mutableSettings().slot0_default.profileName = "Road";
     manager.mutableSettings().brightness = 33;
     TEST_ASSERT_TRUE(manager.save());
@@ -6545,7 +6516,7 @@ void test_current_http_restore_removes_profile_absent_from_backup() {
     road.description = "Saved in backup";
     TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.mutableSettings().slot0_default.profileName = "Road";
     TEST_ASSERT_TRUE(manager.saveDeferredBackup());
 
@@ -6583,7 +6554,7 @@ void test_current_http_restore_replaces_disjoint_full_catalog() {
     TEST_ASSERT_TRUE(profiles.begin(storage));
     TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     JsonDocument backup;
     downloadCurrentHttpBackup(manager, backup);
     TEST_ASSERT_EQUAL_UINT(1, backup["profiles"].size());
@@ -6623,7 +6594,7 @@ void test_current_sd_restore_replaces_profile_absent_from_backup() {
     TEST_ASSERT_TRUE(profiles.begin(storage));
     TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE(manager.saveDeferredBackup());
     TEST_ASSERT_TRUE(manager.backupToSD());
 
@@ -6646,7 +6617,7 @@ void test_current_http_empty_catalog_restore_rolls_back_after_settings_write_fai
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     JsonDocument backup;
     downloadCurrentHttpBackup(manager, backup);
     TEST_ASSERT_EQUAL_UINT(0, backup["profiles"].size());
@@ -6688,7 +6659,7 @@ void test_current_http_empty_catalog_interruption_restores_profile_on_reboot() {
     storage.setLittleFS(&fs);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     JsonDocument backup;
     downloadCurrentHttpBackup(manager, backup);
     TEST_ASSERT_EQUAL_UINT(0, backup["profiles"].size());
@@ -6738,7 +6709,7 @@ void assert_generated_http_backup_round_trip(bool sd) {
     storage.setLittleFS(&fs);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().brightness = 61;
     BackupApiService::BackupSnapshotCache cache;
     WebServer download(80);
@@ -6772,7 +6743,7 @@ void test_wifi_default_labels_preserve_exact_ssids_and_remain_backupable_after_r
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     const char* ssids[] = {" Primary ", " Garage ", "   ", " Road "};
     const char* labels[] = {"Saved", "Garage", "Saved", "Custom"};
     for (size_t index = 0; index < kWifiStaSlotCount; ++index) {
@@ -6991,7 +6962,7 @@ void test_generated_current_backup_is_applicable_and_rebuilds_identically() {
     storage.setLittleFS(&fs);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.mutableSettings().proxyBLE = false;
     manager.mutableSettings().obdEnabled = true;
     manager.mutableSettings().obdSavedAddress = "AA:BB:CC:DD:EE:FF";
@@ -7106,7 +7077,7 @@ void test_slot_modifiers_survive_nvs_reload_and_backup_restore() {
     storage.setLittleFS(&fs);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     auto& settings = manager.mutableSettings();
     settings.slot1VolumeOverride = true;
     settings.slot1Volume = 8;
@@ -7148,18 +7119,18 @@ void test_current_backup_obd_rssi_round_trips_the_authoritative_range() {
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE_MESSAGE(BackupPayloadBuilder::settingsTextIsSerializable(manager.get()),
                              "default settings text must be canonical");
     TEST_ASSERT_TRUE_MESSAGE(BackupPayloadBuilder::settingsCurrentBackupStateIsCanonical(manager.get()),
-                             "default settings must be a canonical v21 source");
+                             "default settings must be valid for a current backup");
 
     for (const int value : {-100, -91, -40}) {
         manager.mutableSettings().obdMinRssi = static_cast<int8_t>(value);
         TEST_ASSERT_TRUE_MESSAGE(BackupPayloadBuilder::settingsTextIsSerializable(manager.get()),
                                  "round-tripped settings text must stay canonical");
         TEST_ASSERT_TRUE_MESSAGE(BackupPayloadBuilder::settingsCurrentBackupStateIsCanonical(manager.get()),
-                                 "round-tripped settings must stay a canonical v21 source");
+                                 "round-tripped settings must remain valid for a current backup");
         JsonDocument doc;
         TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
             doc, manager.get(), profiles, BackupPayloadBuilder::BackupTransport::HttpDownload,
@@ -7169,7 +7140,7 @@ void test_current_backup_obd_rssi_round_trips_the_authoritative_range() {
         TEST_ASSERT_TRUE(manager.applyBackupDocument(doc, true).success);
         TEST_ASSERT_EQUAL_INT8(value, manager.get().obdMinRssi);
         TEST_ASSERT_TRUE_MESSAGE(BackupPayloadBuilder::settingsTextIsSerializable(manager.get()),
-                                 "applied v21 text must remain canonical");
+                                 "restored settings text must remain canonical");
         TEST_ASSERT_FALSE(manager.get().proxyBLE && manager.get().obdEnabled);
         TEST_ASSERT_TRUE(manager.get().autoPushProfileSchemaVersion == 0 ||
                          manager.get().autoPushProfileSchemaVersion == V1_PROFILE_SCHEMA_VERSION);
@@ -7201,7 +7172,7 @@ void assertHttpRestoreRejectsWrongProfileCase(bool includesProfiles) {
     original.description = "Saved profile";
     TEST_ASSERT_TRUE(profiles.saveProfile(original).success);
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.mutableSettings().brightness = 61;
     manager.mutableSettings().slot0_default.profileName = "Road";
     manager.mutableSettings().slot1_highway.profileName = "Road";
@@ -7212,7 +7183,7 @@ void assertHttpRestoreRejectsWrongProfileCase(bool includesProfiles) {
         doc, manager.get(), profiles, BackupPayloadBuilder::BackupTransport::HttpDownload, 1000).safeToCommit);
     if (!includesProfiles) {
         // Settings-only restores are a deliberate legacy compatibility shape.
-        // Current v21 documents always carry the complete catalog and marker.
+        // Current backups carry the complete catalog and marker.
         doc.remove("profiles");
         doc.remove("autoPushProfileSchemaVersion");
         doc.remove("_version");
@@ -7435,7 +7406,7 @@ void assert_actual_http_save_backup_order(bool oldWriterLate) {
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     WifiDisplayColorsApiService::Runtime displayRuntime{};
     displayRuntime.getSettings = [](void* ctx) -> const V1Settings& { return static_cast<SettingsManager*>(ctx)->get(); };
     displayRuntime.getSettingsCtx = &manager;
@@ -7493,7 +7464,7 @@ void test_actual_backup_now_preserves_same_due_profile_snapshot() {
     road.description = "Old profile";
     TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     manager.requestDeferredBackupFromCurrentState();
     manager.serviceDeferredBackup(1000);
     road.description = "New profile";
@@ -7960,7 +7931,7 @@ void test_profile_taps_keep_local_selection_when_offline_or_auto_push_disabled()
 
 void seedBackupAuthorityFixture(fs::FS& filesystem, bool includePrevious = true) {
     V1Settings source;
-    makeCurrentV21Source(source);
+    prepareCurrentBackupSource(source);
     source.brightness = 211;
     JsonDocument document;
     TEST_ASSERT_TRUE(BackupPayloadBuilder::buildBackupDocument(
@@ -8058,7 +8029,7 @@ void test_sd_only_recovery_backoff_preserves_backup_until_profile_is_recovered()
     TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
     TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("City")).success);
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().slot0_default.profileName = "Road";
     source.mutableSettings().slot1_highway.profileName = "City";
     TEST_ASSERT_TRUE(source.save());
@@ -8094,7 +8065,7 @@ void test_sd_only_wifi_healing_completes_recovery_without_restarting_other_consu
     storage.setFilesystem(&fs, true);
     TEST_ASSERT_TRUE(profiles.begin(&fs));
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     TEST_ASSERT_TRUE(source.setWifiStaSlotCredentials(0, "LegacyOpenNetwork", "", "Saved", 0));
     TEST_ASSERT_TRUE(source.save());
     JsonDocument backup;
@@ -8137,7 +8108,7 @@ void exercise_unreadable_transaction_journal(bool deletion) {
     storage.setLittleFS(&filesystem);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     JsonDocument emptyBackup;
     downloadCurrentHttpBackup(manager, emptyBackup);
     TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Retained")).success);
@@ -8230,7 +8201,7 @@ void test_unreadable_wifi_secret_neither_falls_back_nor_reports_absent() {
     storage.setFilesystem(&filesystem, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "FirstNet", "older-password", "First", 0));
     // Installed legacy backups may contain credentials; current exports omit them.
     JsonDocument legacyBackup;

@@ -23,18 +23,7 @@ unsigned long mockMillis = 0;
 unsigned long mockMicros = 0;
 #endif
 
-namespace ArduinoJson {
-
-inline void convertFromJson(JsonVariantConst src, ::String& dst) {
-    const char* raw = src.as<const char*>();
-    dst = ::String(raw ? raw : "");
-}
-
-inline bool canConvertFromJson(JsonVariantConst src, const ::String&) {
-    return src.is<const char*>();
-}
-
-}  // namespace ArduinoJson
+#include "../support/arduino_json_string.h"
 
 V1ProfileManager profiles;
 SettingsManager settings(storage, profiles);

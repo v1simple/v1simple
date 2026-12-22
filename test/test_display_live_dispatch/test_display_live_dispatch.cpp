@@ -15,23 +15,10 @@
 #include "../../src/packet_parser.h"
 #include "../../src/modules/display/display_pipeline_module.h"
 #include "../support/display_pipeline_fixture.h"
-#include "../mocks/battery_manager.h"
 
 unsigned long mockMillis = 0;
 unsigned long mockMicros = 0;
 SerialClass Serial;
-
-// display_update also contains resting-mode code. Keep its disconnected
-// peripherals inert without importing the WiFi runtime into this display test.
-#define WIFI_MANAGER_H
-class WiFiManager {
-  public:
-    bool isWifiServiceActive() const { return false; }
-    bool isConnected() const { return false; }
-    bool isReconnectGaveUp() const { return false; }
-};
-#include "../../src/modules/gps/gps_runtime_module.h"
-GpsRuntimeStatus GpsRuntimeModule::snapshot(uint32_t) const { return {}; }
 
 #include "../../src/display.h"
 

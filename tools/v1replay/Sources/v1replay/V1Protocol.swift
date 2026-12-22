@@ -10,7 +10,7 @@ import Foundation
 //   v1simple/src/packet_parser.cpp       — infDisplayData (0x31) payload layout
 //   v1simple/src/packet_parser_alerts.cpp— respAlertData (0x43) row layout,
 //                                          band/arrow bits, RSSI→bar thresholds
-//   v1simple/src/ble_commands.cpp        — checksum + outbound command framing
+//   v1simple/include/ble_internals.h     — checksum and outbound command framing
 // =============================================================================
 
 enum V1 {
@@ -287,8 +287,7 @@ enum V1 {
     /// Build a framed ESP packet.
     ///
     /// Layout: AA | dest | src | id | len | payload… | [checksum] | AB
-    /// `len` counts the payload bytes *plus* the checksum byte — matching
-    /// ble_commands.cpp, where a payload-free command declares len = 0x01.
+    /// `len` counts the payload bytes and the checksum byte when present.
     static func frame(header: Header,
                       id: UInt8,
                       payload: [UInt8],

@@ -15,18 +15,7 @@
 #include "../mocks/nvs.h"
 #include "../mocks/storage_manager.h"
 
-namespace ArduinoJson {
-
-inline void convertFromJson(JsonVariantConst src, ::String& dst) {
-    const char* raw = src.as<const char*>();
-    dst = ::String(raw ? raw : "");
-}
-
-inline bool canConvertFromJson(JsonVariantConst src, const ::String&) {
-    return src.is<const char*>();
-}
-
-}  // namespace ArduinoJson
+#include "../support/arduino_json_string.h"
 
 #include "../../src/v1_profiles.cpp"
 #include "../../src/modules/wifi/wifi_v1_profile_api_service.cpp"

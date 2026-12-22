@@ -14,7 +14,7 @@ void exercise_journal_checked_size(bool deletion) {
             storage.setLittleFS(&secondary);
             TEST_ASSERT_TRUE(profiles.begin(storage));
             SettingsManager manager(storage, profiles);
-            makeCurrentV21Source(manager.mutableSettings());
+            prepareCurrentBackupSource(manager.mutableSettings());
             const char* path = deletion ? PROFILE_DELETE_TRANSACTION_PATH : RESTORE_TRANSACTION_PATH;
             std::string stale;
             if (deletion) {

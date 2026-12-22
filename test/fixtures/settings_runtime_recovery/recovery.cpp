@@ -21,7 +21,7 @@ void exercise_runtime_recovery(bool setterFirst) {
   TEST_ASSERT_TRUE(profiles.begin(storage));
   SettingsManager source(storage, profiles);
   auto &saved = source.mutableSettings();
-  makeCurrentV21Source(saved);
+  prepareCurrentBackupSource(saved);
   saved.gpsEnabled = true;
   saved.gpsBaud = 38400;
   saved.obdEnabled = true;
@@ -90,7 +90,7 @@ void test_late_settings_recovery_selects_the_saved_display_profile() {
     storage.setFilesystem(&filesystem, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().activeSlot = 2;
     TEST_ASSERT_TRUE(source.save());
 
@@ -125,7 +125,7 @@ void test_pending_sd_recovery_cannot_commit_provisional_obd_snapshot() {
   storage.setFilesystem(&filesystem, true);
   TEST_ASSERT_TRUE(profiles.begin(storage));
   SettingsManager source(storage, profiles);
-  makeCurrentV21Source(source.mutableSettings());
+  prepareCurrentBackupSource(source.mutableSettings());
   source.mutableSettings().obdEnabled = true;
   source.mutableSettings().proxyBLE = false;
   source.mutableSettings().obdSavedAddress = "A4:C1:38:00:33:44";
@@ -160,7 +160,7 @@ void test_recovered_auto_off_starts_full_interval_without_new_detector_edge() {
   storage.setFilesystem(&filesystem, true);
   TEST_ASSERT_TRUE(profiles.begin(storage));
   SettingsManager source(storage, profiles);
-  makeCurrentV21Source(source.mutableSettings());
+  prepareCurrentBackupSource(source.mutableSettings());
   source.mutableSettings().autoPowerOffMinutes = 1;
   TEST_ASSERT_TRUE(source.save());
   const String newest = activeNamespaceOrEmpty();
@@ -211,7 +211,7 @@ void queueBrightnessTouch(uint16_t x, uint8_t count = 1) {
 void beginLocalSettingsRecovery() {
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().brightness = 87;
     source.mutableSettings().voiceVolume = 55;
     TEST_ASSERT_TRUE(source.save());

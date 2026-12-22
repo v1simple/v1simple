@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { installFetchMock, jsonResponse } from '../test/fetch-mock.js';
+import { countCalls, installFetchMock, jsonResponse } from '../test/fetch-mock.js';
 import { refreshDeviceSettings } from '#lib/stores/deviceSettings.svelte.js';
 import Page from './+page.svelte';
 
@@ -46,10 +46,6 @@ function installDefaultFetch(overrides = []) {
         ],
         jsonResponse({})
     );
-}
-
-function countCalls(fetchMock, url) {
-    return fetchMock.mock.calls.filter(([requestUrl]) => requestUrl === url).length;
 }
 
 function installModeFetch(initial = {}, overrides = []) {

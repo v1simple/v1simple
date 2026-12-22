@@ -28,7 +28,7 @@ struct Fixture {
         stores.setFilesystem(&sd, true);
         stores.setLittleFS(&little);
         TEST_ASSERT_TRUE(catalog.begin(stores));
-        makeCurrentV21Source(manager.mutableSettings());
+        prepareCurrentBackupSource(manager.mutableSettings());
         road.description = "original profile";
         road.settings.bytes[0] = 17;
         TEST_ASSERT_TRUE(catalog.saveProfile(road).success);

@@ -534,7 +534,7 @@ void test_metadata_save_fault_preserves_credential_and_reports_flash_commit() {
     storage.setFilesystem(&card, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager manager(storage, profiles);
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(0, "Road", "card-fixture", "Old", 0));
     Preferences credentials;
     TEST_ASSERT_TRUE(credentials.begin(WIFI_CLIENT_NS, false));
@@ -628,7 +628,7 @@ void test_stale_card_refresh_compares_all_serialized_settings_and_skips_matching
     storage.setFilesystem(&cardA, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager original(storage, profiles);
-    makeCurrentV21Source(original.mutableSettings());
+    prepareCurrentBackupSource(original.mutableSettings());
     original.mutableSettings().autoPowerOffMinutes = 12;
     TEST_ASSERT_TRUE(original.save());
     std::filesystem::copy(g_tempRoot / "cardA", g_tempRoot / "cardB",

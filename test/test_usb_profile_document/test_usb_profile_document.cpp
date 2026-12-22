@@ -106,7 +106,7 @@ String unrelatedSettingsSnapshot() {
     TEST_ASSERT_TRUE(snapshotSettings.copyFromChecked(manager->get()));
     const bool legacyProxyObdConflict = snapshotSettings.proxyBLE && snapshotSettings.obdEnabled;
     // Profiles-only restore deliberately leaves unrelated legacy conflicts in
-    // place.  Current v21 backups cannot truthfully encode that state, so make
+    // place. Current backups cannot encode that state, so make
     // only the test serialization copy canonical and record the conflict
     // explicitly for the before/after comparison.
     if (legacyProxyObdConflict) snapshotSettings.proxyBLE = false;

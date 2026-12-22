@@ -9,7 +9,7 @@ enum class RestorePasswordSource { Nvs, LegacyNvs, Sidecar, PreviousSidecar, Bac
 
 void prepareRestorePasswordSource(fs::FS& filesystem, SettingsManager& manager, size_t slot,
                                   RestorePasswordSource source, size_t backupPath = 0) {
-    makeCurrentV21Source(manager.mutableSettings());
+    prepareCurrentBackupSource(manager.mutableSettings());
     TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(slot, "RestoreNet", "retained-secret", "Saved", 0));
     if (source == RestorePasswordSource::Nvs) return;
     Preferences prefs;
@@ -120,7 +120,7 @@ void test_http_restore_distinguishes_explicit_open_password_from_absent_offline_
             if (!sd) storage.setLittleFS(&filesystem);
             TEST_ASSERT_TRUE(profiles.begin(storage));
             SettingsManager manager(storage, profiles);
-            makeCurrentV21Source(manager.mutableSettings());
+            prepareCurrentBackupSource(manager.mutableSettings());
             TEST_ASSERT_TRUE(manager.setWifiStaSlotCredentials(slot, "OpenNet", "", "Saved", 0));
             if (!explicitEmpty) {
                 Preferences prefs;
@@ -292,7 +292,7 @@ void test_http_legacy_password_replacement_targets_each_primary_slot_and_preserv
         storage.setFilesystem(&filesystem, true);
         TEST_ASSERT_TRUE(profiles.begin(storage));
         SettingsManager manager(storage, profiles);
-        makeCurrentV21Source(manager.mutableSettings());
+        prepareCurrentBackupSource(manager.mutableSettings());
         JsonDocument incoming;
         incoming["_type"] = "v1simple_http_backup";
         JsonArray slots = incoming["wifiStaSlots"].to<JsonArray>();

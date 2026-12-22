@@ -1,12 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
+import { countCalls, installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
-
-function countCalls(fetchMock, url) {
-    return fetchMock.mock.calls.filter(([requestUrl]) => requestUrl === url).length;
-}
 
 function installDefaultFetch(overrides = []) {
     return installFixtureFetchMock('gps_settings_and_status', overrides);

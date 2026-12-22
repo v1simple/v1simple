@@ -131,7 +131,7 @@ static int uploadBackup(SettingsManager& manager, uint8_t brightness) {
 }
 
 static void saveInitial(SettingsManager& owner, uint8_t brightness) {
-    makeCurrentV21Source(owner.mutableSettings());
+    prepareCurrentBackupSource(owner.mutableSettings());
     owner.mutableSettings().brightness = brightness;
     TEST_ASSERT_TRUE(owner.save());
 }

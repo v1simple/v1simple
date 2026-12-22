@@ -10,17 +10,7 @@
 #include <vector>
 #include "../mocks/display_driver.h"
 #include "../mocks/settings.h"
-#include "../mocks/battery_manager.h"
 #include "../../src/display.h"
-
-// These unrelated status indicators are compiled but not exercised here.
-#define WIFI_MANAGER_H
-class WiFiManager {
-  public:
-    bool isWifiServiceActive() const { return false; }
-    bool isConnected() const { return false; }
-    bool isReconnectGaveUp() const { return false; }
-};
 
 SerialClass Serial;
 unsigned long mockMillis = 1000;

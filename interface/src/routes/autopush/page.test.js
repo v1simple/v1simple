@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installLocalStorage } from '../../test/local-storage.js';
 
+import { emptyOperationComponents } from '../../test/fixtures/profile.js';
 import { installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
 import { baseline, saveToDevice } from './slotTestDevice.js';
@@ -22,17 +23,6 @@ function installDefaultFetch(overrides = [], stored = baseline()) {
                 return jsonResponse({ success: true });
             } }
         ]
-    );
-}
-
-function emptyOperationComponents(overrides = {}) {
-    const empty = {
-        requested: false, sent: false, verified: false,
-        outcome: 'not_requested', reason: 'none'
-    };
-    return Object.fromEntries(
-        ['userSettings', 'display', 'mode', 'volume', 'customFrequencies', 'factoryReset']
-            .map((name) => [name, { ...empty, ...(overrides[name] || {}) }])
     );
 }
 

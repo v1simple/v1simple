@@ -25,7 +25,7 @@ static void seedNvsReadLifecycle(fs::FS& filesystem, bool withSd, SettingsManage
     TEST_ASSERT_TRUE(profiles.saveProfile(road).success);
     original.begin();
     V1Settings& value = original.mutableSettings();
-    makeCurrentV21Source(value);
+    prepareCurrentBackupSource(value);
     value.slot0_default.profileName = "Road";
     value.slot1_highway.profileName = "Road";
     value.slot2_comfort.profileName = "Road";

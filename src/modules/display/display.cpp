@@ -12,10 +12,6 @@
 #include <cstring>
 #include <algorithm>
 
-#include "display_font_manager.h"
-
-using TextWidthCacheEntry = DisplayFontManager::WidthCacheEntry;
-
 namespace {
 
 class PatchedAxs15231B : public Arduino_AXS15231B {

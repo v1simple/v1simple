@@ -77,42 +77,42 @@
 }
 
 [data-theme='observiply'] {
-    --p400: oklch(0.67 0.18 264); --p500: oklch(0.58 0.2 264); --p600: oklch(0.52 0.18 264);
+    --p400: oklch(0.67 0.18 264); --p500: oklch(0.58 0.2 264);
     --p100: oklch(0.9 0.07 264); --p50: oklch(0.95 0.04 264); --secondary: oklch(0.75 0.18 75);
     --wake-wound: oklch(0.68 0.15 75); --wake-residue: oklch(0.5 0.08 264);
     --wake-wound-deep: oklch(0.2 0.05 264); --wake-mark: oklch(0.6 0.05 264); --surface-hue: 264;
 }
 
 [data-theme='ocean'] {
-    --p400: oklch(0.71 0.18 200); --p500: oklch(0.62 0.19 200); --p600: oklch(0.55 0.17 200);
+    --p400: oklch(0.71 0.18 200); --p500: oklch(0.62 0.19 200);
     --p100: oklch(0.9 0.08 200); --p50: oklch(0.95 0.04 200); --secondary: oklch(0.62 0.15 248);
     --wake-wound: oklch(0.62 0.15 248); --wake-residue: oklch(0.52 0.09 200);
     --wake-wound-deep: oklch(0.2 0.05 200); --wake-mark: oklch(0.6 0.05 200); --surface-hue: 200;
 }
 
 [data-theme='forest'] {
-    --p400: oklch(0.74 0.13 146); --p500: oklch(0.64 0.15 146); --p600: oklch(0.56 0.14 146);
+    --p400: oklch(0.74 0.13 146); --p500: oklch(0.64 0.15 146);
     --p100: oklch(0.9 0.07 146); --p50: oklch(0.95 0.04 146); --secondary: oklch(0.65 0.12 58);
     --wake-wound: oklch(0.65 0.12 58); --wake-residue: oklch(0.5 0.07 148);
     --wake-wound-deep: oklch(0.2 0.04 148); --wake-mark: oklch(0.6 0.04 148); --surface-hue: 155;
 }
 
 [data-theme='sunset'] {
-    --p400: oklch(0.8 0.18 40); --p500: oklch(0.7 0.19 40); --p600: oklch(0.62 0.17 40);
+    --p400: oklch(0.8 0.18 40); --p500: oklch(0.7 0.19 40);
     --p100: oklch(0.92 0.07 40); --p50: oklch(0.96 0.04 40); --secondary: oklch(0.62 0.16 345);
     --wake-wound: oklch(0.62 0.16 345); --wake-residue: oklch(0.55 0.1 45);
     --wake-wound-deep: oklch(0.2 0.05 45); --wake-mark: oklch(0.6 0.05 45); --surface-hue: 50;
 }
 
 [data-theme='amethyst'] {
-    --p400: oklch(0.69 0.21 300); --p500: oklch(0.6 0.22 300); --p600: oklch(0.53 0.2 300);
+    --p400: oklch(0.69 0.21 300); --p500: oklch(0.6 0.22 300);
     --p100: oklch(0.9 0.08 300); --p50: oklch(0.95 0.04 300); --secondary: oklch(0.62 0.16 342);
     --wake-wound: oklch(0.62 0.16 342); --wake-residue: oklch(0.52 0.1 300);
     --wake-wound-deep: oklch(0.2 0.05 300); --wake-mark: oklch(0.6 0.05 300); --surface-hue: 300;
 }
 
 [data-theme='ruby'] {
-    --p400: oklch(0.69 0.21 25); --p500: oklch(0.6 0.22 25); --p600: oklch(0.53 0.2 25);
+    --p400: oklch(0.69 0.21 25); --p500: oklch(0.6 0.22 25);
     --p100: oklch(0.9 0.08 25); --p50: oklch(0.95 0.04 25); --secondary: oklch(0.66 0.15 62);
     --wake-wound: oklch(0.66 0.15 62); --wake-residue: oklch(0.5 0.11 27);
     --wake-wound-deep: oklch(0.2 0.05 27); --wake-mark: oklch(0.6 0.05 27); --surface-hue: 25;
@@ -729,20 +729,12 @@ body > div {
         @apply flex justify-center p-8;
     }
 
-    .state-loading.tight {
-        @apply p-6;
-    }
-
     .state-loading.tall {
         @apply items-center p-0 py-12;
     }
 
     .state-loading.compact {
         @apply p-4;
-    }
-
-    .state-loading.inline {
-        @apply items-center p-0 py-4;
     }
 
     .state-loading.stack {
@@ -810,10 +802,6 @@ body > div {
         min-width: 0;
         border: 1px solid var(--app-border-color-subtle);
         background: color-mix(in oklab, var(--color-base-200) 48%, transparent);
-    }
-
-    .surface-panel.subtle {
-        background: color-mix(in oklab, var(--color-base-100) 42%, transparent);
     }
 
     .surface-subsection {

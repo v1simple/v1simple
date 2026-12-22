@@ -1,4 +1,4 @@
-import { savedProfileBody } from '../../test/fixtures/profile.js';
+import { emptyOperationComponents, savedProfileBody } from '../../test/fixtures/profile.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installLocalStorage } from '../../test/local-storage.js';
@@ -59,17 +59,6 @@ function profileCatalog(profiles) {
         detectorConfigurationOwner: 'profile',
         profiles
     };
-}
-
-function emptyOperationComponents(overrides = {}) {
-    const empty = {
-        requested: false, sent: false, verified: false,
-        outcome: 'not_requested', reason: 'none'
-    };
-    return Object.fromEntries(
-        ['userSettings', 'display', 'mode', 'volume', 'customFrequencies', 'factoryReset']
-            .map((name) => [name, { ...empty, ...(overrides[name] || {}) }])
-    );
 }
 
 describe('profiles route page', () => {

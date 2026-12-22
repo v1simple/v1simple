@@ -79,7 +79,7 @@ void test_unreadable_settings_cannot_admit_detector_display_write() {
     storage.setFilesystem(&filesystem, true);
     TEST_ASSERT_TRUE(profiles.begin(storage));
     SettingsManager source(storage, profiles);
-    makeCurrentV21Source(source.mutableSettings());
+    prepareCurrentBackupSource(source.mutableSettings());
     source.mutableSettings().autoPushEnabled = false;
     TEST_ASSERT_TRUE(source.save());
     const String newest = activeNamespaceOrEmpty();

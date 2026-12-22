@@ -8,6 +8,10 @@ function normalizeRequest(input, init = {}) {
     return { url, method, input, init };
 }
 
+export function countCalls(fetchMock, url) {
+    return fetchMock.mock.calls.filter(([requestUrl]) => requestUrl === url).length;
+}
+
 export function jsonResponse(body, status = 200, headers = {}) {
     return new Response(JSON.stringify(body), {
         status,

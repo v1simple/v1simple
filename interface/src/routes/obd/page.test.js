@@ -1,12 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { installFetchMock, installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
+import { countCalls, installFetchMock, installFixtureFetchMock, jsonResponse } from '../../test/fetch-mock.js';
 import Page from './+page.svelte';
-
-function countCalls(fetchMock, url) {
-    return fetchMock.mock.calls.filter(([requestUrl]) => requestUrl === url).length;
-}
 
 function obdConfig(fields = {}) {
     return { enabled: false, minRssi: -80,

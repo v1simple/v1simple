@@ -1,21 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { emptyOperationComponents } from '../../../test/fixtures/profile.js';
 import {
     readDetectorOperationId,
     validDetectorOperationStart,
     validDetectorOperationStatus
 } from './detectorOperation.js';
-
-function components(overrides = {}) {
-    const empty = {
-        requested: false, sent: false, verified: false,
-        outcome: 'not_requested', reason: 'none'
-    };
-    return Object.fromEntries(
-        ['userSettings', 'display', 'mode', 'volume', 'customFrequencies', 'factoryReset']
-            .map((name) => [name, { ...empty, ...(overrides[name] || {}) }])
-    );
-}
 
 function succeeded(componentOverrides = {}) {
     return {
@@ -29,7 +19,7 @@ function succeeded(componentOverrides = {}) {
         reason: 'none',
         terminal: true,
         result: 'succeeded',
-        components: components(componentOverrides)
+        components: emptyOperationComponents(componentOverrides)
     };
 }
 

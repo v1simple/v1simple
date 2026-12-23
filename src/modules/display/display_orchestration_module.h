@@ -48,7 +48,7 @@ class DisplayOrchestrationModule {
     bool processLightweightRefresh(const DisplayOrchestrationRefreshContext& ctx);
 
   private:
-    void executeVolumeFade(uint32_t nowMs);
+    void executeVolumeFade(uint32_t nowMs, bool parsedReady);
     bool processSpeedVolume(uint32_t nowMs);
 
     V1Display* display_ = nullptr;

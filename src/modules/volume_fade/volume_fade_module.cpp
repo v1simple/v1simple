@@ -115,8 +115,10 @@ VolumeFadeAction VolumeFadeModule::process(const VolumeFadeContext& ctx) {
 
     // A fade can light the mute indicator itself. Treat a mute as external
     // only when no fade is active. Suppression always requests a restore check.
-    const bool cleared = !ctx.hasAlert;
-    if (cleared || (ctx.alertMuted && !fadeActive_) || ctx.alertSuppressed) {
+    // Invalidated input ends automatic reduction, even if an accepted
+    // write has not yet appeared in the detector's volume feedback.
+    const bool cleared = !ctx.hasAlert || ctx.alertSuppressed;
+    if (cleared || (ctx.alertMuted && !fadeActive_)) {
         const bool pending = pendingRestoreVolume_ != 0xFF;
         const bool atBaseline = ctx.currentVolume == originalVolume_ && ctx.currentMuteVolume == originalMuteVolume_;
         const bool needsRestore = cleared ? fadeActive_ : !atBaseline;

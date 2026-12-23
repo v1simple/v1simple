@@ -144,9 +144,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
             ownership.sessionGeneration = ble_->sessionGeneration();
             ownership.hasVolumeObservation = parser_->copyLatestCanonicalCurrentVolume(
                 ownership.currentVolume, ownership.currentMuteVolume, &ownership.volumeObservationIngress);
-            ownership.volumeOwnerChanged = fadeAuthoritySession_ == ownership.sessionGeneration &&
-                fadeAuthorityWriteRevision_ != ble_->volumeWriteRevision() &&
-                desired_.volumeOwner != QuietOwner::SpeedVolume;
+            ownership.volumeOwnerChanged = fadeOwnerChanged(ownership.sessionGeneration);
             AlertData priority;
             if (parser_->getRenderablePriorityAlert(priority)) {
                 ownership.currentFrequency = static_cast<uint16_t>(priority.frequency);
@@ -191,7 +189,7 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
     // the speed override, and discard any unsent fade from the old episode.
     if (volumeFade && parser_ && (speedVolActive_ || pendingSpeedVolRestoreVol_ != 0xFF)) {
         const bool alertEnded = consumeFadeAlertEnd();
-        const bool clearedAlert = alertEnded || !parser_->hasCurrentAlertDetails();
+        const bool clearedAlert = alertEnded || !parser_->hasCurrentAlertDetails() || !hasLiveFadeInput(nowMs);
         // On release, a new priority must get the driver's pair immediately.
         // Do not first send (and wait for) the previous priority's fade level.
         AlertData priority;
@@ -256,6 +254,16 @@ bool QuietCoordinatorModule::processSpeedVolume(const uint32_t nowMs, const Spee
 }
 
 template <typename VolumeFadeLike>
+bool QuietCoordinatorModule::fadeNeedsServiceWithoutPacket(uint32_t nowMs, const VolumeFadeLike& volumeFade) const {
+    if (!ble_ || !parser_ || presentation_.activeVolumeOwner != QuietOwner::VolumeFade ||
+        speedVolActive_ || pendingSpeedVolRestoreVol_ != 0xFF || !ble_->isConnected()) return false;
+    // A worker can finish after the final notification. Collect it even
+    // while the parser has no new frame to dispatch.
+    return ble_->commandInFlight(V1CommandOwner::VolumeFade) ||
+           volumeFade.needsServiceWithoutPacket(hasLiveFadeInput(nowMs));
+}
+
+template <typename VolumeFadeLike>
 bool QuietCoordinatorModule::executeVolumeFade(const uint32_t nowMs, VolumeFadeLike* volumeFade) {
     if (syncProxyVolumeOwnership(volumeFade)) return false;
     syncCommittedState();
@@ -293,16 +301,14 @@ bool QuietCoordinatorModule::executeVolumeFade(const uint32_t nowMs, VolumeFadeL
     // Speed volume intentionally overlays fade and hands its baseline back.
     // All other successful writers supersede fade's old restoration authority,
     // even after the reduction receipt itself was retired on confirmation.
-    fadeCtx.volumeOwnerChanged = volumeFade->hasActiveVolumeOverride() &&
-        fadeAuthoritySession_ == fadeCtx.sessionGeneration &&
-        fadeAuthorityWriteRevision_ != ble_->volumeWriteRevision() &&
-        desired_.volumeOwner != QuietOwner::SpeedVolume;
+    fadeCtx.volumeOwnerChanged = volumeFade->hasActiveVolumeOverride() && fadeOwnerChanged(fadeCtx.sessionGeneration);
     fadeAuthorityWriteRevision_ = ble_->volumeWriteRevision();
     fadeAuthoritySession_ = fadeCtx.sessionGeneration;
     fadeCtx.now = nowMs;
     if (hasAlerts) {
-        fadeCtx.alertMuted = committed_.muted;
-        fadeCtx.alertSuppressed = false;
+        const bool softMuted = parser_->getDisplayState().softMuted;
+        fadeCtx.alertMuted = softMuted || committed_.muted;
+        fadeCtx.alertSuppressed = !hasLiveFadeInput(nowMs) || (softMuted && pendingFadeAction_);
         fadeCtx.currentFrequency = hasRenderablePriority ? static_cast<uint16_t>(priority.frequency) : 0;
         // Laser has no frequency; flag it so a laser arriving mid-fade counts
         // as a new distinct alert and releases the fade (screen/speaker

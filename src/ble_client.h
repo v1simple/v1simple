@@ -11,6 +11,7 @@
 #include <vector>
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "ble_alert_request_gate.h"
 #include "config.h"
@@ -173,11 +174,14 @@ class V1BLEClient {
     uint32_t latestV1NotificationIngressSequence() const {
         return v1NotificationIngressSequence_.load(std::memory_order_acquire);
     }
+    // Only the main loop advances this after draining all staged frames.
+    void noteProcessedV1Input(uint32_t ingress) { processedV1Ingress_ = ingress; }
 
     // Queue loss withdraws automatic-mute authority immediately, including
     // before the main loop reaches the missing notification. The short lock
     // binds callback loss, session replacement and command admission together.
     void resetV1AlertInput(uint32_t generation) {
+        processedV1Ingress_ = 0;
         portENTER_CRITICAL(&alertInputMux_);
         alertInputSession_ = generation;
         alertInputLossIngress_ = 0;
@@ -210,7 +214,7 @@ class V1BLEClient {
         portEXIT_CRITICAL(&alertInputMux_);
         return continuous;
     }
-    bool permitsInTheBoxMute(uint32_t revision) const {
+    bool permitsAlertReduction(uint32_t revision) const {
         portENTER_CRITICAL(&alertInputMux_);
         const bool permitted = alertInputContinuous_ && revision == alertInputRevision_;
         portEXIT_CRITICAL(&alertInputMux_);
@@ -251,6 +255,7 @@ class V1BLEClient {
         }
     }
     uint32_t volumeWriteRevision() const { return volumeWriteReceipt_.revision(); }
+    bool lastVolumeWriteWasWithdrawnFade() const { return lastVolumeWriteWasWithdrawnFade_; }
     bool volumeWriteRejected(uint32_t revision) const {
         return volumeWriteReceipt_.rejected(revision, sessionGeneration());
     }
@@ -297,7 +302,8 @@ class V1BLEClient {
 
     // Both volume values must be in the range 0..9.
     SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume);
-    SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0);
+    SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0,
+                               std::optional<uint32_t> fadeThroughMs = {});
 
     SendResult requestMaxSweepIndexResult();
     SendResult requestSweepSectionsResult();
@@ -450,7 +456,8 @@ class V1BLEClient {
     };
     enum class LocalAccess : uint8_t { Shared, Exclusive };
     bool localControlLostToPhone(LocalAccess access, uint32_t admittedPhoneEpoch) const;
-    SendResult sendLocalCommand(const uint8_t* data, size_t length, LocalAccess access);
+    SendResult sendLocalCommand(const uint8_t* data, size_t length, LocalAccess access,
+                                std::optional<uint32_t> fadeThroughMs = {});
     struct CommandTaskContext {
         V1BLEClient* owner = nullptr;
         NimBLERemoteCharacteristic* characteristic = nullptr;
@@ -461,7 +468,10 @@ class V1BLEClient {
         uint32_t admittedPhoneEpoch = 0;
         V1CommandOwner commandOwner = V1CommandOwner::Legacy;
         uint32_t alertInputRevision = 0;
-        bool requiresContinuousAlertInput = false;
+        // Only reductions expire. A restore must still work after an alert clears.
+        std::optional<uint32_t> fadeThroughMs;
+        uint32_t fadeIngress = 0;
+        bool inTheBoxMute = false;
         uint8_t alertRequestId = 0;
         CommandFlowKey flowKey;
         uint8_t data[64] = {};
@@ -480,6 +490,8 @@ class V1BLEClient {
     std::atomic<uint32_t> commandWorkerIngress_{0};
     std::atomic<bool> commandWorkerResult_{false};
     std::atomic<bool> commandWorkerDeferred_{false};
+    std::atomic<bool> fadeWithdrawn_{false};
+    bool lastVolumeWriteWasWithdrawnFade_ = false;
     std::array<uint32_t, static_cast<size_t>(V1CommandOwner::Count)> commandCompletedIngress_{};
     static constexpr uint32_t COMMAND_WRITE_TIMEOUT_MS = 1000;
     static void commandTaskFunc(void* param);
@@ -488,9 +500,10 @@ class V1BLEClient {
                                          size_t length, bool response, uint32_t phoneGeneration = 0,
                                          uint8_t indexedAlertRequestId = 0,
                                          const CommandFlowKey* indexedFlowKey = nullptr,
-                                         LocalAccess localAccess = LocalAccess::Shared);
+                                         LocalAccess localAccess = LocalAccess::Shared,
+                                         std::optional<uint32_t> fadeThroughMs = {});
     void publishCommandSuccess(const uint8_t* data, size_t length, uint32_t session, uint32_t ingress,
-                               uint32_t rejectedIngress = 0);
+                               uint32_t rejectedIngress = 0, bool withdrawnFade = false);
     void promoteCommandCaptureBoundary(uint8_t requestId, uint32_t boundary);
     static uint8_t commandCaptureBit(uint8_t requestId) {
         switch (requestId) {
@@ -950,6 +963,7 @@ class V1BLEClient {
     std::atomic<bool> verifyPushMatchEdgePending_{false};
     std::atomic<uint32_t> verifiedSettingsApplyGeneration_{0};
     std::atomic<uint32_t> v1NotificationIngressSequence_{0};
+    uint32_t processedV1Ingress_ = 0;
     mutable portMUX_TYPE alertInputMux_ = portMUX_INITIALIZER_UNLOCKED;
     uint32_t alertInputSession_ = 0;
     uint32_t alertInputLossIngress_ = 0;

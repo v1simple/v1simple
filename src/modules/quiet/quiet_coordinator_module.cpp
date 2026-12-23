@@ -121,6 +121,19 @@ void QuietCoordinatorModule::resetVolumeState() {
     autoPushVolumeTransactionActive_ = false;
 }
 
+bool QuietCoordinatorModule::hasLiveFadeInput(uint32_t nowMs) const {
+    // A display-only laser is authoritative without a radar table.
+    return ble_->hasContinuousV1AlertInput() &&
+           ((parser_->getDisplayState().activeBands & BAND_LASER) || parser_->hasFreshAlertTable(nowMs));
+}
+
+bool QuietCoordinatorModule::fadeOwnerChanged(uint32_t session) const {
+    // An old reduction can finish while its restore is waiting for the
+    // command slot. Its own receipt must not revoke that restore.
+    return fadeAuthoritySession_ == session && fadeAuthorityWriteRevision_ != ble_->volumeWriteRevision() &&
+           !ble_->lastVolumeWriteWasWithdrawnFade() && desired_.volumeOwner != QuietOwner::SpeedVolume;
+}
+
 bool QuietCoordinatorModule::consumeFadeAlertEnd() {
     const uint32_t lifetime = parser_->alertLifetime();
     const uint32_t session = ble_ ? ble_->sessionGeneration() : 0;
@@ -449,7 +462,12 @@ SendResult QuietCoordinatorModule::sendVolumeResult(QuietOwner owner, uint8_t vo
     }
 
     V1BLEClient::CommandScope commandScope(*ble_, commandOwnerFor(owner));
-    const SendResult result = ble_->setVolumeResult(volume, muteVolume);
+    std::optional<uint32_t> fadeThroughMs;
+    if (owner == QuietOwner::VolumeFade && pendingFadeAction_) {
+        fadeThroughMs = pendingFadeLaser_ ? pendingFadeLastAttemptMs_ + PacketParser::kAlertRowFreshnessMs
+                                          : parser_->alertTableFreshThroughMs();
+    }
+    const SendResult result = ble_->setVolumeResult(volume, muteVolume, 0, fadeThroughMs);
     if (result == SendResult::SENT) {
         presentation_.activeVolumeOwner = owner;
     }

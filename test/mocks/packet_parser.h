@@ -133,6 +133,8 @@ public:
     uint32_t manualMuteLifetime() const { return manualMuteLifetimeValue; }
     const ClearedV1Alert& clearedAlert() const { return clearedAlertValue; }
     ClearedV1Alert clearedAlertValue;
+    static constexpr uint32_t kAlertRowFreshnessMs = 1500;
+    uint32_t alertTableFreshThroughMs() const { return kAlertRowFreshnessMs; }
     uint32_t alertTableRevision() const { return 0; }
     bool alertTableOlderThanFreshness(uint32_t) const { return !freshAlertTable; }
     bool hasFreshAlertTable(uint32_t, uint32_t = 1500) const { return freshAlertTable; }

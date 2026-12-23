@@ -107,6 +107,11 @@ void alert(uint32_t nowMs) {
     TEST_ASSERT_TRUE(parser.hasAlerts());
 }
 
+void secondKa(uint32_t nowMs) {
+    // Keep the replacement 35.500 GHz priority live across a long restore.
+    feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0, 0x22, 0x80}, nowMs);
+}
+
 void volume(uint8_t main, uint8_t muted, uint32_t nowMs) {
     feed(PACKET_ID_RESP_ALL_VOLUME, {main, muted, main, muted}, nowMs);
     TEST_ASSERT_TRUE(parser.getDisplayState().hasVolumeData);
@@ -175,6 +180,75 @@ void test_volume_before_first_alert_preserves_existing_fade_and_restore() {
     expectFadeAndRestore();
 }
 
+void test_retained_radar_cannot_start_a_fade() {
+    for (int gap = 0; gap < 3; ++gap) {
+        setUp();
+        volume(6, 2, 9900);
+        alert(10000);
+        quiet.executeVolumeFade(10000, &fade);
+        if (gap != 0) alert(11900);
+        if (gap == 1) parser.markAlertStreamDiscontinuous();
+        if (gap == 2) ble.alertInputContinuous = false;
+        feed(PACKET_ID_DISPLAY_DATA, {0x77,0x77,0,0,0,0x0C,4,0x62}, 12000);
+        TEST_ASSERT_TRUE(parser.hasCurrentAlertDetails());
+        quiet.executeVolumeFade(12000, &fade);
+        TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+        ble.alertInputContinuous = true;
+        alert(12100);
+        quiet.executeVolumeFade(12100, &fade);
+        TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+        expectFadeAndRestore(14100);
+    }
+}
+
+void test_first_soft_mute_packet_blocks_fade_before_indicator_confirms() {
+    volume(6, 2, 9900);
+    alert(10000);
+    quiet.executeVolumeFade(10000, &fade);
+    alert(12000);
+    feed(PACKET_ID_DISPLAY_DATA, {6,6,7,0x32,0x32,0x0D,4,0x62}, 12000);
+    TEST_ASSERT_TRUE(parser.getDisplayState().softMuted);
+    TEST_ASSERT_FALSE(parser.getDisplayState().muted);
+    quiet.executeVolumeFade(12000, &fade);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+    feed(PACKET_ID_DISPLAY_DATA, {6,6,7,0x22,0x22,0x0C,4,0x62}, 12100);
+    quiet.executeVolumeFade(12100, &fade);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+    expectFadeAndRestore(14100);
+}
+
+void test_gap_releases_fade_before_delayed_detector_feedback() {
+    volume(6, 2, 9900);
+    alert(10000);
+    quiet.executeVolumeFade(10000, &fade);
+    alert(12000);
+    quiet.executeVolumeFade(12000, &fade);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    parser.markAlertStreamDiscontinuous();
+    ble.alertInputContinuous = false;
+    quiet.executeVolumeFade(12010, &fade);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    volume(1, 2, 12100);
+    quiet.executeVolumeFade(12100, &fade);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    volume(6, 2, 12110);
+    quiet.executeVolumeFade(12110, &fade);
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
+void test_display_laser_can_fade_without_a_radar_table() {
+    volume(6, 2, 9900);
+    for (uint32_t t : {10000u, 12000u}) {
+        feed(PACKET_ID_DISPLAY_DATA, {0x49,0x49,7,0x21,0x21,0x0C,4,0x62}, t);
+        TEST_ASSERT_FALSE(parser.hasFreshAlertTable(t));
+        quiet.executeVolumeFade(t, &fade);
+    }
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+}
+
 void test_new_lamp_band_releases_fade_before_its_radar_table_arrives() {
     volume(6, 2, 9900);
     alert(10000); // Ka ahead.
@@ -205,6 +279,7 @@ void test_new_lamp_band_releases_fade_before_its_radar_table_arrives() {
     feed(PACKET_ID_ALERT_DATA, {0x11, 0x5e, 0x56, 0xac, 0x00, 0x24, 0x80}, 15400);
     TEST_ASSERT_TRUE(parser.canPresentRadarTable());
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(15400, &fade));
+    feed(PACKET_ID_ALERT_DATA, {0x11, 0x5e, 0x56, 0xac, 0x00, 0x24, 0x80}, 17399);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(17399, &fade));
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(17400, &fade));
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
@@ -375,6 +450,55 @@ struct SpeedFadeRuntime {
     }
 };
 } // namespace
+
+void test_idle_loop_cannot_start_a_fade_and_releases_an_expired_delay() {
+    SpeedFadeRuntime runtime;
+    settings.settings.alertVolumeFadeDelaySec = 1;
+    volume(6, 2, 9900);
+    runtime.step(10000, 50, true);
+    for (uint32_t at : {11000u, 11500u, 11501u}) {
+        mockMillis = at;
+        TEST_ASSERT_FALSE(runtime.orchestration.processParsedFrame({at, false, false}));
+        TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL(at > 11500, quiet.canApplyAutoPushVolumeExactly());
+    }
+    runtime.step(12000, 50, true);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+    runtime.step(13000, 50, true);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+}
+
+void test_silence_after_fade_restores_once_without_waiting_for_another_packet() {
+    SpeedFadeRuntime runtime;
+    startActiveFade(); // Last radar table at 12500. The detector echoed 1/2.
+    const int before = ble.setVolumeCalls;
+    for (uint32_t at : {14000u, 14001u, 14076u, 15000u}) {
+        mockMillis = at;
+        TEST_ASSERT_FALSE(runtime.orchestration.processParsedFrame({at, false, false}));
+        TEST_ASSERT_EQUAL_INT(before + (at > 14000), ble.setVolumeCalls);
+    }
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    volume(6, 2, 15100);
+    TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({15100, true, false}));
+    TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
+}
+
+void test_deferred_fade_restore_can_finish_after_the_last_clear_packet() {
+    SpeedFadeRuntime runtime;
+    startActiveFade();
+    ble.nextVolumeSendResult = SendResult::NOT_YET;
+    runtime.step(13000, 50, false, false);
+    const int before = ble.setVolumeCalls;
+    ble.nextVolumeSendResult = SendResult::SENT;
+    for (uint32_t at : {13074u, 13075u, 13150u}) {
+        mockMillis = at;
+        TEST_ASSERT_FALSE(runtime.orchestration.processParsedFrame({at, false, false}));
+        TEST_ASSERT_EQUAL_INT(before + (at >= 13075), ble.setVolumeCalls);
+    }
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+}
 
 void test_coalesced_clear_and_same_frequency_rearms_fade() {
     SpeedFadeRuntime runtime;
@@ -602,6 +726,7 @@ void test_speed_owned_clear_discards_a_deferred_fade_command() {
     alert(10000);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(10000, &fade));
     ble.nextVolumeSendResult = SendResult::NOT_YET;
+    alert(12500);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(12500, &fade));
     runtime.step(15000, 0, true);
     runtime.step(15100, 0, false);
@@ -780,6 +905,7 @@ void test_different_detector_does_not_receive_old_fade_restore() {
     volume(4, 3, 20200);
     alert(20300);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(20300, &fade));
+    alert(23000);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(23000, &fade));
     clearAlert(24000);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(24000, &fade));
@@ -792,6 +918,7 @@ void test_unknown_detector_discards_deferred_fade_and_prior_identity() {
     alert(10000);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(10000, &fade));
     ble.nextVolumeSendResult = SendResult::NOT_YET;
+    alert(12500);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(12500, &fade));
     closeSession(2, 14000);
     openSession(3, 20000, nullptr);
@@ -1144,14 +1271,16 @@ void test_reappearing_same_frequency_rearms_while_clear_restore_is_pending() {
 
 void test_restoring_late_in_delay_does_not_immediately_refade_a_new_threat() {
     startActiveFade();
-    feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0x00, 0x22, 0x80}, 13000);
+    secondKa(13000);
     ble.nextVolumeSendResult = SendResult::NOT_YET;
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(13000, &fade));
+    secondKa(14800);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(14800, &fade));
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     volume(6, 2, 14900);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(14900, &fade));
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(15000, &fade));
+    secondKa(16899);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(16899, &fade));
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(16900, &fade));
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
@@ -1159,14 +1288,16 @@ void test_restoring_late_in_delay_does_not_immediately_refade_a_new_threat() {
 
 void test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile() {
     startActiveFade();
-    feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0x00, 0x22, 0x80}, 13000);
+    secondKa(13000);
     ble.nextVolumeSendResult = SendResult::FAILED;
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(13000, &fade));
+    secondKa(17000);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(17000, &fade));
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     volume(6, 2, 17100);
     const int confirmed = ble.setVolumeCalls;
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(17100, &fade));
+    secondKa(19099);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(19099, &fade));
     TEST_ASSERT_EQUAL_INT(confirmed, ble.setVolumeCalls);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(19100, &fade));
@@ -1182,6 +1313,7 @@ void test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile(
     quiet.endAutoPushVolumeTransaction(true);
     alert(21000);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(21000, &fade));
+    alert(24000);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(24000, &fade));
     clearAlert(25000);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(25000, &fade));
@@ -1475,9 +1607,10 @@ void test_manual_pair_becomes_the_next_threats_baseline_without_old_restore() {
         manualDisplayVolume(manualMain, 4, 12700);
         const int before = ble.setVolumeCalls;
         quiet.executeVolumeFade(12700, &fade);
-        feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0, 0x22, 0x80}, 14000);
+        secondKa(14000);
         quiet.executeVolumeFade(14000, &fade);
         TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
+        secondKa(16100);
         quiet.executeVolumeFade(16100, &fade);
         if (manualMain != 0) {
             TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
@@ -2219,6 +2352,13 @@ void test_deferred_fade_does_not_hide_a_later_knob_turn_during_loss() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_retained_radar_cannot_start_a_fade);
+    RUN_TEST(test_first_soft_mute_packet_blocks_fade_before_indicator_confirms);
+    RUN_TEST(test_gap_releases_fade_before_delayed_detector_feedback);
+    RUN_TEST(test_idle_loop_cannot_start_a_fade_and_releases_an_expired_delay);
+    RUN_TEST(test_silence_after_fade_restores_once_without_waiting_for_another_packet);
+    RUN_TEST(test_deferred_fade_restore_can_finish_after_the_last_clear_packet);
+    RUN_TEST(test_display_laser_can_fade_without_a_radar_table);
     RUN_TEST(test_only_a_new_volume_write_can_displace_observation_after_speed_loss);
     RUN_TEST(test_deferred_fade_does_not_hide_a_later_knob_turn_during_loss);
     RUN_TEST(test_automatic_speed_volume_rearms_after_loss);

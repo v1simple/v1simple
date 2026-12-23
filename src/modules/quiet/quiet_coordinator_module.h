@@ -96,6 +96,8 @@ class QuietCoordinatorModule {
     bool processSpeedVolume(uint32_t nowMs, const SpeedMuteLike& speedMute, VolumeFadeLike* volumeFade);
 
     template <typename VolumeFadeLike> bool executeVolumeFade(uint32_t nowMs, VolumeFadeLike* volumeFade);
+    template <typename VolumeFadeLike>
+    bool fadeNeedsServiceWithoutPacket(uint32_t nowMs, const VolumeFadeLike& volumeFade) const;
 
     template <typename SpeedMuteLike>
     void applyVoicePresentation(VoiceContext& voiceCtx, const SpeedMuteLike* speedMute, bool hasAlert);
@@ -116,6 +118,8 @@ class QuietCoordinatorModule {
     void recordInTheBoxManualOverride(uint32_t nowMs);
     InTheBoxDecision observeInTheBoxTable(uint32_t nowMs);
     bool consumeFadeAlertEnd();
+    bool hasLiveFadeInput(uint32_t nowMs) const;
+    bool fadeOwnerChanged(uint32_t session) const;
     void beginSpeedDropObservation(uint32_t ingress);
     bool speedRestoreWriteCurrent() const;
     bool speedVolumeChangedByDriver(uint32_t nowMs);

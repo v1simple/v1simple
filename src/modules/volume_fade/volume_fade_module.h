@@ -92,6 +92,12 @@ class VolumeFadeModule {
     // A sent restore alone does not release ownership.
     bool hasActiveVolumeOverride() const { return originalVolume_ != 0xFF || pendingRestoreVolume_ != 0xFF; }
 
+    // During radio silence release expired input or finish an unsent
+    // restore. After a successful write, wait for actual detector feedback.
+    bool needsServiceWithoutPacket(bool liveInput) const {
+        return pendingRestoreVolume_ != 0xFF ? !restoreSent_ : hasActiveVolumeOverride() && !liveInput;
+    }
+
   private:
     SettingsManager* settings_ = nullptr;
 

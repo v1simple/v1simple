@@ -40,8 +40,8 @@ bool DisplayOrchestrationModule::processSpeedVolume(const uint32_t nowMs) {
     return quiet_->processSpeedVolume(nowMs, *speedMute_, volumeFade_);
 }
 
-void DisplayOrchestrationModule::executeVolumeFade(const uint32_t nowMs) {
-    if (quiet_) {
+void DisplayOrchestrationModule::executeVolumeFade(const uint32_t nowMs, bool parsedReady) {
+    if (quiet_ && volumeFade_ && (parsedReady || quiet_->fadeNeedsServiceWithoutPacket(nowMs, *volumeFade_))) {
         (void)quiet_->executeVolumeFade(nowMs, volumeFade_);
     }
 }
@@ -89,6 +89,8 @@ bool DisplayOrchestrationModule::processParsedFrame(const DisplayOrchestrationPa
         // an existing restore, never start a drop from stale volume data.
         if (quiet_ && speedMute_ && quiet_->speedRestoreDueWithoutPacket(ctx.nowMs, speedMute_->getState().muteActive)) {
             processSpeedVolume(ctx.nowMs);
+        } else if (!preview_->isRunning()) {
+            executeVolumeFade(ctx.nowMs, false);
         }
         return false;
     }
@@ -102,7 +104,7 @@ bool DisplayOrchestrationModule::processParsedFrame(const DisplayOrchestrationPa
     }
 
     if (!speedVolBusy) {
-        executeVolumeFade(ctx.nowMs);
+        executeVolumeFade(ctx.nowMs, true);
     }
     return true;
 }

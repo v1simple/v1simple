@@ -737,6 +737,7 @@ struct SpeedTransport {
         uint8_t packet[] = {0xAA,0xD6,0xEA,0x3D,5,main,muted,main,muted,0,0xAB};
         for (size_t i=0;i<sizeof(packet)-2;++i) packet[sizeof(packet)-2] += packet[i];
         TEST_ASSERT_TRUE(parser.parse(packet,sizeof(packet),at,transport.client.noteV1NotificationIngress()));
+        transport.client.noteProcessedV1Input(transport.client.latestV1NotificationIngressSequence());
     }
     void tick(uint32_t at, float mph) {
         mockMillis = at;
@@ -1093,6 +1094,7 @@ struct QuietPolicyTransport : SpeedTransport {
         bytes.push_back(sum);
         bytes.push_back(0xAB);
         TEST_ASSERT_TRUE(parser.parse(bytes.data(), bytes.size(), at, transport.client.noteV1NotificationIngress()));
+        transport.client.noteProcessedV1Input(transport.client.latestV1NotificationIngressSequence());
     }
     void alert(bool live, uint32_t at, uint16_t frequency = 34700, uint8_t band = 0x22) {
         if (live) packet(0x43, {0x11, static_cast<uint8_t>(frequency >> 8), static_cast<uint8_t>(frequency),
@@ -1115,7 +1117,7 @@ struct QuietPolicyTransport : SpeedTransport {
         transport.client.serviceCommandWrite();
         quiet.processInTheBox(at);
     }
-    void beginFadeRestore(bool newThreat) {
+    void queueFade() {
         settings.settings.alertVolumeFadeEnabled = true;
         settings.settings.alertVolumeFadeDelaySec = 2;
         settings.settings.alertVolumeFadeVolume = 1;
@@ -1124,6 +1126,10 @@ struct QuietPolicyTransport : SpeedTransport {
         fadeTick(10000);
         alert(true, 12000);
         fadeTick(12000);
+        TEST_ASSERT_TRUE(transport.client.commandInFlight(V1CommandOwner::VolumeFade));
+    }
+    void beginFadeRestore(bool newThreat) {
+        queueFade();
         finishWorker(12001);
         volume(1, 2, 12050);
         fadeTick(12075);
@@ -1166,6 +1172,48 @@ struct QuietPolicyTransport : SpeedTransport {
         TEST_ASSERT_EQUAL(SendResult::SENT, transport.client.requestAllVolumeResult());
     }
 };
+
+// The reduction can reach the detector before its result or volume echo
+// reaches the owner. Changing intent must not close the detector session.
+void checkSupersededFade(RetryState state, bool clear, bool laser = false) {
+    QuietPolicyTransport f;
+    f.queueFade();
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    HeldCommand held(wire);
+    if (state == RetryState::Running) TEST_ASSERT_TRUE(held.start());
+    else held.release();
+    if (state == RetryState::Completed) f.finishWorker(12001);
+    if (laser) f.packet(0x31, {0x49,0x49,7,0x21,0x21,0x0C,4,0x62}, 12075);
+    else f.alert(!clear, 12075, 35500);
+    f.fadeTick(12075);
+    const bool stayedConnected = client.isConnected();
+    held.release();
+    if (state == RetryState::Pending) completePendingTask();
+    TEST_ASSERT_TRUE(stayedConnected);
+    TEST_ASSERT_FALSE(held.expired());
+    const unsigned reductions = state == RetryState::Pending ? 0 : 1;
+    TEST_ASSERT_EQUAL_UINT32(reductions, wire.writeValueCalls());
+    if (reductions) TEST_ASSERT_EQUAL_UINT8(1, wire.lastWriteValue()[5]);
+    // Allow a worker already in writeValue to finish before restoring.
+    if (state != RetryState::Completed) f.fadeTick(12150);
+    f.finishWorker(12151);
+    TEST_ASSERT_EQUAL_UINT32(reductions + 1, wire.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8(6, wire.lastWriteValue()[5]);
+    TEST_ASSERT_EQUAL_UINT8(2, wire.lastWriteValue()[6]);
+    f.volume(6, 2, 12160);
+    f.fadeTick(12230);
+    f.fadeTick(12231);
+    f.fadeTick(13250);
+    TEST_ASSERT_EQUAL_UINT32(reductions + 1, wire.writeValueCalls());
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_EQUAL_UINT32(1, client.sessionGeneration());
+    TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::VolumeFade));
+    f.assertNextOwnerCanSend(13260);
+}
+void test_new_priority_with_completed_fade() { checkSupersededFade(RetryState::Completed, false); }
+void test_laser_with_running_fade() { checkSupersededFade(RetryState::Running, false, true); }
+void test_clear_with_queued_fade() { checkSupersededFade(RetryState::Pending, true); }
 
 void assertFadeConfirmationOverlap(bool newThreat, RetryState state) {
     QuietPolicyTransport f;
@@ -1383,6 +1431,84 @@ struct LossTransport {
         if (queue.isBackpressured()) queue.process();
     }
 };
+}
+
+void test_fade_waits_for_notifications_received_since_the_last_queue_drain() {
+    for (bool acknowledged : {false, true}) {
+        for (bool clear : {false, true}) {
+            setUp();
+            LossTransport f;
+            f.wire.command.setCanWrite(acknowledged);
+            f.wire.command.setCanWriteNoResponse(!acknowledged);
+            SettingsManager settings;
+            settings.settings.alertVolumeFadeEnabled = true;
+            settings.settings.alertVolumeFadeDelaySec = 1;
+            settings.settings.alertVolumeFadeVolume = 1;
+            VolumeFadeModule fade;
+            fade.begin(&settings);
+            f.quiet.executeVolumeFade(130, &fade);
+            f.notify(lossAlert(24040), 1130);
+            f.queue.process();
+            // The callback runs after the drain, before policy admits a write.
+            f.notify(clear ? lossFrame(0x43, {0,0,0,0,0,0,0}) : lossAlert(24040), 1131);
+            TEST_ASSERT_TRUE(f.admitted);
+            f.quiet.executeVolumeFade(1131, &fade);
+            completePendingTask();
+            TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+            f.drain(1160);
+            f.quiet.executeVolumeFade(1160, &fade);
+            completePendingTask();
+            TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+            // lossDisplay advertises main 5 and muted 3.
+            TEST_ASSERT_EQUAL_UINT8(clear ? 5 : 1, f.wire.command.lastWriteValue()[5]);
+            TEST_ASSERT_EQUAL_UINT8(3, f.wire.command.lastWriteValue()[6]);
+            TEST_ASSERT_TRUE(f.wire.client.isConnected());
+        }
+    }
+}
+
+void test_queued_fade_rechecks_alert_input_before_the_write() {
+    enum Change { Clear, Mute, Loss, Expired, Refresh };
+    for (Change change : {Clear, Mute, Loss, Expired, Refresh}) {
+        setUp();
+        LossTransport f;
+        SettingsManager settings;
+        settings.settings.alertVolumeFadeEnabled = true;
+        settings.settings.alertVolumeFadeDelaySec = 1;
+        settings.settings.alertVolumeFadeVolume = 1;
+        VolumeFadeModule fade;
+        fade.begin(&settings);
+        f.quiet.executeVolumeFade(130, &fade);
+        f.notify(change == Expired ? lossDisplay() : lossAlert(24040), 1130);
+        f.queue.process();
+        f.quiet.executeVolumeFade(1130, &fade);
+        auto& client = f.wire.client;
+        TEST_ASSERT_TRUE(client.commandInFlight(V1CommandOwner::VolumeFade));
+        if (change == Clear) {
+            f.notify(lossFrame(0x43, {0,0,0,0,0,0,0}), 1131);
+        } else if (change == Mute) {
+            f.notify(lossFrame(0x31, {6,6,1,0x24,0x24,0x0D,4,0x53}), 1131, false);
+        } else if (change == Loss) {
+            client.noteV1NotificationLoss(1, client.latestV1NotificationIngressSequence());
+        } else if (change == Expired) {
+            mockMillis = 1631; // Last table at 130, admitted at 1130, still inside the command timeout.
+        } else {
+            f.notify(lossAlert(24040), 1131);
+        }
+        completePendingTask(); // Before the next queue drain or policy pass.
+        client.serviceCommandWrite();
+        TEST_ASSERT_EQUAL_UINT32(0, f.wire.command.writeValueCalls());
+        TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::VolumeFade));
+        TEST_ASSERT_TRUE(client.isConnected());
+        if (change == Refresh) {
+            // An unchanged report permits a fresh attempt after parsing.
+            f.drain(1160);
+            f.quiet.executeVolumeFade(1160, &fade);
+            completePendingTask();
+            TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+            TEST_ASSERT_EQUAL_UINT8(1, f.wire.command.lastWriteValue()[5]);
+        }
+    }
 }
 
 void test_pending_ack_write_obeys_newly_parsed_flow_control() {
@@ -2303,6 +2429,11 @@ void test_refused_scan_start_waits_for_next_retry();
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_new_priority_with_completed_fade);
+    RUN_TEST(test_laser_with_running_fade);
+    RUN_TEST(test_clear_with_queued_fade);
+    RUN_TEST(test_fade_waits_for_notifications_received_since_the_last_queue_drain);
+    RUN_TEST(test_queued_fade_rechecks_alert_input_before_the_write);
     RUN_TEST(test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation);
     RUN_TEST(test_unreadable_capture_boot_blocks_speed_volume_and_preserves_alert_and_phone_commands);
     RUN_TEST(test_manual_obd_gets_one_turn_after_an_empty_v1_scan);

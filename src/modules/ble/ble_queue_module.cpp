@@ -435,6 +435,7 @@ void BleQueueModule::process() {
     if (rxReadPos_ >= rxBuffer_.size()) {
         clearRxState();
         applyPendingDiscontinuityIfStreamDrained();
+        if (ble_ && longRx_.count == 0) ble_->noteProcessedV1Input(lastDequeuedIngressSequence_);
     } else if (rxReadPos_ >= RX_COMPACT_THRESHOLD) {
         compactRxState();
     }

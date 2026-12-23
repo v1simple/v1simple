@@ -30,7 +30,7 @@ void V1BLEClient::commandTaskFunc(void* param) {
     bool result = false;
     bool deferred = false;
     if (accepted && context.characteristic &&
-        (!context.requiresContinuousAlertInput || self->permitsInTheBoxMute(context.alertInputRevision))) {
+        (!context.inTheBoxMute || self->permitsAlertReduction(context.alertInputRevision))) {
         const bool companionTookControl = self->localDetectorReadOnly_ &&
             context.commandOwner == V1CommandOwner::ConnectedFollowup &&
             self->proxyPhoneSessionGeneration_.load(std::memory_order_acquire) != 0;
@@ -41,11 +41,20 @@ void V1BLEClient::commandTaskFunc(void* param) {
             deferred = true;
         } else if (const uint32_t now = static_cast<uint32_t>(millis());
                    now - context.admittedMs < COMMAND_WRITE_TIMEOUT_MS) {
-            // A delayed worker can wake before the main loop services its deadline.
-            self->commandWorkerWriteMs_ = now;
-            self->commandWorkerIngress_.store(self->latestV1NotificationIngressSequence(), std::memory_order_relaxed);
-            self->commandWorkerStarted_.store(true, std::memory_order_release);
-            result = context.characteristic->writeValue(context.data, context.length, context.response);
+            // A new notification may be a clear, mute or different priority.
+            // Wait for policy to see it before attempting another reduction.
+            const uint32_t boundary = self->latestV1NotificationIngressSequence();
+            if (context.fadeThroughMs &&
+                (self->fadeWithdrawn_.load(std::memory_order_acquire) || boundary != context.fadeIngress ||
+                 static_cast<int32_t>(now - *context.fadeThroughMs) > 0 ||
+                 !self->permitsAlertReduction(context.alertInputRevision))) {
+                deferred = true;
+            } else {
+                self->commandWorkerWriteMs_ = now;
+                self->commandWorkerIngress_.store(boundary, std::memory_order_relaxed);
+                self->commandWorkerStarted_.store(true, std::memory_order_release);
+                result = context.characteristic->writeValue(context.data, context.length, context.response);
+            }
         }
     }
     self->commandWorkerResult_.store(result, std::memory_order_relaxed);
@@ -57,7 +66,15 @@ void V1BLEClient::commandTaskFunc(void* param) {
 }
 
 void V1BLEClient::cancelCommand(V1CommandOwner owner) {
-    if (commandInFlight(owner) && bleState_ != BLEState::QUIESCING) beginClientQuiesce();
+    if (!commandInFlight(owner) || bleState_ == BLEState::QUIESCING) return;
+    if (commandTaskContext_.fadeThroughMs) {
+        // A new warning needs this very link. Withdraw an unsent reduction
+        // or drain its ACK without submitting the old pair a second time.
+        fadeWithdrawn_.store(true, std::memory_order_release);
+        serviceCommandWrite();
+        return;
+    }
+    beginClientQuiesce();
 }
 
 // Return true only for a completed write whose result this poll validated.
@@ -88,6 +105,17 @@ bool V1BLEClient::serviceCommandWrite() {
         beginClientQuiesce();
         return false;
     }
+    if (!running && fadeWithdrawn_.load(std::memory_order_acquire)) {
+        // The write crossed the radio boundary before withdrawal. Preserve
+        // its receipt and pacing even though the owner now wants a restore.
+        const uint32_t boundary = commandWorkerIngress_.load(std::memory_order_relaxed);
+        commandLastSentMs_ = commandWorkerWriteMs_;
+        commandCompletedIngress_[static_cast<size_t>(context.commandOwner)] = boundary;
+        publishCommandSuccess(context.data, context.length, context.generation, boundary,
+                              commandRejectionIngress_, true);
+        commandActive_ = false;
+        return false;
+    }
     return !running;
 }
 
@@ -104,12 +132,13 @@ void V1BLEClient::promoteCommandCaptureBoundary(uint8_t requestId, uint32_t boun
 }
 
 void V1BLEClient::publishCommandSuccess(const uint8_t* data, size_t length, uint32_t sentSession,
-                                       uint32_t ingressBoundary, uint32_t rejectedIngress) {
+                                       uint32_t ingressBoundary, uint32_t rejectedIngress, bool withdrawnFade) {
     const bool canonical = length >= 7 && data[0] == ESP_PACKET_START && data[1] == 0xDA &&
                            data[2] == 0xE6 && data[4] + 6u == length &&
                            data[length - 1] == ESP_PACKET_END &&
                            data[length - 2] == calcV1Checksum(data, length - 2);
     if (canonical && length == 10 && data[3] == PACKET_ID_REQ_WRITE_VOLUME) {
+        lastVolumeWriteWasWithdrawnFade_ = withdrawnFade;
         volumeWriteReceipt_.sent(sentSession, ingressBoundary);
         if (rejectedIngress) volumeWriteReceipt_.reject(data[3], sentSession, rejectedIngress);
     }
@@ -117,7 +146,7 @@ void V1BLEClient::publishCommandSuccess(const uint8_t* data, size_t length, uint
 
 SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* characteristic,
     const uint8_t* data, size_t length, bool response, uint32_t phoneGeneration, uint8_t indexedAlertRequestId,
-    const CommandFlowKey* indexedFlowKey, LocalAccess access) {
+    const CommandFlowKey* indexedFlowKey, LocalAccess access, std::optional<uint32_t> fadeThroughMs) {
     if (!data || length == 0 || length > sizeof(commandTaskContext_.data)) return SendResult::FAILED;
     const bool writeConfirmed = serviceCommandWrite();
     if (!isConnected() || !characteristic || bleState_ == BLEState::QUIESCING) return SendResult::FAILED;
@@ -141,7 +170,8 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     const uint32_t admittedPhoneEpoch = proxyConnectionEpoch();
     if (commandActive_) {
         const auto& context = commandTaskContext_;
-        if (context.commandOwner != commandOwner_) return SendResult::NOT_YET;
+        if (context.commandOwner != commandOwner_ || fadeWithdrawn_.load(std::memory_order_acquire))
+            return SendResult::NOT_YET;
         if (context.characteristic != characteristic || context.length != length || context.response != response ||
             context.phoneGeneration != phoneGeneration || context.alertRequestId != alertRequestId ||
             context.flowKey.destination != flowKey.destination || context.flowKey.requestId != flowKey.requestId ||
@@ -171,12 +201,18 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
         return SendResult::NOT_YET;
     if (isV1RequestHeldOff(flowKey.destination, flowKey.requestId, flowKey.hasRequestId))
         return SendResult::NOT_YET;
-    const bool requiresContinuousAlertInput = commandOwner_ == V1CommandOwner::InTheBox &&
-        length > 3 && data[3] == PACKET_ID_MUTE_ON;
+    const bool inTheBoxMute = commandOwner_ == V1CommandOwner::InTheBox &&
+                              length > 3 && data[3] == PACKET_ID_MUTE_ON;
+    const bool requiresContinuousAlertInput = fadeThroughMs || inTheBoxMute;
     uint32_t alertInputRevision = 0;
     if (requiresContinuousAlertInput && !hasContinuousV1AlertInput(&alertInputRevision))
         return SendResult::NOT_YET;
     const uint32_t now = static_cast<uint32_t>(millis());
+    // An arrival between queue processing and policy evaluation has not
+    // been considered yet. Only a reduction must wait for another pass.
+    if (fadeThroughMs && (processedV1Ingress_ != latestV1NotificationIngressSequence() ||
+                          static_cast<int32_t>(now - *fadeThroughMs) > 0))
+        return SendResult::NOT_YET;
     // Preserve the long-channel queue's existing contiguous chunk delivery.
     // Only the short command channel has the five-millisecond pacing gate.
     const bool paced = characteristic != pCommandCharLong_;
@@ -191,7 +227,8 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     const uint16_t mtu = pClient_ ? pClient_->getMTU() : 23;
     if (!response && length <= static_cast<size_t>(mtu >= 3 ? mtu - 3 : 0)) {
         const uint32_t boundary = latestV1NotificationIngressSequence();
-        if (requiresContinuousAlertInput && !permitsInTheBoxMute(alertInputRevision))
+        if ((requiresContinuousAlertInput && !permitsAlertReduction(alertInputRevision)) ||
+            (fadeThroughMs && boundary != processedV1Ingress_))
             return SendResult::NOT_YET;
         if (alertRequestId) {
             synchronousAlertIngress_ = boundary;
@@ -216,7 +253,9 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     commandTaskContext_.admittedPhoneEpoch = admittedPhoneEpoch;
     commandTaskContext_.commandOwner = commandOwner_;
     commandTaskContext_.alertInputRevision = alertInputRevision;
-    commandTaskContext_.requiresContinuousAlertInput = requiresContinuousAlertInput;
+    commandTaskContext_.fadeThroughMs = fadeThroughMs;
+    commandTaskContext_.fadeIngress = processedV1Ingress_;
+    commandTaskContext_.inTheBoxMute = inTheBoxMute;
     commandTaskContext_.alertRequestId = alertRequestId;
     commandTaskContext_.flowKey = flowKey;
     commandTaskContext_.length = length;
@@ -227,6 +266,7 @@ SendResult V1BLEClient::sendCharacteristicCommand(NimBLERemoteCharacteristic* ch
     commandWorkerStarted_.store(false, std::memory_order_relaxed);
     commandWorkerResult_.store(false, std::memory_order_relaxed);
     commandWorkerDeferred_.store(false, std::memory_order_relaxed);
+    fadeWithdrawn_.store(false, std::memory_order_relaxed);
     commandActive_ = true;
     discoveryTaskRunning_.store(true, std::memory_order_release);
     if (xTaskCreatePinnedToCoreWithCaps(commandTaskFunc, "cmd", 4096, &commandTaskContext_, 1,
@@ -242,7 +282,8 @@ SendResult V1BLEClient::sendCommandWithResult(const uint8_t* data, size_t length
     return sendLocalCommand(data, length, LocalAccess::Shared);
 }
 
-SendResult V1BLEClient::sendLocalCommand(const uint8_t* data, size_t length, LocalAccess access) {
+SendResult V1BLEClient::sendLocalCommand(const uint8_t* data, size_t length, LocalAccess access,
+                                            std::optional<uint32_t> fadeThroughMs) {
     // Read-only Drive boots cannot program the detector, including
     // writes from ordinary runtime policies such as speed mute or volume fade.
     // Companion commands retain their existing separate transport entry point.
@@ -265,7 +306,8 @@ SendResult V1BLEClient::sendLocalCommand(const uint8_t* data, size_t length, Loc
     if (!characteristic || (!characteristic->canWrite() && !characteristic->canWriteNoResponse()))
         return SendResult::FAILED;
     if (!commandInFlight(commandOwner_) && isV1WriteHeldOff(data, length)) return SendResult::NOT_YET;
-    return sendCharacteristicCommand(characteristic, data, length, characteristic->canWrite(), 0, 0, nullptr, access);
+    return sendCharacteristicCommand(characteristic, data, length, characteristic->canWrite(),
+                                     0, 0, nullptr, access, fadeThroughMs);
 }
 
 
@@ -324,7 +366,8 @@ SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume)
     return setVolumeResult(mainVolume, mutedVolume, 0);
 }
 
-SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0) {
+SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0,
+                                           std::optional<uint32_t> fadeThroughMs) {
     // V1 REQWRITEVOLUME sets BOTH values. Reject a non-pair rather than
     // reporting a skipped command as successful to an owning state machine.
     if (mainVolume == 0xFF || mutedVolume == 0xFF || mainVolume > 9 || mutedVolume > 9 || (aux0 & 0xF0) != 0) {
@@ -340,7 +383,7 @@ SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume,
     if ((aux0 & 0x0C) == 0x0C) return SendResult::FAILED;
 
     const auto packet = makeV1Command(PACKET_ID_REQ_WRITE_VOLUME, mainVolume, mutedVolume, aux0);
-    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
+    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive, fadeThroughMs);
 }
 
 SendResult V1BLEClient::requestMaxSweepIndexResult() {

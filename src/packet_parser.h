@@ -66,6 +66,7 @@ class PacketParser {
     size_t getAlertCount() const { return alertCount_; }
 
     static constexpr uint32_t kAlertRowFreshnessMs = 1500;
+    uint32_t alertTableFreshThroughMs() const { return alertTableObservedAtMs_ + kAlertRowFreshnessMs; }
     uint32_t alertTableRevision() const { return alertTableRevision_; }
     bool alertTableOlderThanFreshness(uint32_t nowMs, uint32_t maxAgeMs = kAlertRowFreshnessMs) const;
 

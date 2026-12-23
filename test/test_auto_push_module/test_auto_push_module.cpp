@@ -2944,7 +2944,7 @@ void test_apply_without_fade_baseline_restores_applied_pair_after_later_alert() 
 
     observeFadeAlert(true, 150);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(150, &fade));
-    mockMillis = 2150;
+    observeFadeAlert(true, 2150);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(2150, &fade));
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);

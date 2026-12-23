@@ -37,7 +37,7 @@ class DisplayPreviewModule {
     bool consumeEnded() { return false; }
 };
 bool DisplayOrchestrationModule::processSpeedVolume(uint32_t) { return false; }
-void DisplayOrchestrationModule::executeVolumeFade(uint32_t) {}
+void DisplayOrchestrationModule::executeVolumeFade(uint32_t, bool) {}
 void QuietCoordinatorModule::processInTheBox(uint32_t) { TEST_FAIL_MESSAGE("unexpected quiet owner"); }
 bool QuietCoordinatorModule::speedRestoreDueWithoutPacket(uint32_t, bool) {
     TEST_FAIL_MESSAGE("unexpected speed restore owner");

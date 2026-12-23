@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <cstring>
+#include <optional>
 #include <vector>
 #include "../../src/ble_command_types.h"
 #include "../../src/ble_volume_write_receipt.h"
@@ -60,6 +61,7 @@ public:
     V1RequestFlowControl volumeFlowControl_;
     bool enforceVolumeFlowControl = false;
     uint32_t volumeWriteRevision() const { return volumeWriteReceipt_.revision(); }
+    bool lastVolumeWriteWasWithdrawnFade() const { return false; }
     bool volumeWriteRejected(uint32_t revision) const {
         return volumeWriteReceipt_.rejected(revision, sessionGeneration());
     }
@@ -353,7 +355,7 @@ public:
     SendResult setVolumeResult(uint8_t vol, uint8_t muteVol) {
         return setVolumeResult(vol, muteVol, 0);
     }
-    SendResult setVolumeResult(uint8_t vol, uint8_t muteVol, uint8_t aux) {
+    SendResult setVolumeResult(uint8_t vol, uint8_t muteVol, uint8_t aux, std::optional<uint32_t> = {}) {
         beginMockCommand();
         setVolumeCalls++;
         commandHistory.push_back("volume-write");
@@ -487,6 +489,7 @@ public:
         return v1NotificationIngressSequenceValue;
     }
     uint32_t latestV1NotificationIngressSequence() const { return v1NotificationIngressSequenceValue; }
+    void noteProcessedV1Input(uint32_t) {}
     void resetV1AlertInput(uint32_t generation) {
         alertInputSession = generation;
         alertInputLossIngress = 0;

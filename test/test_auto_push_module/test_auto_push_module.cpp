@@ -986,6 +986,25 @@ void test_saved_volume_sets_save_aux_and_verifies_both_current_and_saved_pairs()
     TEST_ASSERT_TRUE(componentStatus(ApplyComponent::Volume).verified);
     TEST_ASSERT_EQUAL_UINT8(7, parser.allVolumeObservation().savedMain);
     TEST_ASSERT_EQUAL_UINT8(3, parser.allVolumeObservation().savedMuted);
+
+    // A saved profile still requires a fresh detector read when the reduction ends.
+    SpeedMuteModule speed;
+    VolumeFadeModule fade;
+    speed.begin(true, 25, 3, 0);
+    speed.state_.muteActive = true;
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(200, speed, &fade));
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+    observeCurrentVolume(0, 3);
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+    ble.requestAllVolumeSendHook = [] { observeAllVolume(0, 3, 7, 3); };
+    speed.state_.muteActive = false;
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(300, speed, &fade));
+    TEST_ASSERT_EQUAL_INT(2, ble.requestAllVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
 }
 
 void test_volume_behavior_aux_is_sent_even_when_values_already_match() {
@@ -2780,8 +2799,8 @@ void test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume
     quiet.beginDetectorVolumeSession("AA:BB:CC:DD:EE:01", &fade);
     parser.resetVolumeState();
     auto snapshot = makeSnapshot();
-    snapshot.currentMainVolume = 6;
-    snapshot.currentMutedVolume = 1;
+    snapshot.currentMainVolume = snapshot.savedMainVolume = 6;
+    snapshot.currentMutedVolume = snapshot.savedMutedVolume = 1;
     stageSnapshot(snapshot);
     quiet.processSpeedVolume(150, speed, &fade);
     TEST_ASSERT_EQUAL_INT(AutoPushModule::QueueResult::QUEUED, module.queueConnectionPush(0));
@@ -2802,7 +2821,7 @@ void test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume
     TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
     at(530);
-    observeAllVolume(7, 3, 4, 1);
+    observeAllVolume(7, 3, 6, 1);
     at(530);
     TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
 }
@@ -2830,8 +2849,8 @@ void test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss(
         quiet.processSpeedVolume(200, speed, &fade);
 
         auto snapshot = makeSnapshot();
-        snapshot.currentMainVolume = 6;
-        snapshot.currentMutedVolume = 0;
+        snapshot.currentMainVolume = snapshot.savedMainVolume = 6;
+        snapshot.currentMutedVolume = snapshot.savedMutedVolume = 0;
         stageSnapshot(snapshot);
         queueAndPreflight(500);
         at(500);
@@ -2839,8 +2858,8 @@ void test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss(
         if (result == Result::Rejected) deliverProtocolReply(makeV1Packet(0x65, {0x39}));
         at(530);
         if (result != Result::Rejected) {
-            if (verified) deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 4, 1}));
-            else deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {6, 0, 4, 1}));
+            if (verified) deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 6, 0}));
+            else deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {6, 0, 6, 0}));
             at(530);
         }
         TEST_ASSERT_TRUE(module.executionSummary().result == (verified ? ApplyResult::Succeeded : ApplyResult::Failed));
@@ -2857,8 +2876,53 @@ void test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss(
         if (verified) {
             TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
             TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+            TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+            TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls); // Only the profile verification.
         }
     }
+}
+
+void test_knob_during_speed_mute_cancels_verified_temporary_profile() {
+    VolumeFadeModule fade;
+    configureVolumeOnlyApplyWithFade(fade);
+    queueAndPreflight();
+    at(100);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux & 4);
+    at(130);
+    observeAllVolume(7, 3, 4, 1);
+    at(130);
+    TEST_ASSERT_TRUE(componentStatus(ApplyComponent::Volume).verified);
+
+    SpeedMuteModule speed;
+    speed.begin(true, 25, 3, 0);
+    speed.state_.volumeEpisodeOpen = speed.state_.muteActive = true;
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(200, speed, &fade));
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+    observeCurrentVolume(0, 3);
+    quiet.processSpeedVolume(300, speed, &fade);
+    observeCurrentVolume(6, 1); // Knob. The last all-volume packet still reports saved 4/1.
+    quiet.processSpeedVolume(400, speed, &fade);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+    speed.state_.volumeEpisodeOpen = speed.state_.muteActive = false;
+    quiet.processSpeedVolume(500, speed, &fade);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls); // No re-mute or restore over the knob.
+
+    ++speed.state_.volumeEpisode;
+    speed.state_.volumeEpisodeOpen = speed.state_.muteActive = true;
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(600, speed, &fade));
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
+    observeCurrentVolume(0, 1);
+    const int reads = ble.requestAllVolumeCalls;
+    ble.requestAllVolumeSendHook = [] { observeAllVolume(0, 1, 6, 1); };
+    speed.state_.volumeEpisodeOpen = speed.state_.muteActive = false;
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(700, speed, &fade));
+    TEST_ASSERT_EQUAL_INT(reads + 1, ble.requestAllVolumeCalls);
+    TEST_ASSERT_EQUAL_INT(4, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
 }
 
 void test_speed_volume_owner_blocks_whole_plan_before_any_detector_write() {
@@ -2953,6 +3017,8 @@ void test_apply_without_fade_baseline_restores_applied_pair_after_later_alert() 
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(2200, &fade));
     TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
 }
 
 void test_successful_fade_restore_releases_apply_while_failed_restore_stays_blocked() {
@@ -2962,16 +3028,24 @@ void test_successful_fade_restore_releases_apply_while_failed_restore_stays_bloc
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(10, &fade));
     observeAllVolume(1, 2, 4, 1);
     observeFadeAlert(false, 20);
+    ble.requestAllVolumeSendHook = [] { observeAllVolume(1, 2, 4, 1); };
     ble.nextVolumeSendResult = SendResult::FAILED;
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(20, &fade));
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
     TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
 
     mockMillis = 100;
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(100, &fade));
-    TEST_ASSERT_EQUAL_UINT8(5, ble.lastVolume);
-    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
     TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
-    observeAllVolume(5, 2, 4, 1);
+    ble.requestAllVolumeSendHook = nullptr;
+    observeAllVolume(4, 1, 4, 1);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(110, &fade));
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
     ble.setVolumeCalls = 0;
@@ -3029,6 +3103,8 @@ void test_volume_verification_lease_defers_competing_owner_until_transaction_fin
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(200, &fade));
     TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
 }
 
 void test_session_change_cancels_operation_and_blocks_remaining_components() {
@@ -3693,10 +3769,14 @@ void test_unsent_apply_volume_never_becomes_later_speed_restore_baseline() {
         speedMute.state_.muteActive = true;
         TEST_ASSERT_TRUE(quiet.processSpeedVolume(1700, speedMute, &fade));
         observeCurrentVolume(0, 2);
+        TEST_ASSERT_EQUAL_INT(0, ble.requestAllVolumeCalls);
+        ble.requestAllVolumeSendHook = [] { observeAllVolume(0, 2, 4, 1); };
         speedMute.state_.muteActive = false;
         TEST_ASSERT_TRUE(quiet.processSpeedVolume(1800, speedMute, &fade));
-        TEST_ASSERT_EQUAL_UINT8(5, ble.lastVolume);
-        TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+        TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
+        TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
     }
 }
 
@@ -3731,10 +3811,14 @@ void test_speed_activation_waits_for_deferred_apply_and_uses_its_final_baseline(
         TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
         TEST_ASSERT_EQUAL_UINT8(completes ? 3 : 2, ble.lastMuteVolume);
         observeCurrentVolume(0, completes ? 3 : 2);
+        TEST_ASSERT_EQUAL_INT(completes ? 1 : 0, ble.requestAllVolumeCalls);
+        if (!completes) ble.requestAllVolumeSendHook = [] { observeAllVolume(0, 2, 4, 1); };
         speedMute.state_.muteActive = false;
         TEST_ASSERT_TRUE(quiet.processSpeedVolume(1800, speedMute, &fade));
-        TEST_ASSERT_EQUAL_UINT8(completes ? 7 : 5, ble.lastVolume);
-        TEST_ASSERT_EQUAL_UINT8(completes ? 3 : 2, ble.lastMuteVolume);
+        TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls); // Profile check or fresh saved-volume read.
+        TEST_ASSERT_EQUAL_UINT8(completes ? 7 : 4, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(completes ? 3 : 1, ble.lastMuteVolume);
+        TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
     }
 }
 
@@ -4126,13 +4210,13 @@ void test_queue_manual_choice_clear_then_verified_apply_uses_only_the_new_baseli
     TEST_ASSERT_FALSE(fade.hasActiveVolumeOverride());
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
     auto snapshot = makeSnapshot();
-    snapshot.currentMainVolume = 0;
-    snapshot.currentMutedVolume = 4;
+    snapshot.currentMainVolume = snapshot.savedMainVolume = 0;
+    snapshot.currentMutedVolume = snapshot.savedMutedVolume = 4;
     stageSnapshot(snapshot);
     queueAndPreflight(13100);
     at(13100);
     at(13130);
-    deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 4, 1}));
+    deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 0, 4}));
     at(13130);
     TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
     TEST_ASSERT_EQUAL_INT(1, ble.publishVerifiedSettingsApplyEdgeCalls);
@@ -4143,14 +4227,16 @@ void test_queue_manual_choice_clear_then_verified_apply_uses_only_the_new_baseli
     deliverProtocolReply(live);
     quiet.executeVolumeFade(16500, &fade);
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
-    deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {1, 3, 4, 1}));
+    deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {1, 3, 0, 4}));
     quiet.executeVolumeFade(16510, &fade);
     mockMillis = 17000;
     deliverProtocolReply(clear);
     quiet.executeVolumeFade(17000, &fade);
     TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
-    deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 4, 1}));
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+    deliverProtocolReply(makeV1Packet(PACKET_ID_RESP_ALL_VOLUME, {7, 3, 0, 4}));
     quiet.executeVolumeFade(17010, &fade);
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
@@ -4256,6 +4342,7 @@ int main() {
     RUN_TEST(test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_allows_fresh_apply);
     RUN_TEST(test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume);
     RUN_TEST(test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss);
+    RUN_TEST(test_knob_during_speed_mute_cancels_verified_temporary_profile);
     RUN_TEST(test_speed_volume_owner_blocks_whole_plan_before_any_detector_write);
     RUN_TEST(test_active_volume_fade_owner_blocks_whole_plan_before_writes);
     RUN_TEST(test_fade_delay_blocks_apply_before_any_detector_write);

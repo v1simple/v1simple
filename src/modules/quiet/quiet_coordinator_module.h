@@ -71,16 +71,12 @@ class QuietCoordinatorModule {
     SendResult sendMuteResult(QuietOwner owner, bool muted);
     bool sendVolume(QuietOwner owner, uint8_t volume, uint8_t muteVolume);
     SendResult sendVolumeResult(QuietOwner owner, uint8_t volume, uint8_t muteVolume);
-    // Apply an AutoPush baseline pair without lifting an active speed-volume override.
+    // Apply an AutoPush profile pair without lifting an active speed-volume override.
     bool sendAutoPushVolume(uint8_t volume, uint8_t muteVolume);
     bool sendAutoPushVolume(uint8_t volume, uint8_t muteVolume, uint8_t aux0);
     SendResult sendAutoPushVolumeResult(uint8_t volume, uint8_t muteVolume, uint8_t aux0);
-    // A settings transaction may only promise exact volume readback when the
-    // coordinator will send the requested pair immediately. During an active
-    // speed-volume override AutoPush updates a later restore baseline instead.
     bool canApplyAutoPushVolumeExactly() const {
-        return !speedVolActive_ && pendingSpeedVolRestoreVol_ == 0xFF && !pendingFadeAction_ &&
-               presentation_.activeVolumeOwner != QuietOwner::VolumeFade;
+        return !volumeBusy() && presentation_.activeVolumeOwner != QuietOwner::VolumeFade;
     }
     bool hasDriverVolume() const { return driverVolumeChosen_; }
     // Hold competing volume writes between the profile write and its canonical
@@ -119,19 +115,18 @@ class QuietCoordinatorModule {
     InTheBoxDecision observeInTheBoxTable(uint32_t nowMs);
     bool consumeFadeAlertEnd();
     bool hasLiveFadeInput(uint32_t nowMs) const;
-    bool fadeOwnerChanged(uint32_t session) const;
-    void beginSpeedDropObservation(uint32_t ingress);
-    bool speedRestoreWriteCurrent() const;
-    bool speedVolumeChangedByDriver(uint32_t nowMs);
-    void submitSpeedDrop(uint32_t nowMs, uint8_t volume);
-    bool speedDropDue(uint32_t nowMs) const;
-    bool changedAfterSpeedRestore();
-    void setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume);
-    void noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary);
-    void submitPendingSpeedRestore(uint32_t nowMs);
-    void reconcilePendingSpeedRestore(bool allowConfirmation = true);
+    bool volumeSupported() const;
+    bool volumeBusy() const;
+    void cancelVolumeCommand();
+    bool observeVolume(uint32_t now);
+    bool serviceVolume(uint32_t now, uint8_t speedLimit, uint8_t fadeLimit, bool laser);
+    bool deliverVolume(uint32_t now);
+    bool readRestorePair(uint32_t now);
+    void driverChoice();
+    void applyProfile();
 
-    template <typename SpeedMuteLike> void updateSpeedVolPresentation(const SpeedMuteLike* speedMute);
+    template <typename VolumeFadeLike>
+    bool processVolume(uint32_t now, VolumeFadeLike* fade, uint8_t speedLimit, bool newLow = false);
 
     V1BLEClient* ble_ = nullptr;
     PacketParser* parser_ = nullptr;
@@ -144,54 +139,34 @@ class QuietCoordinatorModule {
     uint32_t volumeProxyEpoch_ = 0;
     uint32_t muteProxyEpoch_ = 0;
 
-    bool speedVolActive_ = false;
+    static constexpr uint8_t NoLimit = 0xFF;
+    struct Pair {
+        uint8_t main = NoLimit;
+        uint8_t muted = 0;
+        bool matches(uint8_t m, uint8_t u) const { return main == m && muted == u; }
+    };
+    // Exactly one transaction, regardless of how many limits are active.
+    enum class Phase : uint8_t { Idle, Lower, Held, Read, Restore, Watch };
+    struct Volume {
+        Phase phase = Phase::Idle;
+        QuietOwner owner = QuietOwner::None;
+        uint8_t limit = NoLimit;
+        Pair reduced;
+        Pair target;
+        uint32_t session = 0;
+        uint32_t ingress = 0;
+        uint32_t revision = 0;
+        uint32_t at = 0;
+        uint32_t interval = 0;
+        bool sent = false;
+        bool laser = false;
+    } volume_;
+    Pair profile_, applying_;
     bool driverVolumeChosen_ = false;
-    enum class SpeedVolumeChoice : uint8_t { Automatic, Restored, Driver };
-    SpeedVolumeChoice speedChoice_ = SpeedVolumeChoice::Automatic;
-    std::optional<uint32_t> speedVolumeEpisode_;
-    uint8_t restoredMainVolume_ = 0;
-    uint8_t restoredMuteVolume_ = 0;
-    uint32_t speedDropIngress_ = 0;
-    uint8_t speedDropPriorVolume_ = 0xFF;
-    uint8_t speedDropPriorMuteVolume_ = 0;
-    bool awaitingLateRestore_ = false;
-    bool immediateZeroSent_ = false;
-    uint32_t speedDropSession_ = 0;
-    uint32_t speedDropWriteRevision_ = 0;
-    uint8_t speedVolSavedOriginal_ = 0xFF;
-    uint8_t speedVolSavedMuteVol_ = 0;
-    bool speedVolBaselineUpdated_ = false; // A newer AutoPush pair supersedes the captured fade baseline.
-    uint8_t pendingSpeedVolRestoreVol_ = 0xFF;
-    uint8_t pendingSpeedVolRestoreMuteVol_ = 0;
-    uint32_t pendingSpeedVolRestoreLastRetryMs_ = 0;
-    bool speedRestoreSent_ = false;
-    bool immediateRestoreSent_ = false;
-    uint32_t speedRestoreSentSession_ = 0;
-    uint32_t speedRestoreSentIngress_ = 0;
-    uint32_t speedRestoreObservationSession_ = 0;
-    uint32_t speedRestoreObservationIngress_ = 0;
-    uint32_t speedRestoreWriteRevision_ = 0;
-    uint8_t speedRestoreReducedVolume_ = 0;
-    uint8_t speedRestoreReducedMuteVolume_ = 0;
-    uint8_t speedRestorePreviousVolume_ = 0xFF;
-    uint8_t speedRestorePreviousMuteVolume_ = 0;
-    bool speedRestoreHintInvalidated_ = false;
+    std::optional<uint32_t> driverEpisode_;
+    std::optional<uint32_t> speedEpisode_;
     std::optional<uint32_t> speedReleaseWaitMs_;
-    uint32_t speedVolLastRetryMs_ = 0;
-    bool pendingFadeAction_ = false;
-    uint8_t pendingFadeVolume_ = 0;
-    uint8_t pendingFadeMuteVolume_ = 0;
-    uint16_t pendingFadeFrequency_ = 0;
-    bool pendingFadeLaser_ = false;
-    uint32_t pendingFadeLastAttemptMs_ = 0;
-    uint32_t pendingFadeSession_ = 0;
-    uint32_t fadeWriteRevision_ = 0;
-    uint32_t fadeWriteIngress_ = 0;
-    // Restoration authority outlives delivery/confirmation of the reduction.
-    uint32_t fadeAuthorityWriteRevision_ = 0;
-    uint32_t fadeAuthoritySession_ = 0;
-    uint8_t fadeWriteBaselineVolume_ = 0;
-    uint8_t fadeWriteBaselineMuteVolume_ = 0;
+    bool speedActive_ = false;
     uint32_t fadeAlertLifetime_ = 0;
     uint32_t fadeAlertSession_ = 0;
     bool fadeAlertLifetimeKnown_ = false;

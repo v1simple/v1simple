@@ -4,7 +4,8 @@
 #include "../mocks/Arduino.h"
 #include "../mocks/ble_client.h"
 #include "../mocks/packet_parser.h"
-#include "../mocks/modules/volume_fade/volume_fade_module.h"
+#include "../mocks/settings.h"
+#include "../../src/modules/volume_fade/volume_fade_module.cpp"
 #include "../mocks/modules/speed_mute/speed_mute_module.h"
 
 #ifndef ARDUINO
@@ -77,6 +78,18 @@ void confirmRelease(uint32_t now) {
 
 void setUp() {
     ble.reset();
+    ble.firmwareVersion = 41039;
+    ble.requestAllVolumeSendHook = [] {
+        auto& reply = parser.allVolumeObservationValue;
+        reply.available = true;
+        ++reply.revision;
+        ++reply.sequence;
+        reply.ingressSequence = ble.noteV1NotificationIngress();
+        reply.currentMain = parser.state.mainVolume;
+        reply.currentMuted = parser.state.muteVolume;
+        reply.savedMain = 6;
+        reply.savedMuted = 2;
+    };
     parser.reset();
     settings = V1InTheBoxSettings{};
     speedMute = SpeedMuteModule{};

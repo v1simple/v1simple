@@ -8,7 +8,8 @@
 #include "../mocks/Arduino.h"
 #include "../mocks/ble_client.h"
 #include "../mocks/packet_parser.h"
-#include "../mocks/modules/volume_fade/volume_fade_module.h"
+#include "../mocks/settings.h"
+#include "../../src/modules/volume_fade/volume_fade_module.cpp"
 #include "../mocks/modules/speed_mute/speed_mute_module.h"
 
 #ifndef ARDUINO
@@ -84,7 +85,22 @@ void test_mute_pending_uses_audio_state_without_changing_indicator_presentation(
     }
 }
 
+static uint8_t savedMain, savedMuted;
 static void enableSpeedVol(uint8_t targetVolume) {
+    savedMain = parser.state.mainVolume;
+    savedMuted = parser.state.muteVolume;
+    ble.firmwareVersion = 41039;
+    ble.requestAllVolumeSendHook = [] {
+        auto& reply = parser.allVolumeObservationValue;
+        reply.available = true;
+        ++reply.revision;
+        ++reply.sequence;
+        reply.ingressSequence = ble.noteV1NotificationIngress();
+        reply.currentMain = parser.state.mainVolume;
+        reply.currentMuted = parser.state.muteVolume;
+        reply.savedMain = savedMain;
+        reply.savedMuted = savedMuted;
+    };
     speedMute.begin(true, 25, 3, targetVolume);
     speedMute.state_.muteActive = true;
 }
@@ -104,7 +120,9 @@ void test_speed_volume_drop_restore_and_zero_presentation() {
     TEST_ASSERT_TRUE(module.processSpeedVolume(1200, speedMute, &volumeFade));
     TEST_ASSERT_EQUAL(2, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
-    TEST_ASSERT_EQUAL(1, volumeFade.setBaselineHintCalls);
+    TEST_ASSERT_EQUAL(1, ble.requestAllVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
     TEST_ASSERT_FALSE(module.getPresentationState().speedVolZeroActive);
 }
 
@@ -152,6 +170,8 @@ void test_speed_volume_drop_deferred_until_volume_data_received() {
     // V1 finally delivers its first volume-bearing display packet.
     parser.setMainVolume(7);
     parser.setMuteVolume(3);
+    savedMain = 7;
+    savedMuted = 3;
     TEST_ASSERT_TRUE(parser.state.hasVolumeData);
 
     // Now DROP fires with the real baseline (7), not the default 0.
@@ -232,6 +252,7 @@ void test_speed_drop_harvests_ack_even_when_volume_feedback_arrives_first() {
     TEST_ASSERT_TRUE(module.processSpeedVolume(1000, speedMute, &volumeFade));
     TEST_ASSERT_TRUE(ble.commandInFlight(V1CommandOwner::SpeedVolume));
     parser.setMainVolume(0);
+    parser.currentVolumeObservationValue = {1, 1, ble.noteV1NotificationIngress(), true, 0, 2};
     TEST_ASSERT_TRUE(module.processSpeedVolume(1075, speedMute, &volumeFade));
     TEST_ASSERT_FALSE(ble.commandInFlight(V1CommandOwner::SpeedVolume));
     TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);

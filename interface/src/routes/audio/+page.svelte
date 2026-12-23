@@ -1,5 +1,6 @@
 <script>
     import { onMount } from 'svelte';
+    import { fetchDetectorSnapshot } from '#lib/features/profiles/profileApi.js';
     import { guardMaintenanceExit, pendingSettingsSave, trackDeviceSettingsSave } from '#lib/stores/deviceSettings.svelte.js';
     import { fetchJsonWithTimeout } from '#lib/utils/poll.js';
     import { reconcileSettingsDraft } from '#lib/utils/settingsDraft.js';
@@ -24,6 +25,7 @@
     ];
     let settings = $state(null);
     let savedSettings = $state(null);
+    let volumeUnsupported = $state(null);
     let pendingReadback = null;
     let disposed = false;
 
@@ -43,6 +45,11 @@
     ];
 
     onMount(() => {
+        void fetchDetectorSnapshot().then((snapshot) => {
+            if (disposed) return;
+            const capabilities = snapshot?.capabilities;
+            volumeUnsupported = capabilities?.versionKnown === true && capabilities.savedVolume === false;
+        });
         const pending = pendingSettingsSave('Audio');
         if (pending) void pending.then(fetchSettings);
         else void fetchSettings();
@@ -142,6 +149,20 @@
         </div>
         <input type="checkbox" class="toggle toggle-primary" bind:checked={settings[key]} {disabled} />
     </label>
+{/snippet}
+
+{#snippet volumeToggle(key, title, description)}
+    {#if volumeUnsupported}
+        <label class="label">
+            <span class="label-text font-medium">{title}</span>
+            <input type="checkbox" class="toggle" disabled />
+        </label>
+        <p class="text-sm text-warning">
+            Off for the last connected V1. Restoring saved volume requires V1 firmware 4.1037 or newer.
+        </p>
+    {:else}
+        {@render audioToggle(key, title, description, volumeUnsupported === null)}
+    {/if}
 {/snippet}
 
 {#snippet audioSlider(key, id, min, max, label, readout, caption)}
@@ -294,11 +315,11 @@
 
                 <div class="space-y-4">
                     <div class="form-control">
-                        {@render audioToggle('alertVolumeFadeEnabled', 'Enable Volume Fade',
+                        {@render volumeToggle('alertVolumeFadeEnabled', 'Enable Volume Fade',
                             'Lower V1 volume after delay, restore when alert clears')}
                     </div>
 
-                    {#if settings.alertVolumeFadeEnabled}
+                    {#if volumeUnsupported === false && settings.alertVolumeFadeEnabled}
                         <div class="surface-subsection">
                             <div class="form-control">
                                 {@render audioSlider('alertVolumeFadeDelaySec', 'fade-delay', 1, 10,
@@ -335,11 +356,11 @@
 
                 <div class="space-y-4">
                     <div class="form-control">
-                        {@render audioToggle('speedMuteEnabled', 'Enable Speed Mute',
+                        {@render volumeToggle('speedMuteEnabled', 'Enable Speed Mute',
                             'Set the detector volume at low speed. Alerts stay visible.')}
                     </div>
 
-                    {#if settings.speedMuteEnabled}
+                    {#if volumeUnsupported === false && settings.speedMuteEnabled}
                         <div class="surface-subsection">
                             <div class="form-control">
                                 {@render audioSlider('speedMuteThresholdMph', 'speed-mute-threshold', 5, 60,

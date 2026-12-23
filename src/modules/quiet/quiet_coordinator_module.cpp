@@ -1,4 +1,6 @@
 #include "quiet_coordinator_module.h"
+#include "../../v1_firmware_compat.h"
+#include <algorithm>
 
 #ifndef UNIT_TEST
 #include "../../ble_client.h"
@@ -90,33 +92,12 @@ void QuietCoordinatorModule::resetVolumeState() {
     presentation_.activeVolumeOwner = QuietOwner::None;
     presentation_.speedVolZeroActive = false;
 
-    speedVolActive_ = false;
-    awaitingLateRestore_ = false;
-    immediateZeroSent_ = false;
-    speedVolumeEpisode_.reset();
-    speedChoice_ = SpeedVolumeChoice::Automatic;
-    speedVolSavedOriginal_ = 0xFF;
-    speedVolSavedMuteVol_ = 0;
-    speedVolBaselineUpdated_ = false;
-    pendingSpeedVolRestoreVol_ = 0xFF;
-    pendingSpeedVolRestoreMuteVol_ = 0;
-    pendingSpeedVolRestoreLastRetryMs_ = 0;
-    speedRestoreSent_ = false;
-    immediateRestoreSent_ = false;
-    speedRestoreHintInvalidated_ = false;
+    volume_ = {};
+    profile_ = applying_ = {};
+    driverEpisode_.reset();
+    speedEpisode_.reset();
     speedReleaseWaitMs_.reset();
-    speedVolLastRetryMs_ = 0;
-    pendingFadeAction_ = false;
-    pendingFadeVolume_ = 0;
-    pendingFadeMuteVolume_ = 0;
-    pendingFadeFrequency_ = 0;
-    pendingFadeLaser_ = false;
-    pendingFadeLastAttemptMs_ = 0;
-    pendingFadeSession_ = 0;
-    fadeWriteRevision_ = 0;
-    fadeWriteIngress_ = 0;
-    fadeAuthorityWriteRevision_ = 0;
-    fadeAuthoritySession_ = 0;
+    speedActive_ = false;
     fadeAlertLifetimeKnown_ = false;
     autoPushVolumeTransactionActive_ = false;
 }
@@ -125,13 +106,6 @@ bool QuietCoordinatorModule::hasLiveFadeInput(uint32_t nowMs) const {
     // A display-only laser is authoritative without a radar table.
     return ble_->hasContinuousV1AlertInput() &&
            ((parser_->getDisplayState().activeBands & BAND_LASER) || parser_->hasFreshAlertTable(nowMs));
-}
-
-bool QuietCoordinatorModule::fadeOwnerChanged(uint32_t session) const {
-    // An old reduction can finish while its restore is waiting for the
-    // command slot. Its own receipt must not revoke that restore.
-    return fadeAuthoritySession_ == session && fadeAuthorityWriteRevision_ != ble_->volumeWriteRevision() &&
-           !ble_->lastVolumeWriteWasWithdrawnFade() && desired_.volumeOwner != QuietOwner::SpeedVolume;
 }
 
 bool QuietCoordinatorModule::consumeFadeAlertEnd() {
@@ -463,301 +437,329 @@ SendResult QuietCoordinatorModule::sendVolumeResult(QuietOwner owner, uint8_t vo
 
     V1BLEClient::CommandScope commandScope(*ble_, commandOwnerFor(owner));
     std::optional<uint32_t> fadeThroughMs;
-    if (owner == QuietOwner::VolumeFade && pendingFadeAction_) {
-        fadeThroughMs = pendingFadeLaser_ ? pendingFadeLastAttemptMs_ + PacketParser::kAlertRowFreshnessMs
-                                          : parser_->alertTableFreshThroughMs();
+    if (owner == QuietOwner::VolumeFade && volume_.phase == Phase::Lower) {
+        fadeThroughMs = volume_.laser ? volume_.at + PacketParser::kAlertRowFreshnessMs
+                                      : parser_->alertTableFreshThroughMs();
     }
-    const SendResult result = ble_->setVolumeResult(volume, muteVolume, 0, fadeThroughMs);
-    if (result == SendResult::SENT) {
-        presentation_.activeVolumeOwner = owner;
-    }
+    const auto result = ble_->setVolumeResult(volume, muteVolume, 0, fadeThroughMs);
+    if (result == SendResult::SENT) presentation_.activeVolumeOwner = owner;
     return result;
+}
+
+bool QuietCoordinatorModule::volumeSupported() const {
+    return ble_ && parser_ && ble_->isConnected() &&
+           V1FirmwareCompat::capabilities(ble_->v1FirmwareVersion()).savedVolume;
+}
+
+bool QuietCoordinatorModule::volumeBusy() const {
+    return volume_.phase != Phase::Idle && volume_.phase != Phase::Watch;
+}
+
+void QuietCoordinatorModule::cancelVolumeCommand() {
+    if (volume_.owner == QuietOwner::None) return;
+    const auto owner = commandOwnerFor(volume_.owner);
+    if (ble_->commandInFlight(owner)) ble_->cancelCommand(owner);
 }
 
 bool QuietCoordinatorModule::beginAutoPushVolumeTransaction() {
     if (phoneConnected() || autoPushVolumeTransactionActive_ || !canApplyAutoPushVolumeExactly()) return false;
     autoPushVolumeTransactionActive_ = true;
+    applying_ = {};
     return true;
+}
+
+void QuietCoordinatorModule::applyProfile() {
+    profile_ = applying_;
+    driverVolumeChosen_ = false;
+    driverEpisode_.reset();
 }
 
 void QuietCoordinatorModule::endAutoPushVolumeTransaction(bool verified) {
-    autoPushVolumeTransactionActive_ = false;
-    if (verified) {
-        driverVolumeChosen_ = false;
-        speedChoice_ = SpeedVolumeChoice::Automatic;
-    } else if (driverVolumeChosen_ && desired_.volumeOwner == QuietOwner::AutoPush) {
-        // An unverified profile must not replace the driver's restore pair.
-        desired_.volumeOwner = QuietOwner::None;
+    if (verified && autoPushVolumeTransactionActive_) {
+        applyProfile();
         desired_.volumePending = false;
-        if (presentation_.activeVolumeOwner == QuietOwner::AutoPush)
-            presentation_.activeVolumeOwner = QuietOwner::None;
+    } else if (desired_.volumeOwner == QuietOwner::AutoPush) {
+        desired_.volumeOwner = presentation_.activeVolumeOwner = QuietOwner::None;
+        desired_.volumePending = false;
     }
+    autoPushVolumeTransactionActive_ = false;
+    applying_ = {};
 }
 
-bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muteVolume) {
-    return sendAutoPushVolume(volume, muteVolume, 0);
+bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muted) {
+    return sendAutoPushVolume(volume, muted, 0);
 }
 
-bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muteVolume, uint8_t aux0) {
-    return sendAutoPushVolumeResult(volume, muteVolume, aux0) == SendResult::SENT;
+bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muted, uint8_t aux) {
+    return sendAutoPushVolumeResult(volume, muted, aux) == SendResult::SENT;
 }
 
-SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t volume, uint8_t muteVolume, uint8_t aux0) {
-    if (phoneConnected()) return SendResult::FAILED;
-    if (volume > 9 || muteVolume > 9) {
-        return SendResult::FAILED;
+SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t main, uint8_t muted, uint8_t aux) {
+    if (!ble_ || phoneConnected() || main > 9 || muted > 9) return SendResult::FAILED;
+    if (speedActive_ && (aux & 4)) return SendResult::NOT_YET;
+    V1BLEClient::CommandScope scope(*ble_, V1CommandOwner::AutoPush);
+    const uint8_t level = speedActive_ ? std::min(main, volume_.reduced.main) : main;
+    const auto result = ble_->setVolumeResult(level, muted, aux);
+    if (result != SendResult::SENT) return result;
+    applying_ = (aux & 4) ? Pair{} : Pair{main, muted};
+    if (!autoPushVolumeTransactionActive_) applyProfile();
+    desired_.volumeOwner = speedActive_ ? QuietOwner::SpeedVolume : QuietOwner::AutoPush;
+    desired_.volume = level;
+    desired_.muteVolume = muted;
+    desired_.volumePending = true;
+    presentation_.activeVolumeOwner = desired_.volumeOwner;
+    if (speedActive_) {
+        volume_.reduced = volume_.target = {level, muted};
+        volume_.phase = Phase::Lower;
+        volume_.revision = ble_->volumeWriteRevision();
+        volume_.ingress = ble_->commandIngressBoundary(V1CommandOwner::AutoPush);
+        volume_.sent = true;
+    } else if (volume_.phase == Phase::Restore || volume_.phase == Phase::Read) {
+        volume_.target = {main, muted};
+        volume_.phase = Phase::Restore;
+        volume_.revision = ble_->volumeWriteRevision();
+        volume_.ingress = ble_->commandIngressBoundary(V1CommandOwner::AutoPush);
+        volume_.sent = true;
     }
-
-    syncCommittedState();
-    if (!ble_) return SendResult::FAILED;
-    V1BLEClient::CommandScope commandScope(*ble_, V1CommandOwner::AutoPush);
-    if (!speedVolActive_) {
-        const uint32_t session = ble_->sessionGeneration();
-        const SendResult result = ble_->setVolumeResult(volume, muteVolume, aux0);
-        if (result != SendResult::SENT) return result;
-        const uint32_t ingress = ble_->commandIngressBoundary(V1CommandOwner::AutoPush);
-        // A deferred or failed Apply did not change the detector. Preserve
-        // its baseline so later speed-volume restoration cannot apply a pair
-        // that this transaction never transmitted.
-        if (pendingSpeedVolRestoreVol_ != 0xFF) {
-            setPendingSpeedRestore(volume, muteVolume);
-            // This successful app write is newer than any already queued
-            // canonical observation. Only subsequent choices may retire it.
-            speedRestoreObservationSession_ = session;
-            speedRestoreObservationIngress_ = ingress;
-            immediateRestoreSent_ = false;
-            noteSpeedRestoreSent(session, ingress);
-            speedVolBaselineUpdated_ = true;
-        }
-        if (!autoPushVolumeTransactionActive_) {
-            driverVolumeChosen_ = false;
-            speedChoice_ = SpeedVolumeChoice::Automatic;
-        }
-        desired_.volumeOwner = QuietOwner::AutoPush;
-        desired_.volume = volume;
-        desired_.muteVolume = muteVolume;
-        desired_.volumePending = true;
-        presentation_.activeVolumeOwner = QuietOwner::AutoPush;
-        return SendResult::SENT;
-    }
-
-    // REQWRITEVOLUME is atomic. Keep the temporary speed-mute main volume on
-    // the detector while replacing the baseline pair that will be restored.
-    const uint8_t temporaryVolume = desired_.volume <= 9 ? desired_.volume : committed_.mainVolume;
-    const SendResult result = ble_->setVolumeResult(temporaryVolume, muteVolume, aux0);
-    if (result != SendResult::SENT) {
-        return result;
-    }
-
-    beginSpeedDropObservation(ble_->commandIngressBoundary(V1CommandOwner::AutoPush));
-    speedVolSavedOriginal_ = volume;
-    speedVolSavedMuteVol_ = muteVolume;
-    speedVolBaselineUpdated_ = true;
-    desired_.volumeOwner = QuietOwner::SpeedVolume;
-    desired_.volume = temporaryVolume;
-    desired_.muteVolume = muteVolume;
-    desired_.volumePending =
-        !committed_.hasDisplayState || committed_.mainVolume != temporaryVolume || committed_.muteVolume != muteVolume;
-    presentation_.activeVolumeOwner = QuietOwner::SpeedVolume;
-    return SendResult::SENT;
+    return result;
 }
 
-void QuietCoordinatorModule::beginSpeedDropObservation(uint32_t ingress) {
-    awaitingLateRestore_ = false;
-    immediateZeroSent_ = false;
-    speedDropIngress_ = ingress;
-    speedDropPriorVolume_ = committed_.mainVolume;
-    speedDropPriorMuteVolume_ = committed_.muteVolume;
+void QuietCoordinatorModule::driverChoice() {
+    cancelVolumeCommand();
+    volume_ = {};
+    profile_ = {};
+    driverVolumeChosen_ = true;
+    driverEpisode_ = speedEpisode_;
+    speedActive_ = false;
+    presentation_.speedVolZeroActive = false;
+    desired_.volumeOwner = presentation_.activeVolumeOwner = QuietOwner::None;
+    desired_.volumePending = false;
 }
 
-void QuietCoordinatorModule::submitSpeedDrop(uint32_t nowMs, uint8_t volume) {
-    speedVolLastRetryMs_ = nowMs;
-    awaitingLateRestore_ = false;
-    const bool harvesting = ble_->commandInFlight(V1CommandOwner::SpeedVolume);
-    speedDropSession_ = ble_->sessionGeneration();
-    const bool sent = sendVolume(QuietOwner::SpeedVolume, volume, speedVolSavedMuteVol_);
-    immediateZeroSent_ = sent && !harvesting && volume == 0;
-    speedDropWriteRevision_ = ble_->volumeWriteRevision();
-}
-
-bool QuietCoordinatorModule::speedDropDue(uint32_t nowMs) const {
-    // Only a successful immediate zero needs extra time for the next panel.
-    const bool awaitingPanel = immediateZeroSent_ && speedDropSession_ == ble_->sessionGeneration() &&
-        speedDropWriteRevision_ == ble_->volumeWriteRevision() && !ble_->volumeWriteRejected(speedDropWriteRevision_);
-    return nowMs - speedVolLastRetryMs_ >= (awaitingPanel ? SPEED_VOL_FEEDBACK_MS : SPEED_VOL_RETRY_INTERVAL_MS);
-}
-
-bool QuietCoordinatorModule::speedRestoreWriteCurrent() const {
-    return speedRestoreSentSession_ == ble_->sessionGeneration() &&
-        speedRestoreWriteRevision_ == ble_->volumeWriteRevision() && !ble_->volumeWriteRejected(speedRestoreWriteRevision_);
-}
-
-bool QuietCoordinatorModule::speedVolumeChangedByDriver(uint32_t nowMs) {
-    if (awaitingLateRestore_ && !speedRestoreWriteCurrent()) {
-        awaitingLateRestore_ = false;
-        speedDropPriorVolume_ = 0xFF;
-    }
-    uint8_t main = 0, muted = 0;
-    uint32_t ingress = 0;
-    if (!parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) ||
-        static_cast<int32_t>(ingress - speedDropIngress_) <= 0) return false;
-
-    // Until the reduction is observed, repeated reports of the starting pair
-    // can be delayed feedback. Afterward even a turn back to that pair wins.
-    if (main == desired_.volume && muted == desired_.muteVolume) {
-        // On re-entry these may still be panels from the preceding drop.
-        if (nowMs - speedVolLastRetryMs_ >= SPEED_VOL_FEEDBACK_MS) awaitingLateRestore_ = false;
-        if (!awaitingLateRestore_) speedDropPriorVolume_ = 0xFF;
-    } else if (main != speedDropPriorVolume_ || muted != speedDropPriorMuteVolume_) {
-        return true;
-    }
-    speedDropIngress_ = ingress;
-    return false;
-}
-
-bool QuietCoordinatorModule::changedAfterSpeedRestore() {
-    if (speedChoice_ != SpeedVolumeChoice::Restored) return false;
-    // After a confirmed restore, listen only to this detector and this write.
-    // A new app or fade command is not evidence of a knob turn.
-    if (ble_->sessionGeneration() != speedRestoreObservationSession_ ||
-        ble_->volumeWriteRevision() != speedRestoreWriteRevision_ ||
-        ble_->volumeWriteRejected(speedRestoreWriteRevision_)) {
-        speedChoice_ = SpeedVolumeChoice::Automatic;
-        return false;
-    }
-    uint8_t main = 0, muted = 0;
-    uint32_t ingress = 0;
-    return parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) &&
-           static_cast<int32_t>(ingress - speedRestoreObservationIngress_) > 0 &&
-           (main != restoredMainVolume_ || muted != restoredMuteVolume_);
-}
-
-bool QuietCoordinatorModule::speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute) {
-    if (wantsMute || !speedVolActive_) {
+bool QuietCoordinatorModule::speedRestoreDueWithoutPacket(uint32_t now, bool wantsMute) {
+    if (wantsMute && speedActive_ &&
+        (ble_->commandInFlight(commandOwnerFor(volume_.owner)) || volume_.phase == Phase::Read ||
+         (volume_.owner == QuietOwner::VolumeFade && !hasLiveFadeInput(now)))) return true;
+    if (wantsMute || !speedActive_) {
         speedReleaseWaitMs_.reset();
-        return !wantsMute && pendingSpeedVolRestoreVol_ != 0xFF;
+        return !wantsMute && volume_.owner == QuietOwner::SpeedVolume && volumeBusy();
     }
-    // Give the next parsed pair one normal retry interval to arrive before
-    // releasing a speed override during a gap in detector traffic.
-    if (!speedReleaseWaitMs_) speedReleaseWaitMs_ = nowMs;
-    return nowMs - *speedReleaseWaitMs_ >= SPEED_VOL_RETRY_INTERVAL_MS;
+    if (!speedReleaseWaitMs_) speedReleaseWaitMs_ = now;
+    return now - *speedReleaseWaitMs_ >= SPEED_VOL_RETRY_INTERVAL_MS;
 }
 
-bool QuietCoordinatorModule::retryPendingSpeedVolRestore(const uint32_t nowMs) {
+// A command receipt is not a detector observation. Only canonical feedback
+// after the write boundary can complete a transaction or establish a new owner.
+bool QuietCoordinatorModule::observeVolume(uint32_t now) {
+    auto& v = volume_;
+    const auto previous = committed_;
     syncCommittedState();
-    reconcilePendingSpeedRestore();
-    if (pendingSpeedVolRestoreVol_ == 0xFF || !ble_ || !parser_) {
+    if (v.phase == Phase::Idle) {
+        if (profile_.main != NoLimit && !desired_.volumePending &&
+            !profile_.matches(committed_.mainVolume, committed_.muteVolume)) {
+            driverChoice();
+            return true;
+        }
         return false;
     }
-
-    // A deferred or accepted write is still owed until the canonical pair
-    // converges. Time spent in protocol holdoff cannot release that ownership.
-    if (!parser_->getDisplayState().hasVolumeData || !committed_.connected) return true;
-    // A short write without response can finish before the next panel arrives.
-    // Keep the normal cadence for worker completion, rejection and failed sends.
-    const bool awaitingPanel = immediateRestoreSent_ && speedRestoreSent_ && speedRestoreWriteCurrent();
-    const uint32_t interval = awaitingPanel ? SPEED_VOL_FEEDBACK_MS : SPEED_VOL_RETRY_INTERVAL_MS;
-    if (nowMs - pendingSpeedVolRestoreLastRetryMs_ >= interval) submitPendingSpeedRestore(nowMs);
+    const auto owner = commandOwnerFor(v.owner);
+    const auto session = ble_->sessionGeneration();
+    if (v.session != session) {
+        v.session = session;
+        v.ingress = 0;
+        v.revision = ble_->volumeWriteRevision();
+        if (v.phase == Phase::Read || v.phase == Phase::Restore) {
+            v.phase = Phase::Read;
+            v.sent = false;
+            v.interval = SPEED_VOL_RETRY_INTERVAL_MS;
+        } else if (v.phase == Phase::Lower) {
+            v.phase = Phase::Held;
+        }
+    } else if (v.revision != ble_->volumeWriteRevision() && !ble_->lastVolumeWriteWasWithdrawnFade()) {
+        const bool wasBusy = volumeBusy();
+        v = {};
+        if (desired_.volumeOwner != QuietOwner::AutoPush) profile_ = {};
+        speedActive_ = presentation_.speedVolZeroActive = false;
+        if (wasBusy) presentation_.activeVolumeOwner = QuietOwner::None;
+        return wasBusy;
+    }
+    uint8_t main, muted;
+    uint32_t ingress;
+    if (!parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) ||
+        static_cast<int32_t>(ingress - v.ingress) <= 0) return false;
+    const bool target = v.target.matches(main, muted);
+    const bool reduced = v.reduced.matches(main, muted);
+    const bool inFlight = ble_->commandInFlight(owner);
+    // A reply can be parsed before the request worker returns. Harvest it
+    // first so eligibility is checked against the actual radio boundary.
+    if (v.phase == Phase::Read && (v.sent || inFlight)) return false;
+    if (v.phase == Phase::Held && !v.reduced.matches(v.target.main, v.target.muted)) {
+        // Re-entered low speed with one release command still outstanding.
+        const auto& all = parser_->allVolumeObservation();
+        const bool temporary = all.available && all.ingressSequence == ingress &&
+                               (main != all.savedMain || muted != all.savedMuted);
+        if (reduced) {
+            if (now - v.at >= SPEED_VOL_FEEDBACK_MS) v.target = v.reduced;
+            v.ingress = ingress;
+            return false;
+        }
+        if (target || temporary) {
+            v.phase = Phase::Lower;
+            v.target = v.reduced;
+            v.ingress = ingress;
+            v.sent = false;
+            v.interval = 0;
+            return false;
+        }
+    }
+    if (target && v.sent && !inFlight && v.phase != Phase::Read) {
+        if (v.phase == Phase::Restore) {
+            v.phase = Phase::Watch;
+            presentation_.activeVolumeOwner = QuietOwner::None;
+        } else if (v.phase == Phase::Lower) v.phase = Phase::Held;
+        v.ingress = ingress;
+        return false;
+    }
+    if (target || (reduced && v.phase != Phase::Watch)) return false;
+    if (v.phase == Phase::Lower && main == previous.mainVolume && muted == previous.muteVolume) return false;
+    if (v.phase == Phase::Lower && inFlight && ble_->commandIngressBoundary(owner)) {
+        if (sendVolumeResult(v.owner, v.target.main, v.target.muted) == SendResult::IN_FLIGHT) return true;
+    }
+    driverChoice();
     return true;
 }
 
-void QuietCoordinatorModule::submitPendingSpeedRestore(uint32_t nowMs) {
-    pendingSpeedVolRestoreLastRetryMs_ = nowMs;
-    const uint32_t session = ble_->sessionGeneration();
-    const bool harvesting = ble_->commandInFlight(V1CommandOwner::SpeedVolume);
-    const bool sent = sendVolume(QuietOwner::SpeedVolume, pendingSpeedVolRestoreVol_, pendingSpeedVolRestoreMuteVol_);
-    immediateRestoreSent_ = sent && !harvesting;
-    if (sent) noteSpeedRestoreSent(session, ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume));
+bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
+    auto& v = volume_;
+    const auto owner = commandOwnerFor(v.owner);
+    if (!v.sent) {
+        if (now - v.at < v.interval && !ble_->commandInFlight(owner)) return false;
+        V1BLEClient::CommandScope scope(*ble_, owner);
+        const auto result = ble_->requestAllVolumeResult();
+        v.at = now;
+        v.interval = result == SendResult::IN_FLIGHT ? 0 : FADE_RETRY_INTERVAL_MS;
+        if (result != SendResult::SENT) return false;
+        v.ingress = ble_->commandIngressBoundary(owner);
+        v.sent = true;
+    }
+    const auto& reply = parser_->allVolumeObservation();
+    if (!reply.available || static_cast<int32_t>(reply.ingressSequence - v.ingress) <= 0) {
+        if (now - v.at >= 500) v.sent = false;
+        return false;
+    }
+    // A knob turn can be reported in the reply itself, or by a panel
+    // notification queued behind it. Neither permits a restore over it.
+    if (v.target.main != NoLimit && !v.reduced.matches(reply.currentMain, reply.currentMuted) &&
+        reply.currentMain == reply.savedMain && reply.currentMuted == reply.savedMuted) {
+        driverChoice();
+        return false;
+    }
+    uint8_t main, muted;
+    uint32_t ingress;
+    if (parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) &&
+        static_cast<int32_t>(ingress - reply.ingressSequence) > 0 &&
+        (main != reply.currentMain || muted != reply.currentMuted)) {
+        driverChoice();
+        return false;
+    }
+    v.target = {reply.savedMain, reply.savedMuted};
+    v.phase = Phase::Restore;
+    v.sent = false;
+    v.interval = 0;
+    v.ingress = reply.ingressSequence;
+    return true;
 }
 
-void QuietCoordinatorModule::setPendingSpeedRestore(uint8_t volume, uint8_t muteVolume) {
-    if (pendingSpeedVolRestoreVol_ == 0xFF && ble_) {
-        // Preserve the temporary pair separately from the baseline. Delayed
-        // reduction feedback still permits a retry; a later different atomic
-        // pair belongs to the driver, even when restoration was deferred.
-        speedRestoreReducedVolume_ = desired_.volume;
-        speedRestoreReducedMuteVolume_ = desired_.muteVolume;
-        speedRestorePreviousVolume_ = awaitingLateRestore_ ? speedDropPriorVolume_ : 0xFF;
-        speedRestorePreviousMuteVolume_ = speedDropPriorMuteVolume_;
-        awaitingLateRestore_ = false;
-        speedRestoreObservationSession_ = ble_->sessionGeneration();
-        speedRestoreObservationIngress_ = ble_->latestV1NotificationIngressSequence();
+bool QuietCoordinatorModule::deliverVolume(uint32_t now) {
+    auto& v = volume_;
+    if (v.phase == Phase::Read && !readRestorePair(now)) return volumeBusy();
+    if (v.phase != Phase::Lower && v.phase != Phase::Restore) return false;
+    const bool fading = v.owner == QuietOwner::VolumeFade && v.phase == Phase::Lower;
+    const bool rejected = v.sent && ble_->volumeWriteRejected(v.revision);
+    if (fading && v.sent && !rejected) return false;
+    const auto owner = commandOwnerFor(v.owner);
+    const bool collecting = ble_->commandInFlight(owner);
+    const auto wait = rejected && !fading ? SPEED_VOL_RETRY_INTERVAL_MS : v.interval;
+    if (now - v.at < wait) return !v.sent;
+    v.at = now;
+    const auto result = sendVolumeResult(v.owner, v.target.main, v.target.muted);
+    v.interval = fading ? FADE_RETRY_INTERVAL_MS : SPEED_VOL_RETRY_INTERVAL_MS;
+    if (result == SendResult::SENT) {
+        if (!v.sent) v.ingress = ble_->commandIngressBoundary(owner);
+        v.sent = true;
+        v.revision = ble_->volumeWriteRevision();
+        if (!collecting && v.owner == QuietOwner::SpeedVolume &&
+            (v.phase == Phase::Restore || v.target.main == 0)) v.interval = SPEED_VOL_FEEDBACK_MS;
+        if (v.phase == Phase::Restore) observeVolume(now);
     }
-    if (ble_) speedRestoreWriteRevision_ = ble_->volumeWriteRevision();
-    if (pendingSpeedVolRestoreVol_ != volume || pendingSpeedVolRestoreMuteVol_ != muteVolume) {
-        if (ble_ && ble_->commandInFlight(V1CommandOwner::SpeedVolume))
-            ble_->cancelCommand(V1CommandOwner::SpeedVolume);
-        if (speedRestoreSent_) {
-            // Fade clear or a newer app pair can replace an accepted restore.
-            // Its late echo is still our own write, not a manual choice.
-            speedRestorePreviousVolume_ = pendingSpeedVolRestoreVol_;
-            speedRestorePreviousMuteVolume_ = pendingSpeedVolRestoreMuteVol_;
+    return true;
+}
+
+bool QuietCoordinatorModule::serviceVolume(uint32_t now, uint8_t speed, uint8_t fade, bool laser) {
+    auto& v = volume_;
+    const uint8_t limit = std::min(speed, fade);
+    speedActive_ = speed != NoLimit;
+    presentation_.speedVolZeroActive = speed == 0;
+    const auto owner = speed <= fade ? QuietOwner::SpeedVolume : QuietOwner::VolumeFade;
+    const uint8_t muted = profile_.main != NoLimit ? profile_.muted : committed_.muteVolume;
+    if (!volumeBusy() && (limit == NoLimit || limit > committed_.mainVolume)) return false;
+
+    if (limit != NoLimit && v.phase == Phase::Restore && ble_->commandInFlight(commandOwnerFor(v.owner))) {
+        v.interval = 0;
+        deliverVolume(now);
+        if (ble_->commandInFlight(commandOwnerFor(v.owner))) return true;
+    }
+    if (limit != NoLimit && (v.phase == Phase::Lower || v.phase == Phase::Held) && v.limit == limit)
+        return v.phase == Phase::Lower && deliverVolume(now);
+
+    if (limit != NoLimit && v.sent && (v.phase == Phase::Restore || v.phase == Phase::Lower) &&
+        v.target.main > limit && committed_.mainVolume == limit && committed_.muteVolume == muted) {
+        v.phase = Phase::Held;
+        v.reduced = {limit, muted};
+        v.limit = limit;
+        v.owner = owner;
+        v.ingress = ble_->latestV1NotificationIngressSequence();
+        v.at = now;
+        return false;
+    }
+
+    // A partial release is also bounded by the driver's chosen volume.
+    // Read it on each lift, including the handoff to the remaining feature.
+    Pair next{limit, muted};
+    if (limit == NoLimit || (volumeBusy() && limit > v.reduced.main && v.phase != Phase::Restore)) {
+        if (v.phase != Phase::Read && v.phase != Phase::Restore) {
+            cancelVolumeCommand();
+            v.ingress = ble_->latestV1NotificationIngressSequence();
+            v.target = v.phase == Phase::Held ? v.reduced : Pair{};
+            v.phase = profile_.main == NoLimit ? Phase::Read : Phase::Restore;
+            if (v.phase == Phase::Restore) v.target = profile_;
+            v.sent = false;
+            v.interval = 0;
         }
-        speedRestoreSent_ = false;
+        v.limit = limit;
+        if (limit == NoLimit) return deliverVolume(now);
+        if (v.phase == Phase::Read && !readRestorePair(now)) return volumeBusy();
+        next = {std::min(limit, v.target.main), v.target.muted};
+    } else {
+        cancelVolumeCommand();
     }
-    pendingSpeedVolRestoreVol_ = volume;
-    pendingSpeedVolRestoreMuteVol_ = muteVolume;
+    v = {};
+    v.phase = Phase::Lower;
+    v.owner = owner;
+    v.laser = laser;
+    v.limit = limit;
+    v.reduced = v.target = next;
+    v.session = ble_->sessionGeneration();
+    v.ingress = ble_->latestV1NotificationIngressSequence();
+    v.revision = ble_->volumeWriteRevision();
+    presentation_.activeVolumeOwner = owner;
+    return deliverVolume(now);
 }
 
-void QuietCoordinatorModule::noteSpeedRestoreSent(uint32_t sessionGeneration, uint32_t ingressBoundary) {
-    speedRestoreWriteRevision_ = ble_->volumeWriteRevision();
-    if (!speedRestoreSent_ || speedRestoreSentSession_ != sessionGeneration) {
-        speedRestoreSent_ = true;
-        speedRestoreSentSession_ = sessionGeneration;
-        speedRestoreSentIngress_ = ingressBoundary;
-    }
-}
-
-void QuietCoordinatorModule::reconcilePendingSpeedRestore(bool allowConfirmation) {
-    if (pendingSpeedVolRestoreVol_ == 0xFF || !ble_ || !parser_ || !committed_.connected) return;
-
-    const uint32_t session = ble_->sessionGeneration();
-    // Same-detector reconnects retain the obligation but require observations
-    // from their new session. The parser invalidates its pair at session open.
-    const bool newSession = session != speedRestoreObservationSession_;
-    const bool newerWriter = !newSession && ble_->volumeWriteRevision() != speedRestoreWriteRevision_;
-    uint8_t mainVolume = 0, muteVolume = 0;
-    uint32_t ingress = 0;
-    const bool fresh = parser_->copyLatestCanonicalCurrentVolume(mainVolume, muteVolume, &ingress) &&
-        (newSession || static_cast<int32_t>(ingress - speedRestoreObservationIngress_) > 0);
-    const bool atTarget = mainVolume == pendingSpeedVolRestoreVol_ && muteVolume == pendingSpeedVolRestoreMuteVol_;
-    const bool atReduction = mainVolume == speedRestoreReducedVolume_ && muteVolume == speedRestoreReducedMuteVolume_;
-    const bool atPrevious = mainVolume == speedRestorePreviousVolume_ && muteVolume == speedRestorePreviousMuteVolume_;
-    const bool manualPair = fresh && !atTarget && !atReduction && !atPrevious;
-    // Feedback for an earlier successful restore can overlap an identical
-    // retry. Harvest that retry before retiring ownership: cancelling it would
-    // close the detector session even though the requested pair was restored.
-    const bool confirmed = allowConfirmation && !ble_->commandInFlight(V1CommandOwner::SpeedVolume) &&
-        fresh && atTarget && speedRestoreSent_ && speedRestoreSentSession_ == session &&
-        static_cast<int32_t>(ingress - speedRestoreSentIngress_) > 0;
-    if (!newerWriter && !manualPair && !confirmed) {
-        if (newSession && fresh) {
-            speedRestoreObservationSession_ = session;
-            speedRestoreObservationIngress_ = ingress;
-            speedRestoreWriteRevision_ = ble_->volumeWriteRevision();
-        }
-        return;
-    }
-    if (ble_->commandInFlight(V1CommandOwner::SpeedVolume)) ble_->cancelCommand(V1CommandOwner::SpeedVolume);
-    pendingSpeedVolRestoreVol_ = 0xFF;
-    speedRestoreSent_ = false;
-    if (manualPair && !newerWriter) {
-        driverVolumeChosen_ = true;
-        speedChoice_ = SpeedVolumeChoice::Driver;
-    } else if (confirmed && !newerWriter) {
-        speedChoice_ = SpeedVolumeChoice::Restored;
-        restoredMainVolume_ = mainVolume;
-        restoredMuteVolume_ = muteVolume;
-        speedRestoreObservationSession_ = session;
-        speedRestoreObservationIngress_ = ingress;
-    }
-    speedRestoreHintInvalidated_ = newerWriter || manualPair;
-    if ((newerWriter || manualPair) && (desired_.volumeOwner == QuietOwner::SpeedVolume ||
-        (!newerWriter && desired_.volumeOwner == QuietOwner::AutoPush))) {
-        desired_.volumeOwner = QuietOwner::None;
-        desired_.volumePending = false;
-    }
-    if (presentation_.activeVolumeOwner == QuietOwner::SpeedVolume)
-        presentation_.activeVolumeOwner = QuietOwner::None;
-    presentation_.speedVolZeroActive = false;
+bool QuietCoordinatorModule::retryPendingSpeedVolRestore(uint32_t now) {
+    if (!volumeSupported() || phoneConnected() || !parser_->getDisplayState().hasVolumeData ||
+        volume_.owner != QuietOwner::SpeedVolume) return false;
+    if (observeVolume(now) || !volumeBusy()) return false;
+    deliverVolume(now);
+    return volumeBusy();
 }

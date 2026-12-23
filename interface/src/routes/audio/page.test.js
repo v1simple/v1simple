@@ -6,9 +6,13 @@ import fixtures from '../../test/fixtures/wifi-api.json';
 import Page from './+page.svelte';
 
 const audio = fixtures.scenarios.audio_settings_success['GET /api/audio/settings'][0].body;
+const detector = fixtures.scenarios.v1_profile_routes['GET /api/v1/snapshot'][0].body;
 
 function installDefaultFetch(overrides = []) {
-    return installFixtureFetchMock('audio_settings_success', overrides);
+    return installFixtureFetchMock('audio_settings_success', [
+        ...overrides,
+        { method: 'GET', match: '/api/v1/snapshot', respond: jsonResponse(detector) }
+    ]);
 }
 
 describe('audio route page', () => {
@@ -123,6 +127,51 @@ describe('audio route page', () => {
         await fireEvent.click(screen.getByRole('button', { name: /retry audio settings/i }));
         await screen.findByText('Audio settings saved!');
         expect(screen.getByRole('slider', { name: /^volume level/i })).toHaveValue('80');
+    });
+
+    it('shows both reductions as off on 4.1036 without changing stored preferences', async () => {
+        const stored = { ...audio };
+        let submitted;
+        installDefaultFetch([
+            { method: 'GET', match: '/api/v1/snapshot', respond: jsonResponse({
+                ...detector, firmware: { available: true, value: 41036 },
+                capabilities: { ...detector.capabilities, savedVolume: false }
+            }) },
+            { method: 'GET', match: '/api/audio/settings', respond: () => jsonResponse(stored) },
+            { method: 'POST', match: '/api/audio/settings', respond: ({ init }) => {
+                submitted = [...init.body];
+                stored.voiceVolume = Number(init.body.get('voiceVolume'));
+                return jsonResponse({ success: true });
+            } }
+        ]);
+        render(Page);
+        expect(await screen.findAllByText(/last connected V1.*saved volume requires V1 firmware 4\.1037/)).toHaveLength(2);
+        for (const name of [/^Enable Volume Fade/, /^Enable Speed Mute/]) {
+            const toggle = screen.getByRole('checkbox', { name });
+            expect(toggle).toBeDisabled();
+            expect(toggle).not.toBeChecked();
+        }
+        expect(screen.queryByRole('slider', { name: /^Reduced Volume/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('slider', { name: /^V1 Alert Volume/ })).not.toBeInTheDocument();
+        await fireEvent.input(screen.getByRole('slider', { name: /^Volume Level/ }), { target: { value: '80' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Save Audio Settings' }));
+        await screen.findByText('Audio settings saved!');
+        expect(submitted).toEqual([['voiceVolume', '80']]);
+    });
+
+    it.each([
+        ['4.1037', { ...detector, firmware: { available: true, value: 41037 } }],
+        ['an unknown version', { ...detector, firmware: { available: false },
+            capabilities: { versionKnown: false, savedVolume: false } }],
+        ['no detector snapshot', { available: false }]
+    ])('keeps volume settings editable with %s', async (_, snapshot) => {
+        installDefaultFetch([{ method: 'GET', match: '/api/v1/snapshot', respond: jsonResponse(snapshot) }]);
+        render(Page);
+        for (const name of [/^Enable Volume Fade/, /^Enable Speed Mute/]) {
+            const toggle = await screen.findByRole('checkbox', { name });
+            expect(toggle).toBeEnabled();
+            expect(toggle).toBeChecked();
+        }
     });
 
     it('disables dependent toggles when voice alerts are disabled', async () => {

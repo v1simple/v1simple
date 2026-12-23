@@ -329,7 +329,7 @@ void DriveRuntime::initializeRuntimeModules() {
     speed_.begin(&obd_, settings_.get().obdEnabled, &gps_, settings_.get().gpsEnabled);
     obd_.begin(&obdBle_, settings_.get().obdEnabled, settings_.get().obdSavedAddress.c_str(),
                settings_.get().obdSavedAddrType, settings_.get().obdMinRssi);
-    speedMute_.begin(settings_.get().speedMuteEnabled, settings_.get().speedMuteThresholdMph,
+    speedMute_.begin(false, settings_.get().speedMuteThresholdMph,
                      settings_.get().speedMuteHysteresisMph, settings_.get().speedMuteVolume,
                      settings_.get().speedMuteVoice);
     alp_.begin(settings_.get().alpEnabled);
@@ -582,9 +582,12 @@ void DriveRuntime::processSpeed(uint32_t nowMs) {
 
 void DriveRuntime::processSpeedAlert(uint32_t nowMs) {
     const V1Settings& settings = settings_.get();
-    speedMute_.syncSettings(settings.speedMuteEnabled, settings.speedMuteThresholdMph,
-                            settings.speedMuteHysteresisMph, settings.speedMuteVolume,
-                            settings.speedMuteVoice);
+    // Preserve the current speed episode while a reconnect identifies the V1.
+    // The volume coordinator requires a confirmed compatible version to write.
+    const auto caps = V1FirmwareCompat::capabilities(ble_.v1FirmwareVersion());
+    speedMute_.syncSettings((!caps.versionKnown || caps.savedVolume) && settings.speedMuteEnabled,
+                            settings.speedMuteThresholdMph, settings.speedMuteHysteresisMph,
+                            settings.speedMuteVolume, settings.speedMuteVoice);
     const SpeedSelection speed = speed_.selectedSpeed();
     speedMute_.update(speed.speedMph, speed.valid, nowMs);
 }

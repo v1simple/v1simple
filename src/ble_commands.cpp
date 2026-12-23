@@ -44,10 +44,10 @@ void V1BLEClient::commandTaskFunc(void* param) {
             // A new notification may be a clear, mute or different priority.
             // Wait for policy to see it before attempting another reduction.
             const uint32_t boundary = self->latestV1NotificationIngressSequence();
-            if (context.fadeThroughMs &&
-                (self->fadeWithdrawn_.load(std::memory_order_acquire) || boundary != context.fadeIngress ||
-                 static_cast<int32_t>(now - *context.fadeThroughMs) > 0 ||
-                 !self->permitsAlertReduction(context.alertInputRevision))) {
+            if (self->fadeWithdrawn_.load(std::memory_order_acquire) ||
+                (context.fadeThroughMs &&
+                 (boundary != context.fadeIngress || static_cast<int32_t>(now - *context.fadeThroughMs) > 0 ||
+                  !self->permitsAlertReduction(context.alertInputRevision)))) {
                 deferred = true;
             } else {
                 self->commandWorkerWriteMs_ = now;
@@ -67,9 +67,12 @@ void V1BLEClient::commandTaskFunc(void* param) {
 
 void V1BLEClient::cancelCommand(V1CommandOwner owner) {
     if (!commandInFlight(owner) || bleState_ == BLEState::QUIESCING) return;
-    if (commandTaskContext_.fadeThroughMs) {
-        // A new warning needs this very link. Withdraw an unsent reduction
-        // or drain its ACK without submitting the old pair a second time.
+    const bool volume = owner == V1CommandOwner::VolumeFade || owner == V1CommandOwner::SpeedVolume;
+    if (commandTaskContext_.fadeThroughMs ||
+        (volume && (commandTaskContext_.flowKey.requestId == PACKET_ID_REQ_ALL_VOLUME ||
+                    localControlLostToPhone(LocalAccess::Exclusive, commandTaskContext_.admittedPhoneEpoch)))) {
+        // Withdraw a queued fade, volume read or phone-superseded command.
+        // Drain an outstanding ACK without disconnecting the detector.
         fadeWithdrawn_.store(true, std::memory_order_release);
         serviceCommandWrite();
         return;

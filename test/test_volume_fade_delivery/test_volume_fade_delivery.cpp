@@ -34,6 +34,18 @@ void configureAlert() {
 
 void setUp() {
     ble.reset();
+    ble.firmwareVersion = 41039;
+    ble.requestAllVolumeSendHook = [] {
+        auto& reply = parser.allVolumeObservationValue;
+        reply.available = true;
+        ++reply.revision;
+        ++reply.sequence;
+        reply.ingressSequence = ble.noteV1NotificationIngress();
+        reply.currentMain = parser.state.mainVolume;
+        reply.currentMuted = parser.state.muteVolume;
+        reply.savedMain = 6;
+        reply.savedMuted = 2;
+    };
     parser.reset();
     settings = SettingsManager{};
     fade = VolumeFadeModule{};

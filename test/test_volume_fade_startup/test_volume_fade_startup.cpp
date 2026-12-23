@@ -112,7 +112,15 @@ void secondKa(uint32_t nowMs) {
     feed(PACKET_ID_ALERT_DATA, {0x11, 0x8A, 0xAC, 0xAC, 0, 0x22, 0x80}, nowMs);
 }
 
+// The simulated detector retains its own saved pair through temporary writes.
+// Only an initial setting or a physical control changes both pairs.
+uint8_t savedMain, savedMuted;
+void temporary(uint8_t main, uint8_t muted, uint32_t nowMs) {
+    feed(PACKET_ID_RESP_ALL_VOLUME, {main, muted, savedMain, savedMuted}, nowMs);
+}
 void volume(uint8_t main, uint8_t muted, uint32_t nowMs) {
+    savedMain = main;
+    savedMuted = muted;
     feed(PACKET_ID_RESP_ALL_VOLUME, {main, muted, main, muted}, nowMs);
     TEST_ASSERT_TRUE(parser.getDisplayState().hasVolumeData);
 }
@@ -143,6 +151,12 @@ void expectFadeAndRestore(uint32_t fadeAtMs = 12500) {
 
 void setUp() {
     ble.reset();
+    savedMain = savedMuted = 0;
+    ble.firmwareVersion = 41039;
+    ble.requestAllVolumeSendHook = [] {
+        const auto& state = parser.getDisplayState();
+        temporary(state.mainVolume, state.muteVolume, mockMillis);
+    };
     parser = PacketParser{};
     settings = SettingsManager{};
     fade = VolumeFadeModule{};
@@ -228,7 +242,7 @@ void test_gap_releases_fade_before_delayed_detector_feedback() {
     ble.alertInputContinuous = false;
     quiet.executeVolumeFade(12010, &fade);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
-    volume(1, 2, 12100);
+    temporary(1, 2, 12100);
     quiet.executeVolumeFade(12100, &fade);
     TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
@@ -439,7 +453,7 @@ struct SpeedFadeRuntime {
         const int before = ble.setVolumeCalls;
         TEST_ASSERT_TRUE(orchestration.processParsedFrame({nowMs, true, false}));
         if (echo && ble.setVolumeCalls != before) {
-            feed(PACKET_ID_RESP_ALL_VOLUME, {ble.lastVolume, ble.lastMuteVolume, 6, 2}, nowMs);
+            temporary(ble.lastVolume, ble.lastMuteVolume, nowMs);
         }
     }
 
@@ -819,7 +833,7 @@ void test_confirmed_autopush_does_not_replace_a_later_observed_manual_pair() {
     feed(PACKET_ID_RESP_ALL_VOLUME, {8, 3, 8, 3}, 14000);
     runtime.step(14500, 50, true);
     TEST_ASSERT_FALSE(quiet.getDesiredState().volumePending);
-    feed(PACKET_ID_RESP_ALL_VOLUME, {7, 4, 7, 4}, 14900);
+    volume(7, 4, 14900);
     runtime.step(15000, 0, true);
     TEST_ASSERT_TRUE(quiet.hasDriverVolume());
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
@@ -1064,7 +1078,7 @@ void test_speed_restore_survives_long_holdoff_and_requires_complete_pair() {
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
 
-    volume(0, 2, 17200); // Delayed reduction feedback still requires restoration.
+    temporary(0, 2, 17200); // Delayed reduction feedback still requires restoration.
     runtime.step(17200, 50, false, false);
     TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
@@ -1097,12 +1111,12 @@ void test_late_restore_on_low_reentry_preserves_the_pair_through_fade_clear() {
             const int before = ble.setVolumeCalls;
             runtime.step(22500, 0, false, false);
             if (stale) {
-                volume(0, muted, 22505);
+                temporary(0, muted, 22505);
                 runtime.step(22505, 0, false, false);
             }
             TEST_ASSERT_TRUE(quiet.getPresentationState().speedVolZeroActive);
             TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
-            volume(fading ? 1 : 4, muted, 22510);
+            temporary(fading ? 1 : 4, muted, 22510);
             runtime.step(22510, 0, false);
             TEST_ASSERT_FALSE(quiet.hasDriverVolume());
             TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
@@ -1128,7 +1142,7 @@ void test_low_reentry_accepts_a_knob_change_and_recovers_a_lost_restore() {
         runtime.step(13500, 0, false);
         // A fresh reduced panel after the feedback window retires the
         // exception. Even a later turn to the old baseline must win.
-        volume(0, 0, choice == 1 ? 13520 : 13600);
+        temporary(0, 0, choice == 1 ? 13520 : 13600);
         runtime.step(choice == 1 ? 13520 : 13600, 0, false);
         if (knob) volume(4, choice == 1 ? 2 : 0, 13700);
         runtime.step(13700, 0, false);
@@ -1192,7 +1206,7 @@ void test_live_new_threat_restore_retries_until_complete_pair_after_long_holdoff
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
 
-    volume(1, 2, 17200); // Delayed reduction feedback cannot acknowledge restoration.
+    temporary(1, 2, 17200); // Delayed reduction feedback cannot acknowledge restoration.
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(17200, &fade));
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
@@ -1221,7 +1235,7 @@ void test_invalid_speed_restore_survives_same_detector_reconnect_without_default
     TEST_ASSERT_TRUE(quiet.processSpeedVolume(20000, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
     TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
-    volume(0, 2, 20100);
+    temporary(0, 2, 20100);
     TEST_ASSERT_TRUE(quiet.processSpeedVolume(20100, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
@@ -1302,7 +1316,7 @@ void test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile(
     TEST_ASSERT_EQUAL_INT(confirmed, ble.setVolumeCalls);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(19100, &fade));
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
-    volume(1, 2, 19200);
+    temporary(1, 2, 19200);
     clearAlert(20000);
     TEST_ASSERT_TRUE(quiet.executeVolumeFade(20000, &fade));
     volume(6, 2, 20100);
@@ -1364,7 +1378,7 @@ void test_delayed_reduction_feedback_cannot_confirm_an_unsent_restore() {
                 }
                 TEST_ASSERT_EQUAL_UINT8(speedOwner ? 0 : 1, ble.lastVolume);
                 TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
-                if (dropObserved) volume(speedOwner ? 0 : 1, 2, 12501);
+                if (dropObserved) temporary(speedOwner ? 0 : 1, 2, 12501);
                 // This original pair entered before restoration. Parse it only
                 // after the write: it must not count as later detector evidence.
                 const uint32_t queuedBaseline = ble.noteV1NotificationIngress();
@@ -1379,7 +1393,7 @@ void test_delayed_reduction_feedback_cannot_confirm_an_unsent_restore() {
                 TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
                 TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
                 // Now the delayed drop becomes visible. Both owners must retry.
-                volume(speedOwner ? 0 : 1, 2, 12700);
+                temporary(speedOwner ? 0 : 1, 2, 12700);
                 runtime.orchestration.processParsedFrame({12700, true, false});
                 TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
                 TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
@@ -1428,17 +1442,18 @@ void test_restore_acknowledgement_survives_retry_and_ingress_rollover() {
         SpeedFadeRuntime runtime;
         // Start before the first notification so that the alert clear is
         // newer than its alert even when the ingress counter wraps.
-        ble.v1NotificationIngressSequenceValue = UINT32_MAX - (speedOwner ? 4u : 5u);
+        ble.v1NotificationIngressSequenceValue = UINT32_MAX - (speedOwner ? 5u : 6u);
         volume(6, 2, 10000);
         if (speedOwner) runtime.step(11000, 0, false);
         else {
             runtime.step(10000, 50, true);
             runtime.step(12500, 50, true);
         }
-        TEST_ASSERT_EQUAL_UINT32(UINT32_MAX - 1, ble.latestV1NotificationIngressSequence());
+        TEST_ASSERT_EQUAL_UINT32(UINT32_MAX - 2, ble.latestV1NotificationIngressSequence());
         if (speedOwner) runtime.speed.update(0, false, 12600);
         clearAlert(12600);
         runtime.orchestration.processParsedFrame({12600, true, false});
+        TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
         const uint32_t acknowledgement = ble.noteV1NotificationIngress();
         TEST_ASSERT_EQUAL_UINT32(1, acknowledgement);
         clearAlert(12700);
@@ -1485,13 +1500,13 @@ void test_rejected_fade_retries_only_after_holdoff_then_stops_on_confirmation() 
     quiet.executeVolumeFade(12800, &fade);
     TEST_ASSERT_EQUAL_UINT32(2, ble.volumeWriteRevision());
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
-    volume(1, 2, 12900);
+    temporary(1, 2, 12900);
     quiet.executeVolumeFade(12900, &fade);
     // A later duplicate rejection cannot reopen an already confirmed action.
     feed(0x65, {0x39}, 12910);
     ble.onV1DisplayFlowControl(false);
     for (uint32_t now = 13000; now < 60000; now += 100) {
-        volume(1, 2, now); alert(now); quiet.executeVolumeFade(now, &fade);
+        temporary(1, 2, now); alert(now); quiet.executeVolumeFade(now, &fade);
     }
     TEST_ASSERT_EQUAL_UINT32(2, ble.volumeWriteRevision());
 }
@@ -1550,6 +1565,8 @@ void test_rejected_fade_releases_new_threat_before_any_reduction() {
 }
 
 void manualDisplayVolume(uint8_t main, uint8_t muted, uint32_t nowMs) {
+    savedMain = main;
+    savedMuted = muted;
     feed(PACKET_ID_DISPLAY_DATA,
          {0x06, 0x06, 0x07, 0x22, 0x22, 0x0C, 0,
           static_cast<uint8_t>((main << 4) | muted)}, nowMs);
@@ -1574,7 +1591,7 @@ void test_manual_pair_retires_fade_across_the_complete_restore_lifecycle() {
                 }
                 if (stage == 2) feed(0x65, {0x39}, 12510);
                 if (stage >= 3) {
-                    volume(1, 2, 12510);
+                    temporary(1, 2, 12510);
                     quiet.executeVolumeFade(12510, &fade);
                 }
                 if (stage == 4) {
@@ -1615,7 +1632,7 @@ void test_manual_pair_becomes_the_next_threats_baseline_without_old_restore() {
         if (manualMain != 0) {
             TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
             TEST_ASSERT_EQUAL_UINT8(4, ble.lastMuteVolume);
-            volume(1, 4, 16110);
+            temporary(1, 4, 16110);
             quiet.executeVolumeFade(16110, &fade);
             clearAlert(17000);
             quiet.executeVolumeFade(17000, &fade);
@@ -1705,7 +1722,7 @@ void checkFadeHistory(unsigned priorities, bool completeTable) {
         publish(now + 2500);
         quiet.executeVolumeFade(now + 2500, &fade);
         TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
-        volume(1, 2, now + 2510);
+        temporary(1, 2, now + 2510);
         const int before = ble.setVolumeCalls;
         for (uint32_t offset = 2510; offset < 4000; offset += 100) {
             publish(now + offset);
@@ -1749,7 +1766,7 @@ void test_same_detector_reconnect_keeps_normal_speed_restore_retry_interval() {
     pendingSpeedRestore();
     closeSession(2, 12010);
     openSession(3, 12040);
-    volume(0, 2, 12050);
+    temporary(0, 2, 12050);
     const int before = ble.setVolumeCalls;
     TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12074));
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
@@ -1791,7 +1808,7 @@ void test_speed_restore_respects_new_manual_all_volume() {
 }
 void test_pending_restore_retries_original_reduced_pair_control() {
     pendingSpeedRestore();
-    volume(0, 2, 12100);
+    temporary(0, 2, 12100);
     const int before = ble.setVolumeCalls;
     TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12200));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
@@ -1851,7 +1868,7 @@ void test_new_autopush_pair_replaces_pending_restore_control() {
     SpeedFadeRuntime runtime;
     pendingSpeedRestore();
     TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
-    volume(0, 2, 12100);
+    temporary(0, 2, 12100);
     runtime.step(12200, 50, false, false);
     TEST_ASSERT_EQUAL_UINT8(8, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
@@ -1929,7 +1946,7 @@ void test_reconnect_exit_with_changed_pair_keeps_manual_volume() {
 void test_reconnect_exit_with_reduced_pair_recovers_original() {
     SpeedFadeRuntime runtime;
     activeReductionThenReconnect(runtime);
-    volume(0, 2, 15100);
+    temporary(0, 2, 15100);
     const int before = ble.setVolumeCalls;
     runtime.step(15100, 50, false, false);
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
@@ -1959,7 +1976,7 @@ void test_reconnect_continued_low_speed_then_restores_new_manual_baseline() {
 void test_changed_detector_never_inherits_active_reduction() {
     SpeedFadeRuntime runtime;
     activeReductionThenReconnect(runtime, "AA:BB:CC:DD:EE:02");
-    volume(0, 2, 15100);
+    temporary(0, 2, 15100);
     const int before = ble.setVolumeCalls;
     runtime.step(15100, 50, false, false);
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
@@ -1969,7 +1986,7 @@ void test_changed_detector_never_inherits_active_reduction() {
 void test_reconnect_continued_reduction_remembers_original_pair() {
     SpeedFadeRuntime runtime;
     activeReductionThenReconnect(runtime);
-    volume(0, 2, 15100);
+    temporary(0, 2, 15100);
     runtime.step(15100, 0, false);
     runtime.step(15500, 50, false);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
@@ -1983,7 +2000,7 @@ void test_reconnect_proxy_before_pair_cancels_carried_reduction() {
     ble.setProxyConnected(true);
     quiet.syncProxyVolumeOwnership(&fade);
     ble.setProxyConnected(false);
-    volume(0, 2, 15100);
+    temporary(0, 2, 15100);
     runtime.step(15100, 50, false);
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
@@ -1994,7 +2011,7 @@ void test_speed_and_fade_reconnect_clear_recovers_the_underlying_pair() {
     runtime.dropDuringFade();
     closeSession(2, 15200);
     openSession(3, 18000);
-    volume(0, 2, 18100);
+    temporary(0, 2, 18100);
     runtime.step(18100, 50, false, false);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
@@ -2018,7 +2035,7 @@ void test_same_detector_reconnect_preserves_recovery_control() {
     pendingSpeedRestore();
     closeSession(2, 12500);
     openSession(3, 13000);
-    volume(0, 2, 13100);
+    temporary(0, 2, 13100);
     runtime.step(13200, 50, false, false);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
@@ -2035,7 +2052,7 @@ void test_stale_baseline_does_not_acknowledge_pending_restore_control() {
     feed(PACKET_ID_RESP_ALL_VOLUME, {6, 2, 6, 2}, 12010, staleIngress);
     runtime.step(12010, 50, false, false);
     TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
-    volume(0, 2, 12100);
+    temporary(0, 2, 12100);
     const int before = ble.setVolumeCalls;
     runtime.step(12200, 50, false, false);
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
@@ -2049,7 +2066,9 @@ void test_manual_panel_volume_wins_until_next_speed_cycle() {
     TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
     runtime.step(10100, 10, true);
 
-    // A knob turn changes current volume on the display, without a saved-volume write.
+    // The knob stores both levels. Only the display packet reaches the V2 here.
+    savedMain = 6;
+    savedMuted = 0;
     feed(PACKET_ID_DISPLAY_DATA, {0x5b, 0x5b, 0x3f, 0xa6, 0x24, 0x8c, 0xc8, 0x60}, 14678);
     TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({14678, true, false}));
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, ble.setVolumeCalls, "Do not reissue zero after the driver selects six");
@@ -2161,7 +2180,7 @@ void checkSpeedReleasePriority(bool changed, bool echo, bool applyZero = false) 
     runtime.dropDuringFade(); // Main 6/2, faded 1/2, low speed 0/2.
     if (applyZero) {
         TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(0, 3));
-        volume(0, 3, 15050);
+        temporary(0, 3, 15050);
     }
     const int before = ble.setVolumeCalls;
     auto frame = [&](uint32_t t, float speed, bool second) {
@@ -2177,7 +2196,7 @@ void checkSpeedReleasePriority(bool changed, bool echo, bool applyZero = false) 
         const int writes = ble.setVolumeCalls;
         TEST_ASSERT_TRUE(runtime.orchestration.processParsedFrame({t, true, false}));
         if (echo && ble.setVolumeCalls != writes)
-            feed(PACKET_ID_RESP_ALL_VOLUME, {ble.lastVolume, ble.lastMuteVolume, 6, 2}, t);
+            temporary(ble.lastVolume, ble.lastMuteVolume, t);
     };
     for (unsigned t = 15100; t < 17000; t += 100) frame(t, 10, changed);
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
@@ -2297,7 +2316,7 @@ void test_driver_override_does_not_block_next_alert_fade_on_speed_return() {
     loseSpeed(runtime, 15500, true);
     loseSpeed(runtime, 17700, true);
     TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
-    manualDisplayVolume(1, 0, 17760);
+    temporary(1, 0, 17760);
     runtime.step(18000, 10, false);
     TEST_ASSERT_EQUAL_UINT8(6, parser.getDisplayState().mainVolume);
     runtime.step(19000, 10, false);
@@ -2350,8 +2369,97 @@ void test_deferred_fade_does_not_hide_a_later_knob_turn_during_loss() {
     TEST_ASSERT_EQUAL_UINT8(8, parser.getDisplayState().mainVolume);
 }
 
+void test_unsupported_and_unknown_firmware_disable_both_volume_owners() {
+    for (uint32_t version : {0u, 41036u, 41037u}) {
+        setUp();
+        ble.firmwareVersion = version;
+        SpeedFadeRuntime runtime;
+        volume(6, 2, 9500);
+        runtime.step(10000, 50, true);
+        runtime.step(12500, 50, true);
+        TEST_ASSERT_EQUAL_INT(version == 41037, ble.setVolumeCalls);
+        runtime.step(15000, 0, true);
+        TEST_ASSERT_EQUAL_INT(version == 41037 ? 2 : 0, ble.setVolumeCalls);
+        runtime.step(18000, 50, false);
+        TEST_ASSERT_EQUAL_INT(version == 41037, ble.requestAllVolumeCalls);
+        TEST_ASSERT_EQUAL_INT(version == 41037 ? 3 : 0, ble.setVolumeCalls);
+    }
+}
+
+void test_lowest_active_limit_never_lifts_above_saved_choice() {
+    for (uint8_t saved : {2, 7}) {
+        setUp();
+        SpeedFadeRuntime runtime;
+        runtime.speed.begin(true, 25, 3, 4);
+        savedMain = saved;
+        savedMuted = 3;
+        temporary(6, 2, 9500);
+        runtime.step(10000, 0, true);
+        TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
+        runtime.step(12500, 0, true);
+        TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+        runtime.step(12600, 0, false);
+        TEST_ASSERT_EQUAL_UINT8(saved < 4 ? saved : 4, ble.lastVolume);
+        TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+        runtime.step(16000, 50, false);
+        TEST_ASSERT_EQUAL_INT(2, ble.requestAllVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(saved, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+        TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+    }
+}
+
+void test_turn_during_fade_delay_wins_for_that_alert() {
+    SpeedFadeRuntime runtime;
+    volume(6, 2, 9500);
+    runtime.step(10000, 50, true);
+    manualDisplayVolume(4, 2, 11800);
+    runtime.step(11900, 50, true);
+    runtime.step(12500, 50, true);
+    runtime.step(14500, 50, true);
+    runtime.step(15000, 50, false);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+    runtime.step(15500, 50, true);
+    runtime.step(17500, 50, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    runtime.step(18000, 50, false);
+    TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
+}
+
+void test_fresh_restore_read_yields_to_knob_or_phone() {
+    for (int choice : {0, 1, 2, 3}) {
+        setUp();
+        SpeedFadeRuntime runtime;
+        volume(6, 2, 9500);
+        runtime.step(10000, 0, false);
+        runtime.step(10100, 0, false);
+        ble.requestAllVolumeSendHook = nullptr;
+        runtime.step(12000, 50, false);
+        runtime.step(12090, 50, false);
+        TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+        if (choice == 1) volume(5, 4, 12100);
+        else feed(PACKET_ID_RESP_ALL_VOLUME, {0, 2, 7, 3}, 12100);
+        if (choice == 2) manualDisplayVolume(8, 1, 12105);
+        if (choice == 3) ble.setProxyConnected(true);
+        runtime.step(12110, 50, false);
+        TEST_ASSERT_EQUAL_INT(choice ? 1 : 2, ble.setVolumeCalls);
+        if (!choice) {
+            TEST_ASSERT_EQUAL_UINT8(7, ble.lastVolume);
+            TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
+            TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolumeAux);
+        } else if (choice != 3) TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_unsupported_and_unknown_firmware_disable_both_volume_owners);
+    RUN_TEST(test_lowest_active_limit_never_lifts_above_saved_choice);
+    RUN_TEST(test_fresh_restore_read_yields_to_knob_or_phone);
+    RUN_TEST(test_turn_during_fade_delay_wins_for_that_alert);
     RUN_TEST(test_retained_radar_cannot_start_a_fade);
     RUN_TEST(test_first_soft_mute_packet_blocks_fade_before_indicator_confirms);
     RUN_TEST(test_gap_releases_fade_before_delayed_detector_feedback);

@@ -715,9 +715,31 @@ void test_indexed_phone_chunks_keep_exact_order_on_safe_no_response_path() {
     TEST_ASSERT_EQUAL_UINT32(0,g_mock_task_create_state.capsCalls);
 }
 
+static std::vector<uint8_t> allVolumeReply(uint8_t main, uint8_t muted, uint8_t savedMain, uint8_t savedMuted) {
+    std::vector<uint8_t> packet{0xAA, 0xD6, 0xEA, 0x3D, 5, main, muted, savedMain, savedMuted, 0, 0xAB};
+    for (size_t i = 0; i < packet.size() - 2; ++i) packet[9] += packet[i];
+    return packet;
+}
+
+static void assertVolumeRead(const NimBLERemoteCharacteristic& wire, uint32_t calls) {
+    const uint8_t read[] = {0xAA, 0xDA, 0xE6, 0x3C, 1, 0xA7, 0xAB};
+    TEST_ASSERT_EQUAL_UINT32(calls, wire.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(sizeof(read), wire.lastWriteValue().size());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(read, wire.lastWriteValue().data(), sizeof(read));
+}
+
+static void assertTemporaryVolume(const NimBLERemoteCharacteristic& wire, uint32_t calls,
+                                  uint8_t main, uint8_t muted) {
+    uint8_t write[] = {0xAA, 0xDA, 0xE6, 0x39, 4, main, muted, 0, 0, 0xAB};
+    for (size_t i = 0; i < sizeof(write) - 2; ++i) write[8] += write[i];
+    TEST_ASSERT_EQUAL_UINT32(calls, wire.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(sizeof(write), wire.lastWriteValue().size());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(write, wire.lastWriteValue().data(), sizeof(write));
+}
+
 // Real speed/quiet/parser/command/quiesce owners. Only radio, worker scheduling,
 // clocks and settings storage are modeled. A 20 -> 30 mph threshold crossing
-// restores the captured 6/2 pair; overlapping identical retries must be harvested.
+// reads the saved pair before restoring it. Overlapping retries must be harvested.
 struct SpeedTransport {
     CommandFixture transport;
     PacketParser parser;
@@ -726,18 +748,21 @@ struct SpeedTransport {
     VolumeFadeModule fade;
     QuietCoordinatorModule quiet;
     SpeedTransport() {
+        transport.client.onV1FirmwareVersionReceived(41039);
         settings.settings.alertVolumeFadeEnabled = false;
         fade.begin(&settings);
         quiet.begin(&transport.client, &parser);
         quiet.beginDetectorVolumeSession("AA:BB:CC:DD:EE:01", &fade);
         speed.begin(true, 25, 3, 0, true);
     }
-    void volume(uint8_t main, uint8_t muted, uint32_t at) {
+    void allVolume(uint8_t main, uint8_t muted, uint8_t savedMain, uint8_t savedMuted, uint32_t at) {
         mockMillis = at;
-        uint8_t packet[] = {0xAA,0xD6,0xEA,0x3D,5,main,muted,main,muted,0,0xAB};
-        for (size_t i=0;i<sizeof(packet)-2;++i) packet[sizeof(packet)-2] += packet[i];
-        TEST_ASSERT_TRUE(parser.parse(packet,sizeof(packet),at,transport.client.noteV1NotificationIngress()));
+        auto packet = allVolumeReply(main, muted, savedMain, savedMuted);
+        TEST_ASSERT_TRUE(parser.parse(packet.data(), packet.size(), at, transport.client.noteV1NotificationIngress()));
         transport.client.noteProcessedV1Input(transport.client.latestV1NotificationIngressSequence());
+    }
+    void volume(uint8_t main, uint8_t muted, uint32_t at) {
+        allVolume(main, muted, main, muted, at);
     }
     void tick(uint32_t at, float mph) {
         mockMillis = at;
@@ -752,22 +777,40 @@ struct SpeedTransport {
         TEST_ASSERT_TRUE(transport.client.commandWorkerResult_.load());
         TEST_ASSERT_FALSE(transport.client.discoveryTaskRunning_.load());
     }
+    // Release early enough that the original test clock still measures from
+    // the first restore write. Neither a cached pair nor a read ACK suffices.
+    void releaseSpeed(uint32_t at, float mph, uint8_t savedMain, uint8_t muted, uint32_t priorCalls) {
+        constexpr auto owner = V1CommandOwner::SpeedVolume;
+        const bool worker = transport.command.canWrite();
+        tick(at - 80, mph);
+        TEST_ASSERT_EQUAL(worker, transport.client.commandInFlight(owner));
+        if (worker) finishWorker(at - 79);
+        assertVolumeRead(transport.command, priorCalls + 1);
+        TEST_ASSERT_EQUAL_UINT32(transport.client.latestV1NotificationIngressSequence(),
+                                 transport.client.commandIngressBoundary(owner));
+        tick(at - 5, mph);
+        TEST_ASSERT_FALSE(transport.client.commandInFlight(owner));
+        assertVolumeRead(transport.command, priorCalls + 1);
+        allVolume(0, muted, savedMain, muted, at - 1);
+        tick(at, mph);
+        TEST_ASSERT_EQUAL(worker, transport.client.commandInFlight(owner));
+    }
     void initialRestore() {
         volume(6,2,10000);
         tick(10000,20);
         TEST_ASSERT_TRUE(transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
         finishWorker(10001);
-        volume(0,2,10050);
+        assertTemporaryVolume(transport.command, 1, 0, 2);
+        allVolume(0, 2, 6, 2, 10050);
         tick(10075,20);
         TEST_ASSERT_FALSE(transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
-        tick(12000,30);
+        releaseSpeed(12000, 30, 6, 2, 1);
         TEST_ASSERT_TRUE(transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
         finishWorker(12001);
         tick(12075,30);
         TEST_ASSERT_FALSE(transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
         TEST_ASSERT_TRUE(transport.client.isConnected());
-        TEST_ASSERT_EQUAL_UINT8(6,transport.command.lastWriteValue()[5]);
-        TEST_ASSERT_EQUAL_UINT8(2,transport.command.lastWriteValue()[6]);
+        assertTemporaryVolume(transport.command, 3, 6, 2);
     }
 };
 
@@ -829,7 +872,7 @@ void test_knob_before_drop_ack_keeps_connection_without_another_write() {
     f.volume(4,0,10000);
     f.tick(10000,20);
     f.finishWorker(10001);
-    f.volume(0,0,10010);
+    f.allVolume(0, 0, 4, 0, 10010);
     f.tick(10010,20);
     f.volume(6,0,10040);
     f.tick(10040,20);
@@ -840,17 +883,66 @@ void test_knob_before_drop_ack_keeps_connection_without_another_write() {
     TEST_ASSERT_EQUAL_UINT32(1,f.transport.command.writeValueCalls());
 }
 
+void test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write() {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    constexpr auto owner = V1CommandOwner::SpeedVolume;
+    // The detector already has a temporary pair. Neither byte is a restore target.
+    f.allVolume(7, 1, 6, 2, 10000);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(f.transport.command, 1, 0, 1);
+    f.allVolume(0, 1, 6, 2, 10050);
+    f.tick(10075, 20);
+    f.tick(11900, 30);
+    TEST_ASSERT_TRUE(client.commandInFlight(owner));
+    client.onV1DisplayFlowControl(true);
+    completePendingTask();
+    client.serviceCommandWrite();
+    TEST_ASSERT_FALSE(client.commandInFlight(owner));
+    f.allVolume(0, 1, 6, 2, 11910);
+    f.tick(11910, 30);
+    assertTemporaryVolume(f.transport.command, 1, 0, 1);
+
+    client.onV1DisplayFlowControl(false);
+    f.tick(12000, 30);
+    TEST_ASSERT_TRUE(client.commandInFlight(owner));
+    // This packet arrived after admission but was queued until after the write.
+    const auto stale = client.noteV1NotificationIngress();
+    f.finishWorker(12001);
+    assertVolumeRead(f.transport.command, 2);
+    TEST_ASSERT_EQUAL_UINT32(stale, client.commandIngressBoundary(owner));
+    auto bytes = allVolumeReply(0, 1, 6, 2);
+    TEST_ASSERT_TRUE(f.parser.parse(bytes.data(), bytes.size(), 12000, stale));
+    client.noteProcessedV1Input(stale);
+    f.tick(12075, 30);
+    TEST_ASSERT_FALSE(client.commandInFlight(owner));
+    assertVolumeRead(f.transport.command, 2);
+
+    f.allVolume(0, 1, 6, 2, 12080);
+    f.tick(12080, 30);
+    TEST_ASSERT_TRUE(client.commandInFlight(owner));
+    f.finishWorker(12081);
+    assertTemporaryVolume(f.transport.command, 3, 6, 2);
+    f.volume(6, 2, 12140);
+    f.tick(12155, 30);
+    f.tick(12156, 30);
+    TEST_ASSERT_FALSE(client.commandInFlight(owner));
+    TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
+    TEST_ASSERT_TRUE(client.isConnected());
+}
+
 static void beginImmediateSpeedRestore(SpeedTransport& f) {
     f.transport.command.setCanWrite(false);
     f.transport.command.setCanWriteNoResponse(true);
     f.volume(4, 0, 9500);
     f.tick(10000, 10);
-    f.volume(0, 0, 10060);
+    assertTemporaryVolume(f.transport.command, 1, 0, 0);
+    f.allVolume(0, 0, 4, 0, 10060);
     f.tick(10060, 10);
-    f.tick(12000, 34);
-    TEST_ASSERT_EQUAL_UINT32(2, f.transport.command.writeValueCalls());
+    f.releaseSpeed(12000, 34, 4, 0, 1);
+    assertTemporaryVolume(f.transport.command, 3, 4, 0);
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
-    TEST_ASSERT_EQUAL_UINT8(4, f.transport.command.lastWriteValue()[5]);
 }
 
 void test_immediate_zero_waits_for_feedback_but_retries_loss() {
@@ -863,7 +955,7 @@ void test_immediate_zero_waits_for_feedback_but_retries_loss() {
         f.volume(4, 0, 9500);
         f.tick(10000, 10);
         f.tick(10075, 10);
-        f.volume(reported, 0, 10087);
+        f.allVolume(reported, 0, reported == 6 ? 6 : 4, 0, 10087);
         f.tick(10087, 10);
         f.tick(10099, 10);
         TEST_ASSERT_EQUAL_UINT32(1, command.writeValueCalls());
@@ -872,12 +964,17 @@ void test_immediate_zero_waits_for_feedback_but_retries_loss() {
         TEST_ASSERT_EQUAL_UINT8(0, command.lastWriteValue()[5]);
         TEST_ASSERT_EQUAL(reported == 6, f.quiet.hasDriverVolume());
         if (reported == 4) {
-            f.volume(0, 0, 10185);
+            f.allVolume(0, 0, 4, 0, 10185);
             f.tick(10185, 10);
         }
-        f.tick(12000, 34);
-        TEST_ASSERT_EQUAL_UINT32(reported == 6 ? 1 : reported == 4 ? 3 : 2, command.writeValueCalls());
-        if (reported != 6) TEST_ASSERT_EQUAL_UINT8(4, command.lastWriteValue()[5]);
+        if (reported == 6) {
+            f.tick(12000, 34);
+            TEST_ASSERT_EQUAL_UINT32(1, command.writeValueCalls());
+        } else {
+            const uint32_t drops = reported == 4 ? 2 : 1;
+            f.releaseSpeed(12000, 34, 4, 0, drops);
+            assertTemporaryVolume(command, drops + 2, 4, 0);
+        }
     }
 }
 
@@ -902,6 +999,30 @@ void test_rejected_and_failed_zero_keep_original_retry_cadence() {
     TEST_ASSERT_EQUAL_UINT32(3, command.writeValueCalls());
 }
 
+void test_phone_can_take_over_during_a_volume_read_without_link_loss() {
+    for (bool completed : {false, true}) {
+        setUp();
+        SpeedTransport f;
+        f.volume(6, 2, 10000);
+        f.tick(10000, 20);
+        f.finishWorker(10001);
+        f.allVolume(0, 2, 6, 2, 10050);
+        f.tick(10075, 20);
+        f.tick(12000, 35);
+        auto& client = f.transport.client;
+        TEST_ASSERT_TRUE(client.commandInFlight(V1CommandOwner::SpeedVolume));
+        if (completed) f.finishWorker(12001);
+        client.setProxyClientConnected(true);
+        f.tick(12010, 35);
+        if (!completed) completePendingTask();
+        f.allVolume(0, 2, 6, 2, 12020);
+        f.tick(12020, 35);
+        TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::SpeedVolume));
+        TEST_ASSERT_TRUE(client.isConnected());
+        TEST_ASSERT_EQUAL_UINT32(completed ? 2 : 1, f.transport.command.writeValueCalls());
+    }
+}
+
 void test_reentry_collects_restore_worker_before_handling_late_panel() {
     SpeedTransport f;
     f.initialRestore();
@@ -910,19 +1031,19 @@ void test_reentry_collects_restore_worker_before_handling_late_panel() {
     f.tick(13500, 10);
     TEST_ASSERT_TRUE(f.transport.client.isConnected());
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
-    f.volume(0, 2, 13510);
+    f.allVolume(0, 2, 6, 2, 13510);
     f.tick(13510, 10);
     f.volume(6, 2, 13520);
     f.tick(13520, 10);
     TEST_ASSERT_TRUE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
     f.finishWorker(13521);
-    f.volume(0, 2, 13540);
+    f.allVolume(0, 2, 6, 2, 13540);
     f.tick(13600, 10);
-    TEST_ASSERT_EQUAL_UINT8(0, f.transport.command.lastWriteValue()[5]);
-    f.tick(15500, 30);
+    assertTemporaryVolume(f.transport.command, 5, 0, 2);
+    f.releaseSpeed(15500, 30, 6, 2, 5);
     f.finishWorker(15501);
     f.tick(15575, 30);
-    TEST_ASSERT_EQUAL_UINT8(6, f.transport.command.lastWriteValue()[5]);
+    assertTemporaryVolume(f.transport.command, 7, 6, 2);
     TEST_ASSERT_TRUE(f.transport.client.isConnected());
 }
 
@@ -932,13 +1053,12 @@ void test_immediate_speed_restore_waits_for_feedback_but_retries_loss() {
         SpeedTransport f;
         beginImmediateSpeedRestore(f);
         f.tick(12075, 34);
-        f.volume(reported, 0, 12087);
+        f.allVolume(reported, 0, reported == 6 ? 6 : 4, 0, 12087);
         f.tick(12087, 34);
         f.tick(12099, 34);
-        TEST_ASSERT_EQUAL_UINT32(2, f.transport.command.writeValueCalls());
+        assertTemporaryVolume(f.transport.command, 3, 4, 0);
         f.tick(12100, 34);
-        TEST_ASSERT_EQUAL_UINT32(reported == 0 ? 3 : 2, f.transport.command.writeValueCalls());
-        TEST_ASSERT_EQUAL_UINT8(4, f.transport.command.lastWriteValue()[5]);
+        assertTemporaryVolume(f.transport.command, reported == 0 ? 4 : 3, 4, 0);
         TEST_ASSERT_EQUAL(reported != 0, f.quiet.canApplyAutoPushVolumeExactly());
         TEST_ASSERT_EQUAL(reported == 6, f.quiet.hasDriverVolume());
         if (reported == 0) {
@@ -946,7 +1066,7 @@ void test_immediate_speed_restore_waits_for_feedback_but_retries_loss() {
             f.tick(12140, 34);
         }
         f.tick(12300, 34);
-        TEST_ASSERT_EQUAL_UINT32(reported == 0 ? 3 : 2, f.transport.command.writeValueCalls());
+        assertTemporaryVolume(f.transport.command, reported == 0 ? 4 : 3, 4, 0);
         TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
         TEST_ASSERT_TRUE(f.transport.client.isConnected());
     }
@@ -961,12 +1081,12 @@ void test_immediate_restore_rejection_and_failed_retry_keep_original_cadence() {
     client.onV1DisplayFlowControl(false); // A clean display lifts protocol holdoff.
     f.transport.command.setWriteValueResult(false);
     f.tick(12074, 34);
-    TEST_ASSERT_EQUAL_UINT32(2, f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 3, 4, 0);
     f.tick(12075, 34);
-    TEST_ASSERT_EQUAL_UINT32(3, f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 4, 4, 0);
     f.transport.command.setWriteValueResult(true);
     f.tick(12150, 34);
-    TEST_ASSERT_EQUAL_UINT32(4, f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 5, 4, 0);
 }
 
 void test_restore_echo_before_retry_keeps_connection() {
@@ -993,9 +1113,9 @@ void test_first_restore_echo_before_ack_harvest_keeps_connection() {
     f.volume(6,2,10000);
     f.tick(10000,20);
     f.finishWorker(10001);
-    f.volume(0,2,10050);
+    f.allVolume(0, 2, 6, 2, 10050);
     f.tick(10075,20);
-    f.tick(12000,30);
+    f.releaseSpeed(12000, 30, 6, 2, 1);
     f.finishWorker(12001);
     f.volume(6,2,12010);
     f.tick(12010,30);
@@ -1006,7 +1126,7 @@ void test_first_restore_echo_before_ack_harvest_keeps_connection() {
     TEST_ASSERT_TRUE(f.transport.client.isConnected());
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
     TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
-    TEST_ASSERT_EQUAL_UINT32(2,f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 3, 6, 2);
 }
 enum class RetryState { Pending, Running, Completed };
 void assertOverlappingEcho(RetryState state) {
@@ -1038,11 +1158,9 @@ void assertOverlappingEcho(RetryState state) {
     TEST_ASSERT_TRUE(f.transport.client.isConnected());
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
     TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
-    TEST_ASSERT_EQUAL_UINT32(3, f.transport.command.writeValueCalls());
-    TEST_ASSERT_EQUAL_UINT8(6,f.transport.command.lastWriteValue()[5]);
-    TEST_ASSERT_EQUAL_UINT8(2,f.transport.command.lastWriteValue()[6]);
+    assertTemporaryVolume(f.transport.command, 4, 6, 2);
     f.tick(12400,30);
-    TEST_ASSERT_EQUAL_UINT32(3, f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 4, 6, 2);
     V1BLEClient::CommandScope next(f.transport.client,V1CommandOwner::AutoPush);
     TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.transport.client.requestAllVolumeResult());
     f.finishWorker(12401);
@@ -1059,7 +1177,7 @@ void test_new_manual_pair_still_cancels_pending_restore_retry() {
     f.tick(12160,30);
     TEST_ASSERT_FALSE(f.transport.client.isConnected());
     TEST_ASSERT_EQUAL(BLEState::QUIESCING, f.transport.client.getBLEState());
-    TEST_ASSERT_EQUAL_UINT32(2, f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 3, 6, 2);
 }
 void test_same_target_confirmation_does_not_hide_blocked_retry_timeout() {
     SpeedTransport f;
@@ -1131,16 +1249,26 @@ struct QuietPolicyTransport : SpeedTransport {
     void beginFadeRestore(bool newThreat) {
         queueFade();
         finishWorker(12001);
-        volume(1, 2, 12050);
+        assertTemporaryVolume(transport.command, 1, 1, 2);
+        allVolume(1, 2, 6, 2, 12050);
         fadeTick(12075);
         TEST_ASSERT_FALSE(transport.client.commandInFlight(V1CommandOwner::VolumeFade));
-        alert(newThreat, 14000, 35500);
+        alert(newThreat, 13920, 35500);
+        fadeTick(13920);
+        TEST_ASSERT_TRUE(transport.client.commandInFlight(V1CommandOwner::VolumeFade));
+        finishWorker(13921);
+        assertVolumeRead(transport.command, 2);
+        fadeTick(13995);
+        TEST_ASSERT_FALSE(transport.client.commandInFlight(V1CommandOwner::VolumeFade));
+        assertVolumeRead(transport.command, 2);
+        allVolume(1, 2, 6, 2, 13999);
         fadeTick(14000);
+        TEST_ASSERT_TRUE(transport.client.commandInFlight(V1CommandOwner::VolumeFade));
         finishWorker(14001);
         fadeTick(14075);
         TEST_ASSERT_FALSE(transport.client.commandInFlight(V1CommandOwner::VolumeFade));
         TEST_ASSERT_TRUE(transport.client.isConnected());
-        TEST_ASSERT_EQUAL_UINT8(6, transport.command.lastWriteValue()[5]);
+        assertTemporaryVolume(transport.command, 3, 6, 2);
     }
     uint32_t beginBoxRetry(bool unmute) {
         V1InTheBoxSettings policy;
@@ -1194,18 +1322,23 @@ void checkSupersededFade(RetryState state, bool clear, bool laser = false) {
     TEST_ASSERT_FALSE(held.expired());
     const unsigned reductions = state == RetryState::Pending ? 0 : 1;
     TEST_ASSERT_EQUAL_UINT32(reductions, wire.writeValueCalls());
-    if (reductions) TEST_ASSERT_EQUAL_UINT8(1, wire.lastWriteValue()[5]);
+    if (reductions) assertTemporaryVolume(wire, 1, 1, 2);
     // Allow a worker already in writeValue to finish before restoring.
     if (state != RetryState::Completed) f.fadeTick(12150);
+    TEST_ASSERT_TRUE(client.commandInFlight(V1CommandOwner::VolumeFade));
     f.finishWorker(12151);
-    TEST_ASSERT_EQUAL_UINT32(reductions + 1, wire.writeValueCalls());
-    TEST_ASSERT_EQUAL_UINT8(6, wire.lastWriteValue()[5]);
-    TEST_ASSERT_EQUAL_UINT8(2, wire.lastWriteValue()[6]);
+    assertVolumeRead(wire, reductions + 1);
+    // A withdrawn queued fade never lowered current. A sent fade did.
+    f.allVolume(reductions ? 1 : 6, 2, 6, 2, 12155);
+    f.fadeTick(12156);
+    TEST_ASSERT_TRUE(client.commandInFlight(V1CommandOwner::VolumeFade));
+    f.finishWorker(12157);
+    assertTemporaryVolume(wire, reductions + 2, 6, 2);
     f.volume(6, 2, 12160);
-    f.fadeTick(12230);
     f.fadeTick(12231);
+    f.fadeTick(12232);
     f.fadeTick(13250);
-    TEST_ASSERT_EQUAL_UINT32(reductions + 1, wire.writeValueCalls());
+    assertTemporaryVolume(wire, reductions + 2, 6, 2);
     TEST_ASSERT_TRUE(client.isConnected());
     TEST_ASSERT_EQUAL_UINT32(1, client.sessionGeneration());
     TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::VolumeFade));
@@ -1237,9 +1370,7 @@ void assertFadeConfirmationOverlap(bool newThreat, RetryState state) {
     TEST_ASSERT_TRUE_MESSAGE(f.transport.client.isConnected(), "Fade abandoned its identical retry until timeout");
     TEST_ASSERT_EQUAL_UINT32(1, f.transport.client.sessionGeneration());
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::VolumeFade));
-    TEST_ASSERT_EQUAL_UINT32(3, f.transport.command.writeValueCalls());
-    TEST_ASSERT_EQUAL_UINT8(6, f.transport.command.lastWriteValue()[5]);
-    TEST_ASSERT_EQUAL_UINT8(2, f.transport.command.lastWriteValue()[6]);
+    assertTemporaryVolume(f.transport.command, 4, 6, 2);
     f.assertNextOwnerCanSend(15160);
 }
 void test_fade_clear_confirmation_with_pending_retry() { assertFadeConfirmationOverlap(false, RetryState::Pending); }
@@ -1256,7 +1387,7 @@ void test_fade_confirmation_without_overlap() {
     f.fadeTick(15150);
     TEST_ASSERT_TRUE(f.transport.client.isConnected());
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::VolumeFade));
-    TEST_ASSERT_EQUAL_UINT32(2, f.transport.command.writeValueCalls());
+    assertTemporaryVolume(f.transport.command, 3, 6, 2);
     f.assertNextOwnerCanSend(15160);
 }
 
@@ -1438,6 +1569,7 @@ void test_fade_waits_for_notifications_received_since_the_last_queue_drain() {
         for (bool clear : {false, true}) {
             setUp();
             LossTransport f;
+            f.wire.client.onV1FirmwareVersionReceived(41039);
             f.wire.command.setCanWrite(acknowledged);
             f.wire.command.setCanWriteNoResponse(!acknowledged);
             SettingsManager settings;
@@ -1458,10 +1590,16 @@ void test_fade_waits_for_notifications_received_since_the_last_queue_drain() {
             f.drain(1160);
             f.quiet.executeVolumeFade(1160, &fade);
             completePendingTask();
-            TEST_ASSERT_EQUAL_UINT32(1, f.wire.command.writeValueCalls());
+            if (clear) {
+                assertVolumeRead(f.wire.command, 1);
+                f.notify(allVolumeReply(5, 3, 5, 3), 1170, false);
+                TEST_ASSERT_TRUE(f.admitted);
+                f.drain(1170);
+                f.quiet.executeVolumeFade(1170, &fade);
+                completePendingTask();
+            }
             // lossDisplay advertises main 5 and muted 3.
-            TEST_ASSERT_EQUAL_UINT8(clear ? 5 : 1, f.wire.command.lastWriteValue()[5]);
-            TEST_ASSERT_EQUAL_UINT8(3, f.wire.command.lastWriteValue()[6]);
+            assertTemporaryVolume(f.wire.command, clear ? 2 : 1, clear ? 5 : 1, 3);
             TEST_ASSERT_TRUE(f.wire.client.isConnected());
         }
     }
@@ -1472,6 +1610,7 @@ void test_queued_fade_rechecks_alert_input_before_the_write() {
     for (Change change : {Clear, Mute, Loss, Expired, Refresh}) {
         setUp();
         LossTransport f;
+        f.wire.client.onV1FirmwareVersionReceived(41039);
         SettingsManager settings;
         settings.settings.alertVolumeFadeEnabled = true;
         settings.settings.alertVolumeFadeDelaySec = 1;
@@ -2469,8 +2608,10 @@ int main() {
     RUN_TEST(test_v1_missing_key_deletion_waits_for_bond_recovery);
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
     RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
+    RUN_TEST(test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write);
     RUN_TEST(test_immediate_zero_waits_for_feedback_but_retries_loss);
     RUN_TEST(test_rejected_and_failed_zero_keep_original_retry_cadence);
+    RUN_TEST(test_phone_can_take_over_during_a_volume_read_without_link_loss);
     RUN_TEST(test_reentry_collects_restore_worker_before_handling_late_panel);
     RUN_TEST(test_immediate_speed_restore_waits_for_feedback_but_retries_loss);
     RUN_TEST(test_immediate_restore_rejection_and_failed_retry_keep_original_cadence);

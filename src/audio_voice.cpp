@@ -122,6 +122,20 @@ static TaskHandle_t sdAudioWorkerHandle = nullptr;
 // the worker publishes a terminal receipt before releasing job ownership.
 static AudioPlaybackReceipt* sdAudioReceipt = nullptr;
 
+// Count admissions and first I2S submissions separately. A cancelled job can
+// touch the amplifier without submitting PCM. Only the worker sets submitted.
+static std::atomic<uint32_t> audioJobs{0};
+static std::atomic<uint32_t> audioPcmJobs{0};
+static bool submittedThisJob = false;
+
+AudioOutputLog audio_output_log() {
+    const bool busy = audio_playing.load();
+    const uint32_t jobs = audioJobs.load();
+    const uint32_t pcmJobs = audioPcmJobs.load();
+    const bool warm = amp_is_warm.load();
+    return {jobs, pcmJobs, busy || audio_playing.load() || jobs != audioJobs.load(), warm};
+}
+
 static bool sd_audio_cancel_requested() {
     return maintenanceAudioStopped.load() ||
            (sdAudioReceipt && sdAudioReceipt->state.load() == AudioPlaybackReceipt::State::CancelRequested);
@@ -174,6 +188,7 @@ static AudioPlaybackResult start_sd_audio_task(const SDAudioTaskParams& localPar
     sdAudioReceipt = receipt;
     if (receipt) receipt->state.store(AudioPlaybackReceipt::State::Pending);
     audioTaskHandle.store(sdAudioWorkerHandle);
+    ++audioJobs;
     xTaskNotifyGive(sdAudioWorkerHandle);
     return AudioPlaybackResult::Accepted;
 }
@@ -313,6 +328,10 @@ static bool play_sd_audio_samples(const uint8_t* samples, size_t length, AudioPl
         // A failing write can emit partial PCM. Commit before submitting it.
         if (!start_sd_audio_pcm()) return false;
         size_t bytesWritten = 0;
+        if (!submittedThisJob) {
+            submittedThisJob = true;
+            ++audioPcmJobs;
+        }
         const AudioWriteResult writeResult = audioWriteWithTimeout([&](TickType_t timeoutTicks) {
             return i2s_channel_write(i2s_tx_chan, g_stereoChunkBuffer, count * 2 * sizeof(int16_t),
                                      &bytesWritten, timeoutTicks);
@@ -329,6 +348,7 @@ static void sd_audio_playback_task(void* pvParameters) {
 
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        submittedThisJob = false;
 
         if (!prepare_sd_audio_output()) {
             finish_sd_audio_job(AudioPlaybackReceipt::State::FailedBeforeStart);

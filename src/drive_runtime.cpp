@@ -743,16 +743,19 @@ void DriveRuntime::logDisplayConfiguration(uint32_t nowMs) {
     lastDisplayConfigurationLogMs_ = nowMs;
     const V1Settings& settings = settings_.get();
     const unsigned activeSlot = V1Settings::normalizeAutoPushSlotIndex(settings.activeSlot);
+    const AudioOutputLog audio = audio_output_log();
     char line[192];
     const int length = snprintf(
         line, sizeof(line),
         "CFG bootId=%lu uptimeMs=%lu revision=%lu activeSlot=%u stealthEnabled=%u "
-        "priorityArrowOnly=%u alertPersistenceSeconds=%u\n",
+        "priorityArrowOnly=%u alertPersistenceSeconds=%u audio=%lu,%lu,%u,%u\n",
         static_cast<unsigned long>(bootId_), static_cast<unsigned long>(nowMs),
         static_cast<unsigned long>(settings_.displayConfigurationRevision()), activeSlot,
         static_cast<unsigned>(settings.stealthEnabled),
         static_cast<unsigned>(settings_.getSlotPriorityArrowOnly(activeSlot)),
-        static_cast<unsigned>(settings_.getSlotAlertPersistSec(activeSlot)));
+        static_cast<unsigned>(settings_.getSlotAlertPersistSec(activeSlot)),
+        static_cast<unsigned long>(audio.jobs), static_cast<unsigned long>(audio.pcmJobs),
+        static_cast<unsigned>(audio.busy), static_cast<unsigned>(audio.ampWarm));
     // Serial already has a zero TX timeout. Skip unavailable space instead of
     // delaying alert work; the collector must retain missing evidence as unknown.
     if (length > 0 && static_cast<size_t>(length) < sizeof(line) && Serial.availableForWrite() >= length) {

@@ -54,3 +54,12 @@ void audio_init_buffers();
 
 // Called from the main loop; disables the amp after three seconds of inactivity.
 void audio_process_amp_timeout();
+
+// Cumulative observations survive a dropped USB line or a job shorter than the log period.
+struct AudioOutputLog {
+    uint32_t jobs;
+    uint32_t pcmJobs;
+    bool busy;
+    bool ampWarm;
+};
+AudioOutputLog audio_output_log();

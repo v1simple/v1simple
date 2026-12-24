@@ -617,9 +617,11 @@ void test_maintenance_stops_pending_and_playing_pcm_and_prevents_amp_reenable() 
 }
 
 void test_pcm_failure_does_not_retry_an_already_started_announcement() {
+    const auto before = audio_output_log();
     g_mock_i2s_state.writeResults.push_back(ESP_ERR_TIMEOUT);
     acceptBandJob();
     runAcceptedJob();
+    TEST_ASSERT_EQUAL_UINT32(before.pcmJobs + 1, audio_output_log().pcmJobs);
     TEST_ASSERT_EQUAL_UINT(1, g_mock_i2s_state.writeCalls);
     TEST_ASSERT_FALSE(amp_is_warm.load());
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
@@ -1967,6 +1969,7 @@ void test_unmute_startup_exhaustion_stops_without_replaying_muted_prefix() {
 }
 
 void test_cancel_before_worker_dispatch_never_prepares_or_writes_pcm() {
+    const auto before = audio_output_log();
     AudioPlaybackReceipt receipt;
     acceptCancellableBandJob(receipt);
     const unsigned busCalls = tca9554Wire.beginTransmissionCalls;
@@ -1976,6 +1979,8 @@ void test_cancel_before_worker_dispatch_never_prepares_or_writes_pcm() {
     TEST_ASSERT_TRUE(audio_playing.load());
     runAcceptedJob();
     assertCancellationFinished(receipt);
+    TEST_ASSERT_EQUAL_UINT32(before.jobs + 1, audio_output_log().jobs);
+    TEST_ASSERT_EQUAL_UINT32(before.pcmJobs, audio_output_log().pcmJobs);
     TEST_ASSERT_EQUAL_UINT(busCalls, tca9554Wire.beginTransmissionCalls);
     TEST_ASSERT_FALSE(amp_is_warm.load());
 }
@@ -2193,10 +2198,33 @@ void test_each_alert_entrypoint_cancels_and_can_accept_a_fresh_job() {
     }
 }
 
+void test_audio_log_counts_jobs_once_across_warm_reuse_and_idle() {
+    const auto before = audio_output_log();
+    for (unsigned i = 1; i <= 2; ++i) {
+        acceptBandJob();
+        TEST_ASSERT_TRUE(audio_output_log().busy);
+        TEST_ASSERT_EQUAL_UINT32(before.jobs + i, audio_output_log().jobs);
+        TEST_ASSERT_EQUAL_UINT32(before.pcmJobs + i - 1, audio_output_log().pcmJobs);
+        runAcceptedJob();
+        const auto after = audio_output_log();
+        TEST_ASSERT_FALSE(after.busy);
+        TEST_ASSERT_TRUE(after.ampWarm);
+        TEST_ASSERT_EQUAL_UINT32(before.pcmJobs + i, after.pcmJobs);
+    }
+    mockMillis += AMP_WARM_TIMEOUT_MS + 100;
+    audio_process_amp_timeout();
+    const auto idle = audio_output_log();
+    TEST_ASSERT_FALSE(idle.busy);
+    TEST_ASSERT_FALSE(idle.ampWarm);
+    TEST_ASSERT_EQUAL_UINT32(before.jobs + 2, idle.jobs);
+    TEST_ASSERT_EQUAL_UINT32(before.pcmJobs + 2, idle.pcmJobs);
+}
+
 int main() {
     std::filesystem::copy(std::filesystem::path(PROJECT_DIR) / "tools" / "freq_audio" / "mulaw",
                           audioRoot / "audio", std::filesystem::copy_options::recursive);
     UNITY_BEGIN();
+    RUN_TEST(test_audio_log_counts_jobs_once_across_warm_reuse_and_idle);
     RUN_TEST(test_parsed_full_phrase_emits_exact_stereo_pcm_once);
     RUN_TEST(test_direction_waits_for_count_that_changed_while_muted);
     RUN_TEST(test_direction_is_ready_when_count_stays_stable_through_mute);

@@ -1564,6 +1564,52 @@ struct LossTransport {
 };
 }
 
+void test_fade_restore_echo_waits_for_the_panel_or_knob() {
+    for (uint32_t delay : {77u, 150u}) {
+        for (uint8_t level : {6, 5, 1}) {
+            setUp();
+            LossTransport f;
+            f.wire.client.onV1FirmwareVersionReceived(41039);
+            auto& command = f.wire.command;
+            command.setCanWrite(false);
+            command.setCanWriteNoResponse(true);
+            SettingsManager settings;
+            settings.settings.alertVolumeFadeEnabled = true;
+            settings.settings.alertVolumeFadeDelaySec = 1;
+            settings.settings.alertVolumeFadeVolume = 1;
+            VolumeFadeModule fade;
+            fade.begin(&settings);
+            const auto receive = [&](const std::vector<uint8_t>& bytes, uint32_t at) {
+                f.notify(bytes, at, false);
+                TEST_ASSERT_TRUE(f.admitted);
+                f.queue.process();
+                if (f.queue.consumeParsedFlag() || f.quiet.fadeNeedsServiceWithoutPacket(at, fade))
+                    f.quiet.executeVolumeFade(at, &fade);
+            };
+            receive(allVolumeReply(6, 2, 6, 2), 140);
+            receive(lossAlert(24040), 1140);
+            assertTemporaryVolume(command, 1, 1, 2);
+            receive(allVolumeReply(1, 2, 6, 2), 1200);
+            receive(lossFrame(0x43, {0, 0, 0, 0, 0, 0, 0}), 1300);
+            assertVolumeRead(command, 2);
+            receive(allVolumeReply(1, 2, 6, 2), 1360);
+            assertTemporaryVolume(command, 3, 6, 2);
+            receive(lossFrame(0x31, {0x18, 0x18, 0, 0, 0, 0x8C, 0xC8, 0x12}), 1361);
+
+            // The write echo and the panel arrive on separate loop iterations.
+            receive(command.lastWriteValue(), 1360 + delay);
+            assertTemporaryVolume(command, 3, 6, 2);
+            TEST_ASSERT_FALSE(f.quiet.canApplyAutoPushVolumeExactly());
+            receive(lossFrame(0x31, {0x18, 0x18, 0, 0, 0, 0x8C, 0xC8,
+                                     static_cast<uint8_t>((level << 4) | 2)}), 1361 + delay);
+            // Retry only if the panel still reports the reduced level.
+            assertTemporaryVolume(command, level == 1 ? 4 : 3, 6, 2);
+            TEST_ASSERT_EQUAL(level == 5, f.quiet.hasDriverVolume());
+            TEST_ASSERT_EQUAL(level != 1, f.quiet.canApplyAutoPushVolumeExactly());
+        }
+    }
+}
+
 void test_fade_waits_for_notifications_received_since_the_last_queue_drain() {
     for (bool acknowledged : {false, true}) {
         for (bool clear : {false, true}) {
@@ -2571,6 +2617,7 @@ int main() {
     RUN_TEST(test_new_priority_with_completed_fade);
     RUN_TEST(test_laser_with_running_fade);
     RUN_TEST(test_clear_with_queued_fade);
+    RUN_TEST(test_fade_restore_echo_waits_for_the_panel_or_knob);
     RUN_TEST(test_fade_waits_for_notifications_received_since_the_last_queue_drain);
     RUN_TEST(test_queued_fade_rechecks_alert_input_before_the_write);
     RUN_TEST(test_profile_capture_boot_allows_reads_and_blocks_local_detector_mutation);

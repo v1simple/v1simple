@@ -38,7 +38,7 @@ class BleQueueModule {
     void end();
     bool isReady() const { return queueHandle_ != nullptr && rxBufferReady_; }
 
-    // Returns true if a packet was successfully parsed since last check (and clears flag)
+    // Consume pending display and policy work. A volume write echo alone adds none.
     bool consumeParsedFlag() {
         bool had = hadSuccessfulParse_;
         hadSuccessfulParse_ = false;

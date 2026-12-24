@@ -659,6 +659,7 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
         if (dispatchLong) {
             if (longRx_.streamDiscontinuity || pendingStreamDiscontinuity_) markAlertStreamDiscontinuous();
         }
+        const bool volumeEcho = packetPtr[3] == PACKET_ID_REQ_WRITE_VOLUME;
         const bool parseOk = dispatchPacket(packetPtr, packetSize, packetTimestampMs,
                                             packetIngressSequence, activeSessionGeneration);
         // Every complete frame spends exactly one slot, including settings
@@ -681,9 +682,9 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
                 preview_->cancel();
                 previewActive = false;
             }
-            // Set flag for main loop to drive display pipeline
-            // This decouples BLE processing from slow display updates
-            hadSuccessfulParse_ = true;
+            // A write echo carries no current volume. Waking policy on it alone
+            // can resend a restore just before the detector reports the result.
+            if (!volumeEcho) hadSuccessfulParse_ = true;
         }
     }
     return false;

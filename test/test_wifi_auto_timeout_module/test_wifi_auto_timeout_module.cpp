@@ -1,7 +1,4 @@
-/**
- * Regression boundary: Wi-Fi idle decisions use client and UI activity,
- * respect configured limits, and stay suppressed during maintenance boot.
- */
+// Maintenance boot suppresses the Wi-Fi idle timeout.
 #include <unity.h>
 
 #include "../../src/modules/wifi/wifi_auto_timeout_module.cpp"

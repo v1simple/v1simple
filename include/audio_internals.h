@@ -16,10 +16,11 @@ inline constexpr int AUDIO_STEREO_CHUNK_SIZE = AUDIO_CHUNK_SAMPLES * 2;
 inline constexpr size_t AUDIO_PHRASE_BUFFER_BYTES = 192 * 1024;
 inline constexpr int SD_AUDIO_TASK_STACK_SIZE = 4096;
 inline constexpr int MAX_AUDIO_CLIPS = 12;
+inline constexpr size_t AUDIO_CLIP_PATH_BYTES = 48;
 inline constexpr unsigned long AMP_WARM_TIMEOUT_MS = 3000;
 
 struct SDAudioTaskParams {
-    char filePaths[MAX_AUDIO_CLIPS][48];
+    char filePaths[MAX_AUDIO_CLIPS][AUDIO_CLIP_PATH_BYTES];
     int numClips;
 };
 

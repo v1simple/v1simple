@@ -1,8 +1,4 @@
-/**
- * Regression boundary: disconnect defers cleanup for claimed OBD BLE
- * operations, invalidates writes that have not claimed the link, and keeps
- * cleanup from racing an in-flight handle user.
- */
+// Disconnect rejects new writes but must let in-flight handle users finish before cleanup.
 #include <unity.h>
 
 #include "../mocks/Arduino.h"

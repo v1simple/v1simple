@@ -1,7 +1,4 @@
-/**
- * Regression boundary: deferred settings backups persist intent, coalesce to
- * the latest snapshot, retry failures, and close cleanly around shutdown.
- */
+// Retain the latest pending backup through retries and shutdown.
 #include <unity.h>
 
 #include <filesystem>

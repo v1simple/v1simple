@@ -478,13 +478,13 @@ void V1BLEClient::cleanupConnection() {
     v1RequestFlowControl_.reset(true);
     connectedFollowupRetryUsed_.reset();
     {
-        SemaphoreGuard lock(bleMutex_, pdMS_TO_TICKS(20)); // COLD: disconnect cleanup
+        SemaphoreGuard lock(bleMutex_, pdMS_TO_TICKS(20));
         if (lock.locked()) {
             shouldConnect_ = false;
         }
     }
 
-    // 5. Clear stale phone command state (prevents sending commands from previous session)
+    // Discard commands from the previous phone session.
     proxyQueueLifetime_.requestPhoneCommandReset();
 
     connectInProgress_ = false;

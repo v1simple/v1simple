@@ -1,7 +1,4 @@
-/**
- * Regression boundary: parsed frames preserve and restore the correct display
- * owner across BLE transitions, persisted V1 alerts, and ALP activity.
- */
+// Restore display ownership across BLE changes, held V1 alerts and ALP activity.
 #include <unity.h>
 
 #include "../mocks/Arduino.h"

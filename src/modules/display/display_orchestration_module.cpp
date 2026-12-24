@@ -95,8 +95,7 @@ bool DisplayOrchestrationModule::processParsedFrame(const DisplayOrchestrationPa
         return false;
     }
 
-    // Speed volume: lower/restore V1 volume based on speed mute state.
-    // Gates volume fade.
+    // Speed processing also evaluates fade. Skip a second pass while it owns the write.
     const bool speedVolBusy = processSpeedVolume(ctx.nowMs);
 
     if (preview_->isRunning()) {

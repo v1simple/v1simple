@@ -124,36 +124,21 @@ bool QuietCoordinatorModule::consumeFadeAlertEnd() {
 }
 
 void QuietCoordinatorModule::syncCommittedState() {
-    committed_.connected = ble_ ? ble_->isConnected() : false;
-    committed_.hasDisplayState = false;
-    committed_.muted = false;
-    committed_.mainVolume = 0;
-    committed_.muteVolume = 0;
-
+    committed_ = {};
+    committed_.connected = ble_ && ble_->isConnected();
     if (parser_) {
         const DisplayState& state = parser_->getDisplayState();
         committed_.hasDisplayState = true;
         committed_.muted = state.muted;
         committed_.mainVolume = state.mainVolume;
         committed_.muteVolume = state.muteVolume;
-        presentation_.effectiveMuted = state.muted;
-    } else {
-        presentation_.effectiveMuted = false;
-    }
 
-    refreshPendingState();
-}
-
-void QuietCoordinatorModule::refreshPendingState() {
-    // Command convergence follows the audio gate; the debounced mute LED
-    // remains a separate presentation input.
-    if (desired_.mutePending && parser_ && parser_->getDisplayState().softMuted == desired_.mute) {
-        desired_.mutePending = false;
+        // Confirm mute against the audio gate. The mute LED is debounced.
+        if (state.softMuted == desired_.mute) desired_.mutePending = false;
+        if (state.mainVolume == desired_.volume && state.muteVolume == desired_.muteVolume)
+            desired_.volumePending = false;
     }
-    if (desired_.volumePending && committed_.hasDisplayState && committed_.mainVolume == desired_.volume &&
-        committed_.muteVolume == desired_.muteVolume) {
-        desired_.volumePending = false;
-    }
+    presentation_.effectiveMuted = committed_.muted;
 }
 
 QuietCommittedState QuietCoordinatorModule::getCommittedState() {
@@ -351,28 +336,19 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
     inTheBoxInsidePending_ = decision.anyInsideUnmuteEligible &&
                             (inTheBoxInsidePending_ || decision.newInsideUnmute);
 
-    bool haveTarget = false;
-    bool targetMute = false;
     const bool inFlight = ble_->commandInFlight(V1CommandOwner::InTheBox);
     const bool ownsOrSendingMute = inTheBoxOwnsMute_ || (inFlight && inTheBoxCommandMute_);
     // A fresh unmuted observation resolves the ambiguity without a write.
     // Otherwise release our possible old mute before admitting policy again.
     if (inTheBoxRecoveryPending_ && !state.softMuted && !inFlight)
         inTheBoxRecoveryPending_ = false;
-    if (inTheBoxRecoveryPending_) {
-        haveTarget = true;
-    } else if (ownsOrSendingMute && !decision.allOutsideMuteEligible) {
-        haveTarget = true;
-    } else if (inTheBoxInsidePending_) {
-        haveTarget = true;
-    } else if (decision.allOutsideMuteEligible && !inTheBoxManualOverride_ &&
-               (ownsOrSendingMute || !state.softMuted)) {
-        haveTarget = true;
-        targetMute = true;
-    }
-    inTheBoxSuppressVoice_ = haveTarget && targetMute;
+    const bool release = inTheBoxRecoveryPending_ || inTheBoxInsidePending_ ||
+                         (ownsOrSendingMute && !decision.allOutsideMuteEligible);
+    const bool targetMute = !release && decision.allOutsideMuteEligible && !inTheBoxManualOverride_ &&
+                            (ownsOrSendingMute || !state.softMuted);
+    inTheBoxSuppressVoice_ = targetMute;
 
-    if (!haveTarget) {
+    if (!release && !targetMute) {
         if (inFlight) cancelInTheBoxCommand();
         inTheBoxCommandPending_ = false;
         inTheBoxAttempted_ = false;
@@ -486,10 +462,6 @@ void QuietCoordinatorModule::endAutoPushVolumeTransaction(bool verified) {
     applying_ = {};
 }
 
-bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muted) {
-    return sendAutoPushVolume(volume, muted, 0);
-}
-
 bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muted, uint8_t aux) {
     return sendAutoPushVolumeResult(volume, muted, aux) == SendResult::SENT;
 }
@@ -508,15 +480,10 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t main, uint8_
     desired_.muteVolume = muted;
     desired_.volumePending = true;
     presentation_.activeVolumeOwner = desired_.volumeOwner;
-    if (speedActive_) {
-        volume_.reduced = volume_.target = {level, muted};
-        volume_.phase = Phase::Lower;
-        volume_.revision = ble_->volumeWriteRevision();
-        volume_.ingress = ble_->commandIngressBoundary(V1CommandOwner::AutoPush);
-        volume_.sent = true;
-    } else if (volume_.phase == Phase::Restore || volume_.phase == Phase::Read) {
-        volume_.target = {main, muted};
-        volume_.phase = Phase::Restore;
+    if (speedActive_ || volume_.phase == Phase::Restore || volume_.phase == Phase::Read) {
+        volume_.target = {level, muted};
+        if (speedActive_) volume_.reduced = volume_.target;
+        volume_.phase = speedActive_ ? Phase::Lower : Phase::Restore;
         volume_.revision = ble_->volumeWriteRevision();
         volume_.ingress = ble_->commandIngressBoundary(V1CommandOwner::AutoPush);
         volume_.sent = true;

@@ -301,8 +301,7 @@ class V1BLEClient {
     SendResult setModeResult(uint8_t mode);
 
     // Both volume values must be in the range 0..9.
-    SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume);
-    SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0,
+    SendResult setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0 = 0,
                                std::optional<uint32_t> fadeThroughMs = {});
 
     SendResult requestMaxSweepIndexResult();

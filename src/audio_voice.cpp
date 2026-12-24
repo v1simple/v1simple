@@ -16,9 +16,8 @@ void audio_stop_for_maintenance() {
     }
 }
 
-static bool sd_audio_ready = false;
 static const char* AUDIO_PATH = "/audio";
-static fs::FS* audioFS = nullptr; // Filesystem containing audio files
+static fs::FS* audioFS = nullptr; // Set only after the audio directory opens.
 static StorageManager* audioStorageOwner = nullptr;
 static bool audioDiscoveryAttempted = false;
 static uint32_t lastAudioDiscoveryMs = 0;
@@ -33,9 +32,7 @@ static constexpr unsigned long AMP_TIMEOUT_CHECK_INTERVAL_MS = 100UL;
 // The main-loop admission/idle owner retries discovery, never the worker.
 // A failed open is temporary unavailability, not proof that assets are absent.
 static bool discover_audio_assets() {
-    if (sd_audio_ready) {
-        return true;
-    }
+    if (audioFS) return true;
     if (!audioStorageOwner || audio_playing.load()) {
         return false;
     }
@@ -56,7 +53,6 @@ static bool discover_audio_assets() {
     }
     directory.close();
     audioFS = littlefs;
-    sd_audio_ready = true;
     Serial.println("[AUDIO] Frequency audio initialized (LittleFS)");
     return true;
 }
@@ -68,7 +64,6 @@ void audio_init_sd(StorageManager& storage) {
         return;
     }
     audioStorageOwner = &storage;
-    sd_audio_ready = false;
     audioFS = nullptr;
     audioDiscoveryAttempted = false;
     (void)discover_audio_assets();
@@ -116,6 +111,13 @@ static void disable_speaker_amp(TickType_t timeoutTicks, unsigned long now, cons
     }
 }
 
+static void disable_worker_amp(const char* context) {
+    // On failure, let idle service retry without another warm delay.
+    const unsigned long now = millis();
+    amp_last_used_ms = now - AMP_WARM_TIMEOUT_MS;
+    disable_speaker_amp(pdMS_TO_TICKS(50), now, context);
+}
+
 static void sd_audio_playback_task(void* pvParameters);
 static TaskHandle_t sdAudioWorkerHandle = nullptr;
 // Protected by audio_playing: the caller installs this before notification;
@@ -161,11 +163,11 @@ static AudioPlaybackResult start_sd_audio_task(const SDAudioTaskParams& localPar
         return AudioPlaybackResult::Busy;
     }
 
-    // Copy local params to pre-allocated global (protected by audio_playing flag)
     g_sdAudioTaskParams.numClips = localParams.numClips;
-    for (int i = 0; i < localParams.numClips && i < 12; i++) {
-        strncpy(g_sdAudioTaskParams.filePaths[i], localParams.filePaths[i], 47);
-        g_sdAudioTaskParams.filePaths[i][47] = '\0';
+    for (int i = 0; i < localParams.numClips && i < MAX_AUDIO_CLIPS; ++i) {
+        char* path = g_sdAudioTaskParams.filePaths[i];
+        strncpy(path, localParams.filePaths[i], AUDIO_CLIP_PATH_BYTES - 1);
+        path[AUDIO_CLIP_PATH_BYTES - 1] = '\0';
     }
 
     // Reuse one worker: deleting/recreating a StaticTask_t can race FreeRTOS
@@ -203,9 +205,7 @@ static void finish_sd_audio_job(AudioPlaybackReceipt::State result) {
         if (!receipt->state.compare_exchange_strong(expected, result) &&
             expected == AudioPlaybackReceipt::State::CancelRequested) {
             if (amp_is_warm.load()) {
-                const unsigned long now = millis();
-                amp_last_used_ms = now - AMP_WARM_TIMEOUT_MS;
-                disable_speaker_amp(pdMS_TO_TICKS(50), now, "sd_audio_playback_task cancelled");
+                disable_worker_amp("sd_audio_playback_task cancelled");
             }
             // Cleanup is complete (or idle service owns a failed shutdown).
             // This store is the last access to the caller's receipt.
@@ -250,9 +250,7 @@ static bool prepare_sd_audio_output() {
         if (sd_audio_cancel_requested()) break;
         if (cold && audio_codec_muted()) {
             if (ampEnableMayHaveChanged) {
-                const unsigned long now = millis();
-                amp_last_used_ms = now - AMP_WARM_TIMEOUT_MS;
-                disable_speaker_amp(pdMS_TO_TICKS(50), now, "Muted after partial amp startup");
+                disable_worker_amp("Muted after partial amp startup");
                 if (amp_is_warm.load()) return false;
             }
             Serial.printf("[AUDIO] amp cold muted ms=%lu\n", millis());
@@ -281,9 +279,7 @@ static bool prepare_sd_audio_output() {
             // completion retains shutdown ownership until the cleanup attempt.
             amp_is_warm = true;
         } else {
-            const unsigned long now = millis();
-            amp_last_used_ms = now - AMP_WARM_TIMEOUT_MS;
-            disable_speaker_amp(pdMS_TO_TICKS(50), now, "sd_audio_playback_task failed startup");
+            disable_worker_amp("sd_audio_playback_task failed startup");
         }
     }
     return false;
@@ -469,14 +465,9 @@ static void sd_audio_playback_task(void* pvParameters) {
         if (bufferedBytes && !playBuffered()) writeAborted = true;
 
         if (writeAborted && amp_is_warm.load() && !sd_audio_cancel_requested()) {
-            const unsigned long now = millis();
-            // An aborted job has no reason to keep the amplifier warm. If
-            // disabling fails, idle service retries without another warm delay.
-            amp_last_used_ms = now - AMP_WARM_TIMEOUT_MS;
-            disable_speaker_amp(pdMS_TO_TICKS(50), now, "sd_audio_playback_task amp disable");
+            disable_worker_amp("sd_audio_playback_task amp disable");
         } else if (!writeAborted) {
-            // Brief delay for DMA buffer to flush
-            vTaskDelay(pdMS_TO_TICKS(30)); // Reduced from 50ms
+            vTaskDelay(pdMS_TO_TICKS(30)); // Let DMA drain.
 
             // Keep the amplifier warm for subsequent clips; the timeout owns shutdown.
             if (amp_is_warm.load()) amp_last_used_ms = millis();
@@ -536,7 +527,7 @@ static bool appendAudioClip(SDAudioTaskParams& params, const char* clipFile) {
     if (!clipFile || params.numClips >= MAX_AUDIO_CLIPS) {
         return false;
     }
-    snprintf(params.filePaths[params.numClips++], 48, "%s/%s", AUDIO_PATH, clipFile);
+    snprintf(params.filePaths[params.numClips++], AUDIO_CLIP_PATH_BYTES, "%s/%s", AUDIO_PATH, clipFile);
     return true;
 }
 
@@ -550,10 +541,10 @@ static void appendCountPhrase(SDAudioTaskParams& params, uint8_t count, const ch
         return;
     }
     if (count >= 10) {
-        snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02u.mul", AUDIO_PATH,
+        snprintf(params.filePaths[params.numClips++], AUDIO_CLIP_PATH_BYTES, "%s/tens_%02u.mul", AUDIO_PATH,
                  static_cast<unsigned>(count));
     } else {
-        snprintf(params.filePaths[params.numClips++], 48, "%s/digit_%u.mul", AUDIO_PATH,
+        snprintf(params.filePaths[params.numClips++], AUDIO_CLIP_PATH_BYTES, "%s/digit_%u.mul", AUDIO_PATH,
                  static_cast<unsigned>(count));
     }
     appendAudioClip(params, suffix);
@@ -575,11 +566,11 @@ static void appendRadarIdentification(SDAudioTaskParams& params, AlertBand band,
 
     const int ghz = getGHz(band, freqMHz);
     if (ghz > 0) {
-        snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, ghz);
+        snprintf(params.filePaths[params.numClips++], AUDIO_CLIP_PATH_BYTES, "%s/tens_%02d.mul", AUDIO_PATH, ghz);
     }
     const int mhz = freqMHz % 1000;
-    snprintf(params.filePaths[params.numClips++], 48, "%s/digit_%d.mul", AUDIO_PATH, mhz / 100);
-    snprintf(params.filePaths[params.numClips++], 48, "%s/tens_%02d.mul", AUDIO_PATH, mhz % 100);
+    snprintf(params.filePaths[params.numClips++], AUDIO_CLIP_PATH_BYTES, "%s/digit_%d.mul", AUDIO_PATH, mhz / 100);
+    snprintf(params.filePaths[params.numClips++], AUDIO_CLIP_PATH_BYTES, "%s/tens_%02d.mul", AUDIO_PATH, mhz % 100);
 }
 
 // Every enabled mode speaks "Photo" without its underlying K-band frequency.
@@ -629,11 +620,7 @@ AudioPlaybackResult try_play_direction_only(AlertDirection direction, uint8_t bo
     SDAudioTaskParams params;
     params.numClips = 0;
 
-    const char* dirFile = getDirectionClipFile(direction);
-    if (dirFile) {
-        snprintf(params.filePaths[params.numClips++], 48, "%s/%s", AUDIO_PATH, dirFile);
-    }
-
+    appendAudioClip(params, getDirectionClipFile(direction));
     if (bogeyCount > 1) {
         appendCountPhrase(params, bogeyCount, "bogeys.mul");
     }
@@ -703,14 +690,7 @@ AudioPlaybackResult try_play_threat_escalation(AlertBand band, uint16_t freqMHz,
 
     if (announceBogeyCount && includeDirection) {
         appendCountPhrase(params, ahead, "dir_ahead.mul");
-    }
-
-    if (announceBogeyCount && includeDirection) {
         appendCountPhrase(params, behind, "dir_behind.mul");
-    }
-
-    // Omit the side count if earlier clips exhausted capacity.
-    if (announceBogeyCount && includeDirection) {
         appendCountPhrase(params, side, "dir_side.mul");
     }
 

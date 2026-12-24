@@ -1,7 +1,4 @@
-/**
- * Regression boundary: shared scan snapshots remain valid until each consumer
- * reads or cancels them, including overlap, retry, and zero-result cases.
- */
+// Keep a scan snapshot until every consumer has read or cancelled it.
 #include <unity.h>
 
 #include <initializer_list>

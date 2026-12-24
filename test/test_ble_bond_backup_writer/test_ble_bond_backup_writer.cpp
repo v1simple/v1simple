@@ -1,8 +1,4 @@
-/**
- * Regression boundary: BLE bond snapshots enter a nonblocking Core-0 writer,
- * coalesce when full, retry failures, and close cleanly around shutdown,
- * without filesystem work in runtime callers.
- */
+// Runtime callers must never wait for the bond writer or touch the filesystem.
 #include <unity.h>
 
 #include <filesystem>

@@ -1,8 +1,4 @@
-/**
- * Regression boundary: quiet ownership, speed-volume overrides, and voice
- * presentation remain coordinated; a presentation-only override cannot
- * bypass the real mute state.
- */
+// A presentation override must leave the underlying mute state intact.
 #include <unity.h>
 
 #include "../mocks/Arduino.h"
@@ -146,24 +142,17 @@ void test_speed_volume_and_voice_honor_user_setting_for_ka() {
     TEST_ASSERT_FALSE(module.getPresentationState().voiceAllowVolZeroBypass);
 }
 
-// Speed-mute must not drop the volume until V1 has delivered real volume data.
-// Otherwise the default mainVolume=0 becomes the restore baseline and leaves
-// the device at zero volume.
 void test_speed_volume_drop_deferred_until_volume_data_received() {
-    // parser.state starts with hasVolumeData=false and mainVolume=0 (defaults).
-    // Leave mainVolume untouched to simulate the pre-first-packet state.
     TEST_ASSERT_FALSE(parser.state.hasVolumeData);
     TEST_ASSERT_EQUAL_UINT8(0, parser.state.mainVolume);
 
     enableSpeedVol(0);
 
-    // First tick: speed below threshold, muteActive=true, but V1 volume not
-    // yet known. DROP must defer — no BLE volume write, no "zero active" flag.
+    // An unknown volume must not be treated as a real zero.
     TEST_ASSERT_FALSE(module.processSpeedVolume(1000, speedMute, &volumeFade));
     TEST_ASSERT_EQUAL(0, ble.setVolumeCalls);
     TEST_ASSERT_FALSE(module.getPresentationState().speedVolZeroActive);
 
-    // Second tick, still no volume data — still deferred.
     TEST_ASSERT_FALSE(module.processSpeedVolume(1100, speedMute, &volumeFade));
     TEST_ASSERT_EQUAL(0, ble.setVolumeCalls);
 
@@ -174,13 +163,12 @@ void test_speed_volume_drop_deferred_until_volume_data_received() {
     savedMuted = 3;
     TEST_ASSERT_TRUE(parser.state.hasVolumeData);
 
-    // Now DROP fires with the real baseline (7), not the default 0.
     TEST_ASSERT_TRUE(module.processSpeedVolume(1200, speedMute, &volumeFade));
     TEST_ASSERT_EQUAL(1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);           // DROP target
     TEST_ASSERT_TRUE(module.getPresentationState().speedVolZeroActive);
 
-    // Unmute: RESTORE must send 7 (the captured real baseline), not 0.
+    // Release restores the detector's saved pair.
     speedMute.state_.muteActive = false;
     parser.setMainVolume(0);  // V1 currently at drop target
     TEST_ASSERT_TRUE(module.processSpeedVolume(1400, speedMute, &volumeFade));

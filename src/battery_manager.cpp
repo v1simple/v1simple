@@ -120,9 +120,7 @@ bool BatteryManager::begin() {
         }
     }
 
-    // CRITICAL: Initialize TCA9554 and latch power FIRST, before anything else
-    // This MUST happen immediately on ANY boot to handle button-press boot scenarios
-    // During button boot, GPIO16 is LOW (button pressed) but we still need the latch
+    // Latch power before other hardware setup, even when a button boot holds GPIO16 low.
     if (!initTCA9554()) {
         Serial.println("[Battery] WARN: TCA9554 init failed - power latch unavailable");
     } else {
@@ -224,14 +222,13 @@ bool BatteryManager::initTCA9554() {
         return false;
     }
 
-    // CRITICAL: Set output HIGH FIRST before configuring as output
-    // Preserve other output states by read-modify-write
+    // Preload the latch high before enabling output. Preserve the other pins.
     uint8_t current = 0;
     if (audioI2cReadRegister(tca9554Wire, TCA9554_I2C_ADDR, TCA9554_OUTPUT_PORT, current) != AudioI2cResult::Ok) {
         Serial.println("[Battery] TCA9554 output read failed during initialization");
         return false;
     }
-    current |= (1 << TCA9554_PWR_LATCH_PIN); // Ensure latch pin HIGH
+    current |= (1 << TCA9554_PWR_LATCH_PIN);
     tca9554Wire.beginTransmission(TCA9554_I2C_ADDR);
     tca9554Wire.write(TCA9554_OUTPUT_PORT);
     tca9554Wire.write(current);

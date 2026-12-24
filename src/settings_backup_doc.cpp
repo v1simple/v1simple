@@ -3023,31 +3023,19 @@ SettingsBackupApplyResult SettingsManager::applyBackupDocument(const JsonDocumen
         restoreCommitWatermark_ = restoreToken;
     }
 
-    // Phase 4 done: profile writes are finished and the A/B NVS rewrite below is
-    // about to start with a full watchdog window in front of it.  The rewrite
-    // itself lives in persistSettingsAtomically()/saveDeferredBackup() and is
-    // not instrumented here.
+    // Give the A/B settings write a full watchdog window after the profile writes.
     feedWatchdog();
 
-    if (deferBackupRewrite) {
-        if (!saveDeferredBackup()) {
-            restorePending_ = wasRestorePending;
-            Serial.println("[Settings] ERROR: Failed to persist restored settings_");
-            rollback();
-            return result;
-        }
-    } else {
-        if (!persistSettingsAtomically()) {
-            restorePending_ = wasRestorePending;
-            Serial.println("[Settings] ERROR: Failed to persist restored settings_");
-            rollback();
-            return result;
-        }
-        noteNvsCommitWithoutBackupIntent();
+    const bool persisted = deferBackupRewrite ? saveDeferredBackup() : persistSettingsAtomically();
+    if (!persisted) {
+        restorePending_ = wasRestorePending;
+        Serial.println("[Settings] ERROR: Failed to persist restored settings_");
+        rollback();
+        return result;
     }
+    if (!deferBackupRewrite) noteNvsCommitWithoutBackupIntent();
 
-    // Phase 5 done: persist finished; hand the caller a fresh window to build
-    // and send its response on.
+    // Leave time for the response.
     feedWatchdog();
 
     if (journalWritten) {

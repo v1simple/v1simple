@@ -1,11 +1,4 @@
-// Alert Persistence Module - Implementation
-// Handles V1 radar alert display state and persistence
-
 #include "alert_persistence_module.h"
-
-// ============================================================================
-// Alert Persistence - shows last alert briefly after V1 clears it
-// ============================================================================
 
 void AlertPersistenceModule::setPersistedAlert(const AlertData& alert) {
     persistedAlert_ = alert;

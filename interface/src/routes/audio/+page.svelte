@@ -177,12 +177,12 @@
 <div class="page-stack">
     <PageHeader
         title="Audio &amp; Quiet"
-        subtitle="Voice alerts, speaker, and quiet-driving (fade, speed mute, stealth)"
+        subtitle="Voice alerts, detector volume and stealth display"
     />
 
     <StatusAlert message={status} fallbackType="success" />
     <p class="copy-caption-soft">
-        Save your changes to use them during normal drive mode.
+        Save changes to use them in Drive.
     </p>
 
     {#if loading}
@@ -196,7 +196,7 @@
             <div class="card-body">
                 <CardSectionHead
                     title="Speaker Volume"
-                    subtitle="Tune Waveshare ES8311 output level for local voice playback."
+                    subtitle="Adjust the volume of the display’s built-in speaker."
                 />
 
                 <div class="form-control">
@@ -216,9 +216,6 @@
                         />
                         <span class="text-lg">🔊</span>
                     </div>
-                    <p class="copy-caption-soft mt-1">
-                        Controls the Waveshare ES8311 DAC output level
-                    </p>
                 </div>
             </div>
         </div>
@@ -227,7 +224,7 @@
             <div class="card-body">
                 <CardSectionHead
                     title="Voice Alerts"
-                    subtitle="Speak alert information through the built-in speaker when no phone app is connected."
+                    subtitle="A connected phone app controls V1 volume. New voice alerts pause, and the current announcement finishes."
                 />
 
                 <div class="space-y-4">
@@ -248,12 +245,12 @@
 
                     <div class="form-control">
                         {@render audioToggle('voiceDirectionEnabled', 'Include Direction',
-                            'Append "ahead", "side", or "behind" to announcement', settings.voiceAlertMode === 0)}
+                            'Say "ahead", "side" or "behind". When only the direction changes, hear just that word.', settings.voiceAlertMode === 0)}
                     </div>
 
                     <div class="form-control">
                         {@render audioToggle('announceBogeyCount', 'Announce Bogey Count',
-                            'Append "2 bogeys", "3 bogeys", etc. when multiple alerts active', settings.voiceAlertMode === 0)}
+                            'Say the number of sources when more than one is active.', settings.voiceAlertMode === 0)}
                     </div>
 
                     <div class="surface-panel">
@@ -275,13 +272,13 @@
             <div class="card-body">
                 <CardSectionHead
                     title="Secondary Alert Announcements"
-                    subtitle="Optionally announce non-priority alerts (lower bars) after priority stabilizes."
+                    subtitle="Hear additional alerts after the priority alert settles."
                 />
 
                 <div class="space-y-4">
                     <div class="form-control">
                         {@render audioToggle('announceSecondaryAlerts', 'Announce Secondary Alerts',
-                            'Speak non-priority alerts once after 1s priority stability + 1.5s gap', settings.voiceAlertMode === 0)}
+                            'Announce each once after 1 second of stable priority and a 1.5-second gap.', settings.voiceAlertMode === 0)}
                     </div>
 
                     {#if settings.announceSecondaryAlerts && settings.voiceAlertMode !== 0}
@@ -310,13 +307,13 @@
             <div class="card-body">
                 <CardSectionHead
                     title="V1 Volume Fade"
-                    subtitle="Reduce V1 volume after initial alert period (doesn't affect muted alerts)."
+                    subtitle="Lower the detector volume during a sustained alert. Muted alerts skip the fade."
                 />
 
                 <div class="space-y-4">
                     <div class="form-control">
                         {@render volumeToggle('alertVolumeFadeEnabled', 'Enable Volume Fade',
-                            'Lower V1 volume after delay, restore when alert clears')}
+                            'Release the fade when the alert clears or a new threat takes priority.')}
                     </div>
 
                     {#if volumeUnsupported === false && settings.alertVolumeFadeEnabled}
@@ -324,22 +321,13 @@
                             <div class="form-control">
                                 {@render audioSlider('alertVolumeFadeDelaySec', 'fade-delay', 1, 10,
                                     'Delay (seconds)', `${settings.alertVolumeFadeDelaySec}s`,
-                                    'Time at full volume before reducing')}
+                                    'Time before the fade starts.')}
                             </div>
 
                             <div class="form-control">
                                 {@render audioSlider('alertVolumeFadeVolume', 'fade-volume', 1, 9,
                                     'Reduced Volume', `Level ${settings.alertVolumeFadeVolume}`,
-                                    'V1 volume to fade to (1-9)')}
-                            </div>
-
-                            <div class="surface-panel text-sm">
-                                <p class="copy-subtle">
-                                    Alert starts → <strong>full volume</strong> for {settings.alertVolumeFadeDelaySec}s
-                                    → fade to
-                                    <strong>level {settings.alertVolumeFadeVolume}</strong>
-                                    → alert clears → <strong>restore volume</strong>
-                                </p>
+                                    'Maximum V1 level after the delay. A lower volume stays lower.')}
                             </div>
                         </div>
                     {/if}
@@ -351,13 +339,13 @@
             <div class="card-body">
                 <CardSectionHead
                     title="Speed-Aware Muting"
-                    subtitle="Use OBD speed or a good GPS fix to set V1 volume below the threshold and optionally mute voice alerts."
+                    subtitle="Use OBD or GPS speed to limit V1 volume. Alerts stay visible."
                 />
 
                 <div class="space-y-4">
                     <div class="form-control">
                         {@render volumeToggle('speedMuteEnabled', 'Enable Speed Mute',
-                            'Set the detector volume at low speed. Alerts stay visible.')}
+                            'If Volume Fade is also active, the lower limit applies.')}
                     </div>
 
                     {#if volumeUnsupported === false && settings.speedMuteEnabled}
@@ -365,33 +353,31 @@
                             <div class="form-control">
                                 {@render audioSlider('speedMuteThresholdMph', 'speed-mute-threshold', 5, 60,
                                     'Mute Below (mph)', `${settings.speedMuteThresholdMph} mph`,
-                                    'Below this speed, use the V1 alert volume selected here.')}
+                                    'Start limiting volume below this speed.')}
                             </div>
 
                             <div class="form-control">
                                 {@render audioSlider('speedMuteHysteresisMph', 'speed-mute-hysteresis', 1, 10,
                                     'Hysteresis (mph)', `${settings.speedMuteHysteresisMph} mph`,
-                                    'Extra speed above the threshold before normal volume returns.')}
+                                    'Extra speed needed to release the limit.')}
                             </div>
 
                             <div class="form-control mt-4">
                                 {@render audioSlider('speedMuteVolume', 'speed-mute-volume', 0, 9,
                                     'V1 Alert Volume', settings.speedMuteVolume === 0 ? '0 (silent)' : settings.speedMuteVolume,
-                                    'V1 hardware volume when speed-muted (0 = silent)')}
+                                    'Maximum V1 level at low speed. Zero silences the detector.')}
                             </div>
 
                             <div class="form-control mt-4">
                                 {@render audioToggle('speedMuteVoice', 'Mute Voice Alerts',
-                                    'Prevent new voice announcements when speed-muted')}
+                                    'Pause new voice announcements at low speed.')}
                             </div>
 
                             <div class="surface-panel mt-4 text-sm">
                                 <p class="copy-subtle">
-                                    Below <strong>{settings.speedMuteThresholdMph} mph</strong>, use
-                                    volume {settings.speedMuteVolume}{settings.speedMuteVoice ? ' and mute voice alerts' : ''}.
                                     Speed mute ends at
                                     <strong>{settings.speedMuteThresholdMph + settings.speedMuteHysteresisMph} mph</strong>
-                                    or when speed is unavailable. Turning the detector knob overrides the volume change.
+                                    or when speed is unavailable.
                                 </p>
                             </div>
                         </div>
@@ -399,6 +385,14 @@
                 </div>
             </div>
         </div>
+
+        {#if volumeUnsupported === false && (settings.alertVolumeFadeEnabled || settings.speedMuteEnabled)}
+            <p class="copy-caption-soft">
+                Turning the V1 knob overrides automatic volume changes. When the last limit ends,
+                V1Simple restores the temporary profile volume if set. Otherwise it reads and restores
+                the V1’s saved volume.
+            </p>
+        {/if}
 
         <div class="surface-card">
             <div class="card-body">
@@ -411,29 +405,6 @@
                     {@render audioToggle('stealthEnabled', 'Enable Stealth Mode',
                         'The display shows “-- MPH” when speed is unavailable.')}
                 </div>
-            </div>
-        </div>
-
-        <div class="surface-card">
-            <div class="card-body">
-                <CardSectionHead title="How It Works" />
-                <ul class="copy-subtle list-inside list-disc space-y-2">
-                    <li>
-                        Voice alerts only start when <strong>no phone app</strong> is connected via BLE
-                        proxy
-                    </li>
-                    <li>When voice becomes suppressed, an announcement already underway finishes</li>
-                    <li>New alert: full announcement based on your content settings</li>
-                    <li>
-                        Direction change: direction-only announcement (e.g., "behind") if direction
-                        is enabled
-                    </li>
-                    <li>2-second cooldown between announcements to prevent spam</li>
-                    <li>
-                        Quiet driving: volume fade, speed-aware muting, and stealth display reduce
-                        distraction
-                    </li>
-                </ul>
             </div>
         </div>
 

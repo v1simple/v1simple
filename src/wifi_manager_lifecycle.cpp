@@ -283,9 +283,6 @@ void WiFiManager::finalizeStopSetupMode() {
     const bool stopManual = wifiStopManual_;
     const uint32_t stopDurMs = millis() - wifiStopStartMs_;
 
-    // ============================================================================
-    // RESET ALL STATE
-    // ============================================================================
     setupModeState_ = SETUP_MODE_OFF;
     apInterfaceEnabled_ = false;
     station_.stop();
@@ -309,9 +306,6 @@ void WiFiManager::finalizeStopSetupMode() {
     BackupApiService::releaseBackupSnapshotCache(cachedBackupSnapshot_);
     WifiStatusApiService::releaseStatusJsonCache(cachedStatusJson_, lastStatusJsonTime_);
 
-    // ============================================================================
-    // OBSERVABILITY
-    // ============================================================================
     uint32_t freeInternalAfter = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     uint32_t largestInternalAfter = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     Serial.printf("[SetupMode] WiFi OFF: reason=%s manual=%d radio=%d http=%d freeDma=%lu largestDma=%lu durMs=%lu\n",

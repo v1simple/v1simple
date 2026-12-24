@@ -1,7 +1,4 @@
-/**
- * Regression boundary: deferred settings updates coalesce, retry failed NVS
- * writes, and flush immediately when an explicit save is requested.
- */
+// Coalesce deferred writes and retry failures. An explicit save flushes immediately.
 #include <unity.h>
 
 #include <filesystem>

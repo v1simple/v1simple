@@ -72,8 +72,7 @@ class QuietCoordinatorModule {
     bool sendVolume(QuietOwner owner, uint8_t volume, uint8_t muteVolume);
     SendResult sendVolumeResult(QuietOwner owner, uint8_t volume, uint8_t muteVolume);
     // Apply an AutoPush profile pair without lifting an active speed-volume override.
-    bool sendAutoPushVolume(uint8_t volume, uint8_t muteVolume);
-    bool sendAutoPushVolume(uint8_t volume, uint8_t muteVolume, uint8_t aux0);
+    bool sendAutoPushVolume(uint8_t volume, uint8_t muteVolume, uint8_t aux0 = 0);
     SendResult sendAutoPushVolumeResult(uint8_t volume, uint8_t muteVolume, uint8_t aux0);
     bool canApplyAutoPushVolumeExactly() const {
         return !volumeBusy() && presentation_.activeVolumeOwner != QuietOwner::VolumeFade;
@@ -108,7 +107,6 @@ class QuietCoordinatorModule {
     bool phoneTookControl(uint32_t& observedEpoch) const;
     void resetVolumeState();
     void syncCommittedState();
-    void refreshPendingState();
     void resetInTheBoxSession();
     void cancelInTheBoxCommand();
     void recordInTheBoxManualOverride(uint32_t nowMs);

@@ -1847,7 +1847,7 @@ void test_rejected_speed_restore_respects_new_manual_pair() {
 void test_fade_handoff_speed_restore_respects_new_manual_pair() {
     SpeedFadeRuntime runtime;
     runtime.dropDuringFade();
-    runtime.step(18000, 0, false); // Fade transfers its6/2 baseline to speed.
+    runtime.step(18000, 0, false); // Speed mute takes over from fade.
     runtime.step(21000, 50, false, false);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     manualDisplayVolume(0, 4, 21100);

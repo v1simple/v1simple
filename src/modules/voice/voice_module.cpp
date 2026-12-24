@@ -153,10 +153,8 @@ VoiceAction VoiceModule::selectObservedAction(const VoiceContext& ctx) {
 
     const bool countStable = (ctx.now - lastCountStableSinceMs_) >= STABLE_COUNT_MS;
 
-    // Convert direction for audio
     AlertDirection audioDir = toAudioDirection(priority.direction);
 
-    // Case 1: New Alert (band or frequency changed)
     if (alertChanged && cooldownPassed) {
         if (!isValidAnnounceBand(priority.band))
             return action;

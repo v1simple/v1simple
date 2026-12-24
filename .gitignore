@@ -72,7 +72,7 @@ BACKUP_SALVAGE_GUIDE.md
 AUDIO_RESTORE_STATUS.md
 
 # Web UI build/cache (Svelte/Vite)
-/interface/node_modules/
+node_modules
 /interface/.svelte-kit/
 /interface/build/
 /interface/.vite/
@@ -149,12 +149,14 @@ docs/FUNCTION_PRIORITY.local.md
 #   be committed. ALP_PROTOCOL_REFERENCE.md is local analysis.
 docs/ALP_*.md
 docs/CONSTITUTIONAL_FAILURES.md
-# Local AI assistant instructions stay out of the repo.
-.github/instructions/
-.github/instrictions/
 *.docx
 .~lock.*
+
+# Local assistant instructions and settings
+.github/instructions/
+.github/instrictions/
 CLAUDE.md
+.claude/*.local.json
 
 # Local hardware inventory and serial port settings
 test/device/board_inventory.local.json
@@ -162,12 +164,6 @@ test/device/board_inventory.local.json.sig
 test/device/board_inventory_signing_key.local
 test/device/board_inventory_signing_key.local.pub
 test/device/serial_ports.local.json
-node_modules
-
-# Local agent/session config — never tracked. Covered here rather than relying
-# on a machine's global gitignore, so a fresh clone is safe by default.
-.claude/settings.local.json
-.claude/*.local.json
 
 # Privacy blocklist for check_public_snapshot_privacy.py. The real list lives
 # outside both repos (~/.config/v1simple/privacy_terms.txt); these patterns

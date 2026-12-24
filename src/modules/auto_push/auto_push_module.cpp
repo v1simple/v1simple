@@ -163,9 +163,7 @@ bool AutoPushModule::prepareState(int slotIndex, const AutoPushSlot& slot, bool 
         settings_->get().autoPushProfileSchemaVersion == V1_PROFILE_SCHEMA_VERSION;
     preparedState.updateProfileIndicator = updateProfileIndicator;
     preparedState.before = preApplySnapshot_;
-    // A connect-time observation can authorize only one operation. Later
-    // gestures in the same long-lived session must acquire a fresh capture in
-    // Phase 5 rather than silently reusing stale before-state.
+    // Only the first operation can use the connection snapshot. Later gestures need fresh state.
     preparedState.proxyEpoch = preApplyProxyEpoch_;
     preparedState.sessionGeneration = bleClient_->sessionGeneration();
     preparedState.step = Step::WaitReady;
@@ -783,8 +781,7 @@ bool AutoPushModule::preflight() {
             failWholePlan(&status_.volume, DetectorComponentOutcome::Invalid, FailureReason::INVALID_VOLUME_PAIR);
             return false;
         }
-        // Before 4.1037 aux0=0 retains the older persistent behavior. Phase 3
-        // promises temporary volume only, so those versions are unsupported.
+        // Before 4.1037 even a temporary write (aux0 = 0) changes the saved volume.
         if (state_.firmwareVersion < V1FirmwareCompat::kSavedVolumeVersion) {
             failWholePlan(&status_.volume, DetectorComponentOutcome::Unsupported, FailureReason::UNSUPPORTED_FIRMWARE);
             return false;

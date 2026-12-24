@@ -102,11 +102,18 @@ at startup allows up to 12 seconds for the link. Manual pairing and later
 attempts use the regular five-second connection timeout.
 [Connection policy](../../src/modules/obd/obd_scan_policy.h) · [OBD tests](../../test/test_obd_runtime)
 
-Losing valid speed releases the automatic reduction. A knob turn during the
-reduction or its restoration takes precedence when low-speed readings return.
-For example, with a 30 mph threshold and 3 mph hysteresis, a reading of 32 mph
-keeps that choice. Reaching 33 mph allows the next drop below 30 mph to reduce
-volume again. [Speed mute](../../src/modules/speed_mute/speed_mute_module.cpp) · [Volume tests](../../test/test_volume_fade_startup)
+[Volume Fade](../../src/modules/volume_fade/volume_fade_module.cpp) and
+[Speed Mute](../../src/modules/speed_mute/speed_mute_module.cpp) need V1
+firmware 4.1037 or newer. The [quiet coordinator](../../src/modules/quiet/quiet_coordinator_module.cpp)
+uses temporary writes and applies the lower limit. When a limit lifts, it
+reads the V1’s saved main and muted levels again unless a profile supplied
+a temporary pair. A connected phone app takes control of volume.
+
+Losing speed releases the speed limit. A knob turn during reduction or
+restore still takes priority when speed returns. With a 30 mph threshold
+and 3 mph hysteresis, 32 mph preserves the driver’s choice. After 33 mph,
+the next drop below 30 mph can reduce volume again.
+[Volume tests](../../test/test_volume_fade_startup)
 
 ## Maintenance
 

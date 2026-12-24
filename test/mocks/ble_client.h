@@ -352,10 +352,7 @@ public:
         return recordCommandResult(result);
     }
     
-    SendResult setVolumeResult(uint8_t vol, uint8_t muteVol) {
-        return setVolumeResult(vol, muteVol, 0);
-    }
-    SendResult setVolumeResult(uint8_t vol, uint8_t muteVol, uint8_t aux, std::optional<uint32_t> = {}) {
+    SendResult setVolumeResult(uint8_t vol, uint8_t muteVol, uint8_t aux = 0, std::optional<uint32_t> = {}) {
         beginMockCommand();
         setVolumeCalls++;
         commandHistory.push_back("volume-write");

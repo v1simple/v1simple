@@ -1,7 +1,3 @@
-/**
- * Regression boundary: classify latch write/readback outcomes and choose the
- * matching rail-wait or fallback path.
- */
 #include <unity.h>
 
 #include "../../include/battery_latch_shutdown_policy.h"

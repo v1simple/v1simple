@@ -1,7 +1,4 @@
-/**
- * Regression boundary: client enablement commits only after startup succeeds,
- * preserves prior state on failure, and rejects incomplete callbacks.
- */
+// Commit client settings only after startup succeeds.
 #include <unity.h>
 
 #include "../../src/modules/wifi/wifi_client_enable_transaction.h"

@@ -10,7 +10,6 @@
         rows = null,
         gridClass = 'grid grid-cols-2 gap-4',
         defaultSwatchSize = 'lg',
-        defaultPreviewClass = 'text-2xl font-bold',
         colors,
         invalidHex,
         onPick,
@@ -36,12 +35,12 @@
                             value={colors[field.key]}
                             invalidHex={invalidHex[field.key]}
                             swatchSize={field.swatchSize ?? defaultSwatchSize}
-                            ariaLabel={field.ariaLabel ?? `${field.label} color`}
+                            ariaLabel={`${field.label} color`}
                             onPick={() => onPick(field.key, field.pickerLabel)}
                             onHexChange={(value) => onHexChange(field.key, value)}
                         >
                             <span
-                                class={field.previewClass ?? defaultPreviewClass}
+                                class={field.previewClass ?? 'text-2xl font-bold'}
                                 style={`color: ${rgb565ToHex(colors[field.key])}`}
                                 >{field.preview}</span
                             >

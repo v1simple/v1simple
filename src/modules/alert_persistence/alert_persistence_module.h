@@ -1,14 +1,10 @@
-// Alert Persistence Module - Header
-// Handles V1 radar alert display persistence
-
 #pragma once
 
-#include "packet_parser.h" // For AlertData type
+#include "packet_parser.h"
 
-// Holds cleared V1 alerts for display persistence and clears combined state.
+// Keep the last radar alert on screen briefly after the V1 clears it.
 class AlertPersistenceModule {
   public:
-    // Alert persistence - shows last alert briefly after V1 clears it
     void setPersistedAlert(const AlertData& alert);
     void startPersistence(unsigned long now);
     void clearPersistence();
@@ -17,7 +13,6 @@ class AlertPersistenceModule {
     bool isPersistenceActive() const { return alertPersistenceActive_; }
 
   private:
-    // Alert persistence state
     AlertData persistedAlert_;
     unsigned long alertClearedTime_ = 0;
     bool alertPersistenceActive_ = false;

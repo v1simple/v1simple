@@ -872,7 +872,7 @@ void test_idle_discovery_recovers_late_mounted_assets_and_handles_rollover() {
     TEST_ASSERT_EQUAL_UINT(0, g_mock_task_notify_state.giveCalls);
     mockMillis = 499;
     audio_process_amp_timeout();
-    TEST_ASSERT_TRUE(sd_audio_ready);
+    TEST_ASSERT_EQUAL_PTR(&audioFiles, audioFS);
     TEST_ASSERT_EQUAL_UINT(0, g_mock_task_notify_state.giveCalls);
     play_test_voice();
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);

@@ -275,7 +275,6 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
     case BLEState::SCANNING: {
         bool wantConnect = false;
         {
-            // HOT PATH: try-lock only, skip if busy
             SemaphoreGuard lock(bleMutex_, 0);
             if (lock.locked()) {
                 wantConnect = shouldConnect_;
@@ -319,7 +318,6 @@ void V1BLEClient::dispatchConnectionState(uint32_t now) {
             }
             bool wantConnect = false;
             {
-                // HOT PATH: try-lock only, skip if busy
                 SemaphoreGuard lock(bleMutex_, 0);
                 if (!lock.locked()) {
                     break; // The matched target is still waiting for this handoff.

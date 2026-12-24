@@ -365,10 +365,6 @@ SendResult V1BLEClient::setModeResult(uint8_t mode) {
     return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
 }
 
-SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume) {
-    return setVolumeResult(mainVolume, mutedVolume, 0);
-}
-
 SendResult V1BLEClient::setVolumeResult(uint8_t mainVolume, uint8_t mutedVolume, uint8_t aux0,
                                            std::optional<uint32_t> fadeThroughMs) {
     // V1 REQWRITEVOLUME sets BOTH values. Reject a non-pair rather than

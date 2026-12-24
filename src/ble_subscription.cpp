@@ -86,7 +86,7 @@ void V1BLEClient::processSubscribing() {
             Serial.println("[BLE] Subscribe timeout");
         }
         {
-            SemaphoreGuard lock(bleMutex_, pdMS_TO_TICKS(20)); // COLD: subscribe timeout
+            SemaphoreGuard lock(bleMutex_, pdMS_TO_TICKS(20));
             shouldConnect_ = false;
         }
         connectInProgress_ = false;

@@ -59,8 +59,6 @@
         if (id === 'alerts') return colors.freqUseBandColor ? 'Frequency uses band color · Arrows & signal bars' : 'Custom frequency color · Arrows & signal bars';
         return 'OBD badge · Four ALP states';
     }
-    // Signal-bar editor: 'simple' authors a 3-stop gradient (bottom/middle/top)
-    // and derives bar1..6 from it; 'advanced' edits the six physical segments.
     const STOP_FIELDS = [
         {
             prop: 'bottom',
@@ -382,6 +380,22 @@
 
 </script>
 
+{#snippet barControl(key, id, value, label, ariaLabel, pickerLabel)}
+    <ColorControl
+        {id}
+        {label}
+        {value}
+        {ariaLabel}
+        swatchSize="sm"
+        inputClass="input input-xs w-14 font-mono text-xs text-center"
+        onPick={() => openPicker(key, pickerLabel)}
+        invalidHex={invalidHex[key]}
+        onHexChange={(hex) => handleHexInput(key, hex)}
+    >
+        <div class="h-3 w-8 rounded" style={`background-color: ${rgb565ToHex(value)}`}></div>
+    </ColorControl>
+{/snippet}
+
 {#snippet statusSwatch(key, label, ariaLabel, preview, pickerTitle = null, rssi = null)}
     <ColorControl
         id={`${key}-color`}
@@ -701,28 +715,14 @@
                         <CardSectionHead
                             title="Signal Bars"
                             subtitle={barEditor.mode === 'simple'
-                                ? "Pick bottom, middle, and top; the ramp is blended across the display's 6-bar meter."
+                                ? "Choose three colors to blend across the six signal bars."
                                 : 'Edit each of the six physical signal-bar segments.'}
                         />
                         {#if barEditor.mode === 'simple'}
                             <div class="grid grid-cols-3 gap-2">
                                 {#each STOP_FIELDS as field}
-                                    <ColorControl
-                                        id={`${field.key}-color`}
-                                        label={field.label}
-                                        value={barEditor[field.prop]}
-                                        swatchSize="sm"
-                                        inputClass="input input-xs w-14 font-mono text-xs text-center"
-                                        ariaLabel={`${field.label} gradient stop color`}
-                                        onPick={() => openPicker(field.key, field.pickerLabel)}
-                                        invalidHex={invalidHex[field.key]}
-                                        onHexChange={(value) => handleHexInput(field.key, value)}
-                                    >
-                                        <div
-                                            class="h-3 w-8 rounded"
-                                            style={`background-color: ${rgb565ToHex(barEditor[field.prop])}`}
-                                        ></div>
-                                    </ColorControl>
+                                    {@render barControl(field.key, `${field.key}-color`, barEditor[field.prop],
+                                        field.label, `${field.label} gradient stop color`, field.pickerLabel)}
                                 {/each}
                             </div>
                             <button
@@ -737,22 +737,8 @@
                             <div class="grid grid-cols-3 gap-2 md:grid-cols-6">
                                 {#each SIGNAL_BARS as barNum}
                                     {@const barKey = `bar${barNum}`}
-                                    <ColorControl
-                                        id={`bar-${barNum}-color`}
-                                        label={`Segment ${barNum}`}
-                                        value={colors[barKey]}
-                                        swatchSize="sm"
-                                        inputClass="input input-xs w-14 font-mono text-xs text-center"
-                                        ariaLabel={`Signal bar segment ${barNum} color`}
-                                        onPick={() => openPicker(barKey, `Signal Bar Segment ${barNum}`)}
-                                        invalidHex={invalidHex[barKey]}
-                                        onHexChange={(value) => handleHexInput(barKey, value)}
-                                    >
-                                        <div
-                                            class="h-3 w-8 rounded"
-                                            style={`background-color: ${rgb565ToHex(colors[barKey])}`}
-                                        ></div>
-                                    </ColorControl>
+                                    {@render barControl(barKey, `bar-${barNum}-color`, colors[barKey],
+                                        `Segment ${barNum}`, `Signal bar segment ${barNum} color`, `Signal Bar Segment ${barNum}`)}
                                 {/each}
                             </div>
                             <button
@@ -761,8 +747,7 @@
                                 disabled={SIGNAL_BARS.some((n) => invalidHex[`bar${n}`] !== undefined)}
                                 onclick={() => switchBarEditorMode('simple')}
                             >
-                                Use simple 3-stop gradient (editing a stop blends these colors into a smooth
-                                ramp)
+                                Use simple 3-stop gradient
                             </button>
                         {/if}
                         <div class="mt-3 flex justify-center">

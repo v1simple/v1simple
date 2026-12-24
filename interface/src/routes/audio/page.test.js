@@ -30,11 +30,7 @@ describe('audio route page', () => {
         });
         expect(screen.getByText(/Ka 34\.712 ahead 2 bogeys/)).toBeInTheDocument();
         expect(screen.getByText('72%')).toBeInTheDocument();
-        expect(
-            screen.getByText(
-                'Save your changes to use them during normal drive mode.'
-            )
-        ).toBeInTheDocument();
+        expect(screen.getByText('Save changes to use them in Drive.')).toBeInTheDocument();
 
         unmount();
     });

@@ -10,7 +10,6 @@
         swatchSize = 'md',
         inputClass = 'input input-xs w-16 font-mono text-xs',
         disabled = false,
-        placeholder = 'F800',
         invalidHex = null,
         onPick = null,
         onHexChange = null,
@@ -65,7 +64,7 @@
             aria-invalid={invalidHex !== null}
             aria-describedby={invalidHex !== null ? `${id}-error` : undefined}
             title="RGB565 hex (or RGB888)"
-            {placeholder}
+            placeholder="F800"
             {disabled}
             oninput={handleHexInput}
             onchange={handleHexChange}

@@ -1061,15 +1061,13 @@ int V1BLEClient::processPhoneCommandQueue() {
     const CommandFlowKey indexedFlowKey{longOwner.destination, longOwner.requestId, true,
         !indexed || (longOwner.sentMask | chunkBit) == ((uint16_t{1} << longOwner.count) - 1)};
 
-    // Send outside queue lock - BLE write can take time
-    // HOT PATH: try-lock only, skip if busy
+    // A BLE write can block, so release the queue lock before sending.
     SendResult result = SendResult::FAILED;
     if (heldOff && !commandInFlight(V1CommandOwner::PhoneProxy)) {
         result = SendResult::NOT_YET;
     } else if (bleNotifyMutex_) {
         SemaphoreGuard lock(bleNotifyMutex_, 0);
         if (!lock.locked()) {
-            // Retry the pending command next loop; preserve NOT_YET semantics.
             pending.retain(pktCopy.data, pktCopy.length, charUUID, pktCopy.sessionGeneration, pktCopy.phoneSessionGeneration);
             return 0;
         }

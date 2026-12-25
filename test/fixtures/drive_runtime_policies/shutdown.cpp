@@ -70,7 +70,9 @@ void exercise_shutdown(bool sd, bool released, bool lockAvailable,
     SettingsManager owner(storage, profiles);
     prepareCurrentBackupSource(owner.mutableSettings());
     TEST_ASSERT_TRUE(owner.save());
-    const String originalNamespace = activeNamespaceOrEmpty();
+    const uint8_t editedBrightness = owner.get().brightness == 77 ? 78 : 77;
+    // The driver just moved the slider; its delayed save is not due yet.
+    TEST_ASSERT_FALSE(owner.saveLocalSliderAdjustments(editedBrightness, {}, true));
     DriveRuntime runtime(owner);
     TEST_ASSERT_TRUE(runtime.devices_.begin(&filesystem));
     TEST_ASSERT_TRUE(runtime.devices_.upsertDevice("AA:BB:CC:DD:EE:01"));
@@ -102,8 +104,15 @@ void exercise_shutdown(bool sd, bool released, bool lockAvailable,
     power.setLifecycle(runtime);
     power.performShutdown();
     TEST_ASSERT_EQUAL_UINT(1, runtime.events_.stops);
-    if (!writerSettles) {
-        TEST_ASSERT_EQUAL_STRING(originalNamespace.c_str(), activeNamespaceOrEmpty().c_str());
+    // Settings live in internal flash. A busy SD writer cannot lose the edit.
+    SettingsManager settingsAfterReboot(storage, profiles);
+    settingsAfterReboot.load();
+    TEST_ASSERT_EQUAL_UINT8(editedBrightness, settingsAfterReboot.get().brightness);
+    if (!released || !writerSettles) {
+        // Another task may still be writing to the card, so leave its backup alone.
+        JsonDocument backup;
+        TEST_ASSERT_TRUE(loadJsonFile(filesystem, SETTINGS_BACKUP_PATH, backup));
+        TEST_ASSERT_NOT_EQUAL(editedBrightness, backup["brightness"].as<int>());
     }
     TEST_ASSERT_EQUAL_UINT(3, runtime.transportStops);
     TEST_ASSERT_EQUAL_INT(
@@ -136,7 +145,7 @@ void test_shutdown_flushes_pending_snapshot_and_recency_on_sd() {
 void test_shutdown_flushes_pending_snapshot_without_sd_lock() {
     exercise_shutdown(false, true, true, true);
 }
-void test_busy_event_writer_skips_competing_flush_and_clean_marker() {
+void test_busy_event_writer_keeps_settings_but_skips_sd_and_clean_marker() {
     exercise_shutdown(true, false, true, true);
 }
 void test_busy_sd_does_not_veto_shutdown_or_claim_clean() {
@@ -145,16 +154,16 @@ void test_busy_sd_does_not_veto_shutdown_or_claim_clean() {
 void test_failed_device_write_does_not_veto_shutdown_or_claim_clean() {
     exercise_shutdown(true, true, true, false);
 }
-void test_busy_detector_writer_skips_final_saves_and_clean_marker() {
+void test_busy_detector_writer_keeps_settings_but_skips_sd_and_clean_marker() {
     exercise_shutdown(true, true, true, true, false);
 }
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_shutdown_flushes_pending_snapshot_and_recency_on_sd);
     RUN_TEST(test_shutdown_flushes_pending_snapshot_without_sd_lock);
-    RUN_TEST(test_busy_event_writer_skips_competing_flush_and_clean_marker);
+    RUN_TEST(test_busy_event_writer_keeps_settings_but_skips_sd_and_clean_marker);
     RUN_TEST(test_busy_sd_does_not_veto_shutdown_or_claim_clean);
     RUN_TEST(test_failed_device_write_does_not_veto_shutdown_or_claim_clean);
-    RUN_TEST(test_busy_detector_writer_skips_final_saves_and_clean_marker);
+    RUN_TEST(test_busy_detector_writer_keeps_settings_but_skips_sd_and_clean_marker);
     return UNITY_END();
 }

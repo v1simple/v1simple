@@ -6,7 +6,8 @@ namespace WifiSystemApiService {
 
 struct RebootRuntime {
     bool maintenanceBootActive = false;
-    bool (*persistSettings)(void* ctx) = nullptr;
+    // Saves to internal flash; writes the SD backup too only when sdAvailable.
+    bool (*persistSettings)(bool sdAvailable, void* ctx) = nullptr;
     bool (*prepareCleanRestart)(void* ctx) = nullptr;
     bool (*resumeAfterFailedSave)(void* ctx) = nullptr;
     void (*delayBeforeRestart)(uint32_t delayMs, void* ctx) = nullptr;

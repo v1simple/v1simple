@@ -264,7 +264,10 @@ void MaintenanceRuntime::restartNormal(const char* reason) {
             Serial.println("[MaintBoot] WARN: settings save failed; restart continuing unclean");
         }
     } else {
-        Serial.println("[MaintBoot] WARN: restart continuing without final persistence writes");
+        // As in Drive, commit to internal flash and leave the SD backup for the next boot.
+        const bool saved = settings_.saveDeferredBackup();
+        Serial.printf("[MaintBoot] WARN: restart continuing without SD writes; settings %s\n",
+                      saved ? "saved" : "save failed");
     }
     ESP.restart();
 }

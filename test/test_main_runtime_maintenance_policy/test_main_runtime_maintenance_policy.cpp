@@ -371,6 +371,20 @@ void test_controlled_restarts_mark_clean_only_after_settings_save_succeeds() {
     }
 }
 
+void test_every_restart_saves_settings_when_the_log_writer_is_still_busy() {
+    const std::string root = projectRoot();
+    const std::string bodies[] = {
+        extractFunctionBody(readFile(root + "/src/drive_runtime.cpp"), "bool DriveRuntime::commitMaintenanceRestart()"),
+        extractFunctionBody(readFile(root + "/src/maintenance_runtime.cpp"), "void MaintenanceRuntime::restartNormal("),
+        extractFunctionBody(readFile(root + "/src/wifi_manager_lifecycle.cpp"), "void WiFiManager::process()"),
+        extractFunctionBody(readFile(root + "/src/wifi_routes.cpp"), "runtime.persistSettings = [](bool sdAvailable, void* ctx)"),
+    };
+    for (const std::string& body : bodies) {
+        TEST_ASSERT_NOT_EQUAL(std::string::npos, body.find("settings_.save()"));
+        TEST_ASSERT_NOT_EQUAL(std::string::npos, body.find("settings_.saveDeferredBackup()"));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_idle_window_is_still_ten_minutes_and_extension_is_bounded);
@@ -395,5 +409,6 @@ int main() {
     RUN_TEST(test_session_start_is_latched_once_and_never_moves);
     RUN_TEST(test_boot_long_press_and_timeout_exits_cannot_be_vetoed_by_logging);
     RUN_TEST(test_controlled_restarts_mark_clean_only_after_settings_save_succeeds);
+    RUN_TEST(test_every_restart_saves_settings_when_the_log_writer_is_still_busy);
     return UNITY_END();
 }

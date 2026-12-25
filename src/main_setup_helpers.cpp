@@ -37,19 +37,19 @@ bool preparePersistenceForShutdown(ProductEventLog& events, SettingsManager& set
     shutdownBleBondBackupWriter(1500);
     feedLoopTaskWatchdogDuringShutdown();
 
-    bool settingsCommitted = false;
-    if (eventWriterReleased && detectorWriterSettled) {
-        Serial.println("[Battery] Saving settings...");
-        settingsCommitted = settings.save();
-        if (!settingsCommitted) {
-            Serial.println("[Battery] ERROR: Final settings NVS commit failed; shutdown remains unclean");
-        }
-        feedLoopTaskWatchdogDuringShutdown();
+    // Settings live in internal flash. A busy SD writer defers only their SD
+    // backup, which resumes on the next boot.
+    const bool sdAvailable = eventWriterReleased && detectorWriterSettled;
+    Serial.println("[Battery] Saving settings...");
+    const bool settingsCommitted = sdAvailable ? settings.save() : settings.saveDeferredBackup();
+    if (!settingsCommitted) {
+        Serial.println("[Battery] ERROR: Final settings NVS commit failed; shutdown remains unclean");
     }
+    feedLoopTaskWatchdogDuringShutdown();
 
     shutdownDeferredSettingsBackupWriter(1500);
     feedLoopTaskWatchdogDuringShutdown();
-    return eventWriterReleased && settingsCommitted;
+    return sdAvailable && settingsCommitted;
 }
 
 bool stopEventWriterForRestart(ProductEventLog& events) {

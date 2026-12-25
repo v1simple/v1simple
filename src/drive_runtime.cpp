@@ -829,7 +829,7 @@ bool DriveRuntime::preparePersistenceForShutdownPhase() {
     // Settle competing writers first. A failed save withholds the clean marker while shutdown continues.
     const bool detectorWriterSettled = settleV1DeviceStoreSave(devices_);
     if (!detectorWriterSettled) {
-        Serial.println("[Battery] WARN: detector snapshot writer timed out; skipping final saves");
+        Serial.println("[Battery] WARN: detector snapshot writer timed out; skipping final SD writes");
     }
     if (!preparePersistenceForShutdown(events_, settings_, detectorWriterSettled)) return false;
     if (!devices_.hasPendingSave() || flushDetectorCatalog()) return true;

@@ -529,7 +529,9 @@ void WiFiManager::process() {
         operationRestartPending_ = false;
         const bool persistenceSafe = productEvents_ && health_ &&
             stopEventWriterForRestart(*productEvents_);
-        if (persistenceSafe && settings_.save()) finishCleanShutdown(*health_);
+        const bool saved = persistenceSafe ? settings_.save() : settings_.saveDeferredBackup();
+        if (!saved) Serial.println("[MaintBoot] WARN: settings save failed; restart continuing unclean");
+        if (persistenceSafe && saved) finishCleanShutdown(*health_);
         delay(20);
         ESP.restart();
         return;

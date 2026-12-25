@@ -7,8 +7,8 @@ GitHub Releases retain the complete commit history.
 
 - Tap a live alert to mute or unmute it while a phone app is connected.
 - Discard a spoken alert that has not started when its alert clears.
-- Save recent slider changes when entering Maintenance even if event logging is
-  slow to stop.
+- Save recent settings changes on power-off and when entering or leaving
+  Maintenance, even if the SD card is still busy.
 - Keep a driver’s volume adjustment when speed readings drop out and return.
 - Retry the saved OBD adapter after the detector reconnects. The first automatic
   connection attempt at startup allows up to 12 seconds.

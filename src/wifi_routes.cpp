@@ -438,12 +438,11 @@ bool WiFiManager::setupWebServer() {
             return self.productEvents_ && self.health_ &&
                    stopEventWriterForRestart(*self.productEvents_);
         };
-        runtime.persistSettings = [](void* ctx) {
-            if (!static_cast<WiFiManager*>(ctx)->settings_.save()) {
-                return false;
-            }
-            finishCleanShutdown(*static_cast<WiFiManager*>(ctx)->health_);
-            return true;
+        runtime.persistSettings = [](bool sdAvailable, void* ctx) {
+            auto& self = *static_cast<WiFiManager*>(ctx);
+            const bool saved = sdAvailable ? self.settings_.save() : self.settings_.saveDeferredBackup();
+            if (sdAvailable && saved) finishCleanShutdown(*self.health_);
+            return saved;
         };
         runtime.resumeAfterFailedSave = [](void* ctx) {
             auto* events = static_cast<WiFiManager*>(ctx)->productEvents_;

@@ -946,7 +946,7 @@ void test_failed_maintenance_exit_keeps_health_open_and_resumes_writing_before_r
         log.runWriterTaskForTest();
         return log.stopAndFlush(100, 0);
     };
-    runtime.persistSettings = [](void* ctx) {
+    runtime.persistSettings = [](bool, void* ctx) {
         auto& state = *static_cast<Exit*>(ctx);
         if (state.saved) state.health.end(200);
         return state.saved;

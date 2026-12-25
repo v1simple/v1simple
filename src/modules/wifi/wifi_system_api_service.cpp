@@ -18,8 +18,8 @@ void handleApiRebootNormal(WebServer& server, const RebootRuntime& runtime) {
     // Observability cleanup decides only whether another SD write is safe; it
     // never vetoes the product restart. Send the response before the short
     // drain window so the UI can transition cleanly.
-    const bool persistenceSafe = runtime.prepareCleanRestart(runtime.ctx);
-    if (persistenceSafe && !runtime.persistSettings(runtime.ctx)) {
+    const bool sdAvailable = runtime.prepareCleanRestart(runtime.ctx);
+    if (!runtime.persistSettings(sdAvailable, runtime.ctx)) {
         const bool resumed = runtime.resumeAfterFailedSave(runtime.ctx);
         server.send(500, "application/json", resumed
             ? "{\"success\":false,\"error\":\"settings_persist_failed\"}"

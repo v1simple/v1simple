@@ -2815,7 +2815,7 @@ ProfileOperationResult SettingsManager::deleteProfileAndReferences(const String&
     profileDeleteCommitWatermark_ = token;
     // The authority commit is required even when the profile was unassigned;
     // otherwise a stale delete journal could later target a same-name profile.
-    if (!saveDeferredBackup()) {
+    if (!saveOwnerChange(&SettingsManager::saveDeferredBackup)) {
         settings_ = std::move(settingsBeforeDelete);
         profileDeleteCommitWatermark_ = deleteWatermarkBefore;
         clearDeferredPersistState();
@@ -2851,7 +2851,7 @@ ProfileOperationResult SettingsManager::deleteProfileAndReferences(const String&
 
 SettingsBackupApplyResult SettingsManager::applyBackupDocument(const JsonDocument& doc, bool deferBackupRewrite,
                                                                const SettingsRestoreWatchdog& watchdog,
-                                                               SettingsBackupScope scope) {
+                                                               SettingsBackupScope scope, bool keepRestorePending) {
     SettingsBackupApplyResult result;
     switch (admitStorageMutation()) {
     case StorageMutationAdmission::SettingsUnavailable:
@@ -3016,7 +3016,7 @@ SettingsBackupApplyResult SettingsManager::applyBackupDocument(const JsonDocumen
 #endif
 
     const bool wasRestorePending = restorePending_;
-    clearRestorePending();
+    if (!keepRestorePending) clearRestorePending();
     if (journalWritten) {
         // This value becomes authoritative only when the A/B settings generation
         // commits. Until then the filesystem journal remains rollback intent.
@@ -3091,6 +3091,10 @@ bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidat
         if (currentReferencesValidated) *currentReferencesValidated = true;
         return true;
     }
+    // Migrating factory values is not an owner change. An erased unit started
+    // without its card must still take that card's backup when it returns.
+    // Require a confirmed setup network, which a pending restore can withhold.
+    const bool keepRestorePending = restorePending_ && !storage_->isSDCard() && maintenanceApSourceConfirmed_;
     auto appendMigrationCatalog = [&](JsonDocument& migration) {
         writeProfileCatalog(migration["profiles"].to<JsonArray>(), catalog);
         if (migration.overflowed()) return false;
@@ -3140,7 +3144,7 @@ bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidat
         if (!preMigrationSettings.copyFromChecked(settings_)) return false;
         const SettingsBackupApplyResult migrated =
             applyBackupDocument(migration, true, SettingsRestoreWatchdog{},
-                                SettingsBackupScope::ProfilesOnly);
+                                SettingsBackupScope::ProfilesOnly, keepRestorePending);
         if (!migrated.success) settings_ = std::move(preMigrationSettings);
         return migrated.success;
     }
@@ -3340,7 +3344,8 @@ bool SettingsManager::migrateAutoPushProfilesToV2(bool* currentReferencesValidat
     if (!appendMigrationCatalog(migration)) return false;
 
     const SettingsBackupApplyResult result =
-        applyBackupDocument(migration, true, SettingsRestoreWatchdog{}, SettingsBackupScope::ProfilesOnly);
+        applyBackupDocument(migration, true, SettingsRestoreWatchdog{}, SettingsBackupScope::ProfilesOnly,
+                            keepRestorePending);
     if (!result.success) {
         // The profile transaction may have staged the v2 document in RAM
         // before its durable authority commit. Keep the running executor on

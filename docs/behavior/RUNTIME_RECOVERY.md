@@ -75,6 +75,11 @@ If a higher-ranked backup has duplicate SSIDs at distinct indices, restore
 can reject it after selection. The previous file survives but does not apply
 automatically. [Storage fault cases](../../test/test_settings_persistence)
 
+After an erase, the SD backup stays authoritative through starts without the
+card. It is restored when the card returns, unless you changed a setting or
+profile on the unit meanwhile. Then the unit's settings replace the backup.
+[Startup cases](../../test/fixtures/settings_runtime_recovery/bootstrap.cpp)
+
 ## Detector and phone
 
 `V1SettingsOperationStore::begin()` reads the capture record and the record
@@ -93,6 +98,8 @@ explicit local mute choice cancels that obligation.
 A partial bond-table load stops BLE startup before advertising or backup.
 Ordinary disconnects preserve the bond. A missing PIN or key schedules
 deletion after recovery. [Bond startup](../../scripts/test_ble_bond_bootstrap.py)
+After an erase, pairings made without the card join the card's saved list when
+it returns. Newer pairings win if the table is full.
 
 ## Speed and volume
 

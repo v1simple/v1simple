@@ -348,7 +348,7 @@ bool enqueueLatestSnapshot(BondBackupSnapshot* snapshot) {
 
 int enqueueCurrentBondSnapshotImpl(uint32_t* sequenceOut, uint64_t* identityOut = nullptr) {
     const uint32_t recoveryEpoch = bleBondRecoveryEpoch();
-    if (bleBondRecoveryPending()) return -1;
+    if (bleBondRecoveryPending() || bleBondCardListDue()) return -1;
     // NimBLE owns the live bond table, so capture it on the caller while the
     // deletion/pairing event is current. No SD mutex or filesystem operation is
     // performed on this path.

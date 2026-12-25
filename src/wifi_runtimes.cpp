@@ -436,7 +436,7 @@ WifiV1ProfileApiService::Runtime WiFiManager::makeV1ProfileRuntime() {
         this,
         WifiV1ProfileApiService::saveProfile,
         &profiles_,
-        [](void* ctx) { static_cast<WiFiManager*>(ctx)->settings_.requestDeferredBackupFromCurrentState(); },
+        [](void* ctx) { static_cast<WiFiManager*>(ctx)->settings_.backupOwnerProfileChange(); },
         this,
         [](const String& name, String& json, void* ctx) {
             auto& profileManager = static_cast<WiFiManager*>(ctx)->profiles_;

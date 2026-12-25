@@ -1081,6 +1081,11 @@ void SettingsManager::requestDeferredBackupFromCurrentState() {
     clearDeferredBackupRetry();
 }
 
+void SettingsManager::backupOwnerProfileChange() {
+    if (restorePending_ && saveOwnerChange(&SettingsManager::saveDeferredBackup)) return;
+    requestDeferredBackupFromCurrentState();
+}
+
 bool SettingsManager::deferredBackupPending() const {
     return gDeferredSettingsBackupState.pendingRequest.load(std::memory_order_relaxed) ||
            gDeferredSettingsBackupState.writerRetryPending.load(std::memory_order_relaxed);

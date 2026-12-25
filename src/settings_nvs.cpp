@@ -2247,7 +2247,7 @@ SettingsPersistResult SettingsManager::setWifiClientEnabled(bool enabled) {
         return SettingsPersistResult{true, false, false};
     }
     settings_.wifiClientEnabled = enabled;
-    if (save()) {
+    if (saveOwnerChange(&SettingsManager::save)) {
         return SettingsPersistResult{true, true, deferredBackupPending()};
     }
     settings_ = std::move(before);
@@ -2328,7 +2328,7 @@ bool SettingsManager::setWifiStaSlotCredentials(size_t index, const String& ssid
         if (!passwordBefore.slotPresent && !passwordBefore.legacyPresent &&
             !preserveLegacyWifiBackupSecrets(*storage_, before)) return false;
         settings_ = std::move(candidate);
-        if (save()) return true;
+        if (saveOwnerChange(&SettingsManager::save)) return true;
         settings_ = std::move(before);
         return false;
     }
@@ -2418,7 +2418,7 @@ bool SettingsManager::setWifiStaSlotCredentials(size_t index, const String& ssid
 
     const uint32_t credentialGenerationBefore = wifiCredentialCommitGeneration_;
     wifiCredentialCommitGeneration_ = journal.settingsGeneration;
-    if (!save()) {
+    if (!saveOwnerChange(&SettingsManager::save)) {
         wifiCredentialCommitGeneration_ = credentialGenerationBefore;
         rollbackCredentialStores();
         settings_ = std::move(before);
@@ -2513,7 +2513,7 @@ bool SettingsManager::clearWifiStaSlot(size_t index) {
 #endif
     const uint32_t credentialGenerationBefore = wifiCredentialCommitGeneration_;
     if (sdCleared) wifiCredentialCommitGeneration_ = journal.settingsGeneration;
-    if (!sdCleared || !save()) {
+    if (!sdCleared || !saveOwnerChange(&SettingsManager::save)) {
         wifiCredentialCommitGeneration_ = credentialGenerationBefore;
         const bool nvsRestored = restoreWifiPasswordNvsSnapshot(index, passwordBefore);
         bool sdRestored = true;
@@ -2587,7 +2587,7 @@ bool SettingsManager::clearWifiClientCredentials() {
     }
 #endif
 
-    if (!passwordsCleared || !sdCleared || !save()) {
+    if (!passwordsCleared || !sdCleared || !saveOwnerChange(&SettingsManager::save)) {
         settings_ = std::move(before);
         const bool passwordsRestored = restoreAllWifiPasswordSnapshots(passwordBefore);
         const bool sdRestored = journal.unknownPasswords != 0 ||

@@ -32,6 +32,9 @@ bool restoreMatchingBleBondBackup(StorageManager& storage, uint64_t identity);
 void initializeBleBondRecovery();
 bool bleBondRecoveryPending();
 uint32_t bleBondRecoveryEpoch();
+// True after an erase until the card's pairings have joined this unit's list.
+// Normal pairing and deletion continue; only replacing the card's list waits.
+bool bleBondCardListDue();
 int handleBleBondStoreStatus(ble_store_status_event* event, void* context);
 int restoreBleBondBackup(fs::FS& fs, const char* livePath);
 

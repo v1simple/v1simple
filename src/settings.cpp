@@ -214,6 +214,14 @@ void SettingsManager::clearRestorePending() {
     restorePending_ = false;
 }
 
+bool SettingsManager::saveOwnerChange(bool (SettingsManager::*persist)()) {
+    const bool wasRestorePending = restorePending_;
+    clearRestorePending();
+    if ((this->*persist)()) return true;
+    restorePending_ = wasRestorePending;
+    return false;
+}
+
 void SettingsManager::begin() {
     // Ensure WiFi client namespace exists so read-only opens do not spam
     // NOT_FOUND on fresh/erased NVS.
@@ -637,6 +645,7 @@ void SettingsManager::mergeLocalSliderAdjustments() {
     if (pendingSliderVoiceVolume_) settings_.voiceVolume = *pendingSliderVoiceVolume_;
     pendingSliderBrightness_.reset();
     pendingSliderVoiceVolume_.reset();
+    clearRestorePending(); // The owner moved a slider on this unit.
     if (!deferredPersistPending_) requestDeferredPersist();
 }
 

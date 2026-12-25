@@ -20,10 +20,17 @@ namespace {
 
 constexpr const char* kBondRecoveryNamespace = "ble_state";
 constexpr const char* kBondRecoveryKey = "bondRestore";
+// Absent means this flash has never settled which list is authoritative.
+constexpr const char* kBondCardListDueKey = "bondCardDue";
 enum class RecoveryState { Ready, Pending, Unavailable };
 std::atomic<RecoveryState> gBondRecoveryState{RecoveryState::Ready};
 std::atomic<uint32_t> gBondRecoveryEpoch{0};
 bool gRestoreAttempted = false;
+std::atomic<bool> gCardListDue{false};
+bool gCardListSettledBefore = false;
+// Adding the card's list to pairings made while it was out.
+bool gJoiningCardList = false;
+bool gBondTableFull = false;
 
 RecoveryState readRecoveryState() {
     nvs_handle_t handle = 0;
@@ -44,6 +51,35 @@ bool storeRecoveryState(bool pending) {
     const bool written = prefs.putUInt(kBondRecoveryKey, pending ? 1u : 0u) == sizeof(uint32_t);
     prefs.end();
     return written && readRecoveryState() == (pending ? RecoveryState::Pending : RecoveryState::Ready);
+}
+
+void loadCardListDue() {
+    gCardListDue.store(false, std::memory_order_release);
+    gCardListSettledBefore = false;
+    nvs_handle_t handle = 0;
+    const esp_err_t opened = nvs_open(kBondRecoveryNamespace, NVS_READONLY, &handle);
+    if (opened == ESP_ERR_NVS_NOT_FOUND) return;
+    uint32_t due = 0;
+    esp_err_t read = opened;
+    if (opened == ESP_OK) {
+        read = nvs_get_u32(handle, kBondCardListDueKey, &due);
+        nvs_close(handle);
+        if (read == ESP_ERR_NVS_NOT_FOUND) return;
+    }
+    gCardListSettledBefore = true;
+    // An unreadable marker cannot authorize replacing the card's list.
+    gCardListDue.store(read != ESP_OK || due != 0, std::memory_order_release);
+}
+
+void storeCardListDue(bool due) {
+    gCardListDue.store(due, std::memory_order_release);
+    gCardListSettledBefore = true;
+    Preferences prefs;
+    const bool stored = prefs.begin(kBondRecoveryNamespace, false) &&
+                        prefs.putUInt(kBondCardListDueKey, due ? 1u : 0u) == sizeof(uint32_t);
+    prefs.end();
+    // A lost clear only repeats an add-missing join on the next boot.
+    if (!stored) Serial.println("[BLE] WARN: Card pairing-list marker was not saved");
 }
 
 struct BondBackupContents {
@@ -148,6 +184,12 @@ bool restoreBondRecord(int type, const ble_store_value_sec& sec, bool resuming) 
     }
     const int result = type == BLE_STORE_OBJ_TYPE_OUR_SEC ? ble_store_write_our_sec(&sec)
                                                         : ble_store_write_peer_sec(&sec);
+    if (result != 0 && gJoiningCardList && gBondTableFull) {
+        // Newer pairings win the limited table. Failing here would repeat on
+        // every boot and block later backups and deletion.
+        Serial.println("[BLE] Pairing table full; keeping newer pairings over the card's");
+        return true;
+    }
     if (result != 0) {
         Serial.printf("[BLE] Bond recovery write failed (type=%d error=%d); keeping complete SD backup\n", type, result);
     }
@@ -162,6 +204,9 @@ int restoreBleBondBackupContents(BondBackupContents& contents, bool resuming) {
     gBondRecoveryState.store(RecoveryState::Pending, std::memory_order_release);
     gBondRecoveryEpoch.fetch_add(1, std::memory_order_acq_rel);
     if (!storeRecoveryState(true)) return -1;
+    // Restoring into an empty table is now protected by the recovery marker.
+    if (gCardListDue.load(std::memory_order_acquire) && !gJoiningCardList) storeCardListDue(false);
+    gBondTableFull = false;
     for (uint32_t i = 0; i < header.ourSecCount; ++i) {
         if (!restoreBondRecord(BLE_STORE_OBJ_TYPE_OUR_SEC, contents.ourSecs[i], resuming)) return -1;
     }
@@ -178,6 +223,8 @@ int restoreBleBondBackupContents(BondBackupContents& contents, bool resuming) {
 
 void initializeBleBondRecovery() {
     gRestoreAttempted = false;
+    gJoiningCardList = false;
+    loadCardListDue();
     gBondRecoveryState.store(readRecoveryState(), std::memory_order_release);
     if (bleBondRecoveryPending()) {
         Serial.println("[BLE] Bond recovery pending; snapshots and bond deletion deferred");
@@ -192,10 +239,18 @@ uint32_t bleBondRecoveryEpoch() {
     return gBondRecoveryEpoch.load(std::memory_order_acquire);
 }
 
+bool bleBondCardListDue() {
+    return gCardListDue.load(std::memory_order_acquire);
+}
+
 int handleBleBondStoreStatus(ble_store_status_event* event, void* context) {
     // NimBLE's default overflow handler deletes the oldest peer and retries.
     // During recovery that would silently replace a still-needed record.
-    return bleBondRecoveryPending() ? -1 : ble_store_util_status_rr(event, context);
+    if (bleBondRecoveryPending()) {
+        gBondTableFull = true;
+        return -1;
+    }
+    return ble_store_util_status_rr(event, context);
 }
 
 BleBondBackupStatus inspectBleBondBackup(fs::FS& fs, const char* path) {
@@ -252,7 +307,7 @@ int restoreBleBondBackup(fs::FS& fs, const char* livePath) {
     // NimBLE retains a failed write in RAM. Retrying against that table in the
     // same boot could mistake it for durable progress; retry only after reboot.
     if (gRestoreAttempted || gBondRecoveryState.load(std::memory_order_acquire) == RecoveryState::Unavailable) return -1;
-    const bool resuming = bleBondRecoveryPending();
+    const bool resuming = bleBondRecoveryPending() || gJoiningCardList;
     BondBackupContents contents;
     const BleBondBackupStatus liveStatus = readBleBondBackup(fs, livePath, contents);
     if (liveStatus == BleBondBackupStatus::Valid) {
@@ -272,8 +327,26 @@ int restoreBleBondBackup(fs::FS& fs, const char* livePath) {
     return restoreBleBondBackupContents(contents, resuming);
 }
 
+namespace {
+
+// Only a readable card proves there is no list to wait for.
+bool cardHasNoUsableBondBackup(fs::FS& fs) {
+    const String rollbackPath = StorageManager::rollbackPathFor(kBleBondBackupPath);
+    for (const char* path : {kBleBondBackupPath, rollbackPath.c_str()}) {
+        const BleBondBackupStatus status = inspectBleBondBackup(fs, path);
+        if (status != BleBondBackupStatus::Missing && status != BleBondBackupStatus::Invalid) return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void restoreOrBackupBleBondsAtBoot(StorageManager& storage, size_t bondCount) {
-    if (bondCount > 0 && !bleBondRecoveryPending()) {
+    // Erased flash has no marker and no pairings. A unit that already has
+    // pairings from earlier firmware owns its list.
+    if (!gCardListSettledBefore) storeCardListDue(bondCount == 0 && !bleBondRecoveryPending());
+    gJoiningCardList = bleBondCardListDue() && bondCount > 0;
+    if (bondCount > 0 && !bleBondRecoveryPending() && !gJoiningCardList) {
         // Normal boot captures in memory; filesystem work stays on Core 0.
         enqueueCurrentBleBondBackupSnapshot();
         return;
@@ -286,8 +359,14 @@ void restoreOrBackupBleBondsAtBoot(StorageManager& storage, size_t bondCount) {
         if (sdFs) {
             const int restored = restoreBleBondBackup(*sdFs, kBleBondBackupPath);
             if (restored > 0) Serial.printf("[BLE] Restored %d bond(s) from SD backup\n", restored);
+            if (bleBondCardListDue() && !bleBondRecoveryPending() &&
+                (restored >= 0 || cardHasNoUsableBondBackup(*sdFs))) {
+                storeCardListDue(false);
+            }
         }
     }
+    if (gJoiningCardList && !bleBondCardListDue()) enqueueCurrentBleBondBackupSnapshot();
+    gJoiningCardList = false;
     if (bleBondRecoveryPending()) {
         Serial.println("[BLE] Bond recovery unfinished; snapshots and bond deletion deferred until reboot recovery");
     }

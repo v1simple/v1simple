@@ -171,6 +171,9 @@ class SettingsManager {
     // Download snapshots share the same journal admission as SD snapshots.
     bool buildHttpBackupDocument(JsonDocument& doc, uint32_t snapshotMs);
     void requestDeferredBackupFromCurrentState();
+    // Back up after the owner saves a profile. The catalog has no settings
+    // field, so this also records the change when an SD restore is pending.
+    void backupOwnerProfileChange();
     enum class BackupAssembly : uint8_t { Inline, Worker };
     void serviceDeferredBackup(uint32_t nowMs, BackupAssembly assembly = BackupAssembly::Inline);
     bool deferredBackupPending() const;
@@ -179,7 +182,8 @@ class SettingsManager {
     SettingsRecoveryStatus recoveryStatus() const;
     SettingsBackupApplyResult applyBackupDocument(const JsonDocument& doc, bool deferBackupRewrite,
                                                   const SettingsRestoreWatchdog& watchdog = SettingsRestoreWatchdog{},
-                                                  SettingsBackupScope scope = SettingsBackupScope::Full);
+                                                  SettingsBackupScope scope = SettingsBackupScope::Full,
+                                                  bool keepRestorePending = false);
     bool migrateAutoPushProfilesToV2(bool* currentReferencesValidated = nullptr);
     bool restoreFromSD();
     bool checkAndRestoreFromSD();
@@ -266,6 +270,9 @@ class SettingsManager {
     void mergeLocalSliderAdjustments();
     void markRestorePending(const char* reason);
     void clearRestorePending();
+    // Save a change the owner made on this unit. It outranks an SD backup that
+    // is still waiting to be restored; a failed save leaves the backup in charge.
+    bool saveOwnerChange(bool (SettingsManager::*persist)());
     enum class StorageMutationAdmission {
         Ready,
         SettingsUnavailable,

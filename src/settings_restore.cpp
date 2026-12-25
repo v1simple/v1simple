@@ -279,7 +279,7 @@ bool SettingsManager::checkAndRestoreFromSD() {
     }
     bool discoveryUnavailable = false;
     bool localApBaselineKnown = false;
-    const bool needsRestore = checkNeedsRestore(discoveryUnavailable, localApBaselineKnown);
+    bool needsRestore = checkNeedsRestore(discoveryUnavailable, localApBaselineKnown);
     if (discoveryUnavailable) {
         profileReferenceRecoveryPending_ = true;
         return false;
@@ -323,6 +323,21 @@ bool SettingsManager::checkAndRestoreFromSD() {
         profileReferenceRecoveryPending_ = true;
         Serial.println("[Settings] Backup recovery source unavailable; preserving NVS and SD state");
         return false;
+    }
+
+    if (needsRestore && apFlashSnapshot_ == ApFlashSnapshot::ConfirmedLocal && localApBaselineKnown &&
+        !hasSdBackup && !profileReferenceRecoveryPending_ && storage_->isReady() && storage_->isSDCard()) {
+        // This unit was set up without a card. The first card has nothing to
+        // restore, so its settings stand and normal backups can start.
+        Serial.println("[Settings] Card has no backup to restore; keeping this unit's settings");
+        clearRestorePending();
+        if (!persistSettingsAtomically()) {
+            markRestorePending("card adoption was not saved");
+        } else {
+            noteNvsCommitWithoutBackupIntent();
+            needsRestore = false;
+            maintenanceApSourceConfirmed_ = true;
+        }
     }
 
     if (needsRestore) {

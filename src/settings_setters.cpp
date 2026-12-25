@@ -61,8 +61,11 @@ SettingsPersistResult SettingsManager::finishSettingsMutation(V1Settings& before
         // back, but must not make A -> B -> A look unchanged to a bench capture.
         noteDisplayConfigurationMutation();
     }
+    const bool wasRestorePending = restorePending_;
+    clearRestorePending(); // An owner change outranks a backup still waiting on the card.
     SettingsPersistResult result = persistSettingsByMode(*this, persistMode);
     if (!result.success && persistMode != SettingsPersistMode::Deferred) {
+        restorePending_ = wasRestorePending;
         // The validated snapshot already owns its strings; rollback must not
         // need another allocation while recovering from a failed save.
         settings_ = std::move(before);
@@ -210,7 +213,7 @@ AutoPushPersistResult SettingsManager::applyAutoPushSlotUpdatePersisted(const Au
         noteDisplayConfigurationMutation();
     }
     result.changed = true;
-    if (saveDeferredBackup()) {
+    if (saveOwnerChange(&SettingsManager::saveDeferredBackup)) {
         result.success = true;
         return result;
     }

@@ -769,6 +769,202 @@ void test_wrong_card_cannot_receive_staged_profile_during_bootstrap() {
     }
 }
 
+// Power the unit up through the real loader, bootstrap and profile migration.
+// Null card means no card is seated and internal flash holds the catalog.
+static void powerUp(fs::FS& internal, fs::FS* card, bool maintenance = false) {
+    storage.reset();
+    resetDeferredSettingsBackupStateForTest();
+    profiles = V1ProfileManager();
+    settings = SettingsManager(storage, profiles);
+    bootEffects.clear();
+    catalogShouldBeReady = true;
+    settings.begin();
+    storage.setFilesystem(card ? card : &internal, card != nullptr);
+    storage.setLittleFS(&internal);
+    DriveRuntime drive;
+    MaintenanceRuntime maint;
+    startBoot(maintenance, drive, maint);
+    bootDevices = nullptr;
+}
+
+static JsonDocument cardBackup(fs::FS& card) {
+    JsonDocument document;
+    TEST_ASSERT_FALSE(deserializeJson(document, readFileToString(card, SETTINGS_BACKUP_PATH)));
+    return document;
+}
+
+struct ErasedUnit {
+    fs::FS before;
+    fs::FS internal;
+    fs::FS card;
+
+    static std::filesystem::path make(const std::string& name) {
+        const auto path = g_tempRoot / name;
+        std::filesystem::create_directories(path);
+        return path;
+    }
+
+    // An owner's configured unit leaves its backup on the card. Erasing the
+    // unit then removes NVS and internal flash, and nothing else.
+    explicit ErasedUnit(const std::string& name)
+        : before(make(name + "-before")), internal(make(name + "-internal")), card(make(name + "-card")) {
+        resetRuntimeState();
+        powerUp(before, &card);
+        TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Road")).success);
+        settings.mutableSettings().apSSID = "Owner";
+        settings.mutableSettings().brightness = 66;
+        settings.mutableSettings().slot0_default.profileName = "Road";
+        TEST_ASSERT_TRUE(settings.save());
+        assertSavedBackupBrightness(card, 66);
+        resetRuntimeState();
+    }
+};
+
+void test_card_backup_wins_after_erase_and_cardless_first_starts() {
+    for (bool maintenance : {false, true}) {
+        ErasedUnit unit("erased" + std::to_string(maintenance));
+        for (int start = 0; start < 3; ++start) {
+            powerUp(unit.internal, nullptr, start == 1);
+            TEST_ASSERT_EQUAL_UINT8(200, settings.get().brightness);
+            // The setup network must stay reachable while the card is out.
+            TEST_ASSERT_TRUE(settings.maintenanceApSettingsReady());
+            // Power-off and restart saves are not changes made by the owner.
+            TEST_ASSERT_TRUE(start == 2 ? settings.saveDeferredBackup() : settings.save());
+        }
+        for (int start = 0; start < 2; ++start) {
+            powerUp(unit.internal, &unit.card, maintenance);
+            TEST_ASSERT_EQUAL_UINT8(66, settings.get().brightness);
+            TEST_ASSERT_EQUAL_STRING("Owner", settings.get().apSSID.c_str());
+            TEST_ASSERT_EQUAL_STRING("Road", settings.get().slot0_default.profileName.c_str());
+            TEST_ASSERT_FALSE(settings.recoveryStatus().restorePending);
+            const JsonDocument saved = cardBackup(unit.card);
+            TEST_ASSERT_EQUAL_UINT8(66, saved["brightness"].as<uint8_t>());
+            TEST_ASSERT_EQUAL_STRING("Owner", saved["apSSID"].as<const char*>());
+            TEST_ASSERT_EQUAL_STRING("Road", saved["slot0ProfileName"].as<const char*>());
+        }
+    }
+}
+
+struct OwnerChange {
+    const char* name;
+    void (*apply)();
+    bool (*kept)();
+};
+
+static const OwnerChange kOwnerChanges[] = {
+    {"display", [] {
+         DisplaySettingsUpdate update;
+         update.hasBrightness = true;
+         update.brightness = 77;
+         TEST_ASSERT_TRUE(settings.applyDisplaySettingsUpdate(update).success);
+     }, [] { return settings.get().brightness == 77; }},
+    {"deferred stealth", [] {
+         TEST_ASSERT_TRUE(settings.setStealthEnabled(true, SettingsPersistMode::Deferred).success);
+         settings.serviceDeferredPersist(millis() + 60000);
+         TEST_ASSERT_FALSE(settings.deferredPersistPending());
+     }, [] { return settings.get().stealthEnabled; }},
+    {"touch slider", [] { settings.saveLocalSliderAdjustments(uint8_t{77}, std::nullopt, false); },
+     [] { return settings.get().brightness == 77; }},
+    {"slot", [] {
+         AutoPushSlotUpdate update;
+         update.slot = 1;
+         update.hasName = true;
+         update.name = "MINE";
+         TEST_ASSERT_TRUE(settings.applyAutoPushSlotUpdatePersisted(update).success);
+     }, [] { return settings.get().slot1Name == "MINE"; }},
+    {"WiFi network", [] {
+         TEST_ASSERT_TRUE(settings.setWifiStaSlotCredentials(0, "Home", "fixture-pass", "Home", 0));
+     }, [] { return settings.get().wifiStaSlots[0].ssid == "Home"; }},
+    {"profile saved", [] {
+         TEST_ASSERT_TRUE(profiles.saveProfile(V1Profile("Mine")).success);
+         settings.backupOwnerProfileChange();
+     }, [] {
+         V1Profile profile;
+         return profiles.loadProfileResult("Mine", profile, 0).success();
+     }},
+    {"profile deleted", [] {
+         const String assigned = settings.get().slot0_default.profileName;
+         TEST_ASSERT_TRUE(assigned.length() > 0);
+         TEST_ASSERT_TRUE(settings.deleteProfileAndReferences(assigned).success());
+     }, [] { return settings.get().slot0_default.profileName.length() == 0; }},
+    {"USB profiles", [] {
+         JsonDocument document;
+         document["autoPushEnabled"] = true;
+         document["activeSlot"] = 2;
+         document["autoPushProfileSchemaVersion"] = V1_PROFILE_SCHEMA_VERSION;
+         document["profiles"].to<JsonArray>();
+         for (int slot = 0; slot < 3; ++slot) {
+             const std::string key = "slot" + std::to_string(slot);
+             document[key + "ProfileName"] = "";
+             document[key + "Mode"] = 0;
+             document[key + "Volume"] = 255;
+             document[key + "MuteVolume"] = 255;
+             for (const char* flag : {"DarkMode", "VolumeOverride", "DarkModeOverride", "MuteToZero"}) {
+                 document[key + flag] = false;
+             }
+         }
+         TEST_ASSERT_TRUE(settings.applyBackupDocument(document, true, SettingsRestoreWatchdog{},
+                                                       SettingsBackupScope::ProfilesOnly).success);
+     }, [] { return settings.get().activeSlot == 2; }},
+};
+
+void test_owner_change_without_card_wins_when_card_returns() {
+    for (const OwnerChange& change : kOwnerChanges) {
+        ErasedUnit unit(std::string("changed ") + change.name);
+        powerUp(unit.internal, nullptr);
+        change.apply();
+        TEST_ASSERT_TRUE_MESSAGE(change.kept(), change.name);
+        powerUp(unit.internal, nullptr);
+        TEST_ASSERT_TRUE_MESSAGE(change.kept(), change.name);
+        for (int start = 0; start < 2; ++start) {
+            powerUp(unit.internal, &unit.card);
+            TEST_ASSERT_TRUE_MESSAGE(change.kept(), change.name);
+            TEST_ASSERT_EQUAL_STRING_MESSAGE("V1-Simple", settings.get().apSSID.c_str(), change.name);
+            const JsonDocument saved = cardBackup(unit.card);
+            TEST_ASSERT_EQUAL_STRING_MESSAGE("V1-Simple", saved["apSSID"].as<const char*>(), change.name);
+        }
+    }
+}
+
+void test_failed_owner_change_keeps_card_authoritative() {
+    ErasedUnit unit("failed-change");
+    powerUp(unit.internal, nullptr);
+    DisplaySettingsUpdate update;
+    update.hasBrightness = true;
+    update.brightness = 77;
+    mock_preferences::set_fail_writes_for_key(kNvsBrightness);
+    TEST_ASSERT_FALSE(settings.applyDisplaySettingsUpdate(update).success);
+    TEST_ASSERT_FALSE(settings.setWifiStaSlotCredentials(0, "Home", "fixture-pass", "Home", 0));
+    mock_preferences::set_fail_writes_for_key(nullptr);
+    TEST_ASSERT_TRUE(settings.save());
+    powerUp(unit.internal, &unit.card);
+    TEST_ASSERT_EQUAL_UINT8(66, settings.get().brightness);
+    TEST_ASSERT_EQUAL_STRING("Owner", settings.get().apSSID.c_str());
+}
+
+void test_card_without_usable_backup_adopts_unit_after_cardless_start() {
+    for (bool corrupt : {false, true}) {
+        ErasedUnit unit(corrupt ? "corrupt" : "blank");
+        fs::FS other(ErasedUnit::make(corrupt ? "corrupt-other" : "blank-other"));
+        if (corrupt) {
+            std::ofstream(other.mockResolve(SETTINGS_BACKUP_PATH)) << "{not a backup";
+        }
+        powerUp(unit.internal, nullptr);
+        powerUp(unit.internal, &other, true);
+        TEST_ASSERT_TRUE(settings.maintenanceApSettingsReady());
+        TEST_ASSERT_FALSE(settings.recoveryStatus().restorePending);
+        assertSavedBackupBrightness(other, 200);
+        DisplaySettingsUpdate update;
+        update.hasBrightness = true;
+        update.brightness = 77;
+        TEST_ASSERT_TRUE(settings.applyDisplaySettingsUpdate(update).success);
+        assertSavedBackupBrightness(other, 77);
+        powerUp(unit.internal, &other);
+        TEST_ASSERT_EQUAL_UINT8(77, settings.get().brightness);
+        assertSavedBackupBrightness(other, 77);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_unavailable_storage_preserves_valid_fallback_and_mode_effects);
@@ -794,5 +990,9 @@ int main() {
     RUN_TEST(test_failed_sd_restore_commit_has_no_success_display_effect);
     RUN_TEST(test_pending_restore_journal_preserves_reference_until_actual_boot_retry);
     RUN_TEST(test_wrong_card_cannot_receive_staged_profile_during_bootstrap);
+    RUN_TEST(test_card_backup_wins_after_erase_and_cardless_first_starts);
+    RUN_TEST(test_owner_change_without_card_wins_when_card_returns);
+    RUN_TEST(test_failed_owner_change_keeps_card_authoritative);
+    RUN_TEST(test_card_without_usable_backup_adopts_unit_after_cardless_start);
     return UNITY_END();
 }

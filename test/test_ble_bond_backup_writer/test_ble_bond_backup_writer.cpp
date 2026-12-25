@@ -1033,6 +1033,166 @@ void test_queued_pre_recovery_snapshot_is_discarded_after_successful_restore() {
     expectCompleteRecoveredBackup();
 }
 
+namespace {
+// Erasing the unit removes its pairings and every NVS marker, not the card.
+void eraseUnitKeepingCard() {
+    seedCompleteRecovery();
+    mock_preferences::reset();
+    mock_nvs::reset();
+    initializeBleBondRecovery();
+}
+
+void bootErasedUnitWithoutCard() {
+    storage.reset();
+    rebootBondOwner();
+    restoreOrBackupBleBondsAtBoot(storage, 0);
+}
+
+void pairAtRuntime(uint8_t base) {
+    const auto bond = makeSec(base);
+    TEST_ASSERT_EQUAL_INT(0, ble_store_write_our_sec(&bond));
+    TEST_ASSERT_EQUAL_INT(0, ble_store_write_peer_sec(&bond));
+}
+
+std::vector<uint8_t> addresses(const std::vector<ble_store_value_sec>& entries) {
+    std::vector<uint8_t> result;
+    for (const auto& entry : entries) result.push_back(entry.peer_addr[0]);
+    return result;
+}
+
+void drainBondWriter() {
+    while (bleBondBackupQueueDepthForTest() != 0) TEST_ASSERT_TRUE(runBleBondBackupWriterOnceForTest());
+}
+}
+
+void test_pairing_without_card_after_erase_joins_the_card_list() {
+    eraseUnitKeepingCard();
+    bootErasedUnitWithoutCard();
+    // The missing card must not stop normal use, including forgetting a device.
+    TEST_ASSERT_FALSE(bleBondRecoveryPending());
+    TEST_ASSERT_EQUAL_INT(0, handleBleBondStoreStatus(nullptr, nullptr));
+    pairAtRuntime(31);
+    // Another start without the card keeps the same rule.
+    storage.reset();
+    bootRecoveryOwner();
+    TEST_ASSERT_FALSE(bleBondRecoveryPending());
+
+    storage.setFilesystem(&gFs, true);
+    bootRecoveryOwner();
+    TEST_ASSERT_FALSE(bleBondRecoveryPending());
+    TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{31, 1, 11}));
+    TEST_ASSERT_TRUE((addresses(gDurablePeerSecs) == std::vector<uint8_t>{31, 21}));
+    drainBondWriter();
+    TEST_ASSERT_EQUAL_UINT32(3, readHeader().ourSecCount);
+    TEST_ASSERT_EQUAL_UINT32(2, readHeader().peerSecCount);
+
+    // Once joined, the unit's own list is authoritative again.
+    gDurableOurSecs.erase(gDurableOurSecs.begin() + 1);
+    bootRecoveryOwner();
+    TEST_ASSERT_EQUAL_UINT(0, gBondWriteCalls);
+    TEST_ASSERT_TRUE((addresses(gOurSecs) == std::vector<uint8_t>{31, 11}));
+}
+
+void test_repaired_device_keeps_its_new_key_when_card_list_joins() {
+    eraseUnitKeepingCard();
+    bootErasedUnitWithoutCard();
+    auto repaired = makeSec(1);
+    repaired.payload[0] = 99;
+    TEST_ASSERT_EQUAL_INT(0, ble_store_write_our_sec(&repaired));
+    storage.setFilesystem(&gFs, true);
+    bootRecoveryOwner();
+    TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{1, 11}));
+    TEST_ASSERT_EQUAL_UINT8(99, gDurableOurSecs[0].payload[0]);
+}
+
+void test_full_pairing_table_keeps_new_pairings_and_resumes_backups() {
+    eraseUnitKeepingCard();
+    gBondCapacity = 2;
+    bootErasedUnitWithoutCard();
+    pairAtRuntime(31);
+    storage.setFilesystem(&gFs, true);
+    bootRecoveryOwner();
+    TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{31, 1}));
+    TEST_ASSERT_EQUAL_UINT(0, gOldestBondEvictions);
+    // A list that cannot fit must not leave backups and deletion blocked.
+    TEST_ASSERT_FALSE(bleBondRecoveryPending());
+    drainBondWriter();
+    TEST_ASSERT_EQUAL_UINT32(2, readHeader().ourSecCount);
+    TEST_ASSERT_EQUAL_UINT8(31, readFirstOurAddressByte());
+}
+
+void test_unreadable_card_list_after_erase_is_not_replaced_by_new_pairing() {
+    eraseUnitKeepingCard();
+    rebootBondOwner();
+    fs::mock_fail_next_read_open(kTestBondPath);
+    restoreOrBackupBleBondsAtBoot(storage, 0);
+    TEST_ASSERT_TRUE(gOurSecs.empty());
+    pairAtRuntime(31);
+    // The card is readable again, but its pairings have not joined yet.
+    TEST_ASSERT_EQUAL_INT(-1, enqueueCurrentBleBondBackupSnapshot());
+    TEST_ASSERT_EQUAL_UINT32(2, readHeader().ourSecCount);
+    bootRecoveryOwner();
+    TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{31, 1, 11}));
+    drainBondWriter();
+    TEST_ASSERT_EQUAL_UINT32(3, readHeader().ourSecCount);
+}
+
+void test_interrupted_join_finishes_on_the_next_boot() {
+    for (size_t interrupted = 1; interrupted <= 3; ++interrupted) {
+        setUp();
+        eraseUnitKeepingCard();
+        bootErasedUnitWithoutCard();
+        pairAtRuntime(31);
+        storage.setFilesystem(&gFs, true);
+        rebootBondOwner();
+        gBondWriteCalls = 0;
+        gResetAfterBondWriteCall = interrupted;
+        bool reset = false;
+        try { restoreOrBackupBleBondsAtBoot(storage, 1); }
+        catch (const BondRestoreReset&) { reset = true; }
+        TEST_ASSERT_TRUE(reset);
+        bootRecoveryOwner();
+        TEST_ASSERT_FALSE(bleBondRecoveryPending());
+        TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{31, 1, 11}));
+        TEST_ASSERT_TRUE((addresses(gDurablePeerSecs) == std::vector<uint8_t>{31, 21}));
+    }
+}
+
+void test_blank_card_after_erase_takes_the_new_pairings() {
+    eraseUnitKeepingCard();
+    TEST_ASSERT_TRUE(gFs.remove(kTestBondPath));
+    bootErasedUnitWithoutCard();
+    pairAtRuntime(31);
+    storage.setFilesystem(&gFs, true);
+    bootRecoveryOwner();
+    drainBondWriter();
+    TEST_ASSERT_EQUAL_UINT32(1, readHeader().ourSecCount);
+    TEST_ASSERT_EQUAL_UINT8(31, readFirstOurAddressByte());
+    pairAtRuntime(41);
+    TEST_ASSERT_EQUAL_INT(4, enqueueCurrentBleBondBackupSnapshot());
+}
+
+void test_removed_pairing_on_a_working_unit_is_not_revived_by_the_card() {
+    for (bool pairedByEarlierFirmware : {false, true}) {
+        setUp();
+        seedCompleteRecovery();
+        if (pairedByEarlierFirmware) {
+            gDurableOurSecs = {makeSec(1), makeSec(11)};
+            gDurablePeerSecs = {makeSec(21)};
+        }
+        bootRecoveryOwner();
+        // The owner forgets everything without the card, then pairs one device.
+        gDurableOurSecs.clear();
+        gDurablePeerSecs.clear();
+        storage.reset();
+        bootRecoveryOwner();
+        pairAtRuntime(31);
+        storage.setFilesystem(&gFs, true);
+        bootRecoveryOwner();
+        TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{31}));
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_decreased_bond_counts_restore_previous_before_new_pairing_and_reboot);
@@ -1085,5 +1245,12 @@ int main() {
     RUN_TEST(test_resume_handoffs_snapshot_queued_while_old_bond_writer_exits);
     RUN_TEST(test_shutdown_exit_drains_late_bond_snapshot_and_waits_for_admissions);
     RUN_TEST(test_runtime_callers_contain_no_sd_lock_or_filesystem_write);
+    RUN_TEST(test_pairing_without_card_after_erase_joins_the_card_list);
+    RUN_TEST(test_repaired_device_keeps_its_new_key_when_card_list_joins);
+    RUN_TEST(test_full_pairing_table_keeps_new_pairings_and_resumes_backups);
+    RUN_TEST(test_unreadable_card_list_after_erase_is_not_replaced_by_new_pairing);
+    RUN_TEST(test_interrupted_join_finishes_on_the_next_boot);
+    RUN_TEST(test_blank_card_after_erase_takes_the_new_pairings);
+    RUN_TEST(test_removed_pairing_on_a_working_unit_is_not_revived_by_the_card);
     return UNITY_END();
 }

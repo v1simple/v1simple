@@ -1065,14 +1065,13 @@ void test_pending_worker_does_not_admit_duplicate_announcement() {
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
 }
 
-void test_late_failure_receipt_cannot_consume_new_episode() {
+void test_late_cancelled_receipt_cannot_consume_new_episode() {
     AudioRuntime runtime;
     runtime.alert();
     mockMillis += 100;
     runtime.clear(); // Old worker has not reported anything yet.
-    for (unsigned i = 0; i < 3; ++i)
-        mock_queue_semaphore_take_result(pdFALSE);
     runAcceptedJob();
+    TEST_ASSERT_EQUAL_UINT(0, g_mock_i2s_state.writeCalls); // Its alert ended first.
     mockMillis += 100;
     runtime.alert(); // Identical identity in a new encounter.
     TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
@@ -2292,7 +2291,7 @@ int main() {
     RUN_TEST(test_new_playback_resets_shutdown_backoff_and_owns_new_warm_period);
     RUN_TEST(test_unheard_direction_retries_without_repeating_full_priority);
     RUN_TEST(test_pending_worker_does_not_admit_duplicate_announcement);
-    RUN_TEST(test_late_failure_receipt_cannot_consume_new_episode);
+    RUN_TEST(test_late_cancelled_receipt_cannot_consume_new_episode);
     RUN_TEST(test_missing_asset_receipt_does_not_retry_forever);
     RUN_TEST(test_transient_clip_open_failure_recovers_unheard_live_alert);
     RUN_TEST(test_persistent_clip_open_failure_retries_only_after_current_frame_deadline);

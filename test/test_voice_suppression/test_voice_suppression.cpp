@@ -184,27 +184,22 @@ void test_parse_path_cancels_without_waiting_for_periodic_service() {
     assertCancelled(receipt);
 }
 
-void test_suppression_after_clear_still_cancels_the_owned_old_job() {
-    for (const auto gate : {Suppression::SoftMute, Suppression::Proxy, Suppression::VoiceDisabled,
-                            Suppression::DetectorVolumeZero, Suppression::Speed}) {
-        setUp();
-        SuppressionRuntime runtime(gate);
-        runtime.currentAlert();
-        auto* receipt = sdAudioReceipt;
-        runtime.clear();
-        assertPending(receipt); // A clear itself still retains the brief warning.
-        runtime.apply(gate, true);
+void test_clear_before_startup_discards_the_announcement_without_replay() {
+    SuppressionRuntime runtime;
+    runtime.currentAlert();
+    auto* receipt = sdAudioReceipt;
+    assertPending(receipt);
+    runtime.clear();
+    runtime.coordinator.servicePendingCancellation();
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::CancelRequested, receipt->state.load());
+    runAcceptedJob();
+    assertCancelled(receipt);
+    for (unsigned i = 0; i < 5; ++i) {
+        mockMillis += 100;
         runtime.coordinator.servicePendingCancellation();
-        runAcceptedJob();
-        assertCancelled(receipt);
-        runtime.apply(gate, false);
-        for (unsigned i = 0; i < 5; ++i) {
-            mockMillis += 100;
-            runtime.coordinator.servicePendingCancellation();
-            runtime.present(mockMillis);
-        }
-        TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+        runtime.present(mockMillis);
     }
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
 }
 
 void test_clear_and_new_episode_cannot_reuse_cancel_requested_receipt() {
@@ -265,19 +260,6 @@ void test_unmute_before_cleanup_does_not_resurrect_cancelled_job() {
     runtime.currentAlert();
     TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
     runAcceptedJob();
-}
-
-void test_clear_without_suppression_preserves_brief_warning() {
-    SuppressionRuntime runtime;
-    runtime.currentAlert();
-    auto* receipt = sdAudioReceipt;
-    runtime.clear();
-    runtime.coordinator.servicePendingCancellation();
-    assertPending(receipt);
-    runAcceptedJob();
-    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Started, receipt->state.load());
-    TEST_ASSERT_EQUAL_UINT(22, g_mock_i2s_state.writeCalls);
-    TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
 }
 
 void test_priority_change_without_clear_preserves_accepted_job_and_announces_new_priority_once() {
@@ -477,10 +459,9 @@ int main() {
     RUN_TEST(test_every_gate_blocks_admission_without_creating_a_worker_job);
     RUN_TEST(test_warm_and_cold_jobs_cancel_before_worker_dispatch);
     RUN_TEST(test_parse_path_cancels_without_waiting_for_periodic_service);
-    RUN_TEST(test_suppression_after_clear_still_cancels_the_owned_old_job);
+    RUN_TEST(test_clear_before_startup_discards_the_announcement_without_replay);
     RUN_TEST(test_clear_and_new_episode_cannot_reuse_cancel_requested_receipt);
     RUN_TEST(test_unmute_before_cleanup_does_not_resurrect_cancelled_job);
-    RUN_TEST(test_clear_without_suppression_preserves_brief_warning);
     RUN_TEST(test_priority_change_without_clear_preserves_accepted_job_and_announces_new_priority_once);
     RUN_TEST(test_all_suppression_gates_preserve_already_started_speech);
     RUN_TEST(test_local_speaker_zero_is_applied_before_every_audio_submission);

@@ -329,6 +329,31 @@ void test_unsent_volume_from_before_a_brief_phone_session_cannot_resume_after_di
     TEST_ASSERT_TRUE(f.client.isConnected());
 }
 
+void test_connected_phone_blocks_automatic_mute_but_not_the_driver_tap() {
+    CommandFixture f;
+    TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
+    f.client.proxyEnabled_ = true;
+    V1BLEClient::ProxyServerCallbacks lifecycle(&f.client);
+    NimBLEConnInfo phone;
+    lifecycle.onConnect(nullptr, phone);
+    f.client.drainProxyCallbackEvents();
+    TEST_ASSERT_TRUE(f.client.hasActiveProxyPhoneSession());
+    {
+        V1BLEClient::CommandScope scope(f.client, V1CommandOwner::WifiCommand);
+        TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setMuteResult(true));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, f.command.writeValueCalls());
+
+    V1BLEClient::CommandScope scope(f.client, V1CommandOwner::TapGesture);
+    TEST_ASSERT_EQUAL(SendResult::FAILED, f.client.setVolumeResult(1, 0)); // Mute only.
+    TEST_ASSERT_EQUAL(SendResult::IN_FLIGHT, f.client.setMuteResult(true));
+    completePendingTask();
+    TEST_ASSERT_EQUAL(SendResult::SENT, f.client.setMuteResult(true));
+    TEST_ASSERT_EQUAL_UINT32(1, f.command.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(muteOn, f.command.lastWriteValue().data(), sizeof(muteOn));
+    TEST_ASSERT_TRUE(f.client.isConnected());
+}
+
 void test_phone_callback_prevents_immediate_local_display_write_before_loop_drain() {
     CommandFixture f;
     TEST_ASSERT_TRUE(f.client.allocateProxyQueues());
@@ -2688,6 +2713,7 @@ int main() {
     RUN_TEST(test_phone_handoff_prevents_an_unsent_local_volume_fade);
     RUN_TEST(test_acknowledged_local_volume_is_harvested_once_after_phone_handoff);
     RUN_TEST(test_unsent_volume_from_before_a_brief_phone_session_cannot_resume_after_disconnect);
+    RUN_TEST(test_connected_phone_blocks_automatic_mute_but_not_the_driver_tap);
     RUN_TEST(test_phone_callback_prevents_immediate_local_display_write_before_loop_drain);
     RUN_TEST(test_immediate_worker_success_still_requires_one_owner_harvest);
     RUN_TEST(test_worker_failure_during_link_check_cannot_publish_a_success_receipt);

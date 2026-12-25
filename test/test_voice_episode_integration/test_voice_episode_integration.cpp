@@ -496,27 +496,44 @@ void test_table_clear_within_session_preserves_display_mute_authority() {
     TEST_ASSERT_EQUAL_UINT(0, attemptedFrequencies.size());
 }
 
-void test_session_close_pending_voice_follows_configured_volume_zero_policy() {
-    for (const bool muteAtZero : {false, true}) {
+void test_unstarted_speech_is_discarded_when_its_encounter_ends() {
+    enum class End { Clear, Replaced, SessionClosed };
+    for (const End end : {End::Clear, End::Replaced, End::SessionClosed}) {
         setUp();
         VoiceRuntime runtime;
-        runtime.settings.settings.muteVoiceIfVolZero = muteAtZero;
         playbackState = AudioPlaybackReceipt::State::Pending;
         runtime.alert(10000);
         runtime.present(10000);
         TEST_ASSERT_NOT_NULL(activeReceipt);
-        TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Pending, activeReceipt->state.load());
-        runtime.closeSession();
-        TEST_ASSERT_FALSE(runtime.parser.hasAlerts());
-        TEST_ASSERT_FALSE(runtime.parser.getDisplayState().hasVolumeData);
-        TEST_ASSERT_EQUAL_UINT8(0, runtime.parser.getDisplayState().mainVolume);
         runtime.coordinator.servicePendingCancellation();
-        // Session reset already clears the detector volume to zero. Keep the
-        // same configured policy as admission; no new volume-known exception.
-        TEST_ASSERT_EQUAL(muteAtZero ? AudioPlaybackReceipt::State::CancelRequested
-                                    : AudioPlaybackReceipt::State::Pending,
-                          activeReceipt->state.load());
+        TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Pending, activeReceipt->state.load());
+        if (end == End::SessionClosed) {
+            runtime.closeSession();
+        } else {
+            runtime.clear(10020);
+            if (end == End::Replaced) runtime.alert(10021, 35500);
+            mockMillis = 10021;
+            runtime.queue.process();
+        }
+        // The policy pass runs even when no frame is presented.
+        runtime.coordinator.servicePendingCancellation();
+        TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::CancelRequested, activeReceipt->state.load());
         TEST_ASSERT_EQUAL_UINT(1, attemptedFrequencies.size());
+    }
+}
+
+void test_ongoing_or_started_speech_is_not_discarded() {
+    for (const bool started : {false, true}) {
+        setUp();
+        VoiceRuntime runtime;
+        playbackState = started ? AudioPlaybackReceipt::State::Started : AudioPlaybackReceipt::State::Pending;
+        runtime.alert(10000);
+        runtime.present(10000);
+        if (started) runtime.clear(10020);
+        else runtime.alert(10020); // Same encounter, next table.
+        runtime.present(10020);
+        runtime.coordinator.servicePendingCancellation();
+        TEST_ASSERT_EQUAL(playbackState, activeReceipt->state.load());
     }
 }
 
@@ -558,7 +575,8 @@ int main() {
     RUN_TEST(test_unmute_between_rows_does_not_spend_priority_cooldown_on_old_direction);
     RUN_TEST(test_unmute_preserves_direction_if_next_table_confirms_it);
     RUN_TEST(test_completed_radar_and_laser_episodes_never_submit_obsolete_speech);
-    RUN_TEST(test_session_close_pending_voice_follows_configured_volume_zero_policy);
+    RUN_TEST(test_unstarted_speech_is_discarded_when_its_encounter_ends);
+    RUN_TEST(test_ongoing_or_started_speech_is_not_discarded);
     RUN_TEST(test_reconnect_short_alert_is_announced_before_fresh_display_data);
     RUN_TEST(test_reconnect_requires_two_new_frames_to_confirm_display_mute);
     RUN_TEST(test_reconnect_fresh_soft_mute_still_suppresses_until_unmuted);

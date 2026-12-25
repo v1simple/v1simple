@@ -211,7 +211,11 @@ bool DriveRuntime::commitMaintenanceRestart() {
             Serial.println("[MaintBoot] WARN: settings save failed; restart continuing unclean");
         }
     } else {
-        Serial.println("[MaintBoot] WARN: restart continuing without final persistence writes");
+        // The log writer may still hold the SD card. Settings live in internal
+        // flash, so commit them there and leave the SD backup for the next boot.
+        const bool saved = settings_.saveDeferredBackup();
+        Serial.printf("[MaintBoot] WARN: restart continuing without SD writes; settings %s\n",
+                      saved ? "saved" : "save failed");
     }
     delay(50);
     ESP.restart();

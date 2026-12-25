@@ -110,6 +110,7 @@ class DriveRuntime {
         bool succeeds = true;
         uint8_t localSliderBrightness() const { return 100; }
         bool save() { restartEvents.push_back("settings"); return succeeds; }
+        bool saveDeferredBackup() { restartEvents.push_back("settings-nvs"); return succeeds; }
     } settings_;
     StorageManager storage_;
     int events_ = 0, health_ = 0;
@@ -232,6 +233,9 @@ void test_active_restart_and_final_persistence_failures_keep_original_policy() {
             std::find(restartEvents.begin(), restartEvents.end(), "clean") != restartEvents.end());
         TEST_ASSERT_EQUAL(condition != 2,
             std::find(restartEvents.begin(), restartEvents.end(), "settings") != restartEvents.end());
+        // A busy log writer still owns the SD card, so commit only internal flash.
+        TEST_ASSERT_EQUAL(condition == 2,
+            std::find(restartEvents.begin(), restartEvents.end(), "settings-nvs") != restartEvents.end());
     }
 }
 

@@ -11,8 +11,9 @@ bool V1BLEClient::sendCommand(const uint8_t* data, size_t length) {
     return sendCommandWithResult(data, length) == SendResult::SENT;
 }
 
-// The companion owns detector controls while attached. Detector reads and
-// the detailed-alert stream keep their own admission rules.
+// The companion owns detector controls while attached, except the driver's tap
+// to mute. Detector reads and the detailed-alert stream keep their own
+// admission rules.
 bool V1BLEClient::localControlLostToPhone(LocalAccess access, uint32_t admittedPhoneEpoch) const {
     return access == LocalAccess::Exclusive &&
            (proxyClientConnected_.load(std::memory_order_acquire) ||
@@ -356,7 +357,9 @@ SendResult V1BLEClient::setDisplayOnResult(bool on, bool keepBluetoothIndicatorO
 
 SendResult V1BLEClient::setMuteResult(bool muted) {
     const auto packet = makeV1Command(muted ? PACKET_ID_MUTE_ON : PACKET_ID_MUTE_OFF);
-    return sendLocalCommand(packet.data(), packet.size(), LocalAccess::Exclusive);
+    const LocalAccess access =
+        commandOwner_ == V1CommandOwner::TapGesture ? LocalAccess::Shared : LocalAccess::Exclusive;
+    return sendLocalCommand(packet.data(), packet.size(), access);
 }
 
 SendResult V1BLEClient::setModeResult(uint8_t mode) {

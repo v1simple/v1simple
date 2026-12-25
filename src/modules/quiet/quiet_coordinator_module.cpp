@@ -151,7 +151,8 @@ bool QuietCoordinatorModule::sendMute(QuietOwner owner, bool muted) {
 }
 
 SendResult QuietCoordinatorModule::sendMuteResult(QuietOwner owner, bool muted) {
-    if (phoneConnected()) return SendResult::FAILED;
+    // The app replaces automatic muting. A tap is still the driver's choice.
+    if (owner != QuietOwner::TapGesture && phoneConnected()) return SendResult::FAILED;
     syncCommittedState();
 
     desired_.muteOwner = owner;

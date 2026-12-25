@@ -115,6 +115,7 @@ void VoicePlaybackCoordinator::submit(const VoiceAction& action, const VoiceSett
         pendingVoiceAction_ = action;
         phase_ = PlaybackPhase::AwaitingReceipt;
         voiceAcceptedAtMs_ = nowMs;
+        voiceAcceptedLifetime_ = voiceAlertLifetime_;
         (void)settleVoicePlayback(nowMs); // The worker may already have finished.
         break;
     case AudioPlaybackResult::Busy:
@@ -131,6 +132,11 @@ void VoicePlaybackCoordinator::submit(const VoiceAction& action, const VoiceSett
 
 void VoicePlaybackCoordinator::servicePendingCancellation() {
     if (!hasPendingPlayback() || !parser_ || !voice_ || !ble_) return;
+    if (parser_->alertLifetime() != voiceAcceptedLifetime_) {
+        // The alert cleared or was replaced before its speech started.
+        (void)voicePlaybackReceipt_.requestCancellation();
+        return;
+    }
     const DisplayState& state = parser_->getDisplayState();
     VoiceContext ctx;
     ctx.isMuted = state.muted;
@@ -138,8 +144,7 @@ void VoicePlaybackCoordinator::servicePendingCancellation() {
     ctx.mainVolume = state.mainVolume;
     ctx.isProxyConnected = ble_->isProxyClientConnected();
     if (quiet_) {
-        // The accepted job itself supplies alert content, even after the live
-        // table clears. Speed suppression must still apply to that job.
+        // The accepted job itself supplies alert content for speed suppression.
         quiet_->applyVoicePresentation(ctx, speedMute_, /*hasAlert=*/true);
     }
     if (voice_->isContextSuppressed(ctx)) {

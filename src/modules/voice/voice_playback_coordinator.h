@@ -65,6 +65,7 @@ class VoicePlaybackCoordinator {
     VoiceAction pendingVoiceAction_{};
     uint32_t pendingVoicePriorityId_ = 0;
     uint32_t voiceAcceptedAtMs_ = 0;
+    uint32_t voiceAcceptedLifetime_ = 0;
     uint32_t nextVoiceAttemptMs_ = 0;
 
     bool settleVoicePlayback(uint32_t nowMs);

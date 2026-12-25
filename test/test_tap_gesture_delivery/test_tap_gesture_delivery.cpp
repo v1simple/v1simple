@@ -711,6 +711,22 @@ void test_brief_phone_session_cancels_pending_tap_before_retry() {
     }
 }
 
+void test_tap_toggles_a_live_alert_while_a_phone_is_connected() {
+    ble.setProxyConnected(true);
+    ble.activeProxyPhoneSession = true;
+    processInput(900); // The phone attached before the driver touched the screen.
+    pollTouch(1000, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setMuteCalls);
+    TEST_ASSERT_TRUE(ble.lastMuteValue);
+    setV1Display(false, true);
+    pollTouch(1100, false);
+    pollTouch(1400, true);
+    TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls);
+    TEST_ASSERT_FALSE(ble.lastMuteValue);
+    ble.setProxyConnected(false);
+    ble.activeProxyPhoneSession = false;
+}
+
 void test_profile_gesture_cannot_span_phone_ownership_or_a_full_clock_cycle() {
     for (bool handoff : {false, true}) {
         setUp();
@@ -739,6 +755,7 @@ void test_profile_gesture_cannot_span_phone_ownership_or_a_full_clock_cycle() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_brief_phone_session_cancels_pending_tap_before_retry);
+    RUN_TEST(test_tap_toggles_a_live_alert_while_a_phone_is_connected);
     RUN_TEST(test_profile_gesture_cannot_span_phone_ownership_or_a_full_clock_cycle);
     RUN_TEST(test_tap_toggles_lamp_only_k_once_using_detector_audio_state);
     RUN_TEST(test_pending_tap_survives_lamps_to_matching_detail_without_a_clear);

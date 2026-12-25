@@ -366,12 +366,17 @@ void test_transient_phone_takeover_does_not_release_phone_mute() {
     TEST_ASSERT_FALSE(module.inTheBoxMuteActive());
 }
 
-void test_phone_owns_all_quiet_writes_until_disconnect() {
+void test_phone_owns_automatic_quiet_writes_but_not_the_driver_tap() {
     ble.setConnected(true);
     ble.setProxyConnected(true);
     for (bool admitted : {false, true}) {
         ble.activeProxyPhoneSession = admitted;
-        TEST_ASSERT_FALSE(module.sendMute(QuietOwner::TapGesture, true));
+        const int before = ble.setMuteCalls;
+        TEST_ASSERT_FALSE(module.sendMute(QuietOwner::InTheBox, true));
+        TEST_ASSERT_FALSE(module.sendMute(QuietOwner::WifiCommand, true));
+        TEST_ASSERT_EQUAL_INT(before, ble.setMuteCalls);
+        TEST_ASSERT_TRUE(module.sendMute(QuietOwner::TapGesture, true));
+        TEST_ASSERT_EQUAL_INT(before + 1, ble.setMuteCalls);
         TEST_ASSERT_FALSE(module.sendVolume(QuietOwner::WifiCommand, 6, 2));
         TEST_ASSERT_FALSE(module.sendAutoPushVolume(4, 0));
     }
@@ -379,7 +384,7 @@ void test_phone_owns_all_quiet_writes_until_disconnect() {
     TEST_ASSERT_FALSE(module.sendMute(QuietOwner::WifiCommand, false));
     TEST_ASSERT_FALSE(module.beginAutoPushVolumeTransaction());
     TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
-    TEST_ASSERT_EQUAL_INT(0, ble.setMuteCalls);
+    TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls); // Only the two driver taps.
     ble.activeProxyPhoneSession = false;
     TEST_ASSERT_TRUE(module.sendMute(QuietOwner::TapGesture, true));
     TEST_ASSERT_TRUE(module.sendVolume(QuietOwner::WifiCommand, 6, 2));
@@ -387,7 +392,7 @@ void test_phone_owns_all_quiet_writes_until_disconnect() {
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(test_phone_owns_all_quiet_writes_until_disconnect);
+    RUN_TEST(test_phone_owns_automatic_quiet_writes_but_not_the_driver_tap);
     RUN_TEST(test_transient_phone_takeover_retires_speed_baseline_before_restore);
     RUN_TEST(test_transient_phone_takeover_does_not_release_phone_mute);
     RUN_TEST(test_inside_alert_already_present_at_manual_mute_or_phone_handoff_cannot_undo_it);

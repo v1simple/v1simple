@@ -42,9 +42,10 @@ A new priority alert releases a volume fade. [In-the-Box](behavior/IN_THE_BOX.md
 can mute detector audio while keeping alerts visible.
 
 **Phone control.** While a phone app is connected through the proxy,
-V1Simple leaves mute and volume automation to the app. It skips new voice
-announcements and lets an announcement already playing finish. Disconnect
-to return control to V1Simple.
+V1Simple leaves mute and volume automation to the app. You can still tap a
+live alert to mute or unmute it. V1Simple skips new voice announcements and
+lets an announcement already playing finish. Disconnect to return control
+to V1Simple.
 
 ## Sources
 

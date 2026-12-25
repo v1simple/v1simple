@@ -266,22 +266,25 @@ const char* obdFailureReasonName(ObdFailureReason reason) {
 void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason reason, int bleReason) {
     lastFailure_ = reason;
     connectFailures_++;
-    connectAttempts_++;
     clearBleResponseState();
     resetCommandState();
     bleDisconnected_ = false;
     const uint32_t obdStateMs = stateEnteredMs_ == 0 ? 0 : (nowMs - stateEnteredMs_);
-    const bool directAttemptsExhausted = !manualScanPending_ && connectAttempts_ >= obd::MAX_DIRECT_CONNECT_FAILURES;
     // A saved adapter can be powered off for any number of attempts. Keep
-    // retrying on the coordinator's cadence until its link can be established.
-    const bool savedLinkUnavailable = savedAddress_[0] != '\0' &&
+    // link failures on the retry cadence without spending the qualification budget.
+    const bool savedLinkUnavailable = !manualScanPending_ && savedAddress_[0] != '\0' &&
         (reason == ObdFailureReason::CONNECT_START || reason == ObdFailureReason::CONNECT_TIMEOUT);
-    const bool stopAutomaticRetry = directAttemptsExhausted && !savedLinkUnavailable;
+    if (!savedLinkUnavailable) {
+        ++connectQualificationFailures_;
+    }
+    const bool stopAutomaticRetry = !manualScanPending_ &&
+        connectQualificationFailures_ >= obd::MAX_DIRECT_CONNECT_FAILURES;
 #ifndef UNIT_TEST
-    Serial.printf("[OBD] connect failure reason=%s obdState=%s obdStateMs=%lu attempt=%u/%u "
+    Serial.printf("[OBD] connect failure reason=%s obdState=%s obdStateMs=%lu failures=%lu qualification=%u/%u "
                   "proxyAdv=%d proxyClient=%d retryAllowed=%d bleReason=%d (%s) next=%s\n",
                   obdFailureReasonName(reason), obdStateName(state_),
-                  static_cast<unsigned long>(obdStateMs), static_cast<unsigned int>(connectAttempts_),
+                  static_cast<unsigned long>(obdStateMs), static_cast<unsigned long>(connectFailures_),
+                  static_cast<unsigned int>(connectQualificationFailures_),
                   static_cast<unsigned int>(obd::MAX_DIRECT_CONNECT_FAILURES), lastProxyAdvertising_ ? 1 : 0,
                   lastProxyClientConnected_ ? 1 : 0, lastObdRetryAllowed_ ? 1 : 0, bleReason, bleReasonName(bleReason),
                   (manualScanPending_ || stopAutomaticRetry) ? "IDLE" : "DISCONNECTED");
@@ -294,13 +297,13 @@ void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason rea
             autoHealBondIfAllowed(nowMs, "manual_pair_failure")) {
             return;
         }
-        connectAttempts_ = 0;
+        connectQualificationFailures_ = 0;
         clearManualScanState();
         transitionTo(ObdConnectionState::IDLE, nowMs);
         return;
     }
-    if (directAttemptsExhausted) {
-        connectAttempts_ = 0;
+    if (stopAutomaticRetry) {
+        connectQualificationFailures_ = 0;
     }
     transitionTo(stopAutomaticRetry ? ObdConnectionState::IDLE : ObdConnectionState::DISCONNECTED, nowMs);
 }

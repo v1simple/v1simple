@@ -344,7 +344,7 @@ class ObdRuntimeModule {
     bool preferWriteWithResponse_ = true;
     obd::WriteModes writeModes_ = obd::WriteModes::Both;
 
-    uint8_t connectAttempts_ = 0;
+    uint8_t connectQualificationFailures_ = 0;
     uint32_t connectSuccesses_ = 0;
     uint32_t connectFailures_ = 0;
     uint32_t pollCount_ = 0;

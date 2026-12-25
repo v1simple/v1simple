@@ -65,7 +65,7 @@ void ObdRuntimeModule::resetForBegin() {
     manualCandidateAddress_[0] = '\0';
     pendingAddress_[0] = '\0';
 
-    connectAttempts_ = 0;
+    connectQualificationFailures_ = 0;
     connectSuccesses_ = 0;
     connectFailures_ = 0;
     pollCount_ = 0;
@@ -193,7 +193,7 @@ void ObdRuntimeModule::setEnabled(bool enabled) {
     ensureRuntimeResources();
 
     clearSpeedState();
-    connectAttempts_ = 0;
+    connectQualificationFailures_ = 0;
     resetPollingSchedule(0);
     clearBleEventQueue();
     clearBleResponseState();
@@ -407,7 +407,7 @@ void ObdRuntimeModule::updateDiscovering(uint32_t nowMs) {
             return;
         }
         // A live link can still repeatedly fail profile discovery or subscription.
-        connectAttempts_ = 0;
+        connectQualificationFailures_ = 0;
         resetInitState(preferWarmReconnect_);
         preferWarmReconnect_ = true;
         transitionTo(ObdConnectionState::AT_INIT, nowMs);
@@ -565,7 +565,7 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
         if (pendingDeviceFound_) {
             pendingDeviceFound_ = false;
             rssi_ = pendingRssi_;
-            connectAttempts_ = 0;
+            connectQualificationFailures_ = 0;
             preferWarmReconnect_ = false;
             if (manualScanPending_) {
                 preferWriteWithResponse_ = false;
@@ -753,7 +753,7 @@ bool ObdRuntimeModule::requestManualPairScan(uint32_t nowMs) {
     bleDisconnected_ = false;
     pendingDeviceFound_ = false;
     pendingAddress_[0] = '\0';
-    connectAttempts_ = 0;
+    connectQualificationFailures_ = 0;
     clearManualScanState();
     manualScanPending_ = true;
     scanRequested_ = true;
@@ -817,7 +817,7 @@ void ObdRuntimeModule::forgetDevice() {
     pendingDeviceFound_ = false;
     scanRequested_ = false;
     clearManualScanState();
-    connectAttempts_ = 0;
+    connectQualificationFailures_ = 0;
     clearSpeedState();
     clearBleResponseState();
     resetCommandState();

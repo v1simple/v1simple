@@ -361,26 +361,37 @@ void test_fd_plus_profile_mismatch_preserves_saved_cx_and_bond() {
 }
 
 void test_saved_profile_rejection_has_a_bounded_retry_budget() {
-    Fixture fixture;
-    fixture.begin();
-    for (uint8_t attempt = 0; attempt < obd::MAX_DIRECT_CONNECT_FAILURES; ++attempt) {
+    for (const bool withTimeout : {false, true}) {
+        Fixture fixture;
+        fixture.begin();
+        for (uint8_t attempt = 0; attempt < obd::MAX_DIRECT_CONNECT_FAILURES; ++attempt) {
+            if (withTimeout && attempt + 1 == obd::MAX_DIRECT_CONNECT_FAILURES) {
+                fixture.advance();
+                TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+                fixture.runtime.deferNextTransportResultForTest();
+                fixture.advance();
+                fixture.advance(obd::CONNECT_TIMEOUT_MS);
+                TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, fixture.runtime.getState());
+                TEST_ASSERT_EQUAL(ObdFailureReason::CONNECT_TIMEOUT, fixture.runtime.snapshot(fixture.nowMs).lastFailure);
+            }
+            fixture.advance();
+            TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+            fixture.advance();
+            fixture.runtime.setTestBleConnected(true);
+            fixture.advance();
+            fixture.advance(obd::POST_CONNECT_SETTLE_MS);
+            TEST_ASSERT_EQUAL(ObdTransportOp::DISCOVER, fixture.runtime.readyTransportResult_.op);
+            fixture.runtime.readyTransportResult_.success = false;
+            fixture.runtime.readyTransportResult_.profileMismatch = true;
+            fixture.advance();
+        }
         fixture.advance();
-        TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
-        fixture.advance();
-        fixture.runtime.setTestBleConnected(true);
-        fixture.advance();
-        fixture.advance(obd::POST_CONNECT_SETTLE_MS);
-        TEST_ASSERT_EQUAL(ObdTransportOp::DISCOVER, fixture.runtime.readyTransportResult_.op);
-        fixture.runtime.readyTransportResult_.success = false;
-        fixture.runtime.readyTransportResult_.profileMismatch = true;
-        fixture.advance();
+        const auto status = fixture.runtime.snapshot(fixture.nowMs);
+        TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, status.state);
+        TEST_ASSERT_EQUAL_UINT32(obd::MAX_DIRECT_CONNECT_FAILURES + (withTimeout ? 1 : 0), status.connectFailures);
+        TEST_ASSERT_EQUAL_UINT32(0, status.securityRepairs);
+        TEST_ASSERT_EQUAL_STRING(kSavedAddress, fixture.runtime.getSavedAddress());
     }
-    fixture.advance();
-    const auto status = fixture.runtime.snapshot(fixture.nowMs);
-    TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, status.state);
-    TEST_ASSERT_EQUAL_UINT32(obd::MAX_DIRECT_CONNECT_FAILURES, status.connectFailures);
-    TEST_ASSERT_EQUAL_UINT32(0, status.securityRepairs);
-    TEST_ASSERT_EQUAL_STRING(kSavedAddress, fixture.runtime.getSavedAddress());
 }
 
 void test_single_write_mode_applies_to_init_poll_and_empty_retry() {

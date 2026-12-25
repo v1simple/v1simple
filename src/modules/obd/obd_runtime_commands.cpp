@@ -272,6 +272,11 @@ void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason rea
     bleDisconnected_ = false;
     const uint32_t obdStateMs = stateEnteredMs_ == 0 ? 0 : (nowMs - stateEnteredMs_);
     const bool directAttemptsExhausted = !manualScanPending_ && connectAttempts_ >= obd::MAX_DIRECT_CONNECT_FAILURES;
+    // A saved adapter can be powered off for any number of attempts. Keep
+    // retrying on the coordinator's cadence until its link can be established.
+    const bool savedLinkUnavailable = savedAddress_[0] != '\0' &&
+        (reason == ObdFailureReason::CONNECT_START || reason == ObdFailureReason::CONNECT_TIMEOUT);
+    const bool stopAutomaticRetry = directAttemptsExhausted && !savedLinkUnavailable;
 #ifndef UNIT_TEST
     Serial.printf("[OBD] connect failure reason=%s obdState=%s obdStateMs=%lu attempt=%u/%u "
                   "proxyAdv=%d proxyClient=%d retryAllowed=%d bleReason=%d (%s) next=%s\n",
@@ -279,7 +284,7 @@ void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason rea
                   static_cast<unsigned long>(obdStateMs), static_cast<unsigned int>(connectAttempts_),
                   static_cast<unsigned int>(obd::MAX_DIRECT_CONNECT_FAILURES), lastProxyAdvertising_ ? 1 : 0,
                   lastProxyClientConnected_ ? 1 : 0, lastObdRetryAllowed_ ? 1 : 0, bleReason, bleReasonName(bleReason),
-                  manualScanPending_ ? "IDLE" : (directAttemptsExhausted ? "IDLE" : "DISCONNECTED"));
+                  (manualScanPending_ || stopAutomaticRetry) ? "IDLE" : "DISCONNECTED");
 #endif
     if (manualScanPending_) {
         // Auto-heal only for post-connection failures where a stale bond
@@ -294,12 +299,10 @@ void ObdRuntimeModule::handleConnectFailure(uint32_t nowMs, ObdFailureReason rea
         transitionTo(ObdConnectionState::IDLE, nowMs);
         return;
     }
-    if (connectAttempts_ >= obd::MAX_DIRECT_CONNECT_FAILURES) {
+    if (directAttemptsExhausted) {
         connectAttempts_ = 0;
-        transitionTo(ObdConnectionState::IDLE, nowMs);
-        return;
     }
-    transitionTo(ObdConnectionState::DISCONNECTED, nowMs);
+    transitionTo(stopAutomaticRetry ? ObdConnectionState::IDLE : ObdConnectionState::DISCONNECTED, nowMs);
 }
 
 void ObdRuntimeModule::handlePollingError(uint32_t nowMs, bool disconnectBleNow, ObdFailureReason reason) {

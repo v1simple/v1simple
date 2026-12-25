@@ -1249,6 +1249,7 @@ struct CycleFixture : ConnectionCycleLifecycle {
     ConnectionCycleCoordinatorModule coordinator;
     uint32_t now = 10;
     uint32_t cancellationCount = 0;
+    bool adapterPresent = true;
     bool validSpeed = false;
     bool v1Connected = true;
 
@@ -1270,7 +1271,7 @@ struct CycleFixture : ConnectionCycleLifecycle {
 
     void step() {
         mockMillis = ++now;
-        if (runtime.getState() == ObdConnectionState::CONNECTING &&
+        if (adapterPresent && runtime.getState() == ObdConnectionState::CONNECTING &&
             runtime.getConnectCallCountForTest() > runtime.snapshot(now).connectSuccesses) {
             runtime.setTestBleConnected(true);
         }
@@ -1316,6 +1317,26 @@ struct CycleFixture : ConnectionCycleLifecycle {
     }
 };
 
+void test_saved_adapter_can_return_after_three_connection_timeouts() {
+    CycleFixture fixture;
+    fixture.adapterPresent = false;
+    fixture.runTo(270000);
+    const auto absent = fixture.runtime.snapshot(fixture.now);
+    TEST_ASSERT_EQUAL_UINT32(3, absent.connectFailures);
+    TEST_ASSERT_EQUAL(ObdFailureReason::CONNECT_TIMEOUT, absent.lastFailure);
+    TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, absent.state);
+    TEST_ASSERT_FALSE(absent.speedValid);
+
+    fixture.adapterPresent = true;
+    fixture.validSpeed = true;
+    fixture.runTo(330000);
+    TEST_ASSERT_EQUAL_UINT32(3, fixture.runtime.getConnectCallCountForTest());
+    TEST_ASSERT_FALSE(fixture.runtime.snapshot(fixture.now).speedValid);
+    fixture.runTo(380000);
+    TEST_ASSERT_EQUAL_UINT32(4, fixture.runtime.getConnectCallCountForTest());
+    TEST_ASSERT_TRUE(fixture.runtime.snapshot(fixture.now).speedValid);
+    TEST_ASSERT_EQUAL_STRING(kSavedAddress, fixture.runtime.getSavedAddress());
+}
 
 void test_initial_no_data_recovers_without_cancelling_established_obd() {
     CycleFixture fixture;
@@ -1485,6 +1506,7 @@ void test_link_lost_on_settling_boundary_still_gets_one_saved_attempt() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_saved_adapter_can_return_after_three_connection_timeouts);
     RUN_TEST(test_saved_obd_returns_in_first_settled_window_after_both_links_drop);
     RUN_TEST(test_disconnect_event_is_retired_only_before_new_dispatch);
     RUN_TEST(test_link_lost_on_settling_boundary_still_gets_one_saved_attempt);

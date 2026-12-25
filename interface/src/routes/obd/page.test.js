@@ -243,6 +243,8 @@ describe('obd route page', () => {
         const { unmount } = render(Page);
 
         await screen.findByText(/saved adapter reconnects automatically/i);
+        expect(screen.getByText(/OBDLink CX or vLinker FD\+/)).toBeInTheDocument();
+        expect(screen.getByText(/power only the adapter you want to use/i)).toBeInTheDocument();
         expect(screen.getByText(/hold BOOT for at least 10 seconds and release/i)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /scan now/i })).not.toBeInTheDocument();
         expect(screen.queryByText(/Polls:/)).not.toBeInTheDocument();

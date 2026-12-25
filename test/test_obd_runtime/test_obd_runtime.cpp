@@ -108,7 +108,7 @@ struct Fixture {
         advance();
     }
 
-    void finishInit() {
+    void finishInit(const char* banner = "ELM327 v1.5\r>", bool warm = false) {
         size_t commands = 0;
         while (runtime.getState() == ObdConnectionState::AT_INIT && commands < 12) {
             advance(obd::POST_SUBSCRIBE_SETTLE_MS);
@@ -117,11 +117,14 @@ struct Fixture {
                 continue;
             }
             const char* const command = runtime.getLastCommandForTest();
+            const auto* sequence = warm ? obd::WARM_INIT_COMMANDS : obd::COLD_INIT_COMMANDS;
+            TEST_ASSERT_TRUE(commands < (warm ? obd::WARM_INIT_COMMAND_COUNT : obd::COLD_INIT_COMMAND_COUNT));
+            TEST_ASSERT_EQUAL_STRING(sequence[commands], command);
             const bool resetCommand = strncmp(command, "ATZ", 3) == 0;
-            respondToActiveCommand(resetCommand ? "ELM327 v1.5\r>" : "OK\r>");
+            respondToActiveCommand(resetCommand ? banner : "OK\r>");
             commands++;
         }
-        TEST_ASSERT_EQUAL_UINT32(obd::COLD_INIT_COMMAND_COUNT, commands);
+        TEST_ASSERT_EQUAL_UINT32(warm ? obd::WARM_INIT_COMMAND_COUNT : obd::COLD_INIT_COMMAND_COUNT, commands);
         TEST_ASSERT_EQUAL(ObdConnectionState::POLLING, runtime.getState());
     }
 
@@ -276,6 +279,126 @@ void test_manual_scan_honors_persisted_minus_100_dbm_threshold() {
     fixture.advance();
 
     TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+}
+
+static void startFdPlusDiscovery(Fixture& fixture) {
+    fixture.begin();
+    fixture.runtime.preferWriteWithResponse_ = true;
+    TEST_ASSERT_TRUE(fixture.runtime.requestManualPairScan(fixture.nowMs));
+    fixture.advance();
+    fixture.foundDuringScan(nullptr, kSavedAddress, -50);
+    fixture.foundDuringScan("vLinker FD-Android", kSavedAddress, -50);
+    fixture.foundDuringScan("vLinker FD", kSavedAddress, -50);
+    fixture.foundDuringScan("vLinker FD+ extra", kSavedAddress, -50);
+    fixture.foundDuringScan("vLinker FD-IOS", kSavedAddress, -95);
+    fixture.advance();
+    TEST_ASSERT_EQUAL(ObdConnectionState::SCANNING, fixture.runtime.getState());
+    fixture.foundDuringScan("vLinker FD-IOS", "A4:C1:38:00:33:44", -50, 1);
+    fixture.advance();
+    TEST_ASSERT_EQUAL(obd::Adapter::FdPlus, fixture.runtime.manualCandidateAdapter_);
+    TEST_ASSERT_FALSE(fixture.runtime.preferWriteWithResponse_);
+    TEST_ASSERT_EQUAL_UINT8(1, fixture.runtime.connectAddrType_);
+    fixture.advance();
+    fixture.runtime.setTestBleConnected(true);
+    fixture.advance();
+    fixture.advance(obd::POST_CONNECT_SETTLE_MS);
+    TEST_ASSERT_EQUAL(ObdTransportOp::DISCOVER, fixture.runtime.readyTransportResult_.op);
+    TEST_ASSERT_EQUAL_STRING(kSavedAddress, fixture.runtime.getSavedAddress());
+}
+
+void test_fd_plus_manual_pair_preserves_random_address_and_saved_reconnect_uses_warm_init() {
+    Fixture fixture;
+    startFdPlusDiscovery(fixture);
+    fixture.advance();
+    fixture.advance();
+    fixture.finishInit("ATZ\r\rELM327 v2.2\r\r>");
+    TEST_ASSERT_EQUAL_STRING("A4:C1:38:00:33:44", fixture.runtime.getSavedAddress());
+    TEST_ASSERT_EQUAL_UINT8(1, fixture.runtime.getSavedAddrType());
+    TEST_ASSERT_EQUAL(obd::Adapter::Unknown, fixture.runtime.manualCandidateAdapter_);
+    Fixture reboot;
+    reboot.runtime.begin(nullptr, true, fixture.runtime.getSavedAddress(), fixture.runtime.getSavedAddrType(), -80);
+    reboot.connectThroughDiscovery();
+    TEST_ASSERT_EQUAL_UINT8(1, reboot.runtime.connectAddrType_);
+    TEST_ASSERT_FALSE(reboot.runtime.connectTargetFromManualCandidate_);
+    reboot.finishInit("ELM327 v2.2\r\r>");
+    reboot.startSpeedCommand();
+    reboot.sendResponse("410D69\r\r>");
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, kmhToMph(105), reboot.runtime.snapshot(reboot.nowMs).speedMph);
+    reboot.runtime.setTestBleConnected(false);
+    reboot.runtime.onBleDisconnect(19);
+    reboot.advance();
+    TEST_ASSERT_FALSE(reboot.runtime.snapshot(reboot.nowMs).speedValid);
+    reboot.advance();
+    reboot.advance();
+    reboot.runtime.setTestBleConnected(true);
+    reboot.advance();
+    reboot.advance(obd::POST_CONNECT_SETTLE_MS);
+    reboot.advance();
+    reboot.advance();
+    TEST_ASSERT_EQUAL_UINT32(2, reboot.runtime.getDiscoverCallCountForTest());
+    reboot.finishInit(nullptr, true);
+    reboot.startSpeedCommand();
+    reboot.sendResponse("410D00\r\r>");
+    TEST_ASSERT_TRUE(reboot.runtime.snapshot(reboot.nowMs).speedValid);
+    TEST_ASSERT_EQUAL_FLOAT(0, reboot.runtime.snapshot(reboot.nowMs).speedMph);
+}
+
+void test_fd_plus_profile_mismatch_preserves_saved_cx_and_bond() {
+    for (bool linkLost : {false, true}) {
+        Fixture fixture;
+        startFdPlusDiscovery(fixture);
+        fixture.runtime.readyTransportResult_.success = false;
+        fixture.runtime.readyTransportResult_.profileMismatch = true;
+        if (linkLost) fixture.runtime.onBleDisconnect(19);
+        fixture.advance();
+        const auto status = fixture.runtime.snapshot(fixture.nowMs);
+        TEST_ASSERT_EQUAL(ObdFailureReason::PROFILE_MISMATCH, status.lastFailure);
+        TEST_ASSERT_EQUAL_UINT32(0, status.securityRepairs);
+        TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, status.state);
+        TEST_ASSERT_EQUAL_STRING(kSavedAddress, fixture.runtime.getSavedAddress());
+        TEST_ASSERT_EQUAL_UINT8(0, fixture.runtime.getSavedAddrType());
+    }
+}
+
+void test_saved_profile_rejection_has_a_bounded_retry_budget() {
+    Fixture fixture;
+    fixture.begin();
+    for (uint8_t attempt = 0; attempt < obd::MAX_DIRECT_CONNECT_FAILURES; ++attempt) {
+        fixture.advance();
+        TEST_ASSERT_EQUAL(ObdConnectionState::CONNECTING, fixture.runtime.getState());
+        fixture.advance();
+        fixture.runtime.setTestBleConnected(true);
+        fixture.advance();
+        fixture.advance(obd::POST_CONNECT_SETTLE_MS);
+        TEST_ASSERT_EQUAL(ObdTransportOp::DISCOVER, fixture.runtime.readyTransportResult_.op);
+        fixture.runtime.readyTransportResult_.success = false;
+        fixture.runtime.readyTransportResult_.profileMismatch = true;
+        fixture.advance();
+    }
+    fixture.advance();
+    const auto status = fixture.runtime.snapshot(fixture.nowMs);
+    TEST_ASSERT_EQUAL(ObdConnectionState::IDLE, status.state);
+    TEST_ASSERT_EQUAL_UINT32(obd::MAX_DIRECT_CONNECT_FAILURES, status.connectFailures);
+    TEST_ASSERT_EQUAL_UINT32(0, status.securityRepairs);
+    TEST_ASSERT_EQUAL_STRING(kSavedAddress, fixture.runtime.getSavedAddress());
+}
+
+void test_single_write_mode_applies_to_init_poll_and_empty_retry() {
+    for (auto mode : {obd::WriteModes::WithResponse, obd::WriteModes::WithoutResponse}) {
+        Fixture fixture;
+        startFdPlusDiscovery(fixture);
+        fixture.runtime.readyTransportResult_.writeModes = mode;
+        fixture.advance();
+        fixture.advance();
+        fixture.finishInit();
+        const bool response = mode == obd::WriteModes::WithResponse;
+        TEST_ASSERT_EQUAL(response, fixture.runtime.getLastWriteWithResponseForTest());
+        const auto issuedMs = fixture.startSpeedCommand();
+        TEST_ASSERT_EQUAL(response, fixture.runtime.getLastWriteWithResponseForTest());
+        fixture.update(issuedMs + obd::POLL_TIMEOUT_MS);
+        TEST_ASSERT_EQUAL(ObdCommandKind::SPEED, fixture.runtime.snapshot(fixture.nowMs).commandInFlight);
+        TEST_ASSERT_EQUAL(response, fixture.runtime.getLastWriteWithResponseForTest());
+    }
 }
 
 void test_saved_boot_does_not_start_after_radio_deadline() {
@@ -751,6 +874,32 @@ void test_partial_response_completed_before_timeout_is_accepted() {
     TEST_ASSERT_FLOAT_WITHIN(0.01f, 37.2823f, status.speedMph);
 }
 
+void test_fd_plus_single_byte_search_burst_keeps_speed_and_original_sample_time() {
+    Fixture fixture;
+    fixture.bootToPolling();
+    const auto issued = fixture.startSpeedCommand();
+    for (uint8_t byte : std::string("SEARCHING...\r")) {
+        mockMillis += 3;
+        fixture.runtime.onBleData(&byte, 1);
+    }
+    fixture.update(issued + obd::POLL_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(ObdCommandKind::SPEED, fixture.runtime.snapshot(fixture.nowMs).commandInFlight);
+    mockMillis = issued + 4800;
+    fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>("410D30\r"), 7);
+    mockMillis = issued + 4995;
+    fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>("\r>"), 2);
+    fixture.update(issued + 5000);
+    const auto status = fixture.runtime.snapshot(fixture.nowMs);
+    TEST_ASSERT_EQUAL_UINT32(0, status.bufferOverflows);
+    TEST_ASSERT_EQUAL_UINT32(0, status.pollErrors);
+    TEST_ASSERT_EQUAL_UINT32(issued + 4800, status.speedSampleTsMs);
+    SpeedSourceSelector selector;
+    selector.begin(&fixture.runtime, true, nullptr, false);
+    selector.update(fixture.nowMs);
+    TEST_ASSERT_EQUAL(SpeedSource::OBD, selector.selectedSpeed().source);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, kmhToMph(48), selector.selectedSpeed().speedMph);
+}
+
 void test_searching_response_extends_wait_and_accepts_delayed_elm_reply() {
     Fixture fixture;
     fixture.bootToPolling();
@@ -895,6 +1044,14 @@ void test_speed_response_freshness_uses_callback_time_across_uptime_wrap() {
     }
 }
 
+static void overflowCallbackQueue(Fixture& fixture) {
+    const uint8_t padding = '\r';
+    const size_t count = fixture.runtime.bleEventQueueCount_;
+    for (size_t i = count; i <= ObdRuntimeModule::BLE_EVENT_QUEUE_DEPTH; ++i) {
+        fixture.runtime.onBleData(&padding, 1);
+    }
+}
+
 // The last byte arrives after a complete prompt, before the main loop can
 // drain a full callback queue. A missing earlier ECU reply invalidates the
 // current command, and pressure must never erase an observed disconnect.
@@ -905,6 +1062,7 @@ void test_callback_queue_overrun_cannot_publish_a_partial_speed_reply() {
     for (const char* part : {"41 0D 50\r", "41", " ", "0D", " ", "00", "\r", ">", "\r\n"}) {
         fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(part), strlen(part));
     }
+    overflowCallbackQueue(fixture);
     fixture.advance();
     const auto failed = fixture.runtime.snapshot(fixture.nowMs);
     TEST_ASSERT_FALSE(failed.speedValid);
@@ -924,6 +1082,7 @@ void test_callback_queue_overrun_preserves_pending_disconnect() {
     for (const char* part : {"41", " ", "0D", " ", "00", "\r", ">", "\r\n"}) {
         fixture.runtime.onBleData(reinterpret_cast<const uint8_t*>(part), strlen(part));
     }
+    overflowCallbackQueue(fixture);
     fixture.advance();
     const auto state = fixture.runtime.snapshot(fixture.nowMs);
     TEST_ASSERT_EQUAL(ObdConnectionState::DISCONNECTED, state.state);
@@ -1344,6 +1503,11 @@ int main() {
     RUN_TEST(test_manual_scan_times_out_to_idle_and_discards_candidate_session);
     RUN_TEST(test_previous_scan_or_controller_cannot_select_a_device);
     RUN_TEST(test_manual_scan_honors_persisted_minus_100_dbm_threshold);
+    RUN_TEST(test_fd_plus_manual_pair_preserves_random_address_and_saved_reconnect_uses_warm_init);
+    RUN_TEST(test_fd_plus_profile_mismatch_preserves_saved_cx_and_bond);
+    RUN_TEST(test_saved_profile_rejection_has_a_bounded_retry_budget);
+    RUN_TEST(test_single_write_mode_applies_to_init_poll_and_empty_retry);
+    RUN_TEST(test_fd_plus_single_byte_search_burst_keeps_speed_and_original_sample_time);
     RUN_TEST(test_connection_timeout_disconnects_and_enters_retry_state);
     RUN_TEST(test_saved_boot_does_not_start_after_radio_deadline);
     RUN_TEST(test_saved_boot_accepts_late_link_without_another_attempt);

@@ -64,6 +64,7 @@ struct ObdTransportRequest {
     uint32_t dispatchEpoch = 0;
     char address[OBD_TRANSPORT_ADDR_BUF_LEN] = {};
     uint8_t addrType = 0;
+    obd::Adapter expectedAdapter = obd::Adapter::Unknown;
     bool preferCachedAttributes = false;
     char cmd[OBD_TRANSPORT_CMD_BUF_LEN] = {};
     bool withResponse = false;
@@ -178,10 +179,13 @@ void obdTransportTaskEntry(void* param) {
             result.success = false;
             result.bleError = context->bleClient->getLastBleError();
             break;
-        case ObdTransportOp::DISCOVER:
-            result.success = context->bleClient->discoverServices();
+        case ObdTransportOp::DISCOVER: {
+            const auto discovery = context->bleClient->discoverServices(request.expectedAdapter, result.writeModes);
+            result.success = discovery == ObdBleClient::Discovery::Ready;
+            result.profileMismatch = discovery == ObdBleClient::Discovery::ProfileMismatch;
             result.bleError = context->bleClient->getLastBleError();
             break;
+        }
         case ObdTransportOp::SUBSCRIBE:
             result.success = context->bleClient->subscribeNotify([](const uint8_t* data, size_t len) {
                 if (sObdTransport.context.runtime) {
@@ -330,6 +334,7 @@ void ObdRuntimeModule::applyBleEvent(const BleEvent& event) {
         copyString(pendingAddress_, sizeof(pendingAddress_), event.address);
         pendingRssi_ = event.rssi;
         pendingAddrType_ = event.addrType;
+        manualCandidateAdapter_ = event.adapter;
         pendingDeviceFound_ = true;
         foundGrant_=carried;
         return;
@@ -592,6 +597,9 @@ bool ObdRuntimeModule::beginTransportRequest(ObdTransportOp op, uint32_t nowMs, 
     const char* const address = connectAddress_[0] != '\0' ? connectAddress_ : savedAddress_;
     const uint8_t addrType = connectAddress_[0] != '\0' ? connectAddrType_ : savedAddrType_;
     request.addrType = addrType;
+    if (connectTargetFromManualCandidate_ && manualCandidateValid_) {
+        request.expectedAdapter = manualCandidateAdapter_;
+    }
     request.preferCachedAttributes = preferCachedAttributes;
     request.withResponse = withResponse;
     copyString(request.address, sizeof(request.address), address);
@@ -748,15 +756,15 @@ bool ObdRuntimeModule::takeTransportResult(ObdTransportOp op, ObdTransportResult
 // BLE CALLBACKS FROM CLIENT — device discovery, disconnect, notify
 
 void ObdRuntimeModule::onDeviceFound(const char* name, const char* address, int rssi, uint8_t addrType,uint32_t attempt,uint32_t epoch) {
-    if (!address || address[0] == '\0') {
-        return;
-    }
-    if (name && strcmp(name, obd::DEVICE_NAME_CX) != 0) {
+    const auto adapter = obd::adapterForName(name);
+    if (!address || address[0] == '\0' || adapter == obd::Adapter::Unknown) {
+        obdClientGrant().abandon({RadioOwner::Obd,epoch,attempt});
         return;
     }
 
     BleEvent event{};
     event.type = BleEventType::DEVICE_FOUND;
+    event.adapter = adapter;
     event.attempt=attempt; event.epoch=epoch;
     event.rssi = static_cast<int8_t>(rssi);
     event.addrType = addrType;

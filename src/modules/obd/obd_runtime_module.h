@@ -10,6 +10,7 @@
 #include <freertos/FreeRTOS.h>
 
 #include "obd_ble_arbitration.h"
+#include "obd_scan_policy.h"
 
 enum class ObdConnectionState : uint8_t {
     IDLE = 0,
@@ -75,6 +76,7 @@ enum class ObdFailureReason : uint8_t {
     BUFFER_OVERFLOW = 10,
     SECURITY_START = 12,
     SECURITY_TIMEOUT = 13,
+    PROFILE_MISMATCH = 14,
 };
 
 enum class ObdTransportOp : uint8_t {
@@ -94,6 +96,8 @@ struct ObdTransportResult {
     uint32_t issuedMs = 0;
     bool success = false;
     bool timedOut = false;
+    bool profileMismatch = false;
+    obd::WriteModes writeModes = obd::WriteModes::Both;
     bool bondDeleteAttempted = false;
     bool bondDeleted = false;
     int bleError = 0;
@@ -285,6 +289,7 @@ class ObdRuntimeModule {
     struct BleEvent {
         uint32_t attempt=0,epoch=0;
         BleEventType type = BleEventType::DATA;
+        obd::Adapter adapter = obd::Adapter::Unknown;
         size_t dataLen = 0;
         uint32_t receivedMs = 0;
         int disconnectReason = 0;
@@ -327,6 +332,7 @@ class ObdRuntimeModule {
     uint8_t savedAddrType_ = 0;
     uint8_t connectAddrType_ = 0;
     uint8_t manualCandidateAddrType_ = 0;
+    obd::Adapter manualCandidateAdapter_ = obd::Adapter::Unknown;
     bool pendingDeviceFound_ = false;
     bool scanRequested_ = false;
     bool manualScanPending_ = false;
@@ -336,6 +342,7 @@ class ObdRuntimeModule {
     bool warmInitPreferred_ = false;
     bool coldInitFallbackUsed_ = false;
     bool preferWriteWithResponse_ = true;
+    obd::WriteModes writeModes_ = obd::WriteModes::Both;
 
     uint8_t connectAttempts_ = 0;
     uint32_t connectSuccesses_ = 0;
@@ -382,7 +389,8 @@ class ObdRuntimeModule {
     bool bleDisconnected_ = false;
     int bleDisconnectReason_ = 0;
     bool bleOverflowed_ = false;
-    static constexpr size_t BLE_EVENT_QUEUE_DEPTH = 8;
+    // FD+ can send "SEARCHING...\r" one byte per notification, then a payload and prompt.
+    static constexpr size_t BLE_EVENT_QUEUE_DEPTH = 16;
     std::array<BleEvent, BLE_EVENT_QUEUE_DEPTH> bleEventQueue_ = {};
     size_t bleEventQueueHead_ = 0;
     size_t bleEventQueueCount_ = 0;

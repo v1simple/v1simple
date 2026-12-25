@@ -35,14 +35,20 @@ namespace {
 
 struct Fixture {
     ObdBleClient client;
-    NimBLERemoteCharacteristic tx{"FFF1"};
-    NimBLERemoteCharacteristic rx{"FFF2"};
+    NimBLERemoteDescriptor cccd{"2902"};
+    NimBLERemoteCharacteristic tx;
+    NimBLERemoteCharacteristic rx;
     NimBLERemoteService service;
     NimBLEClient* nimble = nullptr;
+    obd::WriteModes modes = obd::WriteModes::Both;
 
-    bool begin() {
+    Fixture(const char* uuid = "FFF0", const char* notify = "FFF1", const char* write = "FFF2")
+        : tx(notify), rx(write), service(uuid) {}
+
+    bool begin(obd::Adapter expected = obd::Adapter::Unknown, bool hasCccd = true) {
         nimble = NimBLEDevice::createClient();
         nimble->reset();
+        if (hasCccd) tx.addDescriptor(&cccd);
         service.addCharacteristic(&tx);
         service.addCharacteristic(&rx);
         nimble->setService(&service);
@@ -50,7 +56,7 @@ struct Fixture {
         if (!client.connect("A4:C1:38:00:11:22", 0, 5000, false)) {
             return false;
         }
-        return client.discoverServices();
+        return client.discoverServices(expected, modes) == ObdBleClient::Discovery::Ready;
     }
 };
 
@@ -96,6 +102,120 @@ void setUp() {
     mock_reset_nimble_state();
 }
 void tearDown() {}
+
+void test_scan_accepts_only_supported_names_at_sufficient_rssi_and_keeps_address_type() {
+    resetProxyHost();
+    ObdRuntimeModule parent;
+    ObdScanCallback scan;
+    uint32_t attempt = 0;
+    for (const char* name : {"OBDLink CX", "vLinker FD-IOS", "vLinker FD-iOS", "vLinker FD+"}) {
+        ScanToken token{RadioOwner::Obd, currentHostEpoch(), ++attempt};
+        TEST_ASSERT_TRUE(scan.bindOnHost(token, &parent, -80));
+        const NimBLEAddress wrong("A4:C1:38:00:11:22", 0);
+        NimBLEAdvertisedDevice weak(name, wrong, -81);
+        NimBLEAdvertisedDevice android("vLinker FD-Android", wrong, -50);
+        NimBLEAdvertisedDevice suffix(std::string(name) + '\0' + "extra", wrong, -50);
+        scan.onResult(&weak);
+        scan.onResult(&android);
+        scan.onResult(&suffix);
+        const char* address = "A4:C1:38:00:33:44";
+        const uint8_t type = attempt == 1 ? 0 : 1;
+        NimBLEAdvertisedDevice accepted(name, NimBLEAddress(address, type + 2), -80);
+        scan.onResult(&accepted);
+        drainProxyHost();
+        TEST_ASSERT_EQUAL(ClientScanGrant::Ready::Yes,
+                          obdClientGrant().prepare(token, RadioOwner::ObdDirect, address, type));
+        obdClientGrant().abandon(token);
+        obdClientGrant().pump();
+        drainProxyHost();
+    }
+    auto* host = nimble_port_get_dflt_eventq();
+    vQueueDelete(host->q);
+    host->q = nullptr;
+}
+
+void test_fd_plus_manual_then_saved_discovery_uses_only_its_own_uart() {
+    Fixture fixture("18F0", "2AF0", "2AF1");
+    fixture.rx.setCanWrite(true);
+    TEST_ASSERT_TRUE(fixture.begin(obd::Adapter::FdPlus));
+    TEST_ASSERT_EQUAL(obd::WriteModes::Both, fixture.modes);
+    NimBLERemoteService other("E781");
+    fixture.nimble->addService(&other);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::Ready,
+                      fixture.client.discoverServices(obd::Adapter::Unknown, fixture.modes));
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.nimble->lookupCalls());
+    static std::string received;
+    received.clear();
+    TEST_ASSERT_TRUE(fixture.client.subscribeNotify([](const uint8_t* data, size_t length) {
+        received.append(reinterpret_cast<const char*>(data), length);
+    }));
+    TEST_ASSERT_TRUE(fixture.tx.subscribeNotifications());
+    TEST_ASSERT_TRUE(fixture.tx.subscribeResponse());
+    TEST_ASSERT_TRUE(fixture.client.writeCommand("010D\r", false));
+    TEST_ASSERT_FALSE(fixture.rx.lastWriteResponse());
+    TEST_ASSERT_EQUAL_UINT32(5, fixture.rx.lastWriteValue().size());
+    TEST_ASSERT_EQUAL_MEMORY("010D\r", fixture.rx.lastWriteValue().data(), 5);
+    uint8_t reply[] = "410D30\r\r>";
+    fixture.tx.emit(reply, sizeof(reply) - 1);
+    TEST_ASSERT_EQUAL_STRING("410D30\r\r>", received.c_str());
+    TEST_ASSERT_TRUE(fixture.client.writeCommand("010D\r", true));
+    TEST_ASSERT_TRUE(fixture.rx.lastWriteResponse());
+}
+
+void test_wrong_or_ambiguous_adapter_clears_previous_handles() {
+    Fixture fixture;
+    TEST_ASSERT_TRUE(fixture.begin(obd::Adapter::Cx));
+    TEST_ASSERT_EQUAL(obd::WriteModes::WithoutResponse, fixture.modes);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::ProfileMismatch,
+                      fixture.client.discoverServices(obd::Adapter::FdPlus, fixture.modes));
+    TEST_ASSERT_FALSE(fixture.client.hasCharacteristicHandlesForTest());
+    TEST_ASSERT_FALSE(fixture.client.writeCommand("010D\r", false));
+    NimBLERemoteService second("18F0");
+    fixture.nimble->addService(&second);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::ProfileMismatch,
+                      fixture.client.discoverServices(obd::Adapter::Unknown, fixture.modes));
+    TEST_ASSERT_FALSE(fixture.client.subscribeNotify(nullptr));
+}
+
+void test_saved_cx_can_use_fresh_handles_after_unrelated_discovery_failure() {
+    Fixture fixture;
+    TEST_ASSERT_TRUE(fixture.begin());
+    NimBLERemoteService cx("FFF0");
+    NimBLERemoteCharacteristic notify("FFF1"), write("FFF2");
+    notify.addDescriptor(&fixture.cccd);
+    cx.addCharacteristic(&notify);
+    cx.addCharacteristic(&write);
+    fixture.nimble->setService(&cx);
+    fixture.nimble->setDiscoverResult(false);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::Ready,
+                      fixture.client.discoverServices(obd::Adapter::Unknown, fixture.modes));
+    TEST_ASSERT_TRUE(fixture.client.subscribeNotify(nullptr));
+    TEST_ASSERT_TRUE(fixture.client.writeCommand("010D\r", false));
+    TEST_ASSERT_EQUAL_UINT32(1, notify.subscribeCalls());
+    TEST_ASSERT_EQUAL_UINT32(1, write.writeValueCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.tx.subscribeCalls());
+    TEST_ASSERT_EQUAL_UINT32(0, fixture.rx.writeValueCalls());
+}
+
+void test_fd_plus_rejects_mixed_or_unusable_characteristics_and_failed_refresh() {
+    Fixture mixed("18F0", "FFF1", "FFF2");
+    TEST_ASSERT_FALSE(mixed.begin());
+    Fixture fixture("18F0", "2AF0", "2AF1");
+    TEST_ASSERT_FALSE(fixture.begin(obd::Adapter::FdPlus, false));
+    fixture.tx.addDescriptor(&fixture.cccd);
+    fixture.tx.setCanNotify(false);
+    const auto discover = [&]() { return fixture.client.discoverServices(obd::Adapter::Unknown, fixture.modes); };
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::ProfileMismatch, discover());
+    fixture.tx.setCanNotify(true);
+    fixture.rx.setCanWriteNoResponse(false);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::ProfileMismatch, discover());
+    fixture.rx.setCanWrite(true);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::Ready, discover());
+    TEST_ASSERT_EQUAL(obd::WriteModes::WithResponse, fixture.modes);
+    fixture.nimble->setDiscoverResult(false);
+    TEST_ASSERT_EQUAL(ObdBleClient::Discovery::Failed, discover());
+    TEST_ASSERT_FALSE(fixture.client.hasCharacteristicHandlesForTest());
+}
 
 void test_disconnect_during_write_defers_handle_cleanup_until_operation_returns() {
     Fixture fixture;
@@ -235,6 +355,11 @@ void test_bond_deletion_waits_for_recovery_then_preserves_normal_delete_behavior
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_scan_accepts_only_supported_names_at_sufficient_rssi_and_keeps_address_type);
+    RUN_TEST(test_fd_plus_manual_then_saved_discovery_uses_only_its_own_uart);
+    RUN_TEST(test_wrong_or_ambiguous_adapter_clears_previous_handles);
+    RUN_TEST(test_saved_cx_can_use_fresh_handles_after_unrelated_discovery_failure);
+    RUN_TEST(test_fd_plus_rejects_mixed_or_unusable_characteristics_and_failed_refresh);
     RUN_TEST(test_bond_deletion_waits_for_recovery_then_preserves_normal_delete_behavior);
     RUN_TEST(test_disconnect_during_write_defers_handle_cleanup_until_operation_returns);
     RUN_TEST(test_disconnect_during_subscribe_defers_handle_cleanup_until_operation_returns);

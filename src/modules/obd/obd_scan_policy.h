@@ -1,12 +1,27 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 
 namespace obd {
 
 // ── Manual pairing scan ─────────────────────────────────────────
 static constexpr uint32_t SCAN_DURATION_MS = 5000;
 static constexpr const char* DEVICE_NAME_CX = "OBDLink CX";
+static constexpr const char* DEVICE_NAME_FD_PLUS = "vLinker FD-IOS";
+
+enum class Adapter : uint8_t { Unknown, Cx, FdPlus };
+enum class WriteModes : uint8_t { Both, WithResponse, WithoutResponse };
+
+inline Adapter adapterForName(const char* name) {
+    if (!name) return Adapter::Unknown;
+    if (strcmp(name, DEVICE_NAME_CX) == 0) return Adapter::Cx;
+    if (strcmp(name, DEVICE_NAME_FD_PLUS) == 0 || strcmp(name, "vLinker FD-iOS") == 0 ||
+        strcmp(name, "vLinker FD+") == 0) {
+        return Adapter::FdPlus;
+    }
+    return Adapter::Unknown;
+}
 
 // ── Direct-connect (saved address) ──────────────────────────────
 static constexpr uint32_t CONNECT_TIMEOUT_MS = 5000;

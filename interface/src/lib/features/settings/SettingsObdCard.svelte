@@ -163,7 +163,7 @@
     <div class="card-body space-y-4">
         <CardSectionHead
             title="OBD-II Speed Source"
-            subtitle="Connect an OBDLink CX for vehicle speed data. Enabling OBD disables proxy mode."
+            subtitle="Use an OBDLink CX or vLinker FD+ for vehicle speed. Enabling OBD disables proxy mode."
         />
 
         <StatusAlert message={config.message} />
@@ -236,9 +236,9 @@
                     operation. A saved adapter reconnects automatically.
                 </p>
                 <p>
-                    To pair a new OBDLink CX, enable OBD and return to Drive. Wait for the display
-                    to go idle, then hold BOOT for at least 10 seconds and release. Check the OBD
-                    badge for the result.
+                    To pair, power only the adapter you want to use. Enable OBD and return to Drive.
+                    Wait for the display to go idle, then hold BOOT for at least 10 seconds and release.
+                    Check the OBD badge for the result.
                 </p>
             </div>
 

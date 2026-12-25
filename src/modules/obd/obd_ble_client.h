@@ -7,11 +7,12 @@
 #include <cstdint>
 
 #include "obd_host_return.h"
+#include "obd_scan_policy.h"
 #include "obd_transport_link_fence.h"
 
 class ObdRuntimeModule;
 
-// V1 and OBD share the scanner. Accept the exact OBDLink CX name and check RSSI.
+// V1 and OBD share the scanner. Accept only supported adapter names and check RSSI.
 class ObdScanCallback : public NimBLEScanCallbacks {
   public:
     void configure(ObdRuntimeModule* parent, int8_t minRssi);
@@ -89,9 +90,9 @@ class ObdBleClient {
     int getLastSecurityError() const { return lastSecurityError_.load(std::memory_order_acquire); }
     bool deleteBond(const char* address, uint8_t addrType);
 
-    /// Discover SPP-over-GATT service and TX/RX characteristics.
-    /// Returns true if both characteristics found.
-    bool discoverServices();
+    enum class Discovery { Ready, Failed, ProfileMismatch };
+    /// Saved addresses have no model metadata. Identify them from the live GATT database.
+    Discovery discoverServices(obd::Adapter expected, obd::WriteModes& modes);
 
     /// Write an AT/OBD command string to the RX characteristic (host→device).
     bool writeCommand(const char* cmd, bool withResponse);

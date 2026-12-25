@@ -262,12 +262,20 @@ private:
 
 class NimBLEAdvertisedDevice {
 public:
+    NimBLEAdvertisedDevice() = default;
+    NimBLEAdvertisedDevice(const std::string& name, const NimBLEAddress& address, int rssi)
+        : name_(name), address_(address), rssi_(rssi) {}
     bool haveName() const { return !getName().empty(); }
-    std::string getName() const { return ""; }
-    NimBLEAddress getAddress() const { return NimBLEAddress(); }
-    int getRSSI() const { return -70; }
+    std::string getName() const { return name_; }
+    const NimBLEAddress& getAddress() const { return address_; }
+    int getRSSI() const { return rssi_; }
     bool isAdvertisingService(const NimBLEUUID&) const { return false; }
-    int getAddressType() const { return BLE_ADDR_PUBLIC; }
+    int getAddressType() const { return address_.getType(); }
+
+private:
+    std::string name_;
+    NimBLEAddress address_;
+    int rssi_ = -70;
 };
 class NimBLEScanResults {};
 
@@ -299,7 +307,12 @@ private:
 
 class NimBLERemoteDescriptor {
 public:
+    explicit NimBLERemoteDescriptor(const char* uuid = "") : uuid_(uuid) {}
+    NimBLEUUID getUUID() const { return uuid_; }
     bool writeValue(const uint8_t*, size_t, bool = false) { return true; }
+
+private:
+    NimBLEUUID uuid_;
 };
 
 class NimBLERemoteCharacteristic {
@@ -337,7 +350,14 @@ public:
         return subscribeResult_;
     }
     NimBLEUUID getUUID() const { return NimBLEUUID(uuid_.c_str()); }
-    NimBLERemoteDescriptor* getDescriptor(const NimBLEUUID&) { return nullptr; }
+    void addDescriptor(NimBLERemoteDescriptor* descriptor) { descriptors_.push_back(descriptor); }
+    const std::vector<NimBLERemoteDescriptor*>& getDescriptors(bool = false) const { return descriptors_; }
+    NimBLERemoteDescriptor* getDescriptor(const NimBLEUUID& uuid) {
+        for (auto* descriptor : descriptors_) {
+            if (descriptor->getUUID() == uuid) return descriptor;
+        }
+        return nullptr;
+    }
     void setSubscribeResult(bool ok) { subscribeResult_ = ok; }
     void setCanNotify(bool value) { canNotify_ = value; }
     void setCanIndicate(bool value) { canIndicate_ = value; }
@@ -360,6 +380,7 @@ private:
     std::function<void(NimBLERemoteCharacteristic*, uint8_t*, size_t, bool)> callback_;
     std::function<void()> writeEntryHook_;
     std::function<void()> subscribeEntryHook_;
+    std::vector<NimBLERemoteDescriptor*> descriptors_;
     bool notify_ = true;
     bool subscribeResult_ = true;
     bool canNotify_ = true;
@@ -547,7 +568,9 @@ public:
     }
     bool secureConnection(bool = true) { return secureConnectionResult_; }
     int getLastError() const { return lastError_; }
-    bool discoverAttributes() { return true; }
+    bool discoverAttributes() { return discoverResult_; }
+    void setDiscoverResult(bool result) { discoverResult_ = result; }
+    void addService(NimBLERemoteService* service) { services_.push_back(service); }
     NimBLERemoteService* getService(const NimBLEUUID&) { ++lookupCalls_; return service_; }
     NimBLERemoteService* getService(const char*) { ++lookupCalls_; return service_; }
     const std::vector<NimBLERemoteService*>& getServices(bool refresh = false) {
@@ -578,6 +601,7 @@ public:
         connected_ = false;
         lastError_ = 0;
         secureConnectionResult_ = true;
+        discoverResult_ = true;
         disconnectResult_ = true;
         cancelConnectResult_ = true;
         connHandle_ = BLE_HS_CONN_HANDLE_NONE;
@@ -589,6 +613,7 @@ public:
 private:
     NimBLEClientCallbacks* callbacks_ = nullptr;
     NimBLERemoteService* service_ = nullptr;
+    bool discoverResult_ = true;
     std::vector<NimBLERemoteService*> services_;
     uint32_t lookupCalls_ = 0;
     bool connected_ = false;

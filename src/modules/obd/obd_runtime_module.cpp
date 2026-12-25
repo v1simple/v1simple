@@ -48,6 +48,7 @@ void ObdRuntimeModule::resetForBegin() {
     savedAddrType_ = 0;
     connectAddrType_ = 0;
     manualCandidateAddrType_ = 0;
+    manualCandidateAdapter_ = obd::Adapter::Unknown;
     pendingDeviceFound_ = false;
     scanRequested_ = false;
     manualScanPending_ = false;
@@ -57,6 +58,7 @@ void ObdRuntimeModule::resetForBegin() {
     warmInitPreferred_ = false;
     coldInitFallbackUsed_ = false;
     preferWriteWithResponse_ = false;
+    writeModes_ = obd::WriteModes::Both;
 
     savedAddress_[0] = '\0';
     connectAddress_[0] = '\0';
@@ -330,7 +332,6 @@ void ObdRuntimeModule::updateConnecting(uint32_t nowMs, bool justEntered) {
     }
 
     if (isBleConnected()) {
-        connectAttempts_ = 0;
         connectSuccesses_++;
         if (pendingTransportOp_ == ObdTransportOp::CONNECT || readyTransportResult_.op == ObdTransportOp::CONNECT) {
             clearTransportRequest();
@@ -367,7 +368,9 @@ void ObdRuntimeModule::updateDiscovering(uint32_t nowMs) {
         transitionTo(ObdConnectionState::DISCONNECTED, nowMs);
     };
 
-    if (bleDisconnected_) {
+    // A known profile mismatch cannot be repaired by deleting a bond, even
+    // when the peer also disconnected before this update.
+    if (bleDisconnected_ && !readyTransportResult_.profileMismatch) {
         handleDiscoveryDisconnect("discovering_disconnect", "during");
         return;
     }
@@ -379,12 +382,17 @@ void ObdRuntimeModule::updateDiscovering(uint32_t nowMs) {
     if (takeTransportResult(ObdTransportOp::DISCOVER, transportResult)) {
         if (!transportResult.success || transportResult.timedOut) {
             disconnectBle();
-            handleConnectFailure(nowMs, ObdFailureReason::DISCOVERY);
+            handleConnectFailure(nowMs, transportResult.profileMismatch ? ObdFailureReason::PROFILE_MISMATCH
+                                                                         : ObdFailureReason::DISCOVERY);
             return;
         }
         if (bleDisconnected_) {
             handleDiscoveryDisconnect("post_discover_disconnect", "after");
             return;
+        }
+        writeModes_ = transportResult.writeModes;
+        if (writeModes_ != obd::WriteModes::Both) {
+            preferWriteWithResponse_ = writeModes_ == obd::WriteModes::WithResponse;
         }
         if (!beginTransportRequest(ObdTransportOp::SUBSCRIBE, nowMs, obd::CONNECT_TIMEOUT_MS)) {
             disconnectBle();
@@ -398,6 +406,8 @@ void ObdRuntimeModule::updateDiscovering(uint32_t nowMs) {
             handleConnectFailure(nowMs, ObdFailureReason::SUBSCRIBE);
             return;
         }
+        // A live link can still repeatedly fail profile discovery or subscription.
+        connectAttempts_ = 0;
         resetInitState(preferWarmReconnect_);
         preferWarmReconnect_ = true;
         transitionTo(ObdConnectionState::AT_INIT, nowMs);
@@ -558,6 +568,7 @@ void ObdRuntimeModule::update(uint32_t nowMs, const ObdBleContext& bootReadyCont
             connectAttempts_ = 0;
             preferWarmReconnect_ = false;
             if (manualScanPending_) {
+                preferWriteWithResponse_ = false;
                 copyString(manualCandidateAddress_, sizeof(manualCandidateAddress_), pendingAddress_);
                 manualCandidateAddrType_ = pendingAddrType_;
                 manualCandidateValid_ = true;

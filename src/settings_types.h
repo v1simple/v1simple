@@ -288,7 +288,7 @@ struct V1Settings {
 
     // OBD-II speed source settings
     bool obdEnabled;          // Enable OBD module
-    String obdSavedAddress;   // Saved OBDLink CX BLE address for auto-reconnect
+    String obdSavedAddress;   // Saved OBD adapter BLE address for auto-reconnect
     String obdSavedName;      // Optional friendly name for the saved OBD adapter
     uint8_t obdSavedAddrType; // Saved BLE address type (0=public, 1=random)
     int8_t obdMinRssi;        // Minimum RSSI for scan acceptance (dBm)

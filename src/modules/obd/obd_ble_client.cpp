@@ -28,12 +28,25 @@ extern "C" int ble_hs_pvcy_set_resolve_enabled(int enable);
 
 namespace {
 
-const NimBLEUUID kCxServiceUuid("FFF0");
-const NimBLEUUID kCxNotifyUuid("FFF1");
-const NimBLEUUID kCxWriteUuid("FFF2");
+struct AdapterProfile {
+    obd::Adapter adapter;
+    NimBLEUUID service;
+    NimBLEUUID notify;
+    NimBLEUUID write;
+};
 
-bool stringEquals(const std::string& lhs, const char* rhs) {
-    return rhs != nullptr && lhs == rhs;
+const AdapterProfile kProfiles[] = {
+    {obd::Adapter::Cx, NimBLEUUID("FFF0"), NimBLEUUID("FFF1"), NimBLEUUID("FFF2")},
+    {obd::Adapter::FdPlus, NimBLEUUID("18F0"), NimBLEUUID("2AF0"), NimBLEUUID("2AF1")},
+};
+const NimBLEUUID kNotifyCccd("2902");
+
+bool hasNotifyCccd(NimBLERemoteCharacteristic* characteristic) {
+    // NimBLE subscribe() can return true even when the peer has no CCCD.
+    for (auto* descriptor : characteristic->getDescriptors(false)) {
+        if (descriptor->getUUID() == kNotifyCccd) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -48,7 +61,7 @@ void ObdScanCallback::onResult(const NimBLEAdvertisedDevice* device) {
         return;
 
     const std::string name = device->getName();
-    if (!stringEquals(name, obd::DEVICE_NAME_CX)) {
+    if (name.find('\0') != std::string::npos || obd::adapterForName(name.c_str()) == obd::Adapter::Unknown) {
         return;
     }
 
@@ -400,47 +413,76 @@ bool ObdBleClient::deleteBond(const char* address, uint8_t addrType) {
     return deleted;
 }
 
-bool ObdBleClient::discoverServices() {
+ObdBleClient::Discovery ObdBleClient::discoverServices(obd::Adapter expected, obd::WriteModes& modes) {
     serviceDeferredLinkState();
-    if (!pClient_ || !pClient_->isConnected()) {
-        Serial.println("[OBD] discoverServices: not connected");
-        return false;
+    // discoverAttributes() invalidates the previous connection's attribute pointers.
+    clearCharacteristicHandles();
+    if (!pClient_ || !pClient_->isConnected() || linkDownFence_.pending()) {
+        return Discovery::Failed;
     }
 
     syncSecurityStateFromConnInfo();
     connectPending_.store(false, std::memory_order_release);
-    // Force a full GATT attribute refresh before accessing services.
-    // Main's working flow calls discoverAttributes() explicitly — without it,
-    // NimBLE may use stale/missing attribute handles and silently fail.
-    if (!pClient_->discoverAttributes()) {
-        Serial.println("[OBD] discoverAttributes failed (continuing anyway)");
-    }
-
-    NimBLERemoteService* svc = pClient_->getService(kCxServiceUuid);
-    if (!svc) {
-        Serial.println("[OBD] discoverServices: FFF0 service not found");
+    const bool complete = pClient_->discoverAttributes();
+    if (!pClient_->isConnected() || linkDownFence_.pending()) {
         lastBleError_.store(pClient_->getLastError(), std::memory_order_release);
-        return false;
+        return Discovery::Failed;
     }
 
-    pTxChar_ = svc->getCharacteristic(kCxNotifyUuid);
-    pRxChar_ = svc->getCharacteristic(kCxWriteUuid);
-    if (!pTxChar_ || !pRxChar_) {
-        Serial.printf("[OBD] discoverServices: char missing tx=%d rx=%d\n", pTxChar_ != nullptr, pRxChar_ != nullptr);
+    // Single-UUID lookups start more blocking discovery on a miss. Use the refreshed
+    // cache and require exactly one supported service, even on a saved reconnect.
+    const AdapterProfile* profile = nullptr;
+    NimBLERemoteService* service = nullptr;
+    for (auto* candidate : pClient_->getServices(false)) {
+        for (const auto& known : kProfiles) {
+            if (!(candidate->getUUID() == known.service)) continue;
+            if (service || (expected != obd::Adapter::Unknown && expected != known.adapter)) {
+                return Discovery::ProfileMismatch;
+            }
+            profile = &known;
+            service = candidate;
+        }
+    }
+    if (!complete && (!profile || profile->adapter != obd::Adapter::Cx)) {
         lastBleError_.store(pClient_->getLastError(), std::memory_order_release);
-        clearCharacteristicHandles();
-        return false;
+        return Discovery::Failed;
     }
+    if (!profile) return Discovery::ProfileMismatch;
 
-    if (!pTxChar_->canNotify() || !(pRxChar_->canWrite() || pRxChar_->canWriteNoResponse())) {
-        Serial.printf("[OBD] discoverServices: capability mismatch notify=%d write=%d writeNR=%d\n",
-                      pTxChar_->canNotify(), pRxChar_->canWrite(), pRxChar_->canWriteNoResponse());
-        lastBleError_.store(pClient_->getLastError(), std::memory_order_release);
-        clearCharacteristicHandles();
-        return false;
+    NimBLERemoteCharacteristic* notify = nullptr;
+    NimBLERemoteCharacteristic* write = nullptr;
+    for (auto* characteristic : service->getCharacteristics(false)) {
+        if (characteristic->getUUID() == profile->notify) {
+            if (notify) return Discovery::ProfileMismatch;
+            notify = characteristic;
+        } else if (characteristic->getUUID() == profile->write) {
+            if (write) return Discovery::ProfileMismatch;
+            write = characteristic;
+        }
     }
+    // An unrelated descriptor can interrupt the full refresh. Preserve targeted
+    // CX discovery only inside a freshly identified CX service.
+    if (!complete) {
+        if (!notify) notify = service->getCharacteristic(profile->notify);
+        if (!write) write = service->getCharacteristic(profile->write);
+        if (!notify || !write || !notify->getDescriptor(kNotifyCccd)) {
+            lastBleError_.store(pClient_->getLastError(), std::memory_order_release);
+            return Discovery::Failed;
+        }
+    }
+    if (!notify || !notify->canNotify() || !hasNotifyCccd(notify) || !write ||
+        !(write->canWrite() || write->canWriteNoResponse())) {
+        return Discovery::ProfileMismatch;
+    }
+    if (!pClient_->isConnected() || linkDownFence_.pending()) return Discovery::Failed;
 
-    return !linkDownFence_.pending();
+    modes = obd::WriteModes::Both;
+    if (!write->canWrite()) modes = obd::WriteModes::WithoutResponse;
+    if (!write->canWriteNoResponse()) modes = obd::WriteModes::WithResponse;
+    pTxChar_ = notify;
+    pRxChar_ = write;
+    lastBleError_.store(0, std::memory_order_release);
+    return Discovery::Ready;
 }
 
 bool ObdBleClient::writeCommand(const char* cmd, bool withResponse) {
@@ -466,16 +508,13 @@ bool ObdBleClient::subscribeNotify(void (*callback)(const uint8_t* data, size_t 
     }
     syncSecurityStateFromConnInfo();
 
-    // Main's working flow: simple subscribe(true, callback) — two args,
-    // defaults to CCCD write-no-response.  The DA14531 rejects
-    // write-with-response for CCCD, and trying it first can leave the GATT
-    // state machine confused, so match main exactly.
+    // Keep the acknowledged CCCD write used by both adapters.
     const bool ok = txChar->subscribe(
         true, [callback](NimBLERemoteCharacteristic* /*chr*/, uint8_t* data, size_t length, bool /*isNotify*/) {
             if (callback && data && length > 0) {
                 callback(data, length);
             }
-        });
+        }, true);
     const bool linkStayedUp = !linkDownFence_.pending();
     const int error = ok && linkStayedUp ? 0 : pClient_->getLastError();
     lastBleError_.store(error, std::memory_order_release);

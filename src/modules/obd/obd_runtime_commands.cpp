@@ -100,7 +100,8 @@ bool ObdRuntimeModule::retryActiveCommand(uint32_t nowMs) {
 }
 
 bool ObdRuntimeModule::retryActiveCommandWithAlternateWriteMode(uint32_t nowMs) {
-    if (!activeCommand_.active || activeCommand_.retriesRemaining == 0 || activeCommand_.alternateWriteModeTried) {
+    if (writeModes_ != obd::WriteModes::Both || !activeCommand_.active ||
+        activeCommand_.retriesRemaining == 0 || activeCommand_.alternateWriteModeTried) {
         return false;
     }
 
@@ -232,6 +233,8 @@ const char* obdFailureReasonName(ObdFailureReason reason) {
         return "CONNECT_TIMEOUT";
     case ObdFailureReason::DISCOVERY:
         return "DISCOVERY";
+    case ObdFailureReason::PROFILE_MISMATCH:
+        return "PROFILE_MISMATCH";
     case ObdFailureReason::SUBSCRIBE:
         return "SUBSCRIBE";
     case ObdFailureReason::INIT_TIMEOUT:
@@ -326,6 +329,7 @@ bool ObdRuntimeModule::shouldDisconnectAfterPollingError(ObdFailureReason reason
     case ObdFailureReason::CONNECT_START:
     case ObdFailureReason::CONNECT_TIMEOUT:
     case ObdFailureReason::DISCOVERY:
+    case ObdFailureReason::PROFILE_MISMATCH:
     case ObdFailureReason::SUBSCRIBE:
     case ObdFailureReason::INIT_TIMEOUT:
     case ObdFailureReason::INIT_RESPONSE:

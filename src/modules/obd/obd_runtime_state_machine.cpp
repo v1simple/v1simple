@@ -66,6 +66,7 @@ void ObdRuntimeModule::clearManualScanState() {
     manualCandidateValid_ = false;
     manualCandidateAddress_[0] = '\0';
     manualCandidateAddrType_ = 0;
+    manualCandidateAdapter_ = obd::Adapter::Unknown;
     clearConnectTarget();
 }
 
@@ -260,11 +261,15 @@ void ObdRuntimeModule::updatePolling(uint32_t nowMs) {
                 return;
             }
         } else if (nowMs - activeCommand_.sentMs >= activeCommand_.timeoutMs) {
-            // CX sends "SEARCHING..." while probing OBD protocols (up to ~10s).
+            // Both adapters send "SEARCHING..." while probing OBD protocols (up to ~10s).
             // Extend timeout so we don't retry mid-search and collide.
             if (activeCommand_.kind == ObdCommandKind::SPEED && bleBufLen_ >= 9 &&
                 ObdStringUtils::stringContainsCI(bleBuf_, "SEARCHING") &&
                 (nowMs - activeCommand_.sentMs) < obd::SEARCH_EXTENDED_TIMEOUT_MS) {
+                return;
+            }
+            if (activeCommand_.kind == ObdCommandKind::SPEED && bleBufLen_ == 0 &&
+                writeModes_ != obd::WriteModes::Both && retryActiveCommand(nowMs)) {
                 return;
             }
             if (activeCommand_.kind == ObdCommandKind::SPEED && bleBufLen_ == 0 &&

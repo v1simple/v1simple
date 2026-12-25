@@ -6,6 +6,7 @@ GitHub Releases retain the complete commit history.
 ## Unreleased
 
 - Tap a live alert to mute or unmute it while a phone app is connected.
+- Leave the profile unchanged on a triple-tap while a phone app is connected.
 - Discard a spoken alert that has not started when its alert clears.
 - Save recent settings changes on power-off and when entering or leaving
   Maintenance, even if the SD card is still busy.

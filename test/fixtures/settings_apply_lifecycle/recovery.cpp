@@ -697,6 +697,64 @@ void test_connected_slot_queue_presents_only_after_acceptance_before_summary_per
     TEST_ASSERT_FALSE(outer.lastFlush);
 }
 
+void setPhone(bool connected) {
+    ble.setProxyConnected(connected);
+    ble.activeProxyPhoneSession = connected;
+}
+
+void assertTripleTapChangedNothing(OperationFixture& outer) {
+    TEST_ASSERT_EQUAL_INT(0, settings.setActiveSlotCalls);
+    TEST_ASSERT_EQUAL_INT(-1, outer.presentedSlot);
+    TEST_ASSERT_FALSE(module.isActive());
+    TEST_ASSERT_EQUAL_UINT(0, ble.writeUserBytesCalls);
+    TEST_ASSERT_EQUAL_UINT(0, ble.setVolumeCalls);
+}
+
+void test_triple_tap_is_refused_while_phone_is_connected() {
+    OperationFixture outer;
+    TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, outer.settingsOperations_.begin());
+    configureProfile();
+    stageSnapshot(outer.captured);
+    setPhone(true);
+    TEST_ASSERT_FALSE(outer.coordinator.beginSlotApply(0));
+    outer.tick(100);
+    (void)outer.coordinator.onStableConnection();
+    outer.tick(101);
+    TEST_ASSERT_FALSE(outer.settingsOperations_.snapshot().available);
+    TEST_ASSERT_EQUAL_UINT(0, ble.settingsRecaptureCalls);
+    assertTripleTapChangedNothing(outer);
+
+    setPhone(false); // The control works again as soon as the phone leaves.
+    TEST_ASSERT_TRUE(outer.coordinator.beginSlotApply(0));
+    outer.tick(200);
+    (void)outer.coordinator.onStableConnection();
+    outer.tick(201);
+    TEST_ASSERT_EQUAL_INT(1, settings.setActiveSlotCalls);
+    TEST_ASSERT_EQUAL_INT(0, outer.presentedSlot);
+}
+
+void test_phone_arriving_before_slot_change_ends_triple_tap() {
+    for (bool readStarted : {false, true}) {
+        setUp();
+        OperationFixture outer;
+        TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, outer.settingsOperations_.begin());
+        configureProfile();
+        stageSnapshot(outer.captured);
+        TEST_ASSERT_TRUE(outer.coordinator.beginSlotApply(0));
+        if (readStarted) {
+            outer.tick(100);
+            (void)outer.coordinator.onStableConnection();
+        }
+        const auto reads = ble.settingsRecaptureCalls;
+        setPhone(true);
+        outer.tick(101);
+        TEST_ASSERT_EQUAL_INT(Store::State::Failed, outer.settingsOperations_.snapshot().state);
+        TEST_ASSERT_EQUAL_INT(Store::Reason::CompanionOwnsDetector, outer.settingsOperations_.snapshot().reason);
+        TEST_ASSERT_EQUAL_UINT(reads, ble.settingsRecaptureCalls);
+        assertTripleTapChangedNothing(outer);
+    }
+}
+
 void test_failed_preapply_snapshot_never_queues_or_presents() {
     OperationFixture outer;
     TEST_ASSERT_EQUAL_INT(Store::LoadStatus::Ready, outer.settingsOperations_.begin());
@@ -905,6 +963,8 @@ int main() {
     RUN_TEST(test_capture_persists_partial_observations_without_borrowing_defaults);
     RUN_TEST(test_capture_interrupted_by_reboot_has_no_result_boot);
     RUN_TEST(test_connected_slot_queue_presents_only_after_acceptance_before_summary_persist);
+    RUN_TEST(test_triple_tap_is_refused_while_phone_is_connected);
+    RUN_TEST(test_phone_arriving_before_slot_change_ends_triple_tap);
     RUN_TEST(test_failed_preapply_snapshot_never_queues_or_presents);
     RUN_TEST(test_session_change_restarts_capture_and_discards_old_completion);
     RUN_TEST(test_factory_not_yet_retains_fifty_millisecond_retry_pacing);

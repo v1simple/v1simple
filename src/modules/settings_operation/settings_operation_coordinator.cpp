@@ -39,7 +39,12 @@ bool SettingsOperationCoordinator::acknowledgePendingMaintenanceReturn() {
     return settingsOperations_.acknowledgeReturnToMaintenance();
 }
 
+bool SettingsOperationCoordinator::phoneConnected() const {
+    return ble_.isProxyClientConnected() || ble_.hasActiveProxyPhoneSession();
+}
+
 bool SettingsOperationCoordinator::beginSlotApply(int newSlot) {
+    if (phoneConnected()) return false;
     if (autoPush_.isActive() || settingsOperations_.requiresExclusiveDetectorAdmission()) return false;
     String address;
     if (!effects_.readConnectedAddress(address, effects_.context)) return false;
@@ -185,6 +190,16 @@ void SettingsOperationCoordinator::serviceOperation(uint32_t nowMs) {
             settingsOperationNextActionMs_ = nowMs + 50u;
             persistFactoryResetSend(initial);
         }
+        return;
+    }
+
+    // The phone app owns profile changes. A phone that connects after the
+    // triple-tap ends it before the slot changes.
+    if (initial.source == V1SettingsOperationStore::Source::TripleTap &&
+        (initial.state == V1SettingsOperationStore::State::WaitingForDetector ||
+         initial.state == V1SettingsOperationStore::State::Preparing) && phoneConnected()) {
+        (void)settingsOperations_.finish(V1SettingsOperationStore::State::Failed,
+            V1SettingsOperationStore::Reason::CompanionOwnsDetector);
         return;
     }
 

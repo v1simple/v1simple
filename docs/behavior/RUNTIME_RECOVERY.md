@@ -133,8 +133,9 @@ The OBD adapter list has its own readiness check for rename and forget.
 ## Shutdown
 
 Drive waits for the detector writer, drains events, saves settings, stops
-deferred backups and flushes pending snapshots. A busy detector writer
-at timeout prevents final saves and the clean marker. A failed save leaves
-the journal open. A failed boot marker records `UNKNOWN`.
+deferred backups and flushes pending snapshots. If a writer is still busy at
+timeout, settings are saved to internal flash and their SD backup resumes on
+the next boot. Other SD writes and the clean marker are withheld. A failed
+save leaves the journal open. A failed boot marker records `UNKNOWN`.
 
 [Shutdown and slider tests](../../scripts/test_drive_runtime_policies.py) · [Apply and reset](../../scripts/test_settings_apply_lifecycle.py)

@@ -35,6 +35,7 @@ class SettingsOperationCoordinator {
     bool acknowledgePendingMaintenanceReturn();
 
   private:
+    bool phoneConnected() const;
     void serviceOperation(uint32_t nowMs);
     void serviceProfileCapture(uint32_t nowMs);
     void queueSettingsApply(const V1SettingsOperationStore::Snapshot& operation,

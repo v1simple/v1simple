@@ -621,6 +621,26 @@ void test_raw_idle_reports_reach_connected_profile_admission_without_early_feedb
     r.assertNoTransfer();
 }
 
+void test_raw_triple_tap_with_phone_connected_changes_nothing() {
+    for (bool autoPush : {false, true}) {
+        for (bool sessionOnly : {false, true}) { // Session starts before the link flag settles.
+            DriveRuntime r(true);
+            r.loop(250);
+            r.settings.mutableSettings().autoPushEnabled = autoPush;
+            if (sessionOnly) r.ble.activeProxyPhoneSession = true;
+            else r.ble.setProxyConnected(true);
+            r.loop(500); // Settle the phone label before watching the panel.
+            const int shown = r.display.ut_elementCaches().profile.lastSlot;
+            cycleProfileWithRawReleases(r, 1000, 0x38);
+            TEST_ASSERT_EQUAL_INT(0, r.settingsOperationCoordinator_.starts);
+            TEST_ASSERT_EQUAL_INT(0, r.settings.setActiveSlotCalls);
+            TEST_ASSERT_EQUAL_INT(0, r.settings.get().activeSlot);
+            TEST_ASSERT_EQUAL_INT(shown, r.display.ut_elementCaches().profile.lastSlot);
+            r.assertNoTransfer();
+        }
+    }
+}
+
 void test_profile_feedback_cannot_repaint_parked_or_transition_screen() {
     DriveRuntime r(true);
     r.loop(250);
@@ -660,5 +680,6 @@ int main() {
     RUN_TEST(test_raw_idle_reports_do_not_bypass_rejected_profile_persistence);
     RUN_TEST(test_raw_idle_reports_keep_persisted_alp_owner_during_profile_cycle);
     RUN_TEST(test_raw_idle_reports_reach_connected_profile_admission_without_early_feedback);
+    RUN_TEST(test_raw_triple_tap_with_phone_connected_changes_nothing);
     return UNITY_END();
 }

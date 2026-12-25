@@ -1031,6 +1031,8 @@ SettingsOperationCoordinator::SnapshotPersistResult DriveRuntime::persistDetecto
 
 bool DriveRuntime::beginTripleTapProfileCycle(int newSlot) {
     if (newSlot < 0 || newSlot > 2) return false;
+    // The phone app owns profile changes while it is connected.
+    if (ble_.isProxyClientConnected() || ble_.hasActiveProxyPhoneSession()) return false;
     const V1Settings& current = settings_.get();
     if (!ble_.isConnected() || !current.autoPushEnabled) {
         if (!settings_.setActiveSlot(newSlot,

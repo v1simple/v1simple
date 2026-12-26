@@ -18,12 +18,16 @@ GitHub Releases retain the complete commit history.
   the bogey count after a priority laser warning when count announcements are on.
 - Save recent settings changes to internal flash on restart and power-off,
   even if the SD card is busy. Resume a deferred SD backup on the next boot.
+- Wait for pending web saves on Maintenance Exit and report unconfirmed saves.
 - Keep the original SD settings backup recoverable through boots without the
   card after an erase. Merge new Bluetooth pairings with the card’s saved
   pairings when it returns.
+- Verify the power latch during shutdown and preserve low-battery protection
+  across restarts.
 - Use the detector’s Bluetooth name when the proxy advertising name is automatic.
 - Show the operating mode and Auto-Push status only after reading the settings
   from the device.
+- Remove the inactive proxy timeout from OBD settings.
 - Validate Maintenance request destinations before the web framework handles them.
 - Run JBV1 bench checks against a known release image and record the exact
   firmware that passed CI in the standard release package.

@@ -233,14 +233,16 @@
             <div class="surface-note copy-muted space-y-1 text-sm">
                 <p>
                     These settings apply after exiting maintenance and returning to normal
-                    operation. A saved adapter reconnects automatically. After restoring power
-                    to the adapter, allow the configured OBD Retry Interval.
+                    operation. A saved adapter reconnects automatically when it is reachable
+                    and Bluetooth setup succeeds. Restore adapter power and allow the configured
+                    OBD Retry Interval. If it still cannot connect, try pairing again.
                 </p>
                 <p>
                     To pair, power only the adapter you want to use. Enable OBD and return to Drive.
                     Wait for the display to go idle, then hold BOOT for at least 10 seconds and release.
-                    The OBD badge on the normal display shows the Bluetooth link. Check Saved OBD
-                    Devices in Maintenance to confirm the adapter was saved.
+                    V1 Simple looks for the FD+ Bluetooth LE advertisement, such as vLinker FD-IOS.
+                    The OBD badge on the normal display shows the Bluetooth link. Check Saved
+                    OBD Devices in Maintenance to confirm the adapter was saved.
                 </p>
             </div>
 

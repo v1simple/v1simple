@@ -30,7 +30,7 @@ A live alert closes the sliders. If the OBD badge says **USE IDLE**, wait for li
 1. Hold **BOOT** for 4 seconds and release.
 2. Join **V1-Simple** with password **setupv1simple** or use your saved credentials. Stay connected even without internet.
 3. Open the address on the display, usually [192.168.35.5](http://192.168.35.5). Change the default password in **Settings**.
-4. Choose **Exit** or hold **BOOT** for 4 seconds and release. Drive resumes with fresh detector data.
+4. Choose **Exit** or hold **BOOT** for 4 seconds and release. Drive resumes with fresh detector data. If the browser asks you to review a save or unsaved changes, review them before choosing **Exit** again.
 
 [Install and recover](docs/INSTALLATION.md) · [Back up profiles](docs/USB_PROFILES.md) · [How it works](docs/behavior/README.md) · [Build and test](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md) · [Get help](CONTRIBUTING.md)
 

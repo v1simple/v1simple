@@ -57,7 +57,8 @@ This edition disables software shutdown. On the supported layout it writes the b
 ## OBD vehicle speed
 
 Use an OBDLink CX or vLinker FD+ with a vehicle that supplies standard OBD-II
-speed. Choosing OBD disables the phone proxy.
+speed. V1Simple looks for the FD+ Bluetooth LE advertisement, which can appear
+as `vLinker FD-IOS`. Choosing OBD disables the phone proxy.
 
 1. In Maintenance, select **OBD** on the Dashboard and save. Power only the
    adapter you intend to pair.
@@ -68,5 +69,6 @@ speed. Choosing OBD disables the phone proxy.
    **Saved OBD Devices** in Maintenance to confirm the adapter was saved.
 
 If a saved adapter loses power, turn it back on and allow the configured
-**OBD Retry Interval** for reconnection. With GPS enabled, the displayed speed
-can also come from GPS.
+**OBD Retry Interval** for reconnection. If it still cannot connect, try
+pairing it again from an idle Drive display. With GPS enabled, the displayed
+speed can also come from GPS.

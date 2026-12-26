@@ -130,8 +130,10 @@ the next drop below 30 mph can reduce volume again.
 Save sends edited settings only. An incomplete response keeps the draft.
 **Retry settings** reads current values without repeating a write.
 If a save or deletion loses its reply, read the current state before trying again.
-**Exit** waits for pending web changes. If the reboot request cannot save
-settings to internal flash, Maintenance stays open and shows the error.
+**Exit** waits for pending web saves. Maintenance stays open if a save cannot
+be confirmed or you cancel the unsaved-changes prompt. If the reboot request
+cannot save settings to internal flash, it reports the error and leaves
+Maintenance open.
 
 | Page | How to recover |
 | --- | --- |

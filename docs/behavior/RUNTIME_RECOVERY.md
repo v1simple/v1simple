@@ -106,7 +106,10 @@ it returns. Newer pairings win if the table is full.
 After both Bluetooth links drop, V1Simple waits for the detector to reconnect
 and settle before retrying the saved OBD adapter. The first automatic attempt
 at startup allows up to 12 seconds for the link. Manual pairing and later
-attempts use the regular five-second connection timeout.
+attempts use the regular five-second connection timeout. A saved adapter
+that is off or unreachable keeps retrying on the configured interval.
+Repeated BLE service discovery or subscription failures can stop automatic
+retry. V1Simple requests vehicle speed with OBD-II Mode 01 PID 0D.
 [Connection policy](../../src/modules/obd/obd_scan_policy.h) · [OBD tests](../../test/test_obd_runtime)
 
 [Volume Fade](../../src/modules/volume_fade/volume_fade_module.cpp) and
@@ -127,6 +130,8 @@ the next drop below 30 mph can reduce volume again.
 Save sends edited settings only. An incomplete response keeps the draft.
 **Retry settings** reads current values without repeating a write.
 If a save or deletion loses its reply, read the current state before trying again.
+**Exit** waits for pending web changes. If the reboot request cannot save
+settings to internal flash, Maintenance stays open and shows the error.
 
 | Page | How to recover |
 | --- | --- |

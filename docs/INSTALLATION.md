@@ -22,9 +22,16 @@ The [web installer](https://www.v1simple.com/) installs standard firmware with a
 | Choice | What changes |
 | --- | --- |
 | **Update and preserve data** | Writes the app and web interface at `0x20000`. Keeps settings, profiles, audio, bootloader and partition table. Requires the supported standard layout. |
-| **Erase and fresh install** | Writes from zero. **Clears internal settings, networks and profiles even with Erase device off.** |
+| **Erase and fresh install** | Writes from zero. **Clears internal settings, networks, profiles and Bluetooth pairings even with Erase device off.** |
 
-Both keep SD contents. A valid SD backup can restore settings at boot. Boot also migrates [profiles and slots](USB_PROFILES.md#upgrading-existing-device-data) and restores missing stock Ku/Photo audio.
+Both keep SD contents. After an erase, boot with the original SD card to recover
+its valid settings backup. If the unit already started without the card, power
+off, reinsert the card and start again before changing settings or profiles.
+Settings or profile changes you save without the card take priority over the
+card’s settings backup.
+New Bluetooth pairings merge with saved pairings when the card returns.
+Boot also migrates [profiles and slots](USB_PROFILES.md#upgrading-existing-device-data)
+and restores missing stock Ku/Photo audio.
 
 ### Interrupted update
 
@@ -46,3 +53,20 @@ Check out the release tag, install the [build tools](DEVELOPMENT.md#build-from-s
 ```
 
 This edition disables software shutdown. On the supported layout it writes the bootloader, partition table and app, preserving settings, profiles, audio and SD. **`--all` overwrites LittleFS. `--reset` erases flash.**
+
+## OBD vehicle speed
+
+Use an OBDLink CX or vLinker FD+ with a vehicle that supplies standard OBD-II
+speed. Choosing OBD disables the phone proxy.
+
+1. In Maintenance, select **OBD** on the Dashboard and save. Power only the
+   adapter you intend to pair.
+2. Choose **Exit**, wait for an idle Drive display, then hold **BOOT** for at
+   least 10 seconds and release. If the badge says **USE IDLE**, wait for live
+   and retained alerts to clear and try again.
+3. The OBD badge on the normal Drive display shows the Bluetooth link. Check
+   **Saved OBD Devices** in Maintenance to confirm the adapter was saved.
+
+If a saved adapter loses power, turn it back on and allow the configured
+**OBD Retry Interval** for reconnection. With GPS enabled, the displayed speed
+can also come from GPS.

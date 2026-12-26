@@ -3,18 +3,30 @@
 This is the short version of changes users and integrators may notice. Git and
 GitHub Releases retain the complete commit history.
 
-## Unreleased
+## v2.5.3
 
-- Tap a live alert to mute or unmute it while a phone app is connected.
-- Leave the profile unchanged on a triple-tap while a phone app is connected.
-- Discard a spoken alert that has not started when its alert clears.
-- Save recent settings changes on power-off and when entering or leaving
-  Maintenance, even if the SD card is still busy.
+- Use a vLinker FD+ or OBDLink CX for vehicle speed. A saved adapter keeps
+  retrying at the configured interval while it is powered off and can reconnect
+  after the detector returns. The first automatic connection attempt at startup
+  allows up to 12 seconds.
 - Keep a driver’s volume adjustment when speed readings drop out and return.
-- Retry the saved OBD adapter after the detector reconnects. The first automatic
-  connection attempt at startup allows up to 12 seconds.
+  Read the detector’s saved volume before restoring it and avoid duplicate
+  restore commands.
+- Tap a live V1 alert to mute or unmute it while a phone app is connected.
+  A triple-tap leaves the profile unchanged while the app is connected.
+- Discard a spoken alert that has not started when its alert clears. Announce
+  the bogey count after a priority laser warning when count announcements are on.
+- Save recent settings changes to internal flash on restart and power-off,
+  even if the SD card is busy. Resume a deferred SD backup on the next boot.
+- Keep the original SD settings backup recoverable through boots without the
+  card after an erase. Merge new Bluetooth pairings with the card’s saved
+  pairings when it returns.
+- Use the detector’s Bluetooth name when the proxy advertising name is automatic.
 - Show the operating mode and Auto-Push status only after reading the settings
   from the device.
+- Validate Maintenance request destinations before the web framework handles them.
+- Run JBV1 bench checks against a known release image and record the exact
+  firmware that passed CI in the standard release package.
 
 ## v2.5.2
 

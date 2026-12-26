@@ -76,23 +76,35 @@ Push the reviewed commit with `git push origin HEAD:release-candidate`. CI prepa
 
 ### Local package
 
-Use a clean checkout without untracked or ignored source inputs. On the [supported Ubuntu image](../config/host_tools.json), `./scripts/bootstrap_linux_validation.sh release` installs the release tools and frontend dependencies. For manual setup, install the release packages in your active Python environment and the interface dependencies with npm.
+Use a clean checkout without untracked or ignored source inputs. On the
+[supported Ubuntu image](../config/host_tools.json), run
+`./scripts/bootstrap_linux_validation.sh ci` to install the full gate’s tools
+and frontend dependencies.
+
+Run `python3 scripts/prepare_release.py --prepare` and set `release_version` to
+the numeric version shown as `selected`. Use a new or empty output directory.
 
 ```sh
-python3 scripts/host_tools.py packages release | xargs python3 -m pip install
-(cd interface && npm ci)
-```
-
-Run `python3 scripts/prepare_release.py --prepare` and set `release_version` to `selected` without the leading `v`. Use a new or empty output directory.
-
-```sh
-V1_RELEASE_VERSION="${release_version:?Set release_version first}" ./scripts/build_production_artifacts.sh
+PIO_ENV=waveshare-349 V1_CANDIDATE_VERSION="${release_version:?Set release_version first}" ./scripts/ci-test.sh
 release_sha="$(git rev-parse HEAD)"
-python3 scripts/package_release_artifacts.py --version "v${release_version}" \
+python3 scripts/package_release_artifacts.py --env waveshare-349 \
+  --version "v${release_version}" --qualification \
+  --firmware-gate .artifacts/firmware-gate.json \
   --release-dir "../v1simple-release-v${release_version}-${release_sha}"
 ```
 
-For car-install, build with `PIO_ENV=esp32-s3-car-install`, package with `--env esp32-s3-car-install` and use a separate `-car` destination. [Corresponding source](ARDUINO_ESP32_REBUILD.md) · [JBV1 release check](behavior/UNATTENDED_BENCH.md#jbv1-release-check)
+Package the build produced by the gate. The package records the commit and
+attachment hashes in `qualification.json` and binds the app image to the
+successful gate in `firmware-gate.json`.
+
+For a standalone production package, use
+`./scripts/bootstrap_linux_validation.sh release` on Ubuntu or install the
+release packages with `python3 scripts/host_tools.py packages release | xargs python3 -m pip install`
+and run `npm ci` in `interface/`. Run `./scripts/build_production_artifacts.sh`
+with `V1_RELEASE_VERSION` set to the selected number and package with
+`--version`, `--env` and `--release-dir`. For car-install, use
+`esp32-s3-car-install` as both the build’s `PIO_ENV` and the package’s `--env`,
+with a separate `-car` destination. [Corresponding source](ARDUINO_ESP32_REBUILD.md) · [JBV1 release check](behavior/UNATTENDED_BENCH.md#jbv1-release-check)
 
 ## Release recovery
 

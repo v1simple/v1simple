@@ -95,7 +95,7 @@
       <p class="note">Phone proxy and OBD are alternative operating modes. They do not run together. Optional GPS is configured separately in GPS; live GPS acquisition begins after leaving maintenance.</p>
       <details>
         <summary>Opening maintenance for the first time</summary>
-        <p>After installing, press RESET. Hold BOOT for four seconds, then release to restart into maintenance. Join the V1-Simple WiFi network with password setupv1simple and open http://192.168.35.5 in your browser. Use your saved or SD-restored WiFi details if they differ. Stay connected if your phone reports no internet.</p>
+        <p>After installing, press RESET. Hold BOOT for four seconds, then release to restart into maintenance. Join the V1-Simple WiFi network with password setupv1simple or use your saved WiFi details. Open the address on the display, usually http://192.168.35.5. Stay connected if your phone reports no internet.</p>
         <p>Change the default WiFi password in Settings. The maintenance interface is available only during a maintenance session.</p>
       </details>
       <div class="footer" data-enhanced hidden><span class="muted">No setting has been saved by this guide.</span><button class="primary" type="button" data-go="1">Learn the display →</button></div>
@@ -127,12 +127,12 @@
 
       <h3>Controls on the actual device</h3>
       <dl class="controls">
-        <dt>One screen tap</dt><dd>During an active V1 alert, requests mute or unmute. The alert stays visible. This is not an ALP-only mute control.</dd>
-        <dt>Three screen taps</dt><dd>With no live V1 or ALP alert, tap three times quickly to cycle slots. If the detector is disconnected or Auto-Push is off, only the local slot changes. Check the result in Profiles or Auto-Push.</dd>
+        <dt>One screen tap</dt><dd>During a live V1 alert, requests mute or unmute, even while a phone app is connected. The alert stays visible.</dd>
+        <dt>Three screen taps</dt><dd>With no live V1 or ALP alert and no phone app connected, tap three times quickly to cycle slots. If the detector is disconnected or Auto-Push is off, only the local slot changes. Check the result in Profiles or Auto-Push.</dd>
         <dt>Hold BOOT for 0.3 to under 4 seconds, then release</dt><dd>Opens the brightness and voice-volume sliders. Pause for a second, then repeat to save and close. A live alert closes the sliders.</dd>
         <dt>Two short BOOT presses</dt><dd>Hold each for at least 0.3 seconds and release less than 0.6 seconds apart to toggle stealth. Stealth shows speed while connected and idle. “-- MPH” means speed is unavailable. Alerts still take the display.</dd>
         <dt>Hold BOOT for 4 to under 10 seconds, then release</dt><dd>Restarts into maintenance, even during an alert. V1Simple stops alerts until Drive returns.</dd>
-        <dt>Hold BOOT for 10 seconds or longer, then release</dt><dd>Requests OBD pairing. First enable OBD in Maintenance, return to Drive and wait for an idle display. Check the OBD badge for the result.</dd>
+        <dt>Hold BOOT for 10 seconds or longer, then release</dt><dd>Requests OBD pairing with an OBDLink CX or vLinker FD+. First enable OBD in Maintenance, return to Drive and wait for an idle display. The OBD badge on the normal display shows the Bluetooth link.</dd>
       </dl>
       <div class="footer" data-enhanced hidden><button type="button" data-go="0">← Setup</button><button class="primary" type="button" data-go="2">Check the real device →</button></div>
     </section>

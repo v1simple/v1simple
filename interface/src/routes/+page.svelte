@@ -69,7 +69,7 @@
         {
             id: 'proxy',
             label: 'Proxy / App',
-            detail: 'The phone app manages muting. V1 Simple relays raw V1 data. OBD is off, and local V1 writes stop while the app is connected.'
+            detail: 'V1 Simple relays raw V1 data to the phone app. The app manages automatic mute and volume. You can still tap a live V1 alert to mute or unmute it. OBD is off.'
         }
     ];
 

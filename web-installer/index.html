@@ -822,10 +822,10 @@
             <section class="install-option install-option-destructive" aria-labelledby="fresh-title">
               <h3 id="fresh-title">Fresh install — erase and rebuild</h3>
               <p><strong>New board?</strong> Install V1Simple here.</p>
-              <p class="choice-warning"><strong>Erases saved settings, Wi-Fi networks, and internal profiles.</strong> This is destructive even if ESP Web Tools’ optional erase box is off.</p>
+              <p class="choice-warning"><strong>Erases internal settings, Wi-Fi networks, profiles and Bluetooth pairings.</strong> This is destructive even if ESP Web Tools’ optional erase box is off.</p>
               <details>
                 <summary>What happens to saved data?</summary>
-                <p>Replaces the bootloader, partition table, firmware, NVS settings, and internal LittleFS data. Physical SD-card contents are not part of this flash operation. A valid SD backup can restore saved settings, including the Wi-Fi name and password, on boot.</p>
+                <p>Replaces the bootloader, partition table, firmware, NVS settings, and internal LittleFS data. Physical SD-card contents are not part of this flash operation. Boot with the original SD card before changing settings or profiles to recover its valid settings backup, including saved Wi-Fi details.</p>
               </details>
               <esp-web-install-button manifest="manifest.json" data-install-mode="destructive">
                 <button slot="activate" type="button" data-goatcounter-click="install-intent-fresh"><span>Erase and fresh install</span><span aria-hidden="true">→</span></button>
@@ -854,7 +854,7 @@
           <li><span class="finish-index">01</span><strong>Restart and connect</strong><p>Press RESET. Turn on your V1 Gen2 with Bluetooth enabled. V1Simple scans and connects automatically.</p></li>
           <li><span class="finish-index">02</span><strong>Open Wi-Fi setup</strong><p>Hold BOOT for about four seconds, then release. The display restarts in maintenance mode for settings.</p></li>
           <li><span class="finish-index">03</span><strong>Join its Wi-Fi</strong><p>Join <b>V1-Simple</b> with password <b>setupv1simple</b>. Use your saved or SD-restored details if either was changed. Stay connected if your phone says “no internet.”</p></li>
-          <li><span class="finish-index">04</span><strong>Choose your settings</strong><p>Open <b>http://192.168.35.5</b> in your browser. Change the default Wi-Fi password, then choose your display and audio settings.</p></li>
+          <li><span class="finish-index">04</span><strong>Choose your settings</strong><p>Open the address on the display, usually <b>http://192.168.35.5</b>, in your browser. Change the default Wi-Fi password, then choose your display and audio settings.</p></li>
           <li><span class="finish-index">05</span><strong>Return to the display</strong><p>Choose <b>Exit</b> at the top of the settings page. V1Simple restarts and reconnects to your detector.</p></li>
         </ol>
       </section>

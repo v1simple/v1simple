@@ -3,7 +3,7 @@
 This is the short version of changes users and integrators may notice. Git and
 GitHub Releases retain the complete commit history.
 
-## v2.5.3
+## v3.0.0
 
 - Use a vLinker FD+ or OBDLink CX for vehicle speed. A saved adapter keeps
   retrying at the configured interval while it is powered off and can reconnect

@@ -311,6 +311,11 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertEqual(read_identity(archive, "2.7.1"), ("2.7.1", "unknown"))
         self.assertEqual(read_identity(self.repo.root, "9.1.0"), ("9.1.0", sha))
 
+    def test_checkout_path_is_relative_in_release_debug_info(self) -> None:
+        self.repo.commit_all("source")
+        env, _ = self.run_build_hook(self.repo.root, "1.2.3")
+        env.AppendUnique.assert_any_call(CCFLAGS=[f"-fdebug-prefix-map={self.repo.root.resolve()}=."])
+
     def test_build_hook_sets_compiler_epoch_and_invalidates_timestamped_core_objects(self) -> None:
         self.repo.commit_all("source")
         commit_time = self.repo.git("show", "-s", "--format=%ct", "HEAD")

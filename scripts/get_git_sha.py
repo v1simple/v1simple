@@ -41,6 +41,10 @@ try:
                 version = exact
 except (OSError, subprocess.CalledProcessError):
     pass
+# The app descriptor includes the ELF digest, including DWARF checkout paths.
+# Keep the revision intact and make debug paths relative to the source root.
+if release_version:
+    env.AppendUnique(CCFLAGS=[f"-fdebug-prefix-map={source}=."])
 if epoch is not None:
     env["ENV"]["SOURCE_DATE_EPOCH"] = epoch
     # GCC expands __DATE__ and __TIME__ in these Arduino core objects.

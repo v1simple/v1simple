@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -50,9 +50,13 @@ export function stageAudioFiles({
             missing.push(file);
             continue;
         }
-        cpSync(sourcePath, join(targetDir, file));
+        const targetPath = join(targetDir, file);
+        cpSync(sourcePath, targetPath);
+        // LittleFS stores the modification time of each staged file and directory.
+        utimesSync(targetPath, 0, 0);
         copied++;
     }
 
+    utimesSync(targetDir, 0, 0);
     return { copied, expected: files.length, missing, sourceDir, targetDir };
 }

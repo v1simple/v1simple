@@ -176,9 +176,17 @@ class PlatformPackageManager:
                     self.assertEqual(sentinel.read_bytes(), b"existing staged audio")
 
     def test_fresh_filesystem_build_prepares_packages_before_real_deployment(self) -> None:
+        source = self.root / "tools/freq_audio/mulaw/test.mul"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"fixture")
+        (self.root / "config/audio_asset_manifest.json").write_text('{"files":["test.mul"]}')
         result, calls = self.run_build("--upload-fs", "--env", "esp32-s3-car-install")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("reserve preserved", result.stdout)
+        audio = self.root / "data/audio"
+        self.assertEqual((audio / "test.mul").read_bytes(), source.read_bytes())
+        for path in (audio, *audio.iterdir()):
+            self.assertEqual(path.stat().st_mtime_ns, 0, path)
         self.assertEqual(calls[0], ["pio", "system", "info", "--json-output"])
         self.assertEqual(calls[1][:2], ["python", "-c"])
         self.assertEqual(calls[2], ["pio", "pkg", "install", "-e", "esp32-s3-car-install"])

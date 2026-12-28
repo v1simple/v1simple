@@ -633,7 +633,14 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
         const size_t packetSize = MIN_HEADER_SIZE + lenField;
         if (lenField == 0 || (alertHeader && !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7))) {
             markAlertStreamDiscontinuous();
-            rxReadPos_++;
+            // A damaged length can itself equal the start marker. Keep it
+            // only if the following byte can be an ESP destination (Dx).
+            // MIN_HEADER_SIZE guarantees that byte is already available.
+            if (alertHeader && lenField == ESP_PACKET_START && (dataBegin[5] & 0xF0) != 0xD0) {
+                rxReadPos_ += 5;
+            } else {
+                ++rxReadPos_;
+            }
             continue;
         }
 

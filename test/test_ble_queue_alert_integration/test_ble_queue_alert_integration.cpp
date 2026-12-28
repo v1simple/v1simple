@@ -515,11 +515,18 @@ void test_bad_alert_length_cannot_delay_the_next_valid_row() {
             } else {
                 good[good.size() - 2] -= 0xD8 - destination;
             }
-            for (uint8_t length : {136, 22, 24, 255}) {
+            // A truncated header can also put a real start at the length byte.
+            setUp();
+            deliver(std::vector<uint8_t>(good.begin(), good.begin() + 4), 1, 1000);
+            deliver(good, 2, 1010);
+            TEST_ASSERT_TRUE(queue.consumeParsedFlag());
+            tearDown();
+            for (unsigned length = 0; length <= 255; ++length) {
+                if (length == good[4]) continue;
                 for (size_t split = 1; split <= good.size(); ++split) {
                     setUp();
                     auto damaged = good;
-                    damaged[4] = length;
+                    damaged[4] = static_cast<uint8_t>(length);
                     deliver(damaged, 1, 1000);
                     TEST_ASSERT_FALSE(queue.consumeParsedFlag());
                     deliver(std::vector<uint8_t>(good.begin(), good.begin() + split), 2, 1010);

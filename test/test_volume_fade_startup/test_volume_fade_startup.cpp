@@ -2058,6 +2058,84 @@ void test_stale_baseline_does_not_acknowledge_pending_restore_control() {
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
 }
+static void reconnectAtLowSpeed(SpeedFadeRuntime& runtime, bool panel) {
+    volume(6, 2, 9500);
+    runtime.step(10000, 60, false);
+    closeSession(2, 11000);
+    openSession(3, 15000);
+    volume(6, 2, 16900);
+    runtime.step(17000, 10, false);
+    runtime.step(17075, 10, false);
+    TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
+
+    // A late starting pair can resemble a button press after zero was confirmed.
+    if (panel) manualDisplayVolume(6, 2, 17150);
+    else temporary(6, 2, 17150);
+    runtime.step(17150, 10, false);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+}
+
+void test_reconnect_rechecks_temporary_zero_on_speed_release() {
+    for (bool panel : {false, true}) {
+        setUp();
+        SpeedFadeRuntime runtime;
+        reconnectAtLowSpeed(runtime, panel);
+        temporary(0, 2, 17225);
+        runtime.step(17225, 10, false);
+        TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+        const int reads = ble.requestAllVolumeCalls;
+        runtime.step(23500, 60, false);
+        TEST_ASSERT_EQUAL_INT(reads + 1, ble.requestAllVolumeCalls);
+        TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    }
+}
+
+void test_reconnect_recheck_preserves_driver_zero_and_changed_pair() {
+    for (uint8_t choice : {0, 3}) {
+        setUp();
+        SpeedFadeRuntime runtime;
+        reconnectAtLowSpeed(runtime, true);
+        manualDisplayVolume(choice, 2, 17225);
+        runtime.step(17225, 10, false);
+        runtime.step(23500, 60, false);
+        runtime.step(24000, 60, false);
+        TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+        TEST_ASSERT_EQUAL_UINT8(choice, parser.getDisplayState().mainVolume);
+    }
+}
+
+void test_reconnect_recheck_yields_to_fresh_choice_during_read() {
+    SpeedFadeRuntime runtime;
+    reconnectAtLowSpeed(runtime, false);
+    temporary(0, 2, 17225);
+    runtime.step(17225, 10, false);
+    ble.requestAllVolumeSendHook = [] { volume(4, 1, mockMillis); };
+    const int reads = ble.requestAllVolumeCalls;
+    runtime.step(23500, 60, false);
+    TEST_ASSERT_EQUAL_INT(reads + 1, ble.requestAllVolumeCalls);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(4, parser.getDisplayState().mainVolume);
+}
+
+void test_reconnect_recheck_requires_a_fresh_reply_from_the_same_session() {
+    SpeedFadeRuntime runtime;
+    reconnectAtLowSpeed(runtime, false);
+    temporary(0, 2, 17225);
+    runtime.step(17225, 10, false);
+    ble.requestAllVolumeSendHook = nullptr;
+    runtime.step(23500, 60, false);
+    runtime.step(23700, 60, false);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    closeSession(4, 23800);
+    openSession(5, 25000);
+    temporary(0, 2, 25100);
+    runtime.step(25200, 60, false);
+    runtime.step(25300, 60, false);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+}
+
 void test_manual_panel_volume_wins_until_next_speed_cycle() {
     SpeedFadeRuntime runtime;
     volume(4, 0, 9500);
@@ -2510,6 +2588,10 @@ int main() {
     RUN_TEST(test_speed_and_fade_reconnect_clear_yields_to_new_driver_pair);
     RUN_TEST(test_same_detector_reconnect_preserves_recovery_control);
     RUN_TEST(test_stale_baseline_does_not_acknowledge_pending_restore_control);
+    RUN_TEST(test_reconnect_rechecks_temporary_zero_on_speed_release);
+    RUN_TEST(test_reconnect_recheck_preserves_driver_zero_and_changed_pair);
+    RUN_TEST(test_reconnect_recheck_yields_to_fresh_choice_during_read);
+    RUN_TEST(test_reconnect_recheck_requires_a_fresh_reply_from_the_same_session);
     RUN_TEST(test_manual_panel_volume_wins_until_next_speed_cycle);
     RUN_TEST(test_manual_pair_on_release_frame_retires_speed_and_fade_together);
     RUN_TEST(test_manual_pair_retires_fade_across_the_complete_restore_lifecycle);

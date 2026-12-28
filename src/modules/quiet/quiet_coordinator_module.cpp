@@ -533,6 +533,10 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
     const auto owner = commandOwnerFor(v.owner);
     const auto session = ble_->sessionGeneration();
     if (v.session != session) {
+        if (v.verifyRelease) {
+            driverChoice();
+            return true;
+        }
         v.session = session;
         v.ingress = 0;
         v.revision = ble_->volumeWriteRevision();
@@ -593,7 +597,19 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
     if (v.phase == Phase::Lower && inFlight && ble_->commandIngressBoundary(owner)) {
         if (sendVolumeResult(v.owner, v.target.main, v.target.muted) == SendResult::IN_FLIGHT) return true;
     }
+    // A startup snapshot can arrive after the detector has echoed our zero.
+    // Yield to the apparent button press immediately. Keep only enough evidence
+    // to check for our temporary zero if it reappears at speed release.
+    const bool checkZero = v.owner == QuietOwner::SpeedVolume && v.phase == Phase::Held &&
+                           v.reduced.main == 0 && profile_.main == NoLimit && main != 0;
+    const Pair reducedPair = v.reduced;
     driverChoice();
+    if (checkZero) {
+        v.verifyRelease = true;
+        v.reduced = reducedPair;
+        v.session = session;
+        v.revision = ble_->volumeWriteRevision();
+    }
     return true;
 }
 
@@ -614,6 +630,15 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
     if (!reply.available || static_cast<int32_t>(reply.ingressSequence - v.ingress) <= 0) {
         if (now - v.at >= 500) v.sent = false;
         return false;
+    }
+    if (v.verifyRelease) {
+        // Only a fresh temporary reduction warrants a write. A saved zero,
+        // a new button choice or a changed muted level belongs to the driver.
+        if (!v.reduced.matches(reply.currentMain, reply.currentMuted) || reply.savedMain == 0) {
+            driverChoice();
+            return false;
+        }
+        v.verifyRelease = false;
     }
     // A knob turn can be reported in the reply itself, or by a panel
     // notification queued behind it. Neither permits a restore over it.

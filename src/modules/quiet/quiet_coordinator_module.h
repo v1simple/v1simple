@@ -158,6 +158,7 @@ class QuietCoordinatorModule {
         uint32_t interval = 0;
         bool sent = false;
         bool laser = false;
+        bool verifyRelease = false;
     } volume_;
     Pair profile_, applying_;
     bool driverVolumeChosen_ = false;

@@ -33,6 +33,19 @@ bool QuietCoordinatorModule::processSpeedVolume(uint32_t now, const SpeedMuteLik
     if (state.volumeEpisodeOpen || state.muteActive) speedEpisode_ = state.volumeEpisode;
     else speedEpisode_.reset();
     if (speedEpisode_ != driverEpisode_) driverEpisode_.reset();
+    auto& v = volume_;
+    if (v.phase == Phase::Idle && v.verifyRelease && (!state.muteActive || newLow)) {
+        const auto& current = parser_->getDisplayState();
+        if (newLow || v.session != ble_->sessionGeneration() || v.revision != ble_->volumeWriteRevision() ||
+            !current.hasVolumeData || !v.reduced.matches(current.mainVolume, current.muteVolume)) {
+            v = {};
+        } else {
+            v.owner = QuietOwner::SpeedVolume;
+            v.phase = Phase::Read;
+            v.target = v.reduced;
+            v.ingress = ble_->latestV1NotificationIngressSequence();
+        }
+    }
     const bool busy = speedActive_ || (volumeBusy() && volume_.owner == QuietOwner::SpeedVolume);
     if (!parser_->getDisplayState().hasVolumeData) return busy;
     const bool apply = state.muteActive && !driverEpisode_;

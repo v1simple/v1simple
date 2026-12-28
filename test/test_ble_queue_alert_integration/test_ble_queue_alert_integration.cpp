@@ -503,6 +503,41 @@ void test_long_characteristic_alert_envelopes_reach_real_parser_and_clear() {
     TEST_ASSERT_EQUAL(DIR_FRONT, priority.direction);
 }
 
+void test_bad_alert_length_cannot_delay_the_next_valid_row() {
+    for (uint8_t destination : {0xD6, 0xD8}) {
+        for (uint8_t origin : {0xE9, 0xEA}) {
+            auto good = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
+            good[1] = destination;
+            good[2] = origin;
+            if (origin == 0xE9) {
+                good.erase(good.end() - 2);
+                good[4] = 7;
+            } else {
+                good[good.size() - 2] -= 0xD8 - destination;
+            }
+            for (uint8_t length : {136, 22, 24, 255}) {
+                for (size_t split = 1; split <= good.size(); ++split) {
+                    setUp();
+                    auto damaged = good;
+                    damaged[4] = length;
+                    deliver(damaged, 1, 1000);
+                    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                    deliver(std::vector<uint8_t>(good.begin(), good.begin() + split), 2, 1010);
+                    if (split < good.size()) {
+                        TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                        deliver(std::vector<uint8_t>(good.begin() + split, good.end()), 3, 1020);
+                    }
+                    TEST_ASSERT_TRUE(queue.consumeParsedFlag());
+                    AlertData priority;
+                    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+                    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+                    tearDown();
+                }
+            }
+        }
+    }
+}
+
 void test_alert_destination_compatibility_keeps_origin_checksum_and_shape_validation() {
     // Valid baseline, then rejected rows must neither replace nor clear it.
     const auto baseline = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
@@ -998,6 +1033,7 @@ void test_short_frame_split_without_gap_remains_valid_for_both_origins() {
 
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_bad_alert_length_cannot_delay_the_next_valid_row);
     RUN_TEST(test_short_frame_gap_rejects_hybrid_and_recovers_after_overflow);
     RUN_TEST(test_short_gap_preserves_complete_frames_and_resyncs_split_headers);
     RUN_TEST(test_short_frame_split_without_gap_remains_valid_for_both_origins);

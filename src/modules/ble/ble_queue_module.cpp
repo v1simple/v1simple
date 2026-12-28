@@ -624,14 +624,19 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
         }
 
         const uint8_t lenField = dataBegin[4];
-        if (lenField == 0) {
+        // A V1 alert row has seven data bytes. An impossible length must not
+        // hold the next notification or consume its end marker as our own.
+        // Indexed long packets already have an independent framing boundary.
+        const bool alertHeader = !dispatchLong && dataBegin[3] == PACKET_ID_ALERT_DATA &&
+            (dataBegin[1] == 0xD6 || dataBegin[1] == 0xD8) &&
+            (dataBegin[2] == 0xE9 || dataBegin[2] == 0xEA);
+        const size_t packetSize = MIN_HEADER_SIZE + lenField;
+        if (lenField == 0 || (alertHeader && !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7))) {
             markAlertStreamDiscontinuous();
             rxReadPos_++;
             continue;
         }
 
-        // The single-byte length bounds a frame to 261 bytes including framing.
-        const size_t packetSize = MIN_HEADER_SIZE + lenField;
         if (nextDiscontinuity < packetSize) {
             markAlertStreamDiscontinuous();
             rxReadPos_ += nextDiscontinuity;

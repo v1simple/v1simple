@@ -155,6 +155,12 @@ void VoicePlaybackCoordinator::servicePendingCancellation() {
 void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& observation,
                                                     const VoiceSettings& settings, uint32_t nowMs) {
     servicePendingCancellation();
+    // A different live target can keep the encounter open after this
+    // announcement becomes obsolete. Never reuse the receipt until the
+    // worker acknowledges cancellation. A first PCM commit wins the race.
+    if (hasPendingPlayback() && !pendingVoiceActionStillCurrent(pendingVoiceAction_, observation)) {
+        (void)voicePlaybackReceipt_.requestCancellation();
+    }
     // A queue drain can clear and reopen an encounter before we see its idle
     // frame. Re-arm voice from the parser's episode boundary, including an
     // identical frequency, without resetting cooldown on ordinary row updates.

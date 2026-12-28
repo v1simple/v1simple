@@ -496,6 +496,41 @@ void test_table_clear_within_session_preserves_display_mute_authority() {
     TEST_ASSERT_EQUAL_UINT(0, attemptedFrequencies.size());
 }
 
+static void checkPendingKaRetirement(bool laser) {
+    VoiceRuntime runtime;
+    playbackState = AudioPlaybackReceipt::State::Pending;
+    runtime.alert(10000, 34700);
+    runtime.present(10000);
+    TEST_ASSERT_NOT_NULL(activeReceipt);
+    TEST_ASSERT_EQUAL_UINT16(34700, attemptedFrequencies.back());
+    auto* prior = activeReceipt;
+    const auto episode = runtime.parser.alertLifetime();
+    if (laser) {
+        runtime.laser(10012);
+        runtime.present(10012);
+        runtime.clear(10025); // Radar table disappears while display laser remains.
+    } else {
+        runtime.alert(10025, 35500);
+    }
+    runtime.present(10025);
+    TEST_ASSERT_EQUAL_UINT32(episode, runtime.parser.alertLifetime());
+    TEST_ASSERT_FALSE(prior->tryStart());
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::CancelRequested, prior->state.load());
+    TEST_ASSERT_EQUAL_UINT(1, attemptedBands.size()); // Worker still owns the receipt.
+
+    prior->state.store(AudioPlaybackReceipt::State::CancelledBeforeStart);
+    playbackState = AudioPlaybackReceipt::State::Started;
+    if (laser) runtime.laser(10040);
+    else runtime.alert(10040, 35500);
+    runtime.present(10040);
+    TEST_ASSERT_EQUAL_UINT(2, attemptedBands.size());
+    TEST_ASSERT_EQUAL(laser ? AlertBand::LASER : AlertBand::KA, attemptedBands.back());
+    if (!laser) TEST_ASSERT_EQUAL_UINT16(35500, attemptedFrequencies.back());
+}
+
+void test_pending_ka_is_retired_when_only_laser_remains() { checkPendingKaRetirement(true); }
+void test_pending_ka_is_retired_when_frequency_is_replaced() { checkPendingKaRetirement(false); }
+
 void test_unstarted_speech_is_discarded_when_its_encounter_ends() {
     enum class End { Clear, Replaced, SessionClosed };
     for (const End end : {End::Clear, End::Replaced, End::SessionClosed}) {
@@ -572,6 +607,8 @@ void test_unmute_preserves_direction_if_next_table_confirms_it() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_pending_ka_is_retired_when_only_laser_remains);
+    RUN_TEST(test_pending_ka_is_retired_when_frequency_is_replaced);
     RUN_TEST(test_unmute_between_rows_does_not_spend_priority_cooldown_on_old_direction);
     RUN_TEST(test_unmute_preserves_direction_if_next_table_confirms_it);
     RUN_TEST(test_completed_radar_and_laser_episodes_never_submit_obsolete_speech);

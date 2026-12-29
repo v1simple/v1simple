@@ -470,7 +470,8 @@ void BleQueueModule::process() {
     const bool previewActive = preview_ && preview_->isRunning();
     const uint32_t generation = sessionGeneration_.load(std::memory_order_acquire);
     const size_t queueDepth = queueHandle_ ? uxQueueMessagesWaiting(queueHandle_) : 0;
-    const bool blockedOnCompleteLong = stageNotifications(generation);
+    const bool blockedOnLong = stageNotifications(generation);
+    const bool blockedOnGap = blockedOnLong && !longRxComplete();
     if (ble_) ble_->processProxyQueue();
 
     bool waitingForShortCompletion = false;
@@ -479,13 +480,14 @@ void BleQueueModule::process() {
         waitingForShortCompletion = parseStagedPackets(generation, budget, previewActive);
     }
 
-    if (blockedOnCompleteLong && longRxComplete() && waitingForShortCompletion) {
-        // The short tail may be queued behind the next long notification.
-        // Abandon only this unfinished frame to break that circular wait;
-        // complete frames and parse-budget exhaustion never take this path.
+    if (blockedOnLong && waitingForShortCompletion && (blockedOnGap || longRxComplete())) {
+        // An older short fragment cannot cross a known loss. A second
+        // indexed packet can also block the tail behind it. Only the
+        // latter is a new drop. If that held packet was just dispatched,
+        // a newer short fragment can still finish normally.
+        if (!blockedOnGap) HealthCounters::recordInputDrop();
         markAlertStreamDiscontinuous();
         clearRxState();
-        HealthCounters::recordInputDrop();
     }
 
     if (rxReadPos_ >= rxBuffer_.size()) {
@@ -499,7 +501,7 @@ void BleQueueModule::process() {
     refreshBackpressureState();
 }
 
-// True only when a completed long frame prevents draining the next notification.
+// True when an indexed notification must wait for the older short stream to drain.
 bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
     BLEDataPacket pkt;
     // A valid notification can arrive exactly at millis rollover.
@@ -536,10 +538,15 @@ bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
             if (longRxComplete()) {
                 return true;
             }
-            bool beginsAfterDiscontinuity = ingressWouldBeDiscontinuous(pkt.ingressSequence) ||
-                                            pendingStreamDiscontinuity_;
+            if (ingressWouldBeDiscontinuous(pkt.ingressSequence)) {
+                // The gap belongs before this chunk, even if the indexed
+                // reply finishes after newer short rows. Leave the chunk
+                // queued until pre-gap bytes have been consumed in order.
+                if (rxReadPos_ < rxBuffer_.size()) return true;
+                markAlertStreamDiscontinuous();
+            }
             acceptIngressSequence(pkt.ingressSequence);
-            const bool acceptedChunk = appendLongRxChunk(pkt, beginsAfterDiscontinuity);
+            const bool acceptedChunk = appendLongRxChunk(pkt, pendingStreamDiscontinuity_);
             pendingStreamDiscontinuity_ = !acceptedChunk;
             (void)xQueueReceive(queueHandle_, &pkt, 0);
             noteReceipt(pkt.tsMs);

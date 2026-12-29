@@ -1070,6 +1070,59 @@ void test_sweep_replies_without_request_boundaries_still_parse() {
     }
 }
 
+void test_gap_seen_by_indexed_packet_cannot_splice_short_alert_fragments() {
+    for (bool checksummed : {false, true}) {
+        setUp();
+        auto prior = makeAlertFrame(1, 1, 34500, 0x22, 0x80);
+        auto next = makeAlertFrame(1, 1, 34755, 0x82, 0x80);
+        if (!checksummed) {
+            for (auto* row : {&prior, &next}) {
+                (*row)[2] = 0xE9;
+                --(*row)[4];
+                row->erase(row->end() - 2);
+            }
+        }
+        // Lose the old tail and new head. Their sums collide even for EA.
+        deliver(std::vector<uint8_t>(prior.begin(), prior.begin() + 8), 1, 100);
+        auto volume = makeSweepResponse(PACKET_ID_RESP_CURRENT_VOLUME, {5, 3});
+        volume.insert(volume.begin(), 0x11);
+        TEST_ASSERT_TRUE(queue.tryOnNotify(volume.data(), volume.size(), 0xB4E0, kSession, 103, 4));
+        deliver(std::vector<uint8_t>(next.begin() + 8, next.end()), 5, 104);
+        queue.process();
+        TEST_ASSERT_TRUE(parser.getDisplayState().hasVolumeData);
+        TEST_ASSERT_EQUAL_UINT8(5, parser.getDisplayState().mainVolume);
+        TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+        deliver(next, 6, 105);
+        AlertData alert;
+        TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(alert));
+        TEST_ASSERT_EQUAL_UINT16(34755, alert.frequency);
+        TEST_ASSERT_EQUAL(DIR_REAR, alert.direction);
+        tearDown();
+    }
+}
+
+void test_indexed_head_after_loss_invalidates_older_table_before_short_rows() {
+    const auto before = makeAlertFrame(1, 2, 24150, 0x24, 0x80);
+    const auto priorTail = makeAlertFrame(2, 2, 34700, 0x22, 0);
+    const auto fresh = makeAlertFrame(1, 2, 24200, 0x24, 0x80);
+    const auto response = makeSweepResponse(PACKET_ID_RESP_CURRENT_VOLUME, {5, 3});
+    std::vector<uint8_t> head{0x12}, tail{0x22};
+    head.insert(head.end(), response.begin(), response.begin() + 5);
+    tail.insert(tail.end(), response.begin() + 5, response.end());
+    deliver(before, 1, 100);
+    TEST_ASSERT_TRUE(queue.tryOnNotify(head.data(), head.size(), 0xB4E0, kSession, 101, 3));
+    deliver(priorTail, 4, 102);
+    TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+    deliver(fresh, 5, 103);
+    TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+    // Completing the indexed reply must not invalidate the fresh row again.
+    TEST_ASSERT_TRUE(queue.tryOnNotify(tail.data(), tail.size(), 0xB4E0, kSession, 104, 6));
+    deliver(priorTail, 7, 105);
+    TEST_ASSERT_EQUAL_UINT32(2, parser.getAlertCount());
+    TEST_ASSERT_EQUAL_UINT16(24200, parser.getAllAlerts()[0].frequency);
+    TEST_ASSERT_EQUAL_UINT8(5, parser.getDisplayState().mainVolume);
+}
+
 void test_short_frame_gap_rejects_hybrid_and_recovers_after_overflow() {
     for (bool checksummed : {false, true}) {
         for (uint32_t firstSequence : {uint32_t{1}, UINT32_MAX - 24u}) {
@@ -1175,6 +1228,8 @@ int main(int, char**) {
     RUN_TEST(test_truncated_alert_cannot_borrow_a_frequency_as_its_end_marker);
     RUN_TEST(test_truncated_alert_does_not_swallow_a_complete_seven_byte_reply);
     RUN_TEST(test_damaged_length_followed_by_destination_like_row_does_not_block_recovery);
+    RUN_TEST(test_gap_seen_by_indexed_packet_cannot_splice_short_alert_fragments);
+    RUN_TEST(test_indexed_head_after_loss_invalidates_older_table_before_short_rows);
     RUN_TEST(test_short_frame_gap_rejects_hybrid_and_recovers_after_overflow);
     RUN_TEST(test_short_gap_preserves_complete_frames_and_resyncs_split_headers);
     RUN_TEST(test_short_frame_split_without_gap_remains_valid_for_both_origins);

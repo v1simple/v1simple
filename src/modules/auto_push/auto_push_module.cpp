@@ -1272,6 +1272,12 @@ void AutoPushModule::process() {
     }
 
     case Step::VolumeWrite:
+        // A knob turn can take ownership while earlier profile settings are being verified.
+        if (!state_.volumeTransactionActive && state_.connectionPush && quiet_->hasDriverVolume()) {
+            status_.volume = {};
+            advanceAfterVolume(now);
+            return;
+        }
         if (!state_.volumeTransactionActive && !quiet_->beginAutoPushVolumeTransaction()) {
             failWholePlan(&status_.volume, DetectorComponentOutcome::Blocked, FailureReason::VOLUME_OWNER_BUSY);
             return;

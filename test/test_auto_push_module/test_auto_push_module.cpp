@@ -2826,6 +2826,53 @@ void test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume
     TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
 }
 
+void test_reconnect_rechecks_driver_volume_after_mode_verification() {
+    VolumeFadeModule fade;
+    configureVolumeOnlyApplyWithFade(fade);
+    quiet.beginDetectorVolumeSession("AA:BB:CC:DD:EE:01", &fade);
+    auto& detector = profiles.loadableProfile.detector;
+    detector.modePolicy = V1ModePolicy::Value;
+    detector.mode = 2;
+    detector.volumePolicy = V1VolumePolicy::Saved;
+    stageSnapshot(makeSnapshot());
+    TEST_ASSERT_TRUE(protocolQueue.begin(&ble, &parser, nullptr, nullptr));
+    protocolQueue.openSession(ble.sessionGeneration());
+    TEST_ASSERT_EQUAL_INT(AutoPushModule::QueueResult::QUEUED, module.queueConnectionPush(0));
+    at(100);
+    at(100);
+    at(100);
+    at(105);
+    TEST_ASSERT_EQUAL_INT(1, ble.setModeCalls);
+    TEST_ASSERT_EQUAL_INT(0, ble.setVolumeCalls);
+
+    SpeedMuteModule speed;
+    speed.begin(true, 30, 3, 1);
+    speed.state_.volumeEpisodeOpen = speed.state_.muteActive = true;
+    auto panel = [&](unsigned long now, uint8_t mode, uint8_t pair) {
+        mockMillis = now;
+        deliverProtocolReply(makeV1Packet(PACKET_ID_DISPLAY_DATA,
+            {0x3F, 0x3F, 0, 0, 0, 0x0C, static_cast<uint8_t>(mode << 2), pair}, 0xEA, 0xD8));
+        quiet.processSpeedVolume(now, speed, &fade);
+        at(now);
+    };
+    panel(200, 1, 0x52);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    panel(300, 1, 0x12);
+    TEST_ASSERT_FALSE(quiet.hasDriverVolume());
+    // The driver turns the reduced volume down to zero before the mode reply.
+    panel(550, 1, 0x02);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+    panel(650, 2, 0x02);
+    TEST_ASSERT_TRUE(componentStatus(ApplyComponent::Mode).verified);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+    at(690); // Reconnect may finish the mode change but must leave the knob choice intact.
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_FALSE(componentStatus(ApplyComponent::Volume).requested);
+    TEST_ASSERT_TRUE(module.executionSummary().result == ApplyResult::Succeeded);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+}
+
 void test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss() {
     enum class Result { Rejected, Mismatch, Verified };
     for (Result result : {Result::Rejected, Result::Mismatch, Result::Verified}) {
@@ -4341,6 +4388,7 @@ int main() {
     RUN_TEST(test_advanced_logic_in_existing_euro_mode_is_rejected_before_writes);
     RUN_TEST(test_proxy_owner_blocks_apply_without_writes_or_later_replay_and_detach_allows_fresh_apply);
     RUN_TEST(test_reconnect_preserves_knob_choice_but_explicit_profile_still_sets_volume);
+    RUN_TEST(test_reconnect_rechecks_driver_volume_after_mode_verification);
     RUN_TEST(test_only_verified_profile_volume_replaces_driver_choice_during_speed_loss);
     RUN_TEST(test_knob_during_speed_mute_cancels_verified_temporary_profile);
     RUN_TEST(test_speed_volume_owner_blocks_whole_plan_before_any_detector_write);

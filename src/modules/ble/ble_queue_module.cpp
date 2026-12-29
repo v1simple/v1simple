@@ -47,8 +47,7 @@ static bool borrowedAlertTrailer(const uint8_t* bytes, size_t size) {
 // context across fragments to check the real row boundary. Preserve earlier
 // starts in truncated headers and genuine short replies at the same offset.
 // Return zero only while waiting for the boundary of a possible false start.
-static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowSize,
-                                  bool longReady, bool indexedNext) {
+static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowSize) {
     constexpr size_t frequencyLow = 7;
     constexpr size_t bandArrow = 10;
     constexpr size_t priorityFlags = 11;
@@ -57,7 +56,7 @@ static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowS
     }
     if (size > frequencyLow && !possibleEspStart(bytes + frequencyLow, size - frequencyLow)) return 1;
     if (size > priorityFlags && !(bytes[priorityFlags] & 0x80)) return 1;
-    if (size < rowSize) return longReady ? 1 : 0;
+    if (size < rowSize) return 0;
 
     if (bytes[rowSize - 1] != ESP_PACKET_END) {
         // A truncated row can end before its trailer. Retain any new prefix
@@ -65,14 +64,11 @@ static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowS
         for (size_t i = bandArrow; i < rowSize; ++i) {
             if (possibleEspStart(bytes + i, size - i)) return i;
         }
-        // No other prefix survived. The start at frequencyLow would need
-        // at least 128 payload bytes, so it cannot be a short response.
-        // Resume scanning at the boundary even if extra bytes follow.
-        return rowSize;
     }
-    if (size == rowSize && !longReady) return 0;
-    if (indexedNext || (size > rowSize && bytes[rowSize] == ESP_PACKET_START)) return rowSize;
-    return 1;
+    // No other prefix survived. The start at frequencyLow would need
+    // at least 128 payload bytes, so it cannot be a short response.
+    // Resume at the row boundary regardless of the indexed reply's order.
+    return rowSize;
 }
 
 // The RX buffer reassembles a framed byte stream across BLE notifications. Queue
@@ -714,11 +710,15 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
             const bool badWidth = !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7);
             if (badWidth || (complete && (!hasEnd || borrowedAlertTrailer(dataBegin, rowSize)))) {
                 markAlertStreamDiscontinuous();
-                const bool ready = longRxComplete();
-                const bool indexedNext = ready && longRx_.shortStreamEnd == rxReadPos_ + rowSize;
                 const size_t advance = nextDiscontinuity < rowSize ? 1 :
-                    damagedAlertAdvance(dataBegin, availableBytes, rowSize, ready, indexedNext);
-                if (!advance) return true;
+                    damagedAlertAdvance(dataBegin, availableBytes, rowSize);
+                if (!advance) {
+                    if (!longRxComplete()) return true;
+                    // A known bad width cannot own the indexed reply. Dispatch
+                    // it without losing the context for the remaining short bytes.
+                    longRx_.shortStreamEnd = rxReadPos_;
+                    continue;
+                }
                 rxReadPos_ += advance;
                 continue;
             }

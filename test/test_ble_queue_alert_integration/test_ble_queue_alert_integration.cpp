@@ -902,6 +902,34 @@ void checkOverflowSweepCapture(bool checksum, bool shortReportsGap, uint32_t ing
     tearDown();
 }
 
+void test_sweep_between_damaged_alert_fragments_preserves_next_warning() {
+    auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+    damaged[8] = 0xD6;
+    damaged[9] = 0xEA;
+    damaged[12] = static_cast<uint8_t>(damaged[12] - 0x90 + 0xD6 + 0xEA);
+    damaged[4] ^= 1;
+    const auto sections = makeOverflowSweepSections(true, true);
+    const auto head = sweepSectionChunk(sections, false);
+    const auto tail = sweepSectionChunk(sections, true);
+    for (size_t split = 1; split < damaged.size(); ++split) {
+        for (bool drain : {false, true}) {
+            setUp();
+            client.beginSessionSweepSectionsCapture(1);
+            deliver({damaged.begin(), damaged.begin() + split}, 1, 100);
+            TEST_ASSERT_TRUE(queue.tryOnNotify(head.data(), head.size(), 0xB4E0, kSession, 101, 2));
+            TEST_ASSERT_TRUE(queue.tryOnNotify(tail.data(), tail.size(), 0xB4E0, kSession, 102, 3));
+            if (drain) queue.process();
+            deliver({damaged.begin() + split, damaged.end()}, 4, 103);
+            deliver(makeAlertFrame(1, 1, 34700, 0x22, 0x80), 5, 110);
+            AlertData priority;
+            TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+            TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+            assertOverflowSweepSections(true, true);
+            tearDown();
+        }
+    }
+}
+
 void test_overflow_cannot_mix_checksummed_sweep_fragments() {
     checkOverflowSweepCapture(true, false, 0);
     checkOverflowSweepCapture(true, false, UINT32_MAX - 27u);
@@ -1301,6 +1329,7 @@ int main(int, char**) {
     RUN_TEST(test_long_characteristic_alert_envelopes_reach_real_parser_and_clear);
     RUN_TEST(test_alert_destination_compatibility_keeps_origin_checksum_and_shape_validation);
     RUN_TEST(test_fresh_max_after_retry_cannot_complete_capture_from_old_definitions);
+    RUN_TEST(test_sweep_between_damaged_alert_fragments_preserves_next_warning);
     RUN_TEST(test_overflow_cannot_mix_checksummed_sweep_fragments);
     RUN_TEST(test_overflow_cannot_mix_checksum_free_sweep_fragments);
     RUN_TEST(test_short_notification_gap_also_discards_incomplete_long_sweep);

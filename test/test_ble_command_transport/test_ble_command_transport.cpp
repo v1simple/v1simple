@@ -908,6 +908,39 @@ void test_knob_before_drop_ack_keeps_connection_without_another_write() {
     TEST_ASSERT_EQUAL_UINT32(1,f.transport.command.writeValueCalls());
 }
 
+void test_speed_loss_collects_completed_drop_before_reading_saved_pair() {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    f.volume(6, 2, 10000);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    // Speed can disappear before the next scheduled poll of the completed write.
+    auto lost = [&](uint32_t now) {
+        mockMillis = now;
+        client.serviceCommandWrite();
+        f.speed.update(0, false, now);
+        f.quiet.processSpeedVolume(now, f.speed, &f.fade);
+    };
+    f.allVolume(0, 2, 6, 2, 10030);
+    lost(10030);
+    TEST_ASSERT_TRUE(client.isConnected());
+    f.finishWorker(10031);
+    assertVolumeRead(wire, 2);
+    lost(10040);
+    f.allVolume(0, 2, 6, 2, 10100);
+    lost(10100);
+    f.finishWorker(10101);
+    assertTemporaryVolume(wire, 3, 6, 2);
+    f.volume(6, 2, 10140);
+    lost(10180);
+    lost(10300);
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
+    assertTemporaryVolume(wire, 3, 6, 2);
+}
+
 void test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write() {
     SpeedTransport f;
     auto& client = f.transport.client;
@@ -2776,6 +2809,7 @@ int main() {
     RUN_TEST(test_v1_missing_key_deletion_waits_for_bond_recovery);
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
     RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
+    RUN_TEST(test_speed_loss_collects_completed_drop_before_reading_saved_pair);
     RUN_TEST(test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write);
     RUN_TEST(test_volume_choice_between_indexed_reply_chunks_wins);
     RUN_TEST(test_volume_choice_after_reply_in_one_notification_wins);

@@ -712,7 +712,12 @@ bool QuietCoordinatorModule::serviceVolume(uint32_t now, uint8_t speed, uint8_t 
     const uint8_t muted = profile_.main != NoLimit ? profile_.muted : committed_.muteVolume;
     if (!volumeBusy() && (limit == NoLimit || limit > committed_.mainVolume)) return false;
 
-    if (limit != NoLimit && v.phase == Phase::Restore && ble_->commandInFlight(commandOwnerFor(v.owner))) {
+    // A speed drop can reach the detector just before speed expires. Collect
+    // that write before requesting the saved pair. Never start a stale drop.
+    const bool releasingDrop = v.phase == Phase::Lower && v.owner == QuietOwner::SpeedVolume &&
+                               limit > v.limit && ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume);
+    if ((releasingDrop || (limit != NoLimit && v.phase == Phase::Restore)) &&
+        ble_->commandInFlight(commandOwnerFor(v.owner))) {
         v.interval = 0;
         deliverVolume(now);
         if (ble_->commandInFlight(commandOwnerFor(v.owner))) return true;

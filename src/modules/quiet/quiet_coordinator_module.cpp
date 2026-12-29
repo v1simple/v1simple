@@ -645,6 +645,16 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
         v.ingress = ble_->commandIngressBoundary(owner);
         v.sent = true;
     }
+    // A panel or current-volume reply can confirm the drop during the read.
+    // Keep that evidence even if the saved pair arrives in the same loop.
+    if (v.owner == QuietOwner::SpeedVolume && v.target.main == NoLimit) {
+        const auto confirmsDrop = [&](const auto& observation) {
+            return observation.available && static_cast<int32_t>(observation.ingressSequence - v.ingress) > 0 &&
+                   v.reduced.matches(observation.main, observation.muted);
+        };
+        if (confirmsDrop(parser_->displayVolumeObservation()) || confirmsDrop(parser_->currentVolumeObservation()))
+            v.target = v.reduced;
+    }
     if (!fresh()) return false;
     if (v.verifyRelease) {
         // Only a fresh temporary reduction warrants a write. A saved zero,

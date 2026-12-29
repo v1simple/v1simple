@@ -1486,6 +1486,38 @@ struct QuietPolicyTransport : SpeedTransport {
     }
 };
 
+void test_late_drop_confirmation_during_read_protects_driver_choice() {
+    QuietPolicyTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    f.volume(6, 2, 9990);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    auto lost = [&](uint32_t now) {
+        mockMillis = now;
+        client.serviceCommandWrite();
+        f.speed.update(0, false, now);
+        f.quiet.processSpeedVolume(now, f.speed, &f.fade);
+    };
+    lost(10030);
+    f.finishWorker(10031);
+    assertVolumeRead(wire, 2);
+    lost(10040);
+    // The panel confirms the reduction after the read has started.
+    f.packet(0x31, {6, 6, 4, 0x22, 0x22, 12, 4, 2}, 10090);
+    lost(10090);
+    assertVolumeRead(wire, 2);
+    // A different saved and current level now supersedes that reduction.
+    f.volume(4, 1, 10150);
+    lost(10150);
+    TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+    f.tick(12000, 20);
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::SpeedVolume));
+    assertVolumeRead(wire, 2);
+}
+
 // The reduction can reach the detector before its result or volume echo
 // reaches the owner. Changing intent must not close the detector session.
 void checkSupersededFade(RetryState state, bool clear, bool laser = false) {
@@ -2799,6 +2831,7 @@ void test_refused_scan_start_waits_for_next_retry();
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_late_drop_confirmation_during_read_protects_driver_choice);
     RUN_TEST(test_new_priority_with_completed_fade);
     RUN_TEST(test_laser_with_running_fade);
     RUN_TEST(test_clear_with_queued_fade);

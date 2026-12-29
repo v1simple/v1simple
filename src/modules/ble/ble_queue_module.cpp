@@ -16,6 +16,28 @@
 static constexpr size_t RX_BUFFER_MAX = 1024;
 static constexpr size_t RX_COMPACT_THRESHOLD = RX_BUFFER_MAX / 2;
 
+// A split AA or AA Dx is still a possible start. Check each address as
+// soon as it arrives, before trusting a length from a damaged payload.
+static bool possibleEspStart(const uint8_t* bytes, size_t size) {
+    return size && bytes[0] == ESP_PACKET_START &&
+        (size < 2 || (bytes[1] & 0xF0) == 0xD0) &&
+        (size < 3 || (bytes[2] & 0xF0) == 0xE0);
+}
+
+// Frequency low byte and both strengths can mimic AA Dx Ex. In a priority
+// row the apparent payload length would then be at least 128. Keep enough
+// context across fragments to check the real row boundary. Preserve earlier
+// starts in truncated headers and genuine short replies at the same offset.
+static bool possibleEmbeddedAlertStart(const uint8_t* bytes, size_t size) {
+    constexpr size_t frequencyLow = 7;
+    constexpr size_t priorityFlags = 11;
+    for (size_t i = 4; i < frequencyLow && i + 2 < size; ++i) {
+        if (possibleEspStart(bytes + i, size - i)) return false;
+    }
+    return (size <= frequencyLow || possibleEspStart(bytes + frequencyLow, size - frequencyLow)) &&
+        (size <= priorityFlags || (bytes[priorityFlags] & 0x80));
+}
+
 // The RX buffer reassembles a framed byte stream across BLE notifications. Queue
 // admission is the ownership boundary: after tryOnNotify() returns true, process()
 // must either consume that whole notification or leave it queued. It may never
@@ -619,6 +641,11 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
                 continue;
             }
         }
+        if (!dispatchLong && !possibleEspStart(dataBegin, availableBytes)) {
+            markAlertStreamDiscontinuous();
+            ++rxReadPos_;
+            continue;
+        }
         if (availableBytes < MIN_HEADER_SIZE) {
             return true;
         }
@@ -633,14 +660,23 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
         const size_t packetSize = MIN_HEADER_SIZE + lenField;
         if (lenField == 0 || (alertHeader && !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7))) {
             markAlertStreamDiscontinuous();
-            // A damaged length can itself equal the start marker. Keep it
-            // only if the following byte can be an ESP destination (Dx).
-            // MIN_HEADER_SIZE guarantees that byte is already available.
-            if (alertHeader && lenField == ESP_PACKET_START && (dataBegin[5] & 0xF0) != 0xD0) {
-                rxReadPos_ += 5;
-            } else {
-                ++rxReadPos_;
+            if (alertHeader && possibleEmbeddedAlertStart(dataBegin, availableBytes)) {
+                const size_t rowSize = MIN_HEADER_SIZE + (dataBegin[2] == 0xEA ? 8 : 7);
+                // Never cross a known loss or skip on the end byte alone.
+                // Require the next start or an independently framed long packet.
+                if (nextDiscontinuity >= rowSize) {
+                    const bool hasEnd = availableBytes >= rowSize && dataBegin[rowSize - 1] == ESP_PACKET_END;
+                    if (!longRxComplete() && (availableBytes < rowSize || (availableBytes == rowSize && hasEnd))) {
+                        return true;
+                    }
+                    const bool indexedNext = longRxComplete() && longRx_.shortStreamEnd == rxReadPos_ + rowSize;
+                    if (hasEnd && (indexedNext || (availableBytes > rowSize && dataBegin[rowSize] == ESP_PACKET_START))) {
+                        rxReadPos_ += rowSize;
+                        continue;
+                    }
+                }
             }
+            ++rxReadPos_;
             continue;
         }
 

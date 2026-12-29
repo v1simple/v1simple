@@ -651,9 +651,9 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
         return false;
     }
     uint8_t main, muted;
-    uint32_t ingress;
-    if (parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) &&
-        static_cast<int32_t>(ingress - reply.ingressSequence) > 0 &&
+    // The reply itself is a candidate. A different latest pair supersedes
+    // it even when the two packets shared a notification.
+    if (parser_->copyLatestCanonicalCurrentVolume(main, muted) &&
         (main != reply.currentMain || muted != reply.currentMuted)) {
         driverChoice();
         return false;

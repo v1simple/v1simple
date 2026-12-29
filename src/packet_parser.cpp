@@ -332,8 +332,6 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         // Reject malformed values before any state mutation; never clamp them
         // into an apparently valid saved-volume snapshot.
         if (payload[0] > 9 || payload[1] > 9 || payload[2] > 9 || payload[3] > 9) return false;
-        displayState_.mainVolume = payload[0];
-        displayState_.muteVolume = payload[1];
         displayState_.savedMainVolume = payload[2];
         displayState_.savedMuteVolume = payload[3];
         displayState_.hasVolumeData = true;
@@ -346,6 +344,7 @@ bool PacketParser::parseInternal(const uint8_t* data, size_t length, bool hasNow
         allVolumeObservation_.currentMuted = payload[1];
         allVolumeObservation_.savedMain = payload[2];
         allVolumeObservation_.savedMuted = payload[3];
+        copyLatestCanonicalCurrentVolume(displayState_.mainVolume, displayState_.muteVolume);
         return true;
     }
     case PACKET_ID_RESP_CURRENT_VOLUME: { // 0x38 - respCurrentVolume
@@ -569,27 +568,28 @@ void PacketParser::resetSweepWriteResultObservation() {
 bool PacketParser::copyLatestCanonicalCurrentVolume(uint8_t& main, uint8_t& muted,
                                                     uint32_t* ingressSequence) const {
     uint32_t latestSequence = 0;
+    uint32_t latestIngress = 0;
     bool found = false;
-    if (displayVolumeObservation_.available && displayVolumeObservation_.sequence >= latestSequence) {
-        latestSequence = displayVolumeObservation_.sequence;
-        main = displayVolumeObservation_.main;
-        muted = displayVolumeObservation_.muted;
-        if (ingressSequence) *ingressSequence = displayVolumeObservation_.ingressSequence;
+    // Indexed packets retain the ingress of their first chunk. Use parse
+    // order only within one notification or when ingress is unavailable.
+    const auto consider = [&](const auto& observation, uint8_t level, uint8_t mute) {
+        if (!observation.available) return;
+        const auto ingress = observation.ingressSequence;
+        if (found && ingress && latestIngress && ingress != latestIngress) {
+            if (static_cast<int32_t>(ingress - latestIngress) < 0) return;
+        } else if (found && static_cast<int32_t>(observation.sequence - latestSequence) < 0) {
+            return;
+        }
+        latestIngress = ingress;
+        latestSequence = observation.sequence;
+        main = level;
+        muted = mute;
         found = true;
-    }
-    if (allVolumeObservation_.available && allVolumeObservation_.sequence >= latestSequence) {
-        latestSequence = allVolumeObservation_.sequence;
-        main = allVolumeObservation_.currentMain;
-        muted = allVolumeObservation_.currentMuted;
-        if (ingressSequence) *ingressSequence = allVolumeObservation_.ingressSequence;
-        found = true;
-    }
-    if (currentVolumeObservation_.available && currentVolumeObservation_.sequence >= latestSequence) {
-        main = currentVolumeObservation_.main;
-        muted = currentVolumeObservation_.muted;
-        if (ingressSequence) *ingressSequence = currentVolumeObservation_.ingressSequence;
-        found = true;
-    }
+    };
+    consider(displayVolumeObservation_, displayVolumeObservation_.main, displayVolumeObservation_.muted);
+    consider(allVolumeObservation_, allVolumeObservation_.currentMain, allVolumeObservation_.currentMuted);
+    consider(currentVolumeObservation_, currentVolumeObservation_.main, currentVolumeObservation_.muted);
+    if (found && ingressSequence) *ingressSequence = latestIngress;
     return found;
 }
 

@@ -970,6 +970,60 @@ static void beginImmediateSpeedRestore(SpeedTransport& f) {
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
 }
 
+static void checkVolumeChoiceDuringRestore(bool split) {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& command = f.transport.command;
+    command.setCanWrite(false);
+    command.setCanWriteNoResponse(true);
+    BleQueueModule queue;
+    TEST_ASSERT_TRUE(queue.begin(&client, &f.parser, nullptr, nullptr));
+    queue.openSession(1);
+    f.volume(6, 2, 9500);
+    f.tick(10000, 10);
+    assertTemporaryVolume(command, 1, 0, 2);
+    f.allVolume(0, 2, 6, 2, 10060);
+    f.tick(10060, 10);
+    f.tick(12000, 60);
+    assertVolumeRead(command, 2);
+
+    auto send = [&](const std::vector<uint8_t>& bytes, uint16_t channel) {
+        TEST_ASSERT_TRUE(queue.tryOnNotify(bytes.data(), bytes.size(), channel, 1, 12025,
+                                          client.noteV1NotificationIngress()));
+    };
+    auto reply = allVolumeReply(0, 2, 6, 2);
+    std::vector<uint8_t> choice{0xAA, 0xD6, 0xEA, 0x38, 3, 3, 1, 0, 0xAB};
+    for (size_t i = 0; i < choice.size() - 2; ++i) choice[7] += choice[i];
+    if (split) {
+        // The older reply completes after the driver's 3/1 pair arrives.
+        std::vector<uint8_t> first{0x12}, last{0x22};
+        first.insert(first.end(), reply.begin(), reply.begin() + 5);
+        last.insert(last.end(), reply.begin() + 5, reply.end());
+        send(first, 0xB4E0);
+        send(choice, 0xB2CE);
+        send(last, 0xB4E0);
+    } else {
+        // Two ordered packets in one 20-byte notification share an ingress.
+        reply.insert(reply.end(), choice.begin(), choice.end());
+        send(reply, 0xB2CE);
+    }
+    queue.process();
+    f.tick(12025, 60);
+    f.tick(12525, 60);
+    assertVolumeRead(command, 2);
+    TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+    TEST_ASSERT_EQUAL_UINT8(3, f.parser.getDisplayState().mainVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, f.parser.getDisplayState().muteVolume);
+}
+
+void test_volume_choice_between_indexed_reply_chunks_wins() {
+    checkVolumeChoiceDuringRestore(true);
+}
+
+void test_volume_choice_after_reply_in_one_notification_wins() {
+    checkVolumeChoiceDuringRestore(false);
+}
+
 void test_immediate_zero_waits_for_feedback_but_retries_loss() {
     for (uint8_t reported : {0, 4, 6}) {
         setUp();
@@ -2681,6 +2735,8 @@ int main() {
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
     RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
     RUN_TEST(test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write);
+    RUN_TEST(test_volume_choice_between_indexed_reply_chunks_wins);
+    RUN_TEST(test_volume_choice_after_reply_in_one_notification_wins);
     RUN_TEST(test_immediate_zero_waits_for_feedback_but_retries_loss);
     RUN_TEST(test_rejected_and_failed_zero_keep_original_retry_cadence);
     RUN_TEST(test_phone_can_take_over_during_a_volume_read_without_link_loss);

@@ -2555,6 +2555,32 @@ void test_turn_during_fade_delay_wins_for_that_alert() {
     TEST_ASSERT_EQUAL_UINT8(4, ble.lastVolume);
 }
 
+void test_driver_choice_during_restore_read_holds_for_the_current_alert() {
+    SpeedFadeRuntime runtime;
+    volume(6, 2, 9500);
+    runtime.step(10000, 10, false);
+    runtime.step(10100, 10, false);
+    ble.requestAllVolumeSendHook = nullptr;
+    runtime.step(12000, 50, false);
+    runtime.step(12100, 50, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+
+    // The reply identifies a driver change while Ka is active.
+    volume(4, 1, 12200);
+    runtime.step(12200, 50, true);
+    TEST_ASSERT_TRUE(quiet.hasDriverVolume());
+    for (uint32_t t = 12300; t <= 15000; t += 100) runtime.step(t, 50, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(4, parser.getDisplayState().mainVolume);
+
+    runtime.step(15100, 50, false);
+    runtime.step(15200, 50, true);
+    runtime.step(17200, 50, true);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastMuteVolume);
+}
+
 void test_fresh_restore_read_yields_to_knob_or_phone() {
     for (int choice : {0, 1, 2, 3}) {
         setUp();
@@ -2585,6 +2611,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_unsupported_and_unknown_firmware_disable_both_volume_owners);
     RUN_TEST(test_lowest_active_limit_never_lifts_above_saved_choice);
+    RUN_TEST(test_driver_choice_during_restore_read_holds_for_the_current_alert);
     RUN_TEST(test_fresh_restore_read_yields_to_knob_or_phone);
     RUN_TEST(test_turn_during_fade_delay_wins_for_that_alert);
     RUN_TEST(test_retained_radar_cannot_start_a_fade);

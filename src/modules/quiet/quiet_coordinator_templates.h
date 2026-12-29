@@ -119,7 +119,12 @@ bool QuietCoordinatorModule::processVolume(uint32_t now, VolumeFadeLike* fade, u
     if (changed) driverEpisode_.reset();
     const bool action = serviceVolume(now, speed, fadeLimit, c.priorityIsLaser);
     if (fade && volume_.phase == Phase::Watch && action) fade->restored(now);
-    if (fade && restoring && volume_.phase == Phase::Idle && driverVolumeChosen_) fade->reset();
+    if (fade && restoring && volume_.phase == Phase::Idle && driverVolumeChosen_) {
+        // A restore read can establish a driver choice after the first fade
+        // pass. Protect this alert just as for a turn observed before it.
+        c.volumeOwnerChanged = true;
+        fade->process(c);
+    }
     if (!volumeBusy() && fade) {
         presentation_.activeVolumeOwner = fade->hasActiveVolumeOverride() ? QuietOwner::VolumeFade : QuietOwner::None;
     }

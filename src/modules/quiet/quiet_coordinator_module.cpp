@@ -592,6 +592,18 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
         v.ingress = ingress;
         return false;
     }
+    // A second read can confirm that the driver saved the reduced pair
+    // while restoration was pending. A panel alone cannot establish this.
+    if (v.phase == Phase::Restore && reduced && !target && profile_.main == NoLimit) {
+        const auto& all = parser_->allVolumeObservation();
+        if (all.available && static_cast<int32_t>(all.ingressSequence - v.ingress) > 0 &&
+            v.reduced.matches(all.currentMain, all.currentMuted) && v.reduced.matches(all.savedMain, all.savedMuted)) {
+            // Let delivery collect an already started write before retiring the retry.
+            if (inFlight && ble_->commandIngressBoundary(owner)) return false;
+            driverChoice();
+            return true;
+        }
+    }
     if (target || (reduced && v.phase != Phase::Watch)) return false;
     if (v.phase == Phase::Lower && main == previous.mainVolume && muted == previous.muteVolume) return false;
     if (v.phase == Phase::Lower && inFlight && ble_->commandIngressBoundary(owner)) {

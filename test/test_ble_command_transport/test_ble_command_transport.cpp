@@ -1248,6 +1248,48 @@ void assertOverlappingEcho(RetryState state) {
 void test_target_echo_with_pending_identical_retry_keeps_connection() { assertOverlappingEcho(RetryState::Pending); }
 void test_target_echo_with_running_identical_retry_keeps_connection() { assertOverlappingEcho(RetryState::Running); }
 void test_target_echo_with_completed_identical_retry_keeps_connection() { assertOverlappingEcho(RetryState::Completed); }
+void test_second_volume_reply_distinguishes_saved_zero_from_a_temporary_reduction() {
+    for (bool ack : {false, true}) {
+        for (bool savedZero : {false, true}) {
+            setUp();
+            SpeedTransport f;
+            auto& wire = f.transport.command;
+            wire.setCanWrite(ack);
+            wire.setCanWriteNoResponse(!ack);
+            f.volume(6, 2, 10000);
+            f.tick(10000, 10);
+            if (ack) f.finishWorker(10001);
+            assertTemporaryVolume(wire, 1, 0, 2);
+            f.allVolume(0, 2, 6, 2, 10055);
+            f.tick(10100, 10);
+            f.tick(12000, 60);
+            if (ack) f.finishWorker(12001);
+            f.tick(12010, 60);
+            assertVolumeRead(wire, 2);
+            f.tick(12510, 60);
+            if (ack) f.finishWorker(12511);
+            f.tick(12520, 60);
+            assertVolumeRead(wire, 3);
+
+            // Both requests can receive replies. The current pair stays at the
+            // reduced level, but the second reply can report a new saved choice.
+            f.allVolume(0, 2, 6, 2, 12530);
+            f.tick(12530, 60);
+            if (ack) f.finishWorker(12531);
+            assertTemporaryVolume(wire, 4, 6, 2);
+            f.allVolume(0, 2, savedZero ? 0 : 6, 2, 12560);
+            f.tick(12560, 60);
+            f.tick(12605, 60);
+            f.tick(12680, 60);
+            if (ack && !savedZero) f.finishWorker(12681);
+            TEST_ASSERT_TRUE(f.transport.client.isConnected());
+            TEST_ASSERT_EQUAL_UINT(savedZero ? 4 : 5, wire.writeValueCalls());
+            TEST_ASSERT_EQUAL(savedZero, f.quiet.canApplyAutoPushVolumeExactly());
+            TEST_ASSERT_EQUAL(ack && !savedZero, f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
+        }
+    }
+}
+
 void test_new_manual_pair_still_cancels_pending_restore_retry() {
     SpeedTransport f;
     f.initialRestore();
@@ -2748,6 +2790,7 @@ int main() {
     RUN_TEST(test_target_echo_with_pending_identical_retry_keeps_connection);
     RUN_TEST(test_target_echo_with_running_identical_retry_keeps_connection);
     RUN_TEST(test_target_echo_with_completed_identical_retry_keeps_connection);
+    RUN_TEST(test_second_volume_reply_distinguishes_saved_zero_from_a_temporary_reduction);
     RUN_TEST(test_new_manual_pair_still_cancels_pending_restore_retry);
     RUN_TEST(test_same_target_confirmation_does_not_hide_blocked_retry_timeout);
     RUN_TEST(test_fade_clear_confirmation_with_pending_retry);

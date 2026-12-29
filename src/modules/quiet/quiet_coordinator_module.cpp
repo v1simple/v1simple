@@ -616,6 +616,13 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
 bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
     auto& v = volume_;
     const auto owner = commandOwnerFor(v.owner);
+    const auto& reply = parser_->allVolumeObservation();
+    const auto fresh = [&] {
+        return reply.available && static_cast<int32_t>(reply.ingressSequence - v.ingress) > 0;
+    };
+    // Keep the read eligible until the retry. Clearing it one frame early
+    // can discard every reply that arrives just after the timeout.
+    if (v.sent && now - v.at >= 500 && !fresh()) v.sent = false;
     if (!v.sent) {
         if (now - v.at < v.interval && !ble_->commandInFlight(owner)) return false;
         V1BLEClient::CommandScope scope(*ble_, owner);
@@ -626,11 +633,7 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
         v.ingress = ble_->commandIngressBoundary(owner);
         v.sent = true;
     }
-    const auto& reply = parser_->allVolumeObservation();
-    if (!reply.available || static_cast<int32_t>(reply.ingressSequence - v.ingress) <= 0) {
-        if (now - v.at >= 500) v.sent = false;
-        return false;
-    }
+    if (!fresh()) return false;
     if (v.verifyRelease) {
         // Only a fresh temporary reduction warrants a write. A saved zero,
         // a new button choice or a changed muted level belongs to the driver.

@@ -2119,6 +2119,26 @@ void test_reconnect_recheck_yields_to_fresh_choice_during_read() {
     TEST_ASSERT_EQUAL_UINT8(4, parser.getDisplayState().mainVolume);
 }
 
+void test_reconnect_recheck_accepts_a_reply_between_timeout_and_retry() {
+    SpeedFadeRuntime runtime;
+    reconnectAtLowSpeed(runtime, false);
+    temporary(0, 2, 17225);
+    runtime.step(17225, 10, false);
+    ble.requestAllVolumeSendHook = nullptr;
+    runtime.step(23500, 60, true);
+    runtime.step(24000, 60, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+
+    // The detector answers just after the timeout, before the next frame.
+    temporary(0, 2, 24001);
+    runtime.step(24025, 60, true);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+    runtime.step(24100, 60, true);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+}
+
 void test_reconnect_recheck_requires_a_fresh_reply_from_the_same_session() {
     SpeedFadeRuntime runtime;
     reconnectAtLowSpeed(runtime, false);
@@ -2591,6 +2611,7 @@ int main() {
     RUN_TEST(test_reconnect_rechecks_temporary_zero_on_speed_release);
     RUN_TEST(test_reconnect_recheck_preserves_driver_zero_and_changed_pair);
     RUN_TEST(test_reconnect_recheck_yields_to_fresh_choice_during_read);
+    RUN_TEST(test_reconnect_recheck_accepts_a_reply_between_timeout_and_retry);
     RUN_TEST(test_reconnect_recheck_requires_a_fresh_reply_from_the_same_session);
     RUN_TEST(test_manual_panel_volume_wins_until_next_speed_cycle);
     RUN_TEST(test_manual_pair_on_release_frame_retires_speed_and_fade_together);

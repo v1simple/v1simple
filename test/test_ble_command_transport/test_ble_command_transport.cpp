@@ -1021,6 +1021,59 @@ void test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write() {
     TEST_ASSERT_TRUE(client.isConnected());
 }
 
+static void checkVolumeReplyAcrossRetry(bool worker, bool split) {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    wire.setCanWrite(worker);
+    wire.setCanWriteNoResponse(!worker);
+    BleQueueModule queue;
+    TEST_ASSERT_TRUE(queue.begin(&client, &f.parser, nullptr, nullptr));
+    queue.openSession(1);
+    f.volume(6, 2, 9500);
+    f.tick(10000, 10);
+    if (worker) f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    f.allVolume(0, 2, 6, 2, 10060);
+    f.tick(10075, 10);
+    f.tick(12000, 60);
+    if (worker) f.finishWorker(12001);
+    f.tick(12010, 60);
+    assertVolumeRead(wire, 2);
+
+    // A reply starts after the first read but completes or drains after the retry.
+    const auto reply = allVolumeReply(0, 2, 6, 2);
+    const auto count = split ? 6u : reply.size();
+    const uint32_t retry = worker ? 12510 : 12500;
+    mockMillis = retry - 1;
+    const auto first = client.noteV1NotificationIngress();
+    TEST_ASSERT_TRUE(queue.tryOnNotify(reply.data(), count, 0xB2CE, 1, retry - 1, first));
+    if (split) queue.process();
+    f.tick(retry, 60);
+    if (worker) f.finishWorker(retry + 1);
+    assertVolumeRead(wire, 3);
+    if (split) {
+        TEST_ASSERT_TRUE(queue.tryOnNotify(reply.data() + count, reply.size() - count, 0xB2CE, 1,
+                                          retry + 5, client.noteV1NotificationIngress()));
+    }
+    mockMillis = retry + 10;
+    queue.process();
+    TEST_ASSERT_EQUAL_UINT32(first, f.parser.allVolumeObservation().ingressSequence);
+    queue.end();
+    f.tick(retry + 10, 60);
+    if (worker && g_mock_task_create_state.lastTaskFunction) f.finishWorker(retry + 11);
+    TEST_ASSERT_TRUE(client.isConnected());
+    assertTemporaryVolume(wire, 4, 6, 2);
+}
+
+void test_queued_volume_reply_survives_an_immediate_read_retry() {
+    checkVolumeReplyAcrossRetry(false, false);
+}
+
+void test_split_volume_reply_survives_a_worker_read_retry() {
+    checkVolumeReplyAcrossRetry(true, true);
+}
+
 static void beginImmediateSpeedRestore(SpeedTransport& f) {
     f.transport.command.setCanWrite(false);
     f.transport.command.setCanWriteNoResponse(true);
@@ -2876,6 +2929,8 @@ int main() {
     RUN_TEST(test_speed_loss_collects_completed_drop_before_reading_saved_pair);
     RUN_TEST(test_drop_echo_before_ack_protects_driver_choice_on_low_speed_return);
     RUN_TEST(test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write);
+    RUN_TEST(test_queued_volume_reply_survives_an_immediate_read_retry);
+    RUN_TEST(test_split_volume_reply_survives_a_worker_read_retry);
     RUN_TEST(test_volume_choice_between_indexed_reply_chunks_wins);
     RUN_TEST(test_volume_choice_after_reply_in_one_notification_wins);
     RUN_TEST(test_immediate_zero_waits_for_feedback_but_retries_loss);

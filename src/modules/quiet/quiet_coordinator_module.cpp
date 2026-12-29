@@ -632,19 +632,22 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
     const auto fresh = [&] {
         return reply.available && static_cast<int32_t>(reply.ingressSequence - v.ingress) > 0;
     };
-    // Keep the read eligible until the retry. Clearing it one frame early
-    // can discard every reply that arrives just after the timeout.
-    if (v.sent && now - v.at >= 500 && !fresh()) v.sent = false;
-    if (!v.sent) {
-        if (now - v.at < v.interval && !ble_->commandInFlight(owner)) return false;
+    // Retries ask the same question. A reply already queued or split across
+    // notifications still belongs to the first successful read of this release.
+    const bool collecting = ble_->commandInFlight(owner);
+    if (collecting || ((!v.sent || !fresh()) && now - v.at >= v.interval)) {
         V1BLEClient::CommandScope scope(*ble_, owner);
         const auto result = ble_->requestAllVolumeResult();
         v.at = now;
-        v.interval = result == SendResult::IN_FLIGHT ? 0 : FADE_RETRY_INTERVAL_MS;
-        if (result != SendResult::SENT) return false;
-        v.ingress = ble_->commandIngressBoundary(owner);
+        if (result != SendResult::SENT) {
+            v.interval = result == SendResult::IN_FLIGHT ? 0 : FADE_RETRY_INTERVAL_MS;
+            return false;
+        }
+        if (!v.sent) v.ingress = ble_->commandIngressBoundary(owner);
         v.sent = true;
+        v.interval = 500;
     }
+    if (!v.sent) return false;
     // A panel or current-volume reply can confirm the drop during the read.
     // Keep that evidence even if the saved pair arrives in the same loop.
     if (v.owner == QuietOwner::SpeedVolume && v.target.main == NoLimit) {

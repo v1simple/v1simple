@@ -24,18 +24,52 @@ static bool possibleEspStart(const uint8_t* bytes, size_t size) {
         (size < 3 || (bytes[2] & 0xF0) == 0xE0);
 }
 
+static bool v1ResponseStart(const uint8_t* bytes) {
+    return bytes[0] == ESP_PACKET_START && (bytes[1] == 0xD6 || bytes[1] == 0xD8) &&
+        (bytes[2] == 0xE9 || bytes[2] == 0xEA);
+}
+
+// The low frequency byte of a following row may itself be AB. Its first
+// eight bytes then fill the previous row through the expected trailer.
+// Never split an intact checksummed row. Without a checksum, require both
+// an impossible combined band (see decodeBand) and a canonical inner header.
+static bool borrowedAlertTrailer(const uint8_t* bytes, size_t size) {
+    const uint8_t* next = bytes + size - 8;
+    if (!v1ResponseStart(next) || next[3] != PACKET_ID_ALERT_DATA ||
+        !V1PacketFraming::hasCanonicalResponseWidth(next, 6 + next[4], 7)) return false;
+    if (bytes[2] == 0xEA) return !V1PacketFraming::hasCanonicalResponseEvidence(bytes, size, 7);
+    const uint8_t band = bytes[10] & 0x1F;
+    return (band & (band - 1)) != 0;
+}
+
 // Frequency low byte and both strengths can mimic AA Dx Ex. In a priority
 // row the apparent payload length would then be at least 128. Keep enough
 // context across fragments to check the real row boundary. Preserve earlier
 // starts in truncated headers and genuine short replies at the same offset.
-static bool possibleEmbeddedAlertStart(const uint8_t* bytes, size_t size) {
+// Return zero only while waiting for the boundary of a possible false start.
+static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowSize,
+                                  bool longReady, bool indexedNext) {
     constexpr size_t frequencyLow = 7;
+    constexpr size_t bandArrow = 10;
     constexpr size_t priorityFlags = 11;
     for (size_t i = 4; i < frequencyLow && i + 2 < size; ++i) {
-        if (possibleEspStart(bytes + i, size - i)) return false;
+        if (possibleEspStart(bytes + i, size - i)) return 1;
     }
-    return (size <= frequencyLow || possibleEspStart(bytes + frequencyLow, size - frequencyLow)) &&
-        (size <= priorityFlags || (bytes[priorityFlags] & 0x80));
+    if (size > frequencyLow && !possibleEspStart(bytes + frequencyLow, size - frequencyLow)) return 1;
+    if (size > priorityFlags && !(bytes[priorityFlags] & 0x80)) return 1;
+    if (size < rowSize) return longReady ? 1 : 0;
+
+    if (bytes[rowSize - 1] == ESP_PACKET_END) {
+        if (size == rowSize && !longReady) return 0;
+        if (indexedNext || (size > rowSize && bytes[rowSize] == ESP_PACKET_START)) return rowSize;
+    } else {
+        // A truncated row can end before its trailer. Retain any new prefix
+        // following the address-like strengths, including a lone start byte.
+        for (size_t i = bandArrow; i < rowSize; ++i) {
+            if (possibleEspStart(bytes + i, size - i)) return i;
+        }
+    }
+    return 1;
 }
 
 // The RX buffer reassembles a framed byte stream across BLE notifications. Queue
@@ -650,32 +684,37 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
             return true;
         }
 
+        // A truncated address pair can precede a whole new header. The
+        // second start is not a packet ID followed by a Dx-byte payload.
+        if (!dispatchLong && v1ResponseStart(dataBegin) && v1ResponseStart(dataBegin + 3)) {
+            markAlertStreamDiscontinuous();
+            rxReadPos_ += 3;
+            continue;
+        }
         const uint8_t lenField = dataBegin[4];
         // A V1 alert row has seven data bytes. An impossible length must not
         // hold the next notification or consume its end marker as our own.
         // Indexed long packets already have an independent framing boundary.
-        const bool alertHeader = !dispatchLong && dataBegin[3] == PACKET_ID_ALERT_DATA &&
-            (dataBegin[1] == 0xD6 || dataBegin[1] == 0xD8) &&
-            (dataBegin[2] == 0xE9 || dataBegin[2] == 0xEA);
+        const bool alertHeader = !dispatchLong && v1ResponseStart(dataBegin) && dataBegin[3] == PACKET_ID_ALERT_DATA;
         const size_t packetSize = MIN_HEADER_SIZE + lenField;
-        if (lenField == 0 || (alertHeader && !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7))) {
-            markAlertStreamDiscontinuous();
-            if (alertHeader && possibleEmbeddedAlertStart(dataBegin, availableBytes)) {
-                const size_t rowSize = MIN_HEADER_SIZE + (dataBegin[2] == 0xEA ? 8 : 7);
-                // Never cross a known loss or skip on the end byte alone.
-                // Require the next start or an independently framed long packet.
-                if (nextDiscontinuity >= rowSize) {
-                    const bool hasEnd = availableBytes >= rowSize && dataBegin[rowSize - 1] == ESP_PACKET_END;
-                    if (!longRxComplete() && (availableBytes < rowSize || (availableBytes == rowSize && hasEnd))) {
-                        return true;
-                    }
-                    const bool indexedNext = longRxComplete() && longRx_.shortStreamEnd == rxReadPos_ + rowSize;
-                    if (hasEnd && (indexedNext || (availableBytes > rowSize && dataBegin[rowSize] == ESP_PACKET_START))) {
-                        rxReadPos_ += rowSize;
-                        continue;
-                    }
-                }
+        if (alertHeader) {
+            const size_t rowSize = MIN_HEADER_SIZE + (dataBegin[2] == 0xEA ? 8 : 7);
+            const bool complete = availableBytes >= rowSize && nextDiscontinuity >= rowSize;
+            const bool hasEnd = complete && dataBegin[rowSize - 1] == ESP_PACKET_END;
+            const bool badWidth = !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7);
+            if (badWidth || (complete && (!hasEnd || borrowedAlertTrailer(dataBegin, rowSize)))) {
+                markAlertStreamDiscontinuous();
+                const bool ready = longRxComplete();
+                const bool indexedNext = ready && longRx_.shortStreamEnd == rxReadPos_ + rowSize;
+                const size_t advance = nextDiscontinuity < rowSize ? 1 :
+                    damagedAlertAdvance(dataBegin, availableBytes, rowSize, ready, indexedNext);
+                if (!advance) return true;
+                rxReadPos_ += advance;
+                continue;
             }
+        }
+        if (lenField == 0) {
+            markAlertStreamDiscontinuous();
             ++rxReadPos_;
             continue;
         }

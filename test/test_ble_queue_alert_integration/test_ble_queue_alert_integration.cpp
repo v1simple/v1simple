@@ -121,7 +121,7 @@ void test_publication_order_controls_all_short_and_drain_between() {
 
 void test_held_long_waits_only_for_the_older_short_frame() {
     for (const bool clearMiddle : {false, true}) {
-        for (const size_t prefix : {size_t{1}, size_t{8}, size_t{13}}) {
+        for (const size_t prefix : {size_t{1}, size_t{3}, size_t{8}, size_t{13}}) {
             for (const bool combineTail : {false, true}) {
                 checkPublicationOrder(clearMiddle, true, false, 100, 1, prefix, combineTail);
             }
@@ -598,6 +598,53 @@ void test_damaged_row_with_address_like_strengths_preserves_next_alert() {
                 }
             }
         }
+    }
+}
+
+void test_truncated_v1_prefix_before_a_new_warning_preserves_split_headers() {
+    for (size_t keep : {3, 10, 11, 12, 13}) {
+        auto prior = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+        prior[8] = 0xD6;
+        prior[9] = 0xEA;
+        prior[12] = static_cast<uint8_t>(prior[12] - 0x90 + 0xD6 + 0xEA);
+        prior.resize(keep);
+        const auto valid = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
+        for (size_t split = 1; split <= valid.size(); ++split) {
+            setUp();
+            deliver(prior, 1, 100);
+            TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+            deliver(std::vector<uint8_t>(valid.begin(), valid.begin() + split), 2, 110);
+            if (split != valid.size()) {
+                TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                deliver(std::vector<uint8_t>(valid.begin() + split, valid.end()), 3, 111);
+            }
+            AlertData priority;
+            TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+            TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+            tearDown();
+        }
+    }
+}
+
+void test_truncated_alert_cannot_borrow_a_frequency_as_its_end_marker() {
+    for (bool checksum : {false, true}) {
+        setUp();
+        auto partial = makeAlertFrame(1, 1, 24150, 0x24, 0x80);
+        if (!checksum) {
+            partial[2] = 0xE9;
+            partial[4] = 7;
+        }
+        partial.resize(checksum ? 6 : 5);
+        deliver(partial, 1, 100);
+        const auto next = makeAlertFrame(1, 1, 24235, 0x24, 0x80);
+        TEST_ASSERT_EQUAL_HEX8(ESP_PACKET_END, next[7]);
+        deliver(std::vector<uint8_t>(next.begin(), next.begin() + 8), 2, 110);
+        TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+        deliver(std::vector<uint8_t>(next.begin() + 8, next.end()), 3, 111);
+        AlertData priority;
+        TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+        TEST_ASSERT_EQUAL_UINT16(24235, priority.frequency);
+        tearDown();
     }
 }
 
@@ -1124,6 +1171,8 @@ int main(int, char**) {
     RUN_TEST(test_bad_alert_length_cannot_delay_the_next_valid_row);
     RUN_TEST(test_bad_alert_length_with_embedded_start_cannot_delay_ka);
     RUN_TEST(test_damaged_row_with_address_like_strengths_preserves_next_alert);
+    RUN_TEST(test_truncated_v1_prefix_before_a_new_warning_preserves_split_headers);
+    RUN_TEST(test_truncated_alert_cannot_borrow_a_frequency_as_its_end_marker);
     RUN_TEST(test_truncated_alert_does_not_swallow_a_complete_seven_byte_reply);
     RUN_TEST(test_damaged_length_followed_by_destination_like_row_does_not_block_recovery);
     RUN_TEST(test_short_frame_gap_rejects_hybrid_and_recovers_after_overflow);

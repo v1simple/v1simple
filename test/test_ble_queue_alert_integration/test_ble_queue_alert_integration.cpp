@@ -632,6 +632,21 @@ void test_bad_alert_trailer_with_address_like_strengths_cannot_delay_ka() {
     }
 }
 
+void test_extra_byte_before_trailer_cannot_delay_next_alert() {
+    auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+    damaged[8] = 0xD6;
+    damaged[9] = 0xEA;
+    damaged[12] = static_cast<uint8_t>(damaged[12] - 0x90 + 0xD6 + 0xEA);
+    damaged.insert(damaged.end() - 1, 0);
+    deliver(damaged, 1, 100);
+    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+    deliver(makeAlertFrame(1, 1, 34700, 0x22, 0x80), 2, 110);
+    AlertData priority;
+    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+    TEST_ASSERT_TRUE(parser.hasFreshAlertTable(110, 0));
+}
+
 void test_truncated_v1_prefix_before_a_new_warning_preserves_split_headers() {
     for (size_t keep : {3, 10, 11, 12, 13}) {
         auto prior = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
@@ -1256,6 +1271,7 @@ int main(int, char**) {
     RUN_TEST(test_bad_alert_length_with_embedded_start_cannot_delay_ka);
     RUN_TEST(test_damaged_row_with_address_like_strengths_preserves_next_alert);
     RUN_TEST(test_bad_alert_trailer_with_address_like_strengths_cannot_delay_ka);
+    RUN_TEST(test_extra_byte_before_trailer_cannot_delay_next_alert);
     RUN_TEST(test_truncated_v1_prefix_before_a_new_warning_preserves_split_headers);
     RUN_TEST(test_truncated_alert_cannot_borrow_a_frequency_as_its_end_marker);
     RUN_TEST(test_truncated_alert_does_not_swallow_a_complete_seven_byte_reply);

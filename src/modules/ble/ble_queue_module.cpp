@@ -65,9 +65,11 @@ static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowS
         for (size_t i = bandArrow; i < rowSize; ++i) {
             if (possibleEspStart(bytes + i, size - i)) return i;
         }
+        // No other prefix survived. The start at frequencyLow would need
+        // at least 128 payload bytes, so it cannot be a short response.
+        // Resume scanning at the boundary even if extra bytes follow.
+        return rowSize;
     }
-    // A damaged trailer can still precede an intact row at the normal
-    // boundary. Check that boundary before treating the strengths as a header.
     if (size == rowSize && !longReady) return 0;
     if (indexedNext || (size > rowSize && bytes[rowSize] == ESP_PACKET_START)) return rowSize;
     return 1;

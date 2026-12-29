@@ -941,6 +941,37 @@ void test_speed_loss_collects_completed_drop_before_reading_saved_pair() {
     assertTemporaryVolume(wire, 3, 6, 2);
 }
 
+void test_drop_echo_before_ack_protects_driver_choice_on_low_speed_return() {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    f.volume(6, 2, 9990);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    auto lost = [&](uint32_t now) {
+        mockMillis = now;
+        client.serviceCommandWrite();
+        f.speed.update(0, false, now);
+        f.quiet.processSpeedVolume(now, f.speed, &f.fade);
+    };
+    // The detector confirms zero before the loop collects the write.
+    f.allVolume(0, 2, 6, 2, 10020);
+    f.tick(10020, 20);
+    lost(10030);
+    f.finishWorker(10031);
+    assertVolumeRead(wire, 2);
+    lost(10040);
+    // The driver changes both levels before the saved pair comes back.
+    f.volume(4, 1, 10150);
+    lost(10150);
+    TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+    f.tick(12000, 20);
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::SpeedVolume));
+    assertVolumeRead(wire, 2);
+}
+
 void test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write() {
     SpeedTransport f;
     auto& client = f.transport.client;
@@ -2810,6 +2841,7 @@ int main() {
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
     RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
     RUN_TEST(test_speed_loss_collects_completed_drop_before_reading_saved_pair);
+    RUN_TEST(test_drop_echo_before_ack_protects_driver_choice_on_low_speed_return);
     RUN_TEST(test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write);
     RUN_TEST(test_volume_choice_between_indexed_reply_chunks_wins);
     RUN_TEST(test_volume_choice_after_reply_in_one_notification_wins);

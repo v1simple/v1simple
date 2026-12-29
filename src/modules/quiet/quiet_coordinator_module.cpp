@@ -721,6 +721,9 @@ bool QuietCoordinatorModule::serviceVolume(uint32_t now, uint8_t speed, uint8_t 
         v.interval = 0;
         deliverVolume(now);
         if (ble_->commandInFlight(commandOwnerFor(v.owner))) return true;
+        // An echo received before collection can now confirm the drop.
+        // Keep that evidence to recognize a later turn in the saved pair.
+        if (releasingDrop && v.sent && observeVolume(now)) return false;
     }
     if (limit != NoLimit && (v.phase == Phase::Lower || v.phase == Phase::Held) && v.limit == limit)
         return v.phase == Phase::Lower && deliverVolume(now);

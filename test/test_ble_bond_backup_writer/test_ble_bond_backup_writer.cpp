@@ -1121,6 +1121,43 @@ void test_full_pairing_table_keeps_new_pairings_and_resumes_backups() {
     TEST_ASSERT_EQUAL_UINT8(31, readFirstOurAddressByte());
 }
 
+void test_peer_write_failure_after_full_local_table_retries_on_next_boot() {
+    gOurSecs = {makeSec(1), makeSec(11)};
+    gPeerSecs = gOurSecs;
+    TEST_ASSERT_EQUAL_INT(4, enqueueCurrentBleBondBackupSnapshot());
+    TEST_ASSERT_TRUE(runBleBondBackupWriterOnceForTest());
+    clearBondNvsForRestore();
+    gModelBondPersistence = true;
+    mock_preferences::reset();
+    mock_nvs::reset();
+    initializeBleBondRecovery();
+
+    gBondCapacity = 3;
+    bootErasedUnitWithoutCard();
+    pairAtRuntime(31);
+    pairAtRuntime(41);
+    storage.setFilesystem(&gFs, true);
+    rebootBondOwner();
+    gBondWriteCalls = 0;
+    // Local 1 fits, local 11 overflows, then peer 1 fits in RAM but fails in NVS.
+    gFailBondWriteCall = 3;
+    restoreOrBackupBleBondsAtBoot(storage, 2);
+    TEST_ASSERT_EQUAL_UINT(3, gDurableOurSecs.size());
+    TEST_ASSERT_EQUAL_UINT(2, gDurablePeerSecs.size());
+    TEST_ASSERT_TRUE(bleBondRecoveryPending());
+    TEST_ASSERT_EQUAL_UINT(0, bleBondBackupQueueDepthForTest());
+    TEST_ASSERT_EQUAL_UINT32(2, readHeader().peerSecCount);
+
+    bootRecoveryOwner();
+    TEST_ASSERT_FALSE(bleBondRecoveryPending());
+    TEST_ASSERT_EQUAL_UINT(0, gOldestBondEvictions);
+    TEST_ASSERT_TRUE((addresses(gDurableOurSecs) == std::vector<uint8_t>{31, 41, 1}));
+    TEST_ASSERT_TRUE((addresses(gDurablePeerSecs) == std::vector<uint8_t>{31, 41, 1}));
+    drainBondWriter();
+    TEST_ASSERT_EQUAL_UINT32(3, readHeader().ourSecCount);
+    TEST_ASSERT_EQUAL_UINT32(3, readHeader().peerSecCount);
+}
+
 void test_unreadable_card_list_after_erase_is_not_replaced_by_new_pairing() {
     eraseUnitKeepingCard();
     rebootBondOwner();
@@ -1248,6 +1285,7 @@ int main() {
     RUN_TEST(test_pairing_without_card_after_erase_joins_the_card_list);
     RUN_TEST(test_repaired_device_keeps_its_new_key_when_card_list_joins);
     RUN_TEST(test_full_pairing_table_keeps_new_pairings_and_resumes_backups);
+    RUN_TEST(test_peer_write_failure_after_full_local_table_retries_on_next_boot);
     RUN_TEST(test_unreadable_card_list_after_erase_is_not_replaced_by_new_pairing);
     RUN_TEST(test_interrupted_join_finishes_on_the_next_boot);
     RUN_TEST(test_blank_card_after_erase_takes_the_new_pairings);

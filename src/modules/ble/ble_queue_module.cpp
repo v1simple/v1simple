@@ -59,16 +59,17 @@ static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowS
     if (size > priorityFlags && !(bytes[priorityFlags] & 0x80)) return 1;
     if (size < rowSize) return longReady ? 1 : 0;
 
-    if (bytes[rowSize - 1] == ESP_PACKET_END) {
-        if (size == rowSize && !longReady) return 0;
-        if (indexedNext || (size > rowSize && bytes[rowSize] == ESP_PACKET_START)) return rowSize;
-    } else {
+    if (bytes[rowSize - 1] != ESP_PACKET_END) {
         // A truncated row can end before its trailer. Retain any new prefix
         // following the address-like strengths, including a lone start byte.
         for (size_t i = bandArrow; i < rowSize; ++i) {
             if (possibleEspStart(bytes + i, size - i)) return i;
         }
     }
+    // A damaged trailer can still precede an intact row at the normal
+    // boundary. Check that boundary before treating the strengths as a header.
+    if (size == rowSize && !longReady) return 0;
+    if (indexedNext || (size > rowSize && bytes[rowSize] == ESP_PACKET_START)) return rowSize;
     return 1;
 }
 

@@ -121,7 +121,10 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
 
     if (newTapEdge) {
         const bool hasActiveAlert = parser_->hasManualMuteTarget();
-        if (!hasActiveAlert && !profileCycleAllowed) {
+        // Idle taps made under phone control must not count toward a later profile change.
+        if (!hasActiveAlert &&
+            (!profileCycleAllowed || ble_->isProxyClientConnected() || ble_->hasActiveProxyPhoneSession())) {
+            tapCount_ = 0;
             return;
         }
 

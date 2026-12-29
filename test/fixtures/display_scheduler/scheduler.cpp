@@ -621,6 +621,38 @@ void test_raw_idle_reports_reach_connected_profile_admission_without_early_feedb
     r.assertNoTransfer();
 }
 
+void test_idle_taps_under_phone_control_cannot_complete_a_profile_gesture_after_disconnect() {
+    for (bool autoPush : {false, true}) {
+        DriveRuntime r(true);
+        r.loop(250);
+        r.settings.mutableSettings().autoPushEnabled = autoPush;
+        ++r.ble.proxyConnectionEpochForTest;
+        r.ble.activeProxyPhoneSession = true;
+        r.ble.setProxyConnected(true);
+        r.loop(500);
+        for (uint32_t now : {1000u, 1250u}) {
+            r.queueTouchReport(300, 80); r.loop(now);
+            r.queueReleaseReport(0x38); r.loop(now + 50);
+        }
+
+        // Disconnect retires the phone session without incrementing its generation.
+        r.ble.activeProxyPhoneSession = false;
+        r.ble.setProxyConnected(false);
+        r.queueTouchReport(300, 80); r.loop(1500);
+        TEST_ASSERT_EQUAL_INT(0, r.settings.setActiveSlotCalls);
+        TEST_ASSERT_EQUAL_INT(0, r.settings.get().activeSlot);
+        TEST_ASSERT_EQUAL_INT(0, r.settingsOperationCoordinator_.starts);
+
+        // The first standalone tap still counts toward a fresh triple tap.
+        r.queueReleaseReport(0x38); r.loop(1550);
+        r.queueTouchReport(300, 80); r.loop(1750);
+        r.queueReleaseReport(0x38); r.loop(1800);
+        r.queueTouchReport(300, 80); r.loop(2000);
+        TEST_ASSERT_EQUAL_INT(autoPush ? 0 : 1, r.settings.setActiveSlotCalls);
+        TEST_ASSERT_EQUAL_INT(autoPush ? 1 : 0, r.settingsOperationCoordinator_.starts);
+    }
+}
+
 void test_raw_triple_tap_with_phone_connected_changes_nothing() {
     for (bool autoPush : {false, true}) {
         for (bool sessionOnly : {false, true}) { // Session starts before the link flag settles.
@@ -680,6 +712,7 @@ int main() {
     RUN_TEST(test_raw_idle_reports_do_not_bypass_rejected_profile_persistence);
     RUN_TEST(test_raw_idle_reports_keep_persisted_alp_owner_during_profile_cycle);
     RUN_TEST(test_raw_idle_reports_reach_connected_profile_admission_without_early_feedback);
+    RUN_TEST(test_idle_taps_under_phone_control_cannot_complete_a_profile_gesture_after_disconnect);
     RUN_TEST(test_raw_triple_tap_with_phone_connected_changes_nothing);
     return UNITY_END();
 }

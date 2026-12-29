@@ -1283,6 +1283,35 @@ void test_reappearing_same_frequency_rearms_while_clear_restore_is_pending() {
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
 }
 
+void test_new_priority_gets_full_delay_after_waiting_for_saved_volume() {
+    startActiveFade();
+    ble.requestAllVolumeSendHook = nullptr;
+    for (uint32_t t = 13000; t < 14900; t += 50) {
+        secondKa(t);
+        quiet.executeVolumeFade(t, &fade);
+    }
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    TEST_ASSERT_GREATER_THAN(0, ble.requestAllVolumeCalls);
+
+    // The detector is still at the old fade level during the saved-pair read.
+    temporary(1, 2, 14900);
+    secondKa(14900);
+    quiet.executeVolumeFade(14900, &fade);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    temporary(6, 2, 14950);
+    for (uint32_t t = 14950; t < 16950; t += 50) {
+        secondKa(t);
+        quiet.executeVolumeFade(t, &fade);
+        TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    }
+    secondKa(16950);
+    quiet.executeVolumeFade(16950, &fade);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+}
+
 void test_restoring_late_in_delay_does_not_immediately_refade_a_new_threat() {
     startActiveFade();
     secondKa(13000);
@@ -2695,6 +2724,7 @@ int main() {
     RUN_TEST(test_invalid_speed_restore_survives_same_detector_reconnect_without_default_confirmation);
     RUN_TEST(test_new_profile_supersedes_long_pending_speed_restore_including_zero);
     RUN_TEST(test_reappearing_same_frequency_rearms_while_clear_restore_is_pending);
+    RUN_TEST(test_new_priority_gets_full_delay_after_waiting_for_saved_volume);
     RUN_TEST(test_restoring_late_in_delay_does_not_immediately_refade_a_new_threat);
     RUN_TEST(test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile);
     RUN_TEST(test_pending_new_threat_restore_yields_to_proxy_and_changed_detector);

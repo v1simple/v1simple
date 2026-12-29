@@ -98,7 +98,10 @@ bool QuietCoordinatorModule::processVolume(uint32_t now, VolumeFadeLike* fade, u
     c.currentVolume = committed_.mainVolume;
     c.volumeOwnerChanged = changed && wasActive;
     c.restoring = volume_.phase == Phase::Restore || (volume_.phase == Phase::Read && volume_.limit == NoLimit);
-    c.waitingForSound = c.restoring && !c.alertEpisodeEnded && c.currentVolume < volume_.target.main;
+    // During the read, target can still be the old reduced pair. That
+    // time does not count toward the new priority's full-volume delay.
+    c.waitingForSound = c.restoring && !c.alertEpisodeEnded &&
+                        (volume_.phase == Phase::Read || c.currentVolume < volume_.target.main);
     c.reducedBySpeed = speed != NoLimit;
     c.now = now;
     if (c.hasAlert) {

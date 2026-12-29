@@ -25,7 +25,10 @@ bool VolumeFadeModule::remember(uint16_t frequency, bool laser) {
 }
 
 void VolumeFadeModule::restored(uint32_t now) {
-    if (releasing_ && tracking_ && (delayed_ || now - start_ >= settings_->get().alertVolumeFadeDelaySec * 1000u))
+    // A new alert can start while speed volume is being restored, without
+    // a prior fade to release. Keep an uninterrupted active fade in place.
+    if (tracking_ && limit_ == NoLimit &&
+        (!releasing_ || delayed_ || now - start_ >= settings_->get().alertVolumeFadeDelaySec * 1000u))
         start_ = now;
     releasing_ = delayed_ = false;
 }

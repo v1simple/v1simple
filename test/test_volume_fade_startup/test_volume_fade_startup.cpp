@@ -2139,6 +2139,35 @@ void test_reconnect_recheck_accepts_a_reply_between_timeout_and_retry() {
     TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
 }
 
+void test_new_alert_during_speed_restore_gets_full_delay_after_confirmation() {
+    SpeedFadeRuntime runtime;
+    reconnectAtLowSpeed(runtime, true);
+    temporary(0, 2, 17225);
+    runtime.step(17225, 10, false);
+    ble.requestAllVolumeSendHook = nullptr;
+    runtime.step(23500, 60, false);
+    TEST_ASSERT_EQUAL_INT(1, ble.requestAllVolumeCalls);
+
+    // Ka starts while the detector is still at zero. The configured
+    // two seconds elapse before the saved pair arrives.
+    for (uint32_t t = 23600; t < 26000; t += 100) runtime.step(t, 60, true);
+    TEST_ASSERT_EQUAL_INT(1, ble.setVolumeCalls);
+    temporary(0, 2, 26000);
+    runtime.step(26000, 60, true, false);
+    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+
+    temporary(6, 2, 26100);
+    runtime.step(26100, 60, true);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    runtime.step(28099, 60, true);
+    TEST_ASSERT_EQUAL_INT(2, ble.setVolumeCalls);
+    runtime.step(28100, 60, true);
+    TEST_ASSERT_EQUAL_INT(3, ble.setVolumeCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, ble.lastVolume);
+    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+}
+
 void test_reconnect_recheck_requires_a_fresh_reply_from_the_same_session() {
     SpeedFadeRuntime runtime;
     reconnectAtLowSpeed(runtime, false);
@@ -2612,6 +2641,7 @@ int main() {
     RUN_TEST(test_reconnect_recheck_preserves_driver_zero_and_changed_pair);
     RUN_TEST(test_reconnect_recheck_yields_to_fresh_choice_during_read);
     RUN_TEST(test_reconnect_recheck_accepts_a_reply_between_timeout_and_retry);
+    RUN_TEST(test_new_alert_during_speed_restore_gets_full_delay_after_confirmation);
     RUN_TEST(test_reconnect_recheck_requires_a_fresh_reply_from_the_same_session);
     RUN_TEST(test_manual_panel_volume_wins_until_next_speed_cycle);
     RUN_TEST(test_manual_pair_on_release_frame_retires_speed_and_fade_together);

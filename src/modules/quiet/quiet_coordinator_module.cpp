@@ -482,6 +482,7 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t main, uint8_
     desired_.volumePending = true;
     presentation_.activeVolumeOwner = desired_.volumeOwner;
     if (speedActive_ || volume_.phase == Phase::Restore || volume_.phase == Phase::Read) {
+        volume_.recheckRestore = false;
         volume_.target = {level, muted};
         if (speedActive_) volume_.reduced = volume_.target;
         volume_.phase = speedActive_ ? Phase::Lower : Phase::Restore;
@@ -659,6 +660,24 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
             v.target = v.reduced;
     }
     if (!fresh()) return false;
+    if (v.recheckRestore) {
+        v.recheckRestore = false;
+        if (!v.target.matches(reply.savedMain, reply.savedMuted)) {
+            driverChoice();
+            return false;
+        }
+        if (v.target.matches(reply.currentMain, reply.currentMuted)) {
+            v.phase = Phase::Watch;
+            v.ingress = reply.ingressSequence;
+            presentation_.activeVolumeOwner = QuietOwner::None;
+            observeVolume(now);
+            return false;
+        }
+        if (!v.reduced.matches(reply.currentMain, reply.currentMuted)) {
+            driverChoice();
+            return false;
+        }
+    }
     if (v.verifyRelease) {
         // Only a fresh temporary reduction warrants a write. A saved zero,
         // a new button choice or a changed muted level belongs to the driver.
@@ -702,6 +721,22 @@ bool QuietCoordinatorModule::deliverVolume(uint32_t now) {
     const bool collecting = ble_->commandInFlight(owner);
     const auto wait = rejected && !fading ? SPEED_VOL_RETRY_INTERVAL_MS : v.interval;
     if (now - v.at < wait) return !v.sent;
+    // After a restore, a new panel at the reduced level can also be a
+    // deliberate button change. Recheck the saved pair before writing again.
+    if (v.phase == Phase::Restore && v.owner == QuietOwner::SpeedVolume && v.sent &&
+        profile_.main == NoLimit && !rejected && !collecting) {
+        const auto& panel = parser_->displayVolumeObservation();
+        if (panel.available && static_cast<int32_t>(panel.ingressSequence - v.ingress) > 0 &&
+            v.reduced.matches(panel.main, panel.muted)) {
+            if (now - v.at < SPEED_RESTORE_RECHECK_MS) return false;
+            v.phase = Phase::Read;
+            v.recheckRestore = true;
+            v.sent = false;
+            v.interval = 0;
+            readRestorePair(now);
+            return volumeBusy();
+        }
+    }
     v.at = now;
     const auto result = sendVolumeResult(v.owner, v.target.main, v.target.muted);
     v.interval = fading ? FADE_RETRY_INTERVAL_MS : SPEED_VOL_RETRY_INTERVAL_MS;

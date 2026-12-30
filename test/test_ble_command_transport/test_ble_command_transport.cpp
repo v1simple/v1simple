@@ -1764,6 +1764,65 @@ std::vector<uint8_t> lossFrame(uint8_t id, std::initializer_list<uint8_t> payloa
     bytes.push_back(0xAB);
     return bytes;
 }
+void test_speed_restore_rechecks_a_reduced_panel_before_retrying() {
+    for (unsigned scenario = 0; scenario < 5; ++scenario) {
+        setUp();
+        SpeedTransport f;
+        beginImmediateSpeedRestore(f);
+        auto& client = f.transport.client;
+        auto& wire = f.transport.command;
+        auto panel = [&](uint8_t main, uint32_t at) {
+            auto p = lossFrame(PACKET_ID_DISPLAY_DATA,
+                               {0x18, 0x18, 0, 0, 0, 0x0C, 0xC8, static_cast<uint8_t>(main << 4)});
+            TEST_ASSERT_TRUE(f.parser.parse(p.data(), p.size(), at, client.noteV1NotificationIngress()));
+            client.noteProcessedV1Input(client.latestV1NotificationIngressSequence());
+        };
+        panel(0, 12060);
+        f.tick(12100, 34);
+        assertTemporaryVolume(wire, 3, 4, 0);
+        if (scenario == 0) {
+            // Normal delayed confirmation, followed by a driver decrease.
+            panel(4, 12180);
+            f.tick(12180, 34);
+            panel(0, 12240);
+            f.tick(12240, 34);
+            f.tick(12800, 34);
+            assertTemporaryVolume(wire, 3, 4, 0);
+            TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+            continue;
+        }
+        if (scenario == 1) {
+            // Both updates arrive before a single policy pass.
+            panel(4, 12180);
+            panel(0, 12181);
+        }
+        f.tick(12299, 34);
+        assertTemporaryVolume(wire, 3, 4, 0);
+        f.tick(12300, 34);
+        assertVolumeRead(wire, 4);
+        if (scenario == 4) {
+            f.tick(12800, 34);
+            assertVolumeRead(wire, 5);
+            continue;
+        }
+        if (scenario == 1) f.volume(0, 0, 12360);
+        if (scenario == 2) f.volume(4, 0, 12360);
+        if (scenario == 3) f.allVolume(0, 0, 4, 0, 12360);
+        f.tick(12360, 34);
+        if (scenario == 3) {
+            // Only the still-temporary reduction permits a second write.
+            assertTemporaryVolume(wire, 5, 4, 0);
+            f.volume(4, 0, 12420);
+            f.tick(12420, 34);
+        } else {
+            assertVolumeRead(wire, 4);
+        }
+        TEST_ASSERT_EQUAL(scenario == 1, f.quiet.hasDriverVolume());
+        TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
+        TEST_ASSERT_TRUE(client.isConnected());
+    }
+}
+
 std::vector<uint8_t> lossDisplay() {
     return lossFrame(0x31, {0x06, 0x06, 1, 0x24, 0x24, 0x0C, 0x04, 0x53});
 }
@@ -2938,6 +2997,7 @@ int main() {
     RUN_TEST(test_phone_can_take_over_during_a_volume_read_without_link_loss);
     RUN_TEST(test_reentry_collects_restore_worker_before_handling_late_panel);
     RUN_TEST(test_immediate_speed_restore_waits_for_feedback_but_retries_loss);
+    RUN_TEST(test_speed_restore_rechecks_a_reduced_panel_before_retrying);
     RUN_TEST(test_immediate_restore_rejection_and_failed_retry_keep_original_cadence);
     RUN_TEST(test_restore_echo_before_retry_keeps_connection);
     RUN_TEST(test_restore_echo_after_retry_harvest_keeps_connection);

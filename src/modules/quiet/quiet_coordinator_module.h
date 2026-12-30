@@ -159,6 +159,7 @@ class QuietCoordinatorModule {
         bool sent = false;
         bool laser = false;
         bool verifyRelease = false;
+        bool recheckRestore = false;
     } volume_;
     Pair profile_, applying_;
     bool driverVolumeChosen_ = false;
@@ -197,4 +198,7 @@ class QuietCoordinatorModule {
     static constexpr uint32_t FADE_RETRY_INTERVAL_MS = 25;
     static constexpr uint32_t SPEED_VOL_RETRY_INTERVAL_MS = 75;
     static constexpr uint32_t SPEED_VOL_FEEDBACK_MS = 100;
+    // A restore can take over 200 ms to reach the display. Allow for
+    // notification latency before asking whether the reduction persists.
+    static constexpr uint32_t SPEED_RESTORE_RECHECK_MS = 300;
 };

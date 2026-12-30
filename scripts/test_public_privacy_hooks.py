@@ -57,6 +57,7 @@ def make_repo(base: Path) -> Path:
     shutil.copy2(PRE_PUSH, repo / ".githooks" / "pre-push")
     shutil.copy2(COMMIT_MSG, repo / ".githooks" / "commit-msg")
     shutil.copy2(METADATA_CHECK, repo / "scripts" / METADATA_CHECK.name)
+    shutil.copy2(ROOT / "scripts/release_inputs.py", repo / "scripts")
     shutil.copy2(SNAPSHOT_CHECK, repo / "scripts" / SNAPSHOT_CHECK.name)
     git(repo, "init", "-q")
     git(repo, "config", "user.name", "v1simple")
@@ -208,6 +209,21 @@ def test_pre_push_accepts_safe_main_history() -> None:
         assert completed.returncode == 0, completed.stderr
 
 
+def test_main_reuses_the_gate_only_for_unchanged_inputs() -> None:
+    with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
+        repo = make_repo(Path(raw))
+        tested = git(repo, "rev-parse", "HEAD")
+        for path in ("README.md", "CHANGELOG.md", "docs/guide.md", "src/main.cpp"):
+            file = repo / path
+            file.parent.mkdir(exist_ok=True)
+            file.write_text("change")
+            git(repo, "add", path)
+            git(repo, "commit", "-qm", "update")
+            result = invoke_pre_push(repo, local_ref="refs/heads/main", local_sha=git(repo, "rev-parse", "HEAD"),
+                                     remote_ref="refs/heads/main", remote_sha=tested, gate_marker=tested)
+            assert (result.returncode == 0) == path.endswith(".md"), result.stderr
+
+
 def test_pre_push_blocks_unapproved_remote_without_echoing_it() -> None:
     with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
         repo = make_repo(Path(raw))
@@ -288,9 +304,10 @@ def test_pre_push_blocks_deleted_intermediate_content_in_existing_range() -> Non
             local_ref="refs/heads/main",
             local_sha=head,
             remote_ref="refs/heads/main",
-            remote_sha=remote_head,
+            remote_sha=remote_head, gate_marker=remote_head,
         )
         assert completed.returncode != 0
+        assert "privacy-safe" in completed.stderr
         assert private_email not in completed.stdout
         assert private_email not in completed.stderr
 
@@ -445,6 +462,7 @@ def main() -> int:
         test_pre_commit_blocks_unsafe_staged_content_without_echoing_it,
         test_pre_commit_blocks_force_added_replay_data_without_echoing_it,
         test_pre_push_accepts_safe_main_history,
+        test_main_reuses_the_gate_only_for_unchanged_inputs,
         test_pre_push_blocks_unapproved_remote_without_echoing_it,
         test_pre_push_accepts_a_safe_existing_remote_range,
         test_pre_push_blocks_ref_deletion_without_recommending_bypass,

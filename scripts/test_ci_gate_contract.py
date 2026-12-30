@@ -79,7 +79,7 @@ def test_release_publication_is_owned_by_tested_script() -> None:
         "release workflow must invoke the tested publication owner exactly once",
     )
     steps = (
-        "--select-for-run", "uses: actions/download-artifact@", invocation, "--delivery complete",
+        "--select-for-run", "scripts/transfer_release.py download", invocation, "--delivery complete",
         "--delivery pages", "uses: actions/upload-pages-artifact@", "--delivery confirm", "uses: actions/deploy-pages@",
         "--delivery verify",
     )
@@ -94,16 +94,15 @@ def test_release_publication_is_owned_by_tested_script() -> None:
             "upload and deploy must select the same attempt-specific installer")
     require("git push" not in workflow, "release workflow must not carry inline push policy")
     require("branches: [release-candidate]" in workflow and "github.event.workflow_run.conclusion == 'success'" in workflow
-            and "run-id: ${{ github.event.workflow_run.id }}" in workflow,
-            "release must consume the artifact of the exact successful candidate CI run")
+            and "github.event.workflow_run.head_sha" in workflow
+            and "github.repository == 'v1simple/v1simple'" in workflow,
+            "release must follow the successful candidate privacy check in the official repository")
     hosted_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    require("--qualification --firmware-gate .artifacts/firmware-gate.json" in hosted_ci,
-            "candidate packaging must include the matching full CI receipt")
-    require(hosted_ci.index("./scripts/test_built_pages.sh") < hosted_ci.index("--qualification")
-            < hosted_ci.index("name: qualified-standard-release"),
-            "only the checked build may become the qualified candidate package")
+    for check in ("check_public_commit_metadata.py", "check_public_snapshot_privacy.py", "--history-tip",
+                  "--history-base", "fetch-depth: 0", "contents: read"):
+        require(check in hosted_ci, f"missing public privacy check: {check}")
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
-    require("V1_CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}" in hosted_ci
+    require('build_production_artifacts.sh --frontend-built' in gate
             and 'SELECTED_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}"' in gate
             and 'env V1_RELEASE_VERSION="$SELECTED_VERSION"' in gate
             and '--expected-version "$SELECTED_VERSION"' in gate,
@@ -161,15 +160,8 @@ def test_clean_linux_runner_binds_exact_source_and_cold_amd64_image() -> None:
     )
 
 
-def test_hosted_browser_checks_consume_the_production_build() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+def test_local_browser_checks_consume_the_production_build() -> None:
     browser = "./scripts/test_built_pages.sh"
-    require(workflow.count(browser) == 1, "hosted CI must run the built-page browser checks")
-    step = next(part for part in workflow.split("\n      - ") if browser in part)
-    require(workflow.index("./scripts/ci-test.sh") < workflow.index(browser),
-            "browser checks must consume the frontend built by the Linux gate")
-    require("if:" not in step and "continue-on-error:" not in step,
-            "browser failures must block a successful hosted gate")
     cold = (ROOT / "scripts/run_clean_linux_ci.sh").read_text(encoding="utf-8")
     full_gate = cold.split('if [[ "$RUN_FULL_GATE" == "true" ]]; then', maxsplit=1)[1].split("    fi", maxsplit=1)[0]
     require(browser in full_gate and full_gate.index("./scripts/ci-test.sh") < full_gate.index(browser),
@@ -185,25 +177,7 @@ def test_hosted_browser_checks_consume_the_production_build() -> None:
         require(requirement in browser_source, f"missing browser gate contract: {requirement}")
 
 
-def test_macos_local_and_hosted_gates_run_replay_and_recorder_checks() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    macos_job = workflow.split("  v1replay-swift-oracle:", maxsplit=1)[1].split(
-        "\n  test:", maxsplit=1
-    )[0]
-    require("runs-on: macos-15" in macos_job, "Swift suites require a macOS runner")
-    for invocation in (
-        "run: ./tools/v1replay/scripts/build.sh",
-        "run: ./scripts/run_macos_replay_tests.sh swift",
-        "run: ./scripts/run_macos_replay_tests.sh lifecycle",
-        "run: ./scripts/run_macos_replay_tests.sh recorders",
-    ):
-        require(macos_job.count(invocation) == 1, f"macOS CI must run {invocation} once")
-        step = next(step for step in macos_job.split("      - name:") if invocation in step)
-        require(
-            "DEVELOPER_DIR: ${{ steps.host_tools.outputs.macos_developer_dir }}" in step,
-            "Swift suites must use the hosted job's selected Xcode toolchain",
-        )
-
+def test_macos_gate_runs_replay_and_recorder_checks() -> None:
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
     host_tools = gate.split('if [[ "$(uname -s)" == "Darwin" ]]', maxsplit=1)[1].split("\nelse", maxsplit=1)[0]
     commands = re.findall(r' (\./scripts/run_macos_replay_tests\.sh.*)$', host_tools, re.MULTILINE)
@@ -259,8 +233,8 @@ def main() -> int:
     test_current_frontend_bundle_precedes_firmware_metadata_and_car_build()
     test_release_publication_is_owned_by_tested_script()
     test_clean_linux_runner_binds_exact_source_and_cold_amd64_image()
-    test_hosted_browser_checks_consume_the_production_build()
-    test_macos_local_and_hosted_gates_run_replay_and_recorder_checks()
+    test_local_browser_checks_consume_the_production_build()
+    test_macos_gate_runs_replay_and_recorder_checks()
     test_swift_cache_paths_use_the_physical_checkout()
     test_recorder_commands_use_selected_xcode()
     print("CI gate sequencing tests: PASS")

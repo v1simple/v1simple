@@ -1,5 +1,5 @@
 #!/bin/bash
-# Authoritative repo gate used locally and by GitHub workflows.
+# Local build and qualification gate.
 
 set -euo pipefail
 
@@ -97,7 +97,7 @@ echo "============================================"
 section "Toolchain"
 run_step "PlatformIO Core version" python3 scripts/check_platformio_core_version.py --pio "$PIO_CMD"
 run_step "Workflow action pin contract" python3 scripts/check_workflow_action_pins.py
-run_step "Workflow runner/cache regression suite" python3 scripts/test_check_workflow_action_pins.py
+run_step "Workflow action and runner regression suite" python3 scripts/test_check_workflow_action_pins.py
 
 section "Build Contracts"
 run_step "Selected build context regression suite" python3 scripts/test_build_context.py
@@ -210,7 +210,7 @@ run_step "Car install image header" python3 scripts/check_release_image_info.py 
 section "Production Build"
 SELECTED_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}"
 run_step "Production artifact build" env V1_RELEASE_VERSION="$SELECTED_VERSION" \
-  ./scripts/build_production_artifacts.sh
+  ./scripts/build_production_artifacts.sh --frontend-built
 run_step "HTTP transfer lifecycle with pinned transport" python3 scripts/test_http_transfer_lifecycle.py
 
 END_TIME=$(date +%s)

@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import package_release_artifacts as package
 import github_release
 import release_delivery
+import transfer_release
 import test_release_artifacts as fixtures
 from test_release_publication import TempPublicationRepo
 
@@ -244,6 +246,32 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.api.writes.count(("POST", "", "")), 1)
         self.assertFalse(self.api.release["draft"])
 
+    def test_staging_reuses_one_draft_and_rejects_corrupted_download(self):
+        self.api.tag = "qualified-" + TAG
+        with patch.dict(os.environ, self.env):
+            api = github_release.Releases()
+            folder = self.work / "local"
+            shutil.copytree(self.package, folder)
+            for filename in ("qualification.json", "firmware-gate.json"):
+                (folder / filename).write_text("{}")
+            (folder / "private.txt").write_text("must stay local")
+            archive = self.work / transfer_release.BUNDLE
+            transfer_release.bundle(folder, archive)
+            transfer_release.transfer(api, TAG, archive, upload=True)
+            self.assertTrue(self.api.release["draft"])
+            self.api.writes.clear()
+            transfer_release.transfer(api, TAG, archive, upload=True)
+            received = self.work / "received.zip"
+            transfer_release.transfer(api, TAG, received, upload=False)
+            output = self.work / "received"
+            transfer_release.unpack(received, output)
+            self.assertEqual(package.package_inventory(output), self.expected)
+            self.assertFalse((output / "private.txt").exists())
+            self.api.bad_body = transfer_release.BUNDLE
+            with self.assertRaisesRegex(github_release.ReleaseError, "differs"):
+                transfer_release.transfer(api, TAG, self.work / "damaged.zip", upload=False)
+            self.assertEqual(self.api.writes, [])
+
     def test_candidate_promotion_uses_qualified_package_and_resumes_same_tag(self):
         previous_main = self.repo.head
         (self.repo.root / "include").mkdir()
@@ -255,6 +283,14 @@ class DeliveryTests(unittest.TestCase):
 
         candidate = self.work / "candidate-package"
         shutil.copytree(self.package, candidate)
+        with tarfile.open(candidate / package.sources.ARCHIVE_NAME, "w:gz") as archive:
+            data = json.dumps({"source_sha": self.repo.head, "tag": TAG,
+                               "firmware_sha256": self.expected["firmware.bin"]["sha256"]}).encode()
+            entry = tarfile.TarInfo(package.sources.RECEIPT_NAME)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+        self.expected = package.package_inventory(candidate)
+        self.env["EXPECTED_ASSETS"] = json.dumps(self.expected)
         (candidate / "qualification.json").write_text(json.dumps(
             {"source_sha": self.repo.head, "tag": TAG, "assets": self.expected}))
         firmware = candidate / "firmware-update.bin"
@@ -265,6 +301,33 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
         self.assertEqual(self.repo.git_at(self.repo.remote, "tag"), "")
         firmware.write_bytes(original)
+
+        gate = candidate / "firmware-gate.json"
+        receipt = {
+            "schema": 1, "gate": "scripts/ci-test.sh", "result": "PASS",
+            "completed_utc": "2025-01-01T00:00:00Z", "version": TAG[1:],
+            "source_sha": self.repo.head, "firmware": self.expected["firmware.bin"],
+        }
+        for invalid, message in [
+            (None, "firmware-gate.json"),
+            ({"result": "FAIL"}, "successful full firmware gate"),
+            ({"source_sha": previous_main}, "firmware gate source differs"),
+            ({"firmware": self.expected["LICENSE"]}, "firmware gate image differs"),
+            ({"version": "1.0.0"}, "gate version"),
+        ]:
+            with self.subTest(invalid=invalid):
+                if invalid is not None:
+                    gate.write_text(json.dumps({**receipt, **invalid}))
+                error = self.cli("--qualified-candidate", "--directory", str(candidate), success=False)
+                self.assertIn(message, error)
+                self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
+                self.assertEqual(self.repo.git_at(self.repo.remote, "tag"), "")
+                self.assertFalse(self.api.writes)
+        gate.write_text(json.dumps(receipt))
+        (self.repo.root / "README.md").write_text("Instructions")
+        self.repo.git("add", "README.md")
+        self.repo.git("commit", "-qm", "update docs after testing")
+        self.env.update(BASE_SHA=self.repo.head, RELEASE_SHA=self.repo.head)
 
         self.repo.git_at(self.repo.remote, "update-ref", "refs/heads/release-candidate", previous_main)
         self.assertEqual(self.cli("--qualified-candidate", "--directory", str(candidate)), {})

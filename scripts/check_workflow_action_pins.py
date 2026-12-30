@@ -16,14 +16,6 @@ USES_LINE_RE = re.compile(
 )
 USES_PREFIX_RE = re.compile(r"^(?:-\s*)?uses\s*:")
 PINNED_ACTION_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
-HOST_OUTPUT_COMMAND = 'python3 scripts/host_tools.py workflow linux >> "$GITHUB_OUTPUT"'
-PYTHON_INPUT = "python-version: ${{ steps.host_tools.outputs.python }}"
-NODE_INPUT = "node-version: ${{ steps.host_tools.outputs.node }}"
-PIO_CACHE_HASH = (
-    "hashFiles('platformio.ini', 'scripts/patch_*.py', "
-    "'scripts/verify_esp32s3_framework.py', "
-    "'scripts/check_platformio_core_version.py', 'config/host_tools.json', 'scripts/host_tools.py', 'scripts/build_context.py')"
-)
 CPP_CHECK_RUNTIME = "libpcre3"
 BOOTSTRAP = ROOT / "scripts" / "bootstrap_linux_validation.sh"
 
@@ -67,70 +59,16 @@ def check_workflow(path: Path) -> tuple[int, list[str]]:
 
 
 def check_reproducible_linux_contract(path: Path) -> list[str]:
-    """Keep CI/release runners and mutated PlatformIO caches deterministic."""
     relative = path.relative_to(ROOT).as_posix()
-    if relative not in {".github/workflows/ci.yml", ".github/workflows/release.yml"}:
-        return []
-
     text = path.read_text(encoding="utf-8")
-    errors: list[str] = []
-    linux_runner = host_tools.load().get("linux_runner")
-    if "ubuntu-latest" in text:
-        errors.append(f"{relative}: Linux jobs must pin {linux_runner}")
-    if relative.endswith("/release.yml"):
-        if text.count(f"runs-on: {linux_runner}") != 3:
-            errors.append(f"{relative}: expected three pinned Linux runners")
-        if any(command in text for command in ("bootstrap_linux_validation.sh", "build_production_artifacts.sh",
-                                               "package_release_artifacts.py")):
-            errors.append(f"{relative}: release must consume the package built by candidate CI")
-        return errors
-
-    for declaration, label in ((PYTHON_INPUT, "Python"), (NODE_INPUT, "Node.js")):
-        if text.count(declaration) != 1:
-            errors.append(f"{relative}: {label} setup must consume the shared host-tools output")
-    if text.count(HOST_OUTPUT_COMMAND) != 1:
-        errors.append(f"{relative}: expected one bootstrap-Python host-tools read")
-    for job in re.split(r"(?m)^  [A-Za-z0-9_-]+:\s*$", text):
-        if "actions/setup-node@" not in job and "actions/setup-python@" not in job:
-            continue
-        read_at = job.find(HOST_OUTPUT_COMMAND)
-        checkout_at = job.find("actions/checkout@")
-        setup_positions = [job.find(action) for action in ("actions/setup-node@", "actions/setup-python@")]
-        if (checkout_at < 0 or read_at < checkout_at or "id: host_tools" not in job
-                or any(position < read_at for position in setup_positions if position >= 0)):
-            errors.append(f"{relative}: checkout and base-Python declaration read must precede tool setup")
-    if relative.endswith("/ci.yml"):
-        mac_read = 'python3 scripts/host_tools.py workflow macos >> "$GITHUB_OUTPUT"'
-        mac_input = "DEVELOPER_DIR: ${{ steps.host_tools.outputs.macos_developer_dir }}"
-        if text.count(mac_read) != 1 or text.count(mac_input) != 4:
-            errors.append(f"{relative}: macOS jobs must consume the declared Xcode selection")
-        elif text.index(mac_read) > text.index(mac_input):
-            errors.append(f"{relative}: read the Xcode selection before using it")
-
-    bootstrap_call = "./scripts/bootstrap_linux_validation.sh ci"
-    if text.count(bootstrap_call) != 1:
-        errors.append(f"{relative}: expected one ci bootstrap invocation")
-    if "pip install" in text or "apt-get install" in text:
-        errors.append(f"{relative}: dependency installation must stay in the bootstrap owner")
-
-    actual_runner_count = text.count(f"runs-on: {linux_runner}")
-    if actual_runner_count != 1:
-        errors.append(
-            f"{relative}: expected one pinned Linux runner, "
-            f"found {actual_runner_count}"
-        )
-
-    for step in text.split("\n      - "):
-        if "actions/cache@" not in step or ".platformio/" not in step:
-            continue
-        if PIO_CACHE_HASH not in step:
-            errors.append(
-                f"{relative}: PlatformIO cache key must cover dependency patch and verifier inputs"
-            )
-        if "restore-keys:" in step:
-            errors.append(
-                f"{relative}: PlatformIO cache must not restore a differently patched package state"
-            )
+    runner = host_tools.load().get("linux_runner")
+    errors = []
+    if any(job != runner for job in re.findall(r"runs-on: (\S+)", text)):
+        errors.append(f"{relative}: jobs must pin {runner}")
+    if any(command in text for command in ("bootstrap_linux_validation.sh", "build_production_artifacts.sh",
+                                           "package_release_artifacts.py", "ci-test.sh", "test_built_pages.sh",
+                                           "actions/setup-node@", "actions/setup-python@", "pio run", "npm run build")):
+        errors.append(f"{relative}: consume the package qualified locally")
     return errors
 
 

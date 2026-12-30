@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build and validate the production firmware and LittleFS inputs.
 #
-# Callers install the pinned npm and Python dependencies first. Candidate CI
-# builds the package once. Release publishes the verified CI artifact.
+# Callers install the pinned npm and Python dependencies first. The local gate
+# already built the frontend before the first PlatformIO step.
 
 set -euo pipefail
 
@@ -87,7 +87,9 @@ PARTITION_TABLE="$(python3 scripts/build_context.py --pio "$PIO_CMD" --env "$PIO
 section "Frontend"
 (
   cd interface
-  run_step "Frontend build" npm run build
+  if [[ "${1:-}" != "--frontend-built" ]]; then
+    run_step "Frontend build" npm run build
+  fi
   run_step "Frontend deploy" npm run deploy:built
 )
 

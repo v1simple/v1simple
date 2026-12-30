@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from release_inputs import same_inputs
 from build_context import Partition, read_partitions
 from check_release_firmware_version import require_release_firmware_version
 from verify_esp32s3_framework import EXPECTED, sha256_file
@@ -149,11 +150,11 @@ def add_project_source(archive: tarfile.TarFile, root: Path, sha: str) -> None:
 
 def stage_source(
     root: Path, build_dir: Path, framework: Path, release_dir: Path, tag: str, partitions: dict[str, Partition],
-) -> None:
+) -> str:
     receipt = json.loads((build_dir / RECEIPT_NAME).read_text(encoding="utf-8"))
-    sha = clean_source_sha(root)
+    sha = receipt.get("source_sha", "")
     if (
-        receipt.get("tag") != tag or receipt.get("source_sha") != sha
+        receipt.get("tag") != tag or not same_inputs(root, sha, clean_source_sha(root))
         or receipt.get("firmware_sha256") != sha256_file(release_dir / "firmware.bin")
     ):
         raise ValueError("corresponding source receipt disagrees with the release tag, checkout or firmware")
@@ -189,6 +190,7 @@ def stage_source(
         staging.replace(archive_path)
     finally:
         staging.unlink(missing_ok=True)
+    return sha
 
 
 def main() -> int:

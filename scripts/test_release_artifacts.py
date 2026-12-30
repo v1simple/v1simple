@@ -237,7 +237,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 context = SimpleNamespace(flash=FlashPolicy("dio", "80m", "16MB"), build_dir=root,
                                           partitions=manifests.DEFAULT_PARTITIONS, arduino_dir=root)
                 with (mock.patch.object(package.sys, "argv", args), mock.patch.object(package, "resolve", return_value=context),
-                      mock.patch.object(package, "package_release"), mock.patch.object(source, "clean_source_sha", return_value=source_sha)):
+                      mock.patch.object(package, "package_release", return_value=source_sha)):
                     result = package.main()
                 qualified = release / "qualification.json"
                 bundled = release / "firmware-gate.json"
@@ -328,7 +328,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 file.write_text(content, encoding="utf-8")
             (project / "scripts").mkdir()
             for name in (
-                "build_production_artifacts.sh", "stage_release_source.py", "build_context.py",
+                "build_production_artifacts.sh", "stage_release_source.py", "release_inputs.py", "build_context.py",
                 "check_release_firmware_version.py", "verify_esp32s3_framework.py",
             ):
                 shutil.copyfile(source.ROOT / "scripts" / name, project / "scripts" / name)
@@ -402,9 +402,14 @@ class ReleaseArtifactTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "untracked build inputs"):
                             source.stage_source(project, build, framework, release, "v2.0.3", partitions)
                         rogue.unlink()
-                source.stage_source(project, build, framework, release, "v2.0.3", partitions)
+                (project / "CHANGELOG.md").write_text("Document the tested build.")
+                source.git_text(project, "add", "CHANGELOG.md")
+                source.git_text(project, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "commit", "-qm", "Release notes")
+                self.assertEqual(source.stage_source(project, build, framework, release, "v2.0.3", partitions), sha)
                 with tarfile.open(release / source.ARCHIVE_NAME) as archive:
                     names = archive.getnames()
+                    self.assertNotIn("v1simple/CHANGELOG.md", names)
                     self.assertNotIn("v1simple/local-note.txt", names)
                     self.assertNotIn(f"{source.FRAMEWORK_DIR}/.piopm", names)
                     self.assertIn("v1simple/src/main.cpp", names)

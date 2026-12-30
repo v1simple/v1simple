@@ -93,8 +93,9 @@ def merge_fresh_image(
     run_checked(command)
 
 
-def stage_installer(release_dir: Path) -> Path:
-    pages_dir = release_dir / "pages"
+def stage_installer(release_dir: Path, *, pages_dir: Path | None = None) -> Path:
+    if pages_dir is None:
+        pages_dir = release_dir / "pages"
     pages_dir.mkdir()
 
     template = (ROOT / "web-installer" / "index.html").read_text(encoding="utf-8")
@@ -138,7 +139,7 @@ def package_release(
     partitions_path: Path,
     flash: FlashPolicy,
     arduino_source_dir: Path,
-) -> None:
+) -> str:
     require_empty_directory(release_dir)
     copy_build_outputs(build_dir, release_dir)
     require_release_firmware_version(release_dir / manifests.APP_IMAGE, version)
@@ -151,7 +152,7 @@ def package_release(
         ]
     )
     partitions = read_partitions(partitions_path)
-    sources.stage_source(ROOT, build_dir, arduino_source_dir, release_dir, version, partitions)
+    tested = sources.stage_source(ROOT, build_dir, arduino_source_dir, release_dir, version, partitions)
     merge_fresh_image(
         release_dir,
         flash=flash,
@@ -184,6 +185,7 @@ def package_release(
             version,
         ]
     )
+    return tested
 
 
 def main() -> int:
@@ -215,7 +217,7 @@ def main() -> int:
         if context is None and args.arduino_source_dir is None:
             raise ValueError("standalone packaging requires --arduino-source-dir from the production build")
         flash = FlashPolicy(*explicit) if all(explicit) else context.flash
-        package_release(
+        tested = package_release(
             build_dir=(args.build_dir or Path(context.build_dir)).resolve(),
             release_dir=args.release_dir.resolve(),
             version=args.version,
@@ -225,7 +227,7 @@ def main() -> int:
             arduino_source_dir=(args.arduino_source_dir or Path(context.arduino_dir)).resolve(),
         )
         if args.qualification:
-            receipt = {"source_sha": sources.clean_source_sha(ROOT), "tag": args.version,
+            receipt = {"source_sha": tested, "tag": args.version,
                        "assets": package_inventory(args.release_dir)}
             if args.firmware_gate:
                 raw_gate = args.firmware_gate.read_bytes()

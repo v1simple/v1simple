@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -19,6 +20,7 @@ import prepare_release
 from prepare_release import resolve_commit, tag_is_owned_by, write_outputs
 import github_release
 import release_delivery
+import verify_qualified_package
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -411,12 +413,12 @@ class Superseded(Exception):
 
 def promote_candidate(args):
     publication_inputs_are_valid(args.release_sha, args.base_sha, args.release_tag, args.release_run_id)
-    receipt = json.loads((args.directory / "qualification.json").read_text(encoding="utf-8"))
-    if receipt["source_sha"] != args.release_sha or receipt["tag"] != args.release_tag:
-        raise PublicationError("candidate package differs from the selected commit or release version")
-    expected = release_delivery.expected_inventory(json.dumps(receipt["assets"]))
-    if release_delivery.package.package_inventory(args.directory) != expected:
-        raise PublicationError("candidate package bytes differ from the qualified attachments")
+    if resolve_commit(args.root, "HEAD") != args.release_sha:
+        raise PublicationError("checkout differs from the triggering CI commit")
+    with tempfile.TemporaryDirectory() as tmp:
+        expected = verify_qualified_package.verify(
+            args.directory, args.release_sha, args.release_tag, Path(tmp) / "pages", args.root
+        )
 
     refspec = "+refs/heads/*:refs/remotes/origin/*"
     run_git(args.root, "fetch", "--prune", "--tags", args.remote, refspec)

@@ -72,7 +72,11 @@ With the official repository as `origin`, run `./scripts/setup-hooks.sh` once pe
 
 ## Publish a release
 
-Push the reviewed commit with `git push origin HEAD:release-candidate`. CI prepares the standard package. Failed CI leaves `main` unchanged. After CI passes, Release advances `main` before reserving the tag and publishing the saved package. A direct push to `main` requires the full local gate on the exact commit, including documentation changes.
+Build and qualify locally once. GitHub checks public history and delivers the
+saved package. A direct push to `main` requires a successful local gate for the
+same release inputs. README, changelog, guide and other
+[non-product changes](../scripts/release_inputs.py) keep the tested revision
+and firmware hash. Privacy checks still apply to every push.
 
 ### Local package
 
@@ -86,11 +90,11 @@ the numeric version shown as `selected`. Use a new or empty output directory.
 
 ```sh
 PIO_ENV=waveshare-349 V1_CANDIDATE_VERSION="${release_version:?Set release_version first}" ./scripts/ci-test.sh
-release_sha="$(git rev-parse HEAD)"
+package="../v1simple-release-v${release_version}-$(git rev-parse --short HEAD)"
 python3 scripts/package_release_artifacts.py --env waveshare-349 \
   --version "v${release_version}" --qualification \
   --firmware-gate .artifacts/firmware-gate.json \
-  --release-dir "../v1simple-release-v${release_version}-${release_sha}"
+  --release-dir "$package"
 ```
 
 Package the build produced by the gate. The package records the commit and
@@ -106,9 +110,30 @@ with `V1_RELEASE_VERSION` set to the selected number and package with
 `esp32-s3-car-install` as both the build’s `PIO_ENV` and the package’s `--env`,
 with a separate `-car` destination. [Corresponding source](ARDUINO_ESP32_REBUILD.md) · [JBV1 release check](behavior/UNATTENDED_BENCH.md#jbv1-release-check)
 
+### Deliver the tested package
+
+Use the saved package directory and an authenticated GitHub CLI. Stage once
+before pushing the reviewed candidate. Staging checks the package locally and
+uploads only its listed files to an unpublished `qualified-vX.Y.Z` draft.
+
+```sh
+python3 scripts/transfer_release.py stage "$package"
+git push origin HEAD:release-candidate
+```
+
+CI checks identities, commit messages, paths, secrets and personal data.
+Keep site-specific privacy terms local. Release verifies the draft checksum,
+tested source, firmware receipt, attachments and installer before advancing
+`main`. The release tag identifies the reviewed commit. The packaged source
+and firmware keep the original build commit.
+
+Keep the staging draft for retries until the public release and Pages are
+verified. Never publish the staging draft. A different package for the same
+version requires resolving the existing draft first.
+
 ## Release recovery
 
-- **CI failed** — Inspect the failed job and save its log. For unchanged inputs, rerun the failed job and dependents. Push fixes to `release-candidate` for fresh CI.
+- **Privacy check failed** — Inspect the finding. Treat exposed credentials as compromised. Removing a file from the latest commit leaves earlier copies in history.
 - **Release interrupted** — Check whether `main` already points to the candidate and whether the tag was reserved. Resume the original Release run for that commit. The default version increments the patch. `FIRMWARE_VERSION` can select the next minor or major.
 - **Already published** — Compare all assets byte for byte. Stop on missing, extra or changed content. Intentional changes need a new version.
 - **Pages interrupted** — Rebuild from verified attachments and the matching checkout. Check tag, commit, latest release and [corresponding source](ARDUINO_ESP32_REBUILD.md).

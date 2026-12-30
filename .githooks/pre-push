@@ -14,7 +14,7 @@
 #   4. publishing branches outside the release allowlist
 #   5. publishing commit or tag history with a non-public email identity
 #   6. publishing tracked private, replay, or capture content
-#   7. pushing main without a successful full local gate at that exact commit
+#   7. pushing main without a successful full local gate for the same release inputs
 #
 # It is the final content gate for ordinary `git push` and IDE Sync. Git can
 # deliberately bypass client hooks with `--no-verify`; that option and hook or
@@ -112,10 +112,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     continue
   fi
 
-  # --- 4. main requires an exact local full-gate proof ----------------------
+  # --- 4. main requires a local gate for the same inputs ----------------------
   if [ "$remote_ref" = "refs/heads/main" ]; then
     if [ ! -f "$GATE_MARKER" ]; then
-      fail "the full local CI gate has not passed at the commit being pushed."
+      fail "no successful local gate marker is available."
       echo "    Run:  ./scripts/ci-test.sh" >&2
       blocked=1
       continue
@@ -127,8 +127,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       blocked=1
       continue
     fi
-    if [ "$gate_sha" != "$local_sha" ]; then
-      fail "the full local CI gate passed at a different commit."
+    if ! python3 "$ROOT/scripts/release_inputs.py" "$gate_sha" "$local_sha"; then
+      fail "release inputs differ from the tested revision or it is not an ancestor."
       echo "    Run:  ./scripts/ci-test.sh" >&2
       blocked=1
       continue
@@ -165,7 +165,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 done
 
 if [ "$blocked" -ne 0 ]; then
-  printf "\n${YEL}Nothing was pushed.${NC}\n" >&2
+  printf '\n%bNothing was pushed.%b\n' "$YEL" "$NC" >&2
   exit 1
 fi
 

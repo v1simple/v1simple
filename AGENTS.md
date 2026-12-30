@@ -36,7 +36,7 @@ Simplicity, functionality and reliability are equally important.
 ## Releases
 
 - Run targeted checks while working.
-- GitHub runs the full gate on `release-candidate` before promotion to `main`.
-- Run the full local gate before pushing directly to `main`.
+- Build and qualify once locally. Reuse the result when release inputs are unchanged.
+- GitHub checks privacy and verifies the [staged package](docs/DEVELOPMENT.md#publish-a-release) before promotion to `main`.
 - Verify production builds and packages when changing release workflows.
-- Build once, qualify once, deliver the same verified package.
+- Retry delivery with the same verified package.

@@ -282,7 +282,7 @@ class PrepareReleaseTests(unittest.TestCase):
         env = MagicMock()
         compiler_env = {} if epoch is None else {"SOURCE_DATE_EPOCH": epoch}
         env.__getitem__.side_effect = {"ENV": compiler_env}.__getitem__
-        env.subst.return_value = str(root)
+        env.subst.side_effect = {"$PROJECT_DIR": str(root), "$PROJECT_PACKAGES_DIR": "/fixture/packages"}.__getitem__
         with patch.dict(os.environ, {"V1_RELEASE_VERSION": version}):
             values = runpy.run_path(str(SCRIPT.with_name("get_git_sha.py")),
                                     init_globals={"Import": lambda _: None, "env": env})
@@ -311,10 +311,12 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertEqual(read_identity(archive, "2.7.1"), ("2.7.1", "unknown"))
         self.assertEqual(read_identity(self.repo.root, "9.1.0"), ("9.1.0", sha))
 
-    def test_checkout_path_is_relative_in_release_debug_info(self) -> None:
+    def test_release_maps_file_macros_and_debug_paths_for_project_and_packages(self) -> None:
         self.repo.commit_all("source")
         env, _ = self.run_build_hook(self.repo.root, "1.2.3")
-        env.AppendUnique.assert_any_call(CCFLAGS=[f"-fdebug-prefix-map={self.repo.root.resolve()}=."])
+        env.AppendUnique.assert_any_call(CCFLAGS=[
+            f"-ffile-prefix-map={self.repo.root.resolve()}=.", "-ffile-prefix-map=/fixture/packages=packages",
+        ])
 
     def test_build_hook_sets_compiler_epoch_and_invalidates_timestamped_core_objects(self) -> None:
         self.repo.commit_all("source")

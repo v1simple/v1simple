@@ -41,10 +41,11 @@ try:
                 version = exact
 except (OSError, subprocess.CalledProcessError):
     pass
-# The app descriptor includes the ELF digest, including DWARF checkout paths.
-# Keep the revision intact and make debug paths relative to the source root.
+# Arduino diagnostics embed __FILE__ in the flashed image. Map both macros
+# and debug paths so neither the checkout nor the package root identifies the builder.
 if release_version:
-    env.AppendUnique(CCFLAGS=[f"-fdebug-prefix-map={source}=."])
+    packages = env.subst("$PROJECT_PACKAGES_DIR")
+    env.AppendUnique(CCFLAGS=[f"-ffile-prefix-map={source}=.", f"-ffile-prefix-map={packages}=packages"])
 if epoch is not None:
     env["ENV"]["SOURCE_DATE_EPOCH"] = epoch
     # GCC expands __DATE__ and __TIME__ in these Arduino core objects.

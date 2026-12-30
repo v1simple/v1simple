@@ -1131,6 +1131,7 @@ static void checkVolumeChoiceDuringRestore(bool split) {
     TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
     TEST_ASSERT_EQUAL_UINT8(3, f.parser.getDisplayState().mainVolume);
     TEST_ASSERT_EQUAL_UINT8(1, f.parser.getDisplayState().muteVolume);
+    queue.end();
 }
 
 void test_volume_choice_between_indexed_reply_chunks_wins() {

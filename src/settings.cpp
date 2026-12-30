@@ -430,15 +430,17 @@ void SettingsManager::load() {
                                                           9); // 1-9 (min 1 prevents V1 mute indicator feedback loop)
 
     loaded.speedMuteEnabled = reader.getBool(kNvsSpeedMuteEnabled, false);
-    loaded.speedMuteThresholdMph = std::clamp<uint8_t>(reader.getUChar(kNvsSpeedMuteThreshold, 25), 5, 60);
-    loaded.speedMuteHysteresisMph = std::clamp<uint8_t>(reader.getUChar(kNvsSpeedMuteHysteresis, 3), 1, 10);
+    loaded.speedMuteThresholdMph = SpeedMute::thresholdMph.clamp(
+        reader.getUChar(kNvsSpeedMuteThreshold, SpeedMute::thresholdMph.initial));
+    loaded.speedMuteHysteresisMph = SpeedMute::hysteresisMph.clamp(
+        reader.getUChar(kNvsSpeedMuteHysteresis, SpeedMute::hysteresisMph.initial));
     {
-        const uint8_t raw = reader.getUChar(kNvsSpeedMuteVolume, 0);
+        const uint8_t raw = reader.getUChar(kNvsSpeedMuteVolume, SpeedMute::volume.initial);
         if (raw == 0xFF) {
-            loaded.speedMuteVolume = 0;
+            loaded.speedMuteVolume = SpeedMute::volume.initial;
             loaded.speedMuteVoice = true;
         } else {
-            loaded.speedMuteVolume = (raw <= 9) ? raw : 0;
+            loaded.speedMuteVolume = SpeedMute::volumeOrDefault(raw);
             loaded.speedMuteVoice = reader.getBool(kNvsSpeedMuteVoice, true);
         }
     }

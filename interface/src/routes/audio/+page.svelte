@@ -8,6 +8,8 @@
     import PageHeader from '#lib/components/PageHeader.svelte';
     import StatusAlert from '#lib/components/StatusAlert.svelte';
 
+    /* global __SPEED_MUTE__ */
+    const speedMute = __SPEED_MUTE__;
     const secondaryBands = [
         { key: 'secondaryLaser', label: 'Laser' },
         { key: 'secondaryKa', label: 'Ka Band' },
@@ -351,19 +353,22 @@
                     {#if volumeUnsupported === false && settings.speedMuteEnabled}
                         <div class="surface-subsection">
                             <div class="form-control">
-                                {@render audioSlider('speedMuteThresholdMph', 'speed-mute-threshold', 5, 60,
+                                {@render audioSlider('speedMuteThresholdMph', 'speed-mute-threshold',
+                                    speedMute.thresholdMph.min, speedMute.thresholdMph.max,
                                     'Mute Below (mph)', `${settings.speedMuteThresholdMph} mph`,
                                     'Start limiting volume below this speed.')}
                             </div>
 
                             <div class="form-control">
-                                {@render audioSlider('speedMuteHysteresisMph', 'speed-mute-hysteresis', 1, 10,
+                                {@render audioSlider('speedMuteHysteresisMph', 'speed-mute-hysteresis',
+                                    speedMute.hysteresisMph.min, speedMute.hysteresisMph.max,
                                     'Hysteresis (mph)', `${settings.speedMuteHysteresisMph} mph`,
                                     'Extra speed needed to release the limit.')}
                             </div>
 
                             <div class="form-control mt-4">
-                                {@render audioSlider('speedMuteVolume', 'speed-mute-volume', 0, 9,
+                                {@render audioSlider('speedMuteVolume', 'speed-mute-volume',
+                                    speedMute.volume.min, speedMute.volume.max,
                                     'V1 Alert Volume', settings.speedMuteVolume === 0 ? '0 (silent)' : settings.speedMuteVolume,
                                     'Maximum V1 level at low speed. Zero silences the detector.')}
                             </div>

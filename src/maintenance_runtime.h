@@ -82,7 +82,6 @@ class MaintenanceRuntime : public PowerLifecycle {
     void restartNormal(const char* reason);
     void prepareForShutdown() override;
     void resumeAfterAbortedShutdown() override;
-    bool preservedPanicEvidencePresent(esp_reset_reason_t resetReason) const;
 
     WiFiManager& wifi_;
     SettingsManager& settings_;

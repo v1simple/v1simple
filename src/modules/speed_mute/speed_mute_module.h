@@ -1,12 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include "speed_mute_limits.h"
 
 struct SpeedMuteSettings {
     bool enabled = false;
-    uint8_t thresholdMph = 25;
-    uint8_t hysteresisMph = 3;
-    uint8_t v1Volume = 0;
+    uint8_t thresholdMph = SpeedMute::thresholdMph.initial;
+    uint8_t hysteresisMph = SpeedMute::hysteresisMph.initial;
+    uint8_t v1Volume = SpeedMute::volume.initial;
     bool voice = true;
 };
 
@@ -25,9 +26,9 @@ struct SpeedMuteState {
 
 class SpeedMuteModule {
   public:
-    void begin(bool enabled, uint8_t thresholdMph, uint8_t hysteresisMph, uint8_t v1Volume = 0, bool voice = true);
+    void begin(bool enabled, uint8_t thresholdMph, uint8_t hysteresisMph, uint8_t v1Volume = SpeedMute::volume.initial, bool voice = true);
 
-    void syncSettings(bool enabled, uint8_t thresholdMph, uint8_t hysteresisMph, uint8_t v1Volume = 0,
+    void syncSettings(bool enabled, uint8_t thresholdMph, uint8_t hysteresisMph, uint8_t v1Volume = SpeedMute::volume.initial,
                       bool voice = true);
 
     SpeedMuteDecision update(float speedMph, bool speedValid, uint32_t nowMs);

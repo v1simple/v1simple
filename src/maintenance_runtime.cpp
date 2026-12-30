@@ -8,7 +8,6 @@
 #include "battery_manager.h"
 #include "ble_bond_backup_writer.h"
 #include "ble_client.h"
-#include "build_metadata.h"
 #include "config.h"
 #include "display.h"
 #include "main_internals.h"
@@ -117,24 +116,10 @@ void MaintenanceRuntime::configureWebApi() {
 }
 
 void MaintenanceRuntime::initializeTouchAndDisplayControls() {
-    Serial.println("Initializing touch handler...");
-    if (touch_.begin(17, 18, AXS_TOUCH_ADDR, -1)) {
-        Serial.println("Touch handler initialized successfully");
-    } else {
-        Serial.println("[Touch] WARN: Touch handler failed to initialize - continuing anyway");
-    }
-
-    pinMode(BOOT_BUTTON_GPIO, INPUT_PULLUP);
+    initializeBootControls(touch_);
     appliedBrightness_ = settings_.get().brightness;
     display_.setBrightness(appliedBrightness_);
     Serial.printf("[Settings] Applied saved brightness: %d\n", appliedBrightness_);
-}
-
-bool MaintenanceRuntime::preservedPanicEvidencePresent(esp_reset_reason_t resetReason) const {
-    const bool crashReset = resetReason == ESP_RST_PANIC || resetReason == ESP_RST_INT_WDT ||
-                            resetReason == ESP_RST_TASK_WDT || resetReason == ESP_RST_WDT;
-    fs::FS* internalFs = storage_.getLittleFS();
-    return crashReset || (internalFs && (internalFs->exists("/panic.txt") || internalFs->exists("/panic.prev.txt")));
 }
 
 void MaintenanceRuntime::initializeStorageAndProfiles() {
@@ -162,29 +147,15 @@ void MaintenanceRuntime::start(uint32_t setupStartMs, esp_reset_reason_t resetRe
     }
 
     uint32_t stageStartedMs = millis();
-    const auto logBootStage = [&](const char* stage) {
-        const uint32_t nowMs = millis();
-        Serial.printf("[Boot] stage=%s delta=%lu total=%lu\n", stage,
-                      static_cast<unsigned long>(nowMs - stageStartedMs),
-                      static_cast<unsigned long>(nowMs - setupStartMs));
-        stageStartedMs = nowMs;
-    };
-
     initializeStorageAndProfiles();
 
-    const uint32_t bootId = nextBootId();
-    const auto previousShutdown = previousShutdownEvidence();
-    bootId_ = bootId;
-    HealthCounters::reset();
-    (void)health_.begin(storage_, bootId, getRuntimeImageId(), resetReasonToString(resetReason),
-                        previousShutdown, preservedPanicEvidencePresent(resetReason));
-    Serial.printf("[Boot] Previous shutdown: %s\n", shutdownEvidenceName(health_.previousShutdown()));
-    logBootIdentity(bootId, resetReason);
+    beginBootHealth(storage_, health_, bootId_, resetReason);
+    logBootIdentity(bootId_, resetReason);
     Serial.println("[MaintBoot] request consumed; entering maintenance boot");
-    logBootStage("storage");
+    logBootStage("storage", setupStartMs, stageStartedMs);
 
     Serial.printf("[MaintBoot] active bootId=%lu reset=%s timeoutMs=%lu maxSessionMs=%lu\n",
-                  static_cast<unsigned long>(bootId), resetReasonToString(resetReason),
+                  static_cast<unsigned long>(bootId_), resetReasonToString(resetReason),
                   static_cast<unsigned long>(MainRuntimePolicy::MaintenanceBootTimeoutMs),
                   static_cast<unsigned long>(MainRuntimePolicy::MaintenanceBootMaxSessionMs));
 
@@ -196,14 +167,14 @@ void MaintenanceRuntime::start(uint32_t setupStartMs, esp_reset_reason_t resetRe
     logHeapSnapshot("pre_wifi");
     configureWebApi();
     initializeTouchAndDisplayControls();
-    logBootStage("maintenance_touch");
+    logBootStage("maintenance_touch", setupStartMs, stageStartedMs);
 
     const uint32_t wifiStartMs = millis();
     const bool wifiStarted = MaintenanceWifiCoordinator::start(*this);
     Serial.printf("[MaintBoot] wifi_start ok=%s elapsedMs=%lu\n", wifiStarted ? "true" : "false",
                   static_cast<unsigned long>(millis() - wifiStartMs));
     logHeapSnapshot(wifiStarted ? "post_wifi" : "wifi_start_failed");
-    logBootStage("maintenance_wifi");
+    logBootStage("maintenance_wifi", setupStartMs, stageStartedMs);
 
     state_.bootReady = true;
     health_.ready(millis());
@@ -285,7 +256,7 @@ void MaintenanceRuntime::recordUsbActivity(uint32_t nowMs) {
 }
 
 bool MaintenanceRuntime::startMaintenanceWifi() {
-    return wifi_.startSetupMode(false);
+    return wifi_.startSetupMode();
 }
 
 void MaintenanceRuntime::processMaintenanceWifi() {
@@ -303,7 +274,7 @@ WifiMaintenanceRecoveryResult MaintenanceRuntime::evaluateMaintenanceWifiRecover
 void MaintenanceRuntime::restartMaintenanceWifi(uint32_t attemptNumber) {
     Serial.printf("[MaintBoot] wifi service down - restart attempt %lu\n",
                   static_cast<unsigned long>(attemptNumber));
-    const bool restarted = wifi_.startSetupMode(false);
+    const bool restarted = wifi_.startSetupMode();
     Serial.printf("[MaintBoot] wifi_restart ok=%s\n", restarted ? "true" : "false");
 }
 
@@ -481,7 +452,7 @@ void MaintenanceRuntime::resumePersistenceAfterAbortedShutdownPhase() {
 }
 
 void MaintenanceRuntime::resumeMaintenanceWifiAfterAbortedShutdown() {
-    const bool restored = wifi_.startSetupMode(false);
+    const bool restored = wifi_.startSetupMode();
     Serial.printf("[Battery] Maintenance WiFi restore ok=%s\n", restored ? "true" : "false");
 }
 

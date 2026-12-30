@@ -8,7 +8,6 @@
 
 #include "audio_beep.h"
 #include "battery_manager.h"
-#include "build_metadata.h"
 #include "config.h"
 #include "main_internals.h"
 #include "modules/event_log/product_event_log.h"
@@ -47,21 +46,6 @@ DriveRuntime::DriveRuntime(SettingsManager& settings, RuntimePresentationSource&
     : settings_(settings), presentation_(presentation), profiles_(profiles), devices_(devices), storage_(storage), battery_(battery),
       events_(events), health_(health),
       settingsOperationCoordinator_(settingsOperations_, autoPush_, ble_, makeSettingsOperationEffects()) {}
-
-void DriveRuntime::logBootStage(const char* stage, uint32_t setupStartMs, uint32_t& stageStartedMs) const {
-    const uint32_t nowMs = millis();
-    Serial.printf("[Boot] stage=%s delta=%lu total=%lu\n", stage,
-                  static_cast<unsigned long>(nowMs - stageStartedMs),
-                  static_cast<unsigned long>(nowMs - setupStartMs));
-    stageStartedMs = nowMs;
-}
-
-bool DriveRuntime::preservedPanicEvidencePresent(esp_reset_reason_t resetReason) const {
-    const bool crashReset = resetReason == ESP_RST_PANIC || resetReason == ESP_RST_INT_WDT ||
-                            resetReason == ESP_RST_TASK_WDT || resetReason == ESP_RST_WDT;
-    fs::FS* internalFs = storage_.getLittleFS();
-    return crashReset || (internalFs && (internalFs->exists("/panic.txt") || internalFs->exists("/panic.prev.txt")));
-}
 
 SettingsOperationCoordinator::Effects DriveRuntime::makeSettingsOperationEffects() {
     return {
@@ -372,32 +356,20 @@ void DriveRuntime::start(uint32_t setupStartMs, uint32_t stageStartedMs, esp_res
     settingsOperationCoordinator_.beginNormalBoot();
     initializeStorageAndProfiles();
 
-    const uint32_t bootId = nextBootId();
-    const auto previousShutdown = previousShutdownEvidence();
-    bootId_ = bootId;
-    HealthCounters::reset();
-    (void)health_.begin(storage_, bootId, getRuntimeImageId(), resetReasonToString(resetReason),
-                        previousShutdown, preservedPanicEvidencePresent(resetReason));
-    Serial.printf("[Boot] Previous shutdown: %s\n", shutdownEvidenceName(health_.previousShutdown()));
-    (void)events_.begin(bootId, storage_);
+    beginBootHealth(storage_, health_, bootId_, resetReason);
+    (void)events_.begin(bootId_, storage_);
     logBootStage("storage", setupStartMs, stageStartedMs);
 
     power_.setLifecycle(*this);
     initializeBle(setupStartMs, stageStartedMs);
     initializeTouchAndUi();
     logBootStage("ui_modules", setupStartMs, stageStartedMs);
-    logBootIdentity(bootId, resetReason);
+    logBootIdentity(bootId_, resetReason);
     lastDisplayConfigurationLogMs_ = millis() - 1000u;
     logDisplayConfiguration(millis());
     Serial.println("[WiFi] Off in normal runtime - BOOT long-press reboots to maintenance");
 
-    Serial.println("Initializing touch handler...");
-    if (touch_.begin(17, 18, AXS_TOUCH_ADDR, -1)) {
-        Serial.println("Touch handler initialized successfully");
-    } else {
-        Serial.println("[Touch] WARN: Touch handler failed to initialize - continuing anyway");
-    }
-    pinMode(BOOT_BUTTON_GPIO, INPUT_PULLUP);
+    initializeBootControls(touch_);
     display_.setBrightness(settings_.get().brightness);
     Serial.printf("[Settings] Applied saved brightness: %d\n", settings_.get().brightness);
     logBootStage("touch", setupStartMs, stageStartedMs);

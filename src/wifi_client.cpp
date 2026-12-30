@@ -253,7 +253,7 @@ bool WiFiManager::forgetWifiClient() {
 WifiStationLifecycle::Environment WiFiManager::stationEnvironment() const {
     return {maintenanceBootMode_, isSetupModeActive(), lowDmaCooldownRemainingMs(),
             isV1Connected_ ? isV1Connected_(isV1ConnectedCtx_) : (bleRuntime_ && bleRuntime_->isConnected()),
-            setupModeStartTime_, wasAutoStarted_, cachedApStaCount_ > 0, lastUiActivityMs_ != 0};
+            setupModeStartTime_};
 }
 
 bool WiFiManager::connectToNetwork(const String& ssid, const String& password, bool persist, int slot, bool automatic) {

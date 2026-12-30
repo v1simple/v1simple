@@ -9,6 +9,7 @@
 #include <Arduino.h>
 #include <esp_task_wdt.h>
 
+#include "battery_manager.h"
 #include "ble_bond_backup_writer.h"
 #include "build_metadata.h"
 #include "config.h"
@@ -17,6 +18,8 @@
 #include "modules/health/health_journal.h"
 #include "settings.h"
 #include "settings_internals.h"
+#include "storage_manager.h"
+#include "touch_handler.h"
 #include "waveshare_349_hardware.h"
 
 namespace {
@@ -75,6 +78,40 @@ void resumePersistenceAfterAbortedShutdown(ProductEventLog& events, HealthJourna
     }
     resumeBleBondBackupWriterAfterAbortedShutdown();
     resumeDeferredSettingsBackupWriterAfterAbortedShutdown();
+}
+
+void logBootStage(const char* stage, uint32_t setupStartMs, uint32_t& stageStartedMs) {
+    const uint32_t nowMs = millis();
+    Serial.printf("[Boot] stage=%s delta=%lu total=%lu\n", stage,
+                  static_cast<unsigned long>(nowMs - stageStartedMs),
+                  static_cast<unsigned long>(nowMs - setupStartMs));
+    stageStartedMs = nowMs;
+}
+
+void beginBootHealth(StorageManager& storage, HealthJournal& health, uint32_t& bootId, esp_reset_reason_t resetReason) {
+    const uint32_t id = nextBootId();
+    const auto previousShutdown = previousShutdownEvidence();
+    bootId = id;
+    HealthCounters::reset();
+    const bool crashReset = resetReason == ESP_RST_PANIC || resetReason == ESP_RST_INT_WDT ||
+                            resetReason == ESP_RST_TASK_WDT || resetReason == ESP_RST_WDT;
+    fs::FS* internalFs = storage.getLittleFS();
+    const bool panic = crashReset || (internalFs && (internalFs->exists("/panic.txt") ||
+                                                    internalFs->exists("/panic.prev.txt")));
+    (void)health.begin(storage, bootId, getRuntimeImageId(), resetReasonToString(resetReason),
+                       previousShutdown, panic);
+    Serial.printf("[Boot] Previous shutdown: %s\n", shutdownEvidenceName(health.previousShutdown()));
+}
+
+void initializeBootControls(TouchHandler& touch) {
+    Serial.println("Initializing touch handler...");
+    if (touch.begin()) {
+        Serial.println("Touch handler initialized successfully");
+    } else {
+        Serial.println("[Touch] WARN: Touch handler failed to initialize - continuing anyway");
+    }
+
+    pinMode(BOOT_BUTTON_GPIO, INPUT_PULLUP);
 }
 
 void logBootIdentity(uint32_t bootId, esp_reset_reason_t resetReason) {

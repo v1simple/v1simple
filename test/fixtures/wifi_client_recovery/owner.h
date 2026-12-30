@@ -56,10 +56,9 @@ class WiFiManager {
     FakeBle* bleRuntime_ = nullptr;
     bool (*isV1Connected_)(void*) = nullptr;
     void* isV1ConnectedCtx_ = nullptr;
-    bool wasAutoStarted_ = false;
 
     // AP/server resources are available; their radio/client lifecycle is real.
-    bool startSetupMode(bool);
+    bool startSetupMode();
     bool canStartSetupMode(uint32_t*, uint32_t*) const;
     uint32_t apRecoveryRevision_ = 0;
     bool activeApSettingsCurrent();

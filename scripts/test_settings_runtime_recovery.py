@@ -15,7 +15,7 @@ import os
 import subprocess
 import tempfile
 
-from native_fixture import between, cxx
+from native_fixture import between, cxx, function
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test/fixtures/settings_runtime_recovery"
@@ -27,9 +27,9 @@ def build_and_run(build: Path) -> None:
                        "void DriveRuntime::logDisplayConfiguration(")
     (build / "runtime_recovery.inc").write_text(periodic, encoding="utf-8")
     maintenance = (ROOT / "src/maintenance_runtime.cpp").read_text(encoding="utf-8")
-    maintenance_owner = between(maintenance,
-                                "void MaintenanceRuntime::initializeTouchAndDisplayControls()",
-                                "bool MaintenanceRuntime::preservedPanicEvidencePresent(")
+    shared = (ROOT / "src/main_setup_helpers.cpp").read_text(encoding="utf-8")
+    maintenance_owner = function(shared, "void initializeBootControls(") + "\n"
+    maintenance_owner += function(maintenance, "void MaintenanceRuntime::initializeTouchAndDisplayControls()") + "\n"
     maintenance_owner += between(maintenance, "bool MaintenanceRuntime::pollExitButton(",
                                  "bool MaintenanceRuntime::pollDownloadControls(")
     maintenance_owner += between(maintenance, "void MaintenanceRuntime::tick(uint32_t nowMs)",

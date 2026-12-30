@@ -110,8 +110,6 @@ static WifiNoClientTimeoutInput baseNoClientInput() {
     WifiNoClientTimeoutInput input;
     input.nowMs = 61000UL;
     input.lastAnyClientSeenMs = 1000UL;
-    input.manualTimeoutMs = 60000UL;
-    input.autoTimeoutMs = 30000UL;
     return input;
 }
 
@@ -126,19 +124,14 @@ void test_maintenance_boot_suppresses_no_client_stop() {
     TEST_ASSERT_FALSE(result.shouldStop);
 }
 
-void test_no_client_timeout_uses_manual_and_auto_limits() {
+void test_no_client_timeout_stops_at_one_minute() {
     WifiAutoTimeoutModule module;
     WifiNoClientTimeoutInput input = baseNoClientInput();
 
-    WifiNoClientTimeoutResult result = module.evaluateNoClient(input);
-    TEST_ASSERT_EQUAL_UINT64(60000UL, result.timeoutMs);
-    TEST_ASSERT_TRUE(result.shouldStop);
-
-    input.autoStarted = true;
-    input.nowMs = 31000UL;
-    result = module.evaluateNoClient(input);
-    TEST_ASSERT_EQUAL_UINT64(30000UL, result.timeoutMs);
-    TEST_ASSERT_TRUE(result.shouldStop);
+    input.nowMs = input.lastAnyClientSeenMs + 59999UL;
+    TEST_ASSERT_FALSE(module.evaluateNoClient(input).shouldStop);
+    ++input.nowMs;
+    TEST_ASSERT_TRUE(module.evaluateNoClient(input).shouldStop);
 }
 
 void test_client_or_pending_sta_connect_refreshes_no_client_baseline() {
@@ -202,7 +195,7 @@ int main() {
     RUN_TEST(test_maintenance_boot_suppresses_stop);
     RUN_TEST(test_non_maintenance_not_marked_suppressed);
     RUN_TEST(test_maintenance_boot_suppresses_no_client_stop);
-    RUN_TEST(test_no_client_timeout_uses_manual_and_auto_limits);
+    RUN_TEST(test_no_client_timeout_stops_at_one_minute);
     RUN_TEST(test_client_or_pending_sta_connect_refreshes_no_client_baseline);
     return UNITY_END();
 }

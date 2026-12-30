@@ -176,9 +176,7 @@ void V1Display::renderFrequencyPresentation(const FrequencyPresentation& present
 
     if (usingOfr) {
         const int fontSize = DisplayLayout::FREQUENCY_OFR_FONT_SIZE;
-        const int leftMargin = DisplayLayout::FREQUENCY_OFR_LEFT_MARGIN;
         const int y = DisplayLayout::frequencyOfrY();
-        const int maxWidth = DisplayLayout::frequencyOfrMaxWidth();
         if (s_frequencyCachedNumericWidth <= 0) {
             s_frequencyCachedNumericWidth = DisplayFontManager::cachedTextWidth(
                 fontMgr_.segment7, fontSize, "88.888", s_frequencyWidthCache, s_frequencyWidthCacheNextSlot);
@@ -191,12 +189,8 @@ void V1Display::renderFrequencyPresentation(const FrequencyPresentation& present
         int textWidth = s_frequencyCachedNumericWidth;
         int glyphXMin = 0;
         int glyphXMax = textWidth;
-        if (isAlpOverride || isPhotoRadar || presentation.radarDetailPaused) {
-            // Labels may have left/right bearings.
-            getFrequencyTextBounds(fontMgr_, fontSize, textBuf, glyphXMin, glyphXMax);
-            textWidth = glyphXMax - glyphXMin;
-        } else if (band == BAND_LASER) {
-            // LASER overhangs its cursor box; clear actual glyph bounds to avoid edge residue.
+        if (isAlpOverride || isPhotoRadar || presentation.radarDetailPaused || band == BAND_LASER) {
+            // Labels including LASER can overhang the cursor box.
             getFrequencyTextBounds(fontMgr_, fontSize, textBuf, glyphXMin, glyphXMax);
             textWidth = glyphXMax - glyphXMin;
         } else if (!hasFreq) {
@@ -204,17 +198,12 @@ void V1Display::renderFrequencyPresentation(const FrequencyPresentation& present
             glyphXMax = textWidth;
         }
 
-        int x = leftMargin + (maxWidth - textWidth) / 2;
-        if (x < leftMargin)
-            x = leftMargin;
+        const int x = DisplayLayout::frequencyOfrX(textWidth);
 
         // Track actual glyph bounds, not the cursor box, including alpha overhangs.
-        constexpr int kClearPadPx = 12;
-        int clearY = y - 8;
-        int clearH = fontSize + 16;
-        const int maxClearBottom = DisplayLayout::CONTENT_BOTTOM_Y;
-        if (clearY + clearH > maxClearBottom)
-            clearH = maxClearBottom - clearY;
+        constexpr int kClearPadPx = DisplayLayout::FREQUENCY_OFR_CLEAR_PAD_X;
+        constexpr int clearY = DisplayLayout::FREQUENCY_OFR_CLEAR_Y;
+        constexpr int clearH = DisplayLayout::FREQUENCY_OFR_CLEAR_H;
         int clearLeft = x + glyphXMin - kClearPadPx;
         int clearRight = x + glyphXMax + kClearPadPx;
         if (elementCaches_.frequency.valid && elementCaches_.frequency.lastUsedOfr &&
@@ -320,10 +309,7 @@ void V1Display::renderFrequencyFallback(const FrequencyPresentation& presentatio
     const int y = std::min(DisplayLayout::frequencyFallbackY(metrics.digitH),
                            DisplayLayout::CONTENT_BOTTOM_Y - metrics.digitH - 1);
     const int width = measureSevenSegmentText(presentation.text, scale);
-    const int leftMargin = DisplayLayout::FREQUENCY_FALLBACK_LEFT_MARGIN;
-    const int maxWidth = DisplayLayout::frequencyFallbackMaxWidth();
-    int x = leftMargin + (maxWidth - width) / 2;
-    if (x < leftMargin) x = leftMargin;
+    const int x = DisplayLayout::frequencyFallbackX(width);
 
     // Erase both old and new text extents, within this renderer's content lane.
     // Unchanged secondary cards are cached and cannot repair an overlapping clear.
@@ -362,17 +348,13 @@ void V1Display::prewarmFrequencyDigitAtlas() {
     }
 
     const int fontSize = DisplayLayout::FREQUENCY_OFR_FONT_SIZE;
-    const int leftMargin = DisplayLayout::FREQUENCY_OFR_LEFT_MARGIN;
     const int y = DisplayLayout::frequencyOfrY();
-    const int maxWidth = DisplayLayout::frequencyOfrMaxWidth();
     if (s_frequencyCachedNumericWidth <= 0) {
         s_frequencyCachedNumericWidth = DisplayFontManager::cachedTextWidth(
             fontMgr_.segment7, fontSize, "88.888", s_frequencyWidthCache, s_frequencyWidthCacheNextSlot);
     }
 
-    int x = leftMargin + (maxWidth - s_frequencyCachedNumericWidth) / 2;
-    if (x < leftMargin)
-        x = leftMargin;
+    const int x = DisplayLayout::frequencyOfrX(s_frequencyCachedNumericWidth);
 
     constexpr const char* kReferencePrefixes[] = {
         "", "8", "88", "88.", "88.8", "88.88",
@@ -384,11 +366,8 @@ void V1Display::prewarmFrequencyDigitAtlas() {
     }
 
     constexpr int kCellPadPx = 3;
-    int clearY = y - 8;
-    int clearH = fontSize + 16;
-    const int maxClearBottom = DisplayLayout::CONTENT_BOTTOM_Y;
-    if (clearY + clearH > maxClearBottom)
-        clearH = maxClearBottom - clearY;
+    constexpr int clearY = DisplayLayout::FREQUENCY_OFR_CLEAR_Y;
+    constexpr int clearH = DisplayLayout::FREQUENCY_OFR_CLEAR_H;
     const int clearMinX = DisplayLayout::kFrequencyZoneRect.x;
     const int clearMaxX = DisplayLayout::kFrequencyZoneRect.x + DisplayLayout::kFrequencyZoneRect.w;
 

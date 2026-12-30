@@ -12,7 +12,8 @@
         selectedNetwork = $bindable(null),
         wifiPassword = $bindable(''),
         wifiConnecting = false,
-        saveBlocked = false,
+        rescanBlocked = false,
+        saveBlocked = true,
         slotChanged = false,
         appendUnavailable = false,
         recovery,
@@ -34,11 +35,7 @@
     });
 
     function handlePasswordKeydown(event) {
-        if (event.key !== 'Enter' || wifiConnecting || saveBlocked || (selectedNetwork?.secure && !wifiPassword)) {
-            return;
-        }
-
-        onconnectToNetwork();
+        if (event.key === 'Enter' && !saveBlocked) onconnectToNetwork();
     }
 
     function handleBack() {
@@ -104,7 +101,7 @@
                         <button
                             class="btn btn-primary"
                             onclick={onconnectToNetwork}
-                            disabled={wifiConnecting || saveBlocked || (selectedNetwork.secure && !wifiPassword)}
+                            disabled={saveBlocked}
                         >
                             {#if wifiConnecting}
                                 <span class="loading loading-sm loading-spinner"></span>
@@ -139,7 +136,7 @@
                     {/if}
 
                     <div class="mt-4 flex justify-end gap-2">
-                        <button class="btn btn-ghost btn-sm" onclick={() => onstartWifiScan?.()} disabled={saveBlocked}>
+                        <button class="btn btn-ghost btn-sm" onclick={() => onstartWifiScan?.()} disabled={rescanBlocked}>
                             Rescan
                         </button>
                     </div>

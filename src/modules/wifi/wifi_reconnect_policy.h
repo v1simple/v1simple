@@ -46,7 +46,6 @@ constexpr BootDecision evaluateBoot(const BootInput& input) {
 
 enum class AttemptAction : uint8_t {
     WAIT_NO_CREDENTIALS,
-    WAIT_AUTO_STARTED_IDLE,
     WAIT_FAILURE_LIMIT,
     WAIT_INTERVAL,
     GIVE_UP,
@@ -55,9 +54,6 @@ enum class AttemptAction : uint8_t {
 
 struct AttemptInput {
     bool credentialsConfigured = false;
-    bool autoStarted = false;
-    bool apClientPresent = false;
-    bool uiActivitySeen = false;
     int failures = 0;
     int maxFailures = 0;
     uint32_t retryNowMs = 0;
@@ -76,10 +72,6 @@ constexpr AttemptDecision evaluateAttempt(const AttemptInput& input) {
 
     if (!input.credentialsConfigured) {
         decision.action = AttemptAction::WAIT_NO_CREDENTIALS;
-        return decision;
-    }
-    if (input.autoStarted && !input.apClientPresent && !input.uiActivitySeen) {
-        decision.action = AttemptAction::WAIT_AUTO_STARTED_IDLE;
         return decision;
     }
     if (input.failures >= input.maxFailures) {

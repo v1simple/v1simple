@@ -110,7 +110,7 @@ class WiFiManager {
     static constexpr unsigned long WIFI_LOW_DMA_RETRY_COOLDOWN_MS = 30000; // Avoid rapid start/stop thrash
 
     // Setup AP control; maintenance may concurrently use STA for saved-network operations.
-    bool startSetupMode(bool autoStarted = false);                         // Start or re-enable AP for configuration
+    bool startSetupMode(); // Start or re-enable AP for configuration
     bool stopSetupMode(bool manual = false, const char* reason = nullptr); // Stop AP (manual/timeout/low_dma)
 
     bool isWifiServiceActive() const { return setupModeState_ == SETUP_MODE_AP_ON; }
@@ -254,17 +254,10 @@ class WiFiManager {
     void startLowDmaCooldown();
     int64_t lowDmaCooldownUntilUs_ = 0;
     std::optional<uint32_t> lowDmaSinceMs_;
-    // If neither STA nor AP has any connected client for long enough, shut WiFi
-    // down until manual restart to preserve core runtime headroom.
-    static constexpr unsigned long WIFI_NO_CLIENT_SHUTDOWN_MS = 60000;
-    // Shorter grace for auto-started WiFi: if no client connects within one STA
-    // timeout cycle, shut down promptly to reclaim DMA headroom.
-    static constexpr unsigned long WIFI_NO_CLIENT_SHUTDOWN_AUTO_MS = 20000;
     // When STA is connected, keep AP alive briefly for setup-page races, then
     // retire AP once no AP clients have been seen for this long.
     static constexpr unsigned long WIFI_AP_IDLE_DROP_AFTER_STA_MS = 60000;
     unsigned long lastAnyClientSeenMs_ = 0;
-    bool wasAutoStarted_ = false; // True when WiFi was started by boot auto-start (not manual)
 
     // Mutation rate limiting. Read-only status polls track UI activity without
     // entering this shared write-admission window.

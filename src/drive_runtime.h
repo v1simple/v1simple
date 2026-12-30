@@ -179,8 +179,6 @@ class DriveRuntime final : public PowerLifecycle, public ConnectionCycleLifecycl
     bool isObdScanStopped() const override { return obd_.isScanStopped(); }
     bool isObdConnectIdle() const override { return obd_.isConnectIdle(); }
     bool isProxyFullyStopped() const override { return ble_.isProxyFullyStopped(); }
-    bool preservedPanicEvidencePresent(esp_reset_reason_t resetReason) const;
-    void logBootStage(const char* stage, uint32_t setupStartMs, uint32_t& stageStartedMs) const;
     void logDisplayConfiguration(uint32_t nowMs);
 
     SettingsManager& settings_;

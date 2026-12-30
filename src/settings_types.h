@@ -19,6 +19,7 @@
 #include "color_themes.h"
 #include "connection_defaults.h"
 #include "settings_keys.h"
+#include "speed_mute_limits.h"
 
 // V1 operating modes (from ESP library)
 enum V1Mode {
@@ -864,8 +865,9 @@ inline V1Settings::V1Settings()
           muteVoiceIfVolZero(false), voiceVolume(75), announceSecondaryAlerts(false),
           secondaryLaser(true), secondaryKa(true), secondaryK(false), secondaryX(false),
           alertVolumeFadeEnabled(false), alertVolumeFadeDelaySec(2), alertVolumeFadeVolume(1),
-          speedMuteEnabled(false), speedMuteThresholdMph(25), speedMuteHysteresisMph(3),
-          speedMuteVolume(0), speedMuteVoice(true), stealthEnabled(false),
+          speedMuteEnabled(false), speedMuteThresholdMph(SpeedMute::thresholdMph.initial),
+          speedMuteHysteresisMph(SpeedMute::hysteresisMph.initial),
+          speedMuteVolume(SpeedMute::volume.initial), speedMuteVoice(true), stealthEnabled(false),
           autoPushEnabled(kDefaultAutoPushEnabled), autoPushProfileSchemaVersion(0), activeSlot(0),
           slot0Name("DEFAULT"), slot1Name("HIGHWAY"),
           slot2Name("COMFORT"), slot0Color(0x400A), slot1Color(0x07E0), slot2Color(0x8410), slot0Volume(0xFF),

@@ -184,19 +184,15 @@ void V1Display::showScanning(const ResolvedPaintStatus& paint, bool forceRedraw)
     const char* text = "SCAN";
     if (fontMgr_.segment7Ready) {
         const int fontSize = DisplayLayout::FREQUENCY_OFR_FONT_SIZE;
-        const int leftMargin = DisplayLayout::FREQUENCY_OFR_LEFT_MARGIN;
         const int y = DisplayLayout::frequencyOfrY();
-        const int maxWidth = DisplayLayout::frequencyOfrMaxWidth();
 
         FT_BBox bbox = fontMgr_.segment7.calculateBoundingBox(0, 0, fontSize, Align::Left, Layout::Horizontal, text);
         const int glyphXMin = static_cast<int>(bbox.xMin);
         const int glyphXMax = static_cast<int>(bbox.xMax);
         const int textWidth = glyphXMax - glyphXMin;
-        int x = leftMargin + (maxWidth - textWidth) / 2;
-        if (x < leftMargin)
-            x = leftMargin;
+        const int x = DisplayLayout::frequencyOfrX(textWidth);
 
-        constexpr int kClearPadPx = 12;
+        constexpr int kClearPadPx = DisplayLayout::FREQUENCY_OFR_CLEAR_PAD_X;
         int clearLeft = x + glyphXMin - kClearPadPx;
         if (clearLeft < DisplayLayout::kFrequencyZoneRect.x) {
             clearLeft = DisplayLayout::kFrequencyZoneRect.x;
@@ -205,11 +201,8 @@ void V1Display::showScanning(const ResolvedPaintStatus& paint, bool forceRedraw)
         const int clearMaxX = DisplayLayout::kFrequencyZoneRect.x + DisplayLayout::kFrequencyZoneRect.w;
         if (clearRight > clearMaxX)
             clearRight = clearMaxX;
-        const int clearY = y - 8;
-        int clearH = fontSize + 16;
-        if (clearY + clearH > DisplayLayout::CONTENT_BOTTOM_Y) {
-            clearH = DisplayLayout::CONTENT_BOTTOM_Y - clearY;
-        }
+        constexpr int clearY = DisplayLayout::FREQUENCY_OFR_CLEAR_Y;
+        constexpr int clearH = DisplayLayout::FREQUENCY_OFR_CLEAR_H;
         if (clearRight > clearLeft && clearH > 0) {
             FILL_RECT(clearLeft, clearY, clearRight - clearLeft, clearH, PALETTE_BG);
         }
@@ -227,11 +220,7 @@ void V1Display::showScanning(const ResolvedPaintStatus& paint, bool forceRedraw)
         const int y = DisplayLayout::frequencyFallbackY(m.digitH);
         const int width = measureSevenSegmentText(text, scale); // Same geometry for 14-seg
 
-        const int leftMargin = DisplayLayout::FREQUENCY_FALLBACK_LEFT_MARGIN;
-        const int maxWidth = DisplayLayout::frequencyFallbackMaxWidth();
-        int x = leftMargin + (maxWidth - width) / 2;
-        if (x < leftMargin)
-            x = leftMargin;
+        const int x = DisplayLayout::frequencyFallbackX(width);
 
         FILL_RECT(x - 4, y - 4, width + 8, m.digitH + 8, PALETTE_BG);
         draw14SegmentText(text, x, y, scale, s.colorBandKa, PALETTE_BG);

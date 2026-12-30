@@ -632,24 +632,20 @@
         return review?.kind === 'unknown' || review?.kind === 'label-conflict';
     }
 
+    const wifiScanBlocked = $derived(wifiControlsDisabled || wifiScanSlotChanged ||
+        wifiSlotChangePending(wifiScanTargetIndex));
+    const wifiScanSaveBlocked = $derived(wifiScanBlocked || !wifiScan.selectedNetwork ||
+        wifiScanAppendUnavailable || saveNeedsReview(wifiScan.saveReview) || wifiScan.saving ||
+        (wifiScan.selectedNetwork.secure && !wifiScan.password));
+
     async function saveSelectedScanNetwork() {
-        if (
-            wifiControlsDisabled ||
-            wifiScanSlotChanged || saveNeedsReview(wifiScan.saveReview) ||
-            wifiScanAppendUnavailable ||
-            !wifiScan.selectedNetwork ||
-            wifiScan.saving ||
-            (wifiScan.selectedNetwork.secure && !wifiScan.password)
-        ) {
-            return;
-        }
+        if (wifiScanSaveBlocked) return;
 
         const ssid = wifiScan.selectedNetwork.ssid;
         const secure = wifiScan.selectedNetwork.secure;
         const password = wifiScan.password;
         const targetIndex = wifiScan.targetIndex;
         const pendingIndex = wifiScanTargetIndex;
-        if (wifiSlotChangePending(pendingIndex)) return;
         const submittedRunId = wifiScan.runId;
         wifiScan = setWifiScanSaving(wifiScan, true);
         wifiScanSavesInFlight += 1;
@@ -807,14 +803,17 @@
 
     const wifiEditorLabelError = $derived(wifiLabelError(wifiEditor.label));
 
-    async function saveWifiEditor() {
-        const body = buildWifiEditorRequest(wifiEditor, wifiEditorSlotSsid ?? '');
+    const wifiEditorRequest = $derived.by(() => {
         if (wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorExistingSlot || wifiEditorAppendUnavailable ||
-            saveNeedsReview(wifiEditor.saveReview) || !body || wifiNetworkActionInFlight ||
-            (wifiOrdering && Object.hasOwn(body, 'priority'))) return;
-        const pendingIndex = wifiEditor.index;
-        if (wifiSlotChangePending(pendingIndex)) return;
+            saveNeedsReview(wifiEditor.saveReview) || wifiNetworkActionInFlight || wifiSlotChangePending(wifiEditor.index) ||
+            (wifiOrdering && wifiEditor.priority !== null)) return null;
+        return buildWifiEditorRequest(wifiEditor, wifiEditorSlotSsid ?? '');
+    });
 
+    async function saveWifiEditor() {
+        const body = wifiEditorRequest;
+        if (!body) return;
+        const pendingIndex = wifiEditor.index;
         const submittedLabel = wifiEditor.label;
         const submittedDraft = JSON.stringify(wifiEditor);
         wifiNetworkActionsInFlight += 1;
@@ -1514,9 +1513,8 @@
                     bind:selectedNetwork={wifiScan.selectedNetwork}
                     bind:wifiPassword={wifiScan.password}
                     wifiConnecting={wifiScan.saving}
-                    saveBlocked={wifiControlsDisabled || wifiScanSlotChanged || wifiScanAppendUnavailable ||
-                        (wifiScan.selectedNetwork && saveNeedsReview(wifiScan.saveReview)) ||
-                        wifiSlotChangePending(wifiScanTargetIndex)}
+                    rescanBlocked={wifiScanBlocked}
+                    saveBlocked={wifiScanSaveBlocked}
                     slotChanged={wifiScanSlotChanged}
                     appendUnavailable={Boolean(wifiScanAppendUnavailable)}
                     saveReview={wifiScan.saveReview}
@@ -1663,10 +1661,7 @@
                         <button
                             class="btn btn-primary"
                             onclick={() => holdMaintenanceExit(saveWifiEditor())}
-                            disabled={wifiControlsDisabled || wifiEditorSlotChanged || wifiEditorExistingSlot || wifiEditorAppendUnavailable ||
-                                saveNeedsReview(wifiEditor.saveReview) || Boolean(wifiEditorLabelError) ||
-                                wifiSlotChangePending(wifiEditor.index) ||
-                                wifiNetworkActionInFlight || (wifiOrdering && wifiEditor.priority !== null) || !wifiEditor.ssid || Boolean(wifiEditorSsidError)}
+                            disabled={!wifiEditorRequest}
                         >
                             {#if wifiNetworkActionInFlight}
                                 <span class="loading loading-sm loading-spinner"></span>

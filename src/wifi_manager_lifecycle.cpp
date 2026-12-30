@@ -83,7 +83,7 @@ bool WiFiManager::canStartSetupMode(uint32_t* freeInternal, uint32_t* largestInt
 // Ensure last client seen timestamp advances when UI is accessed
 // (called on every HTTP request via checkRateLimit/markUiActivity)
 
-bool WiFiManager::startSetupMode(const bool autoStarted) {
+bool WiFiManager::startSetupMode() {
     if (!settings_.maintenanceApSettingsReady()) {
         if (setupModeState_ != SETUP_MODE_OFF) stopSetupMode(false, "ap_settings_unavailable");
         return false;
@@ -144,7 +144,6 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
         lastAnyClientSeenMs_ = lastClientSeenMs_;
         lastApStaCountPollMs_ = 0;
         cachedApStaCount_ = 0;
-        wasAutoStarted_ = autoStarted;
         return true;
     }
 
@@ -229,7 +228,6 @@ bool WiFiManager::startSetupMode(const bool autoStarted) {
     server_.begin();
     setupModeState_ = SETUP_MODE_AP_ON;
     apInterfaceEnabled_ = true;
-    wasAutoStarted_ = autoStarted;
 
     switch (WifiSetupNetworkPolicy::selectSavedNetworkStart(maintenanceBootMode_, apStaMode)) {
     case WifiSetupNetworkPolicy::SavedNetworkStart::MaintenanceAutoConnect:
@@ -294,7 +292,6 @@ void WiFiManager::finalizeStopSetupMode() {
     lastMaintenanceFastMs_ = 0;
     lastStatusCheckMs_ = 0;
     lastTimeoutCheckMs_ = 0;
-    wasAutoStarted_ = false;
     lowDmaSinceMs_.reset();
     wifiStopPhase_ = WifiStopPhase::IDLE;
     wifiStopPhaseStartMs_ = 0;
@@ -669,19 +666,16 @@ void WiFiManager::process() {
     noClientInput.maintenanceBootMode = maintenanceBootMode_;
     noClientInput.clientPresent = staConnectedNow || apClientCount > 0;
     noClientInput.staConnectInProgress = station_.clientState() == WIFI_CLIENT_CONNECTING;
-    noClientInput.autoStarted = wasAutoStarted_;
     noClientInput.nowMs = now;
     noClientInput.lastAnyClientSeenMs = lastAnyClientSeenMs_;
-    noClientInput.manualTimeoutMs = WIFI_NO_CLIENT_SHUTDOWN_MS;
-    noClientInput.autoTimeoutMs = WIFI_NO_CLIENT_SHUTDOWN_AUTO_MS;
     const WifiNoClientTimeoutResult noClientResult = sWifiAutoTimeoutModule.evaluateNoClient(noClientInput);
 
     if (noClientResult.refreshLastSeen) {
         lastAnyClientSeenMs_ = now;
     } else if (noClientResult.shouldStop) {
-        Serial.printf("[WiFi] No AP/STA clients for %lu ms (%s) - stopping WiFi\n",
-                      static_cast<unsigned long>(noClientResult.timeoutMs), wasAutoStarted_ ? "auto-start" : "manual");
-        stopSetupMode(false, wasAutoStarted_ ? "no_clients_auto" : "no_clients");
+        Serial.printf("[WiFi] No AP/STA clients for %lu ms (manual) - stopping WiFi\n",
+                      WifiNoClientTimeoutInput::timeoutMs);
+        stopSetupMode(false, "no_clients");
         return;
     }
 

@@ -451,14 +451,13 @@ SettingsPersistResult SettingsManager::applyAudioSettingsUpdate(const AudioSetti
         changed |= assignIfChanged(settings_.speedMuteEnabled, update.speedMuteEnabled);
     }
     if (update.hasSpeedMuteThresholdMph) {
-        changed |= assignIfChanged(settings_.speedMuteThresholdMph, clampU8(update.speedMuteThresholdMph, 5, 60));
+        changed |= assignIfChanged(settings_.speedMuteThresholdMph, SpeedMute::thresholdMph.clamp(update.speedMuteThresholdMph));
     }
     if (update.hasSpeedMuteHysteresisMph) {
-        changed |= assignIfChanged(settings_.speedMuteHysteresisMph, clampU8(update.speedMuteHysteresisMph, 1, 10));
+        changed |= assignIfChanged(settings_.speedMuteHysteresisMph, SpeedMute::hysteresisMph.clamp(update.speedMuteHysteresisMph));
     }
     if (update.hasSpeedMuteVolume) {
-        const uint8_t val = (update.speedMuteVolume <= 9) ? update.speedMuteVolume : 0;
-        changed |= assignIfChanged(settings_.speedMuteVolume, val);
+        changed |= assignIfChanged(settings_.speedMuteVolume, SpeedMute::volumeOrDefault(update.speedMuteVolume));
     }
     if (update.hasSpeedMuteVoice) {
         changed |= assignIfChanged(settings_.speedMuteVoice, update.speedMuteVoice);

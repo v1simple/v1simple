@@ -1425,8 +1425,12 @@ describe('settings route page', () => {
             const picker = await screen.findByRole('dialog', { name: 'Pick WiFi Network to Save' });
             await fireEvent.click(await within(picker).findByRole('button', { name: /Scanned network/ }));
             const password = within(picker).getByLabelText('Password');
-            await fireEvent.input(password, { target: { value: 'changeme' } });
             const save = within(picker).getByRole('button', { name: 'Save Network' });
+            expect(save).toBeDisabled();
+            await fireEvent.keyDown(password, { key: 'Enter' });
+            expect(writes).toBe(0);
+            await fireEvent.input(password, { target: { value: 'changeme' } });
+            expect(save).toBeEnabled();
             await fireEvent.click(save);
             const retry = await within(picker).findByRole('button', { name: 'Retry saved networks' });
             expect(save).toBeDisabled();

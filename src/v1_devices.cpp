@@ -825,25 +825,8 @@ V1DeviceStore::StoreSnapshot V1DeviceStore::readStore(fs::FS& filesystem) const 
         }
         if (version >= FIRST_CHECKSUM_STORE_VERSION &&
             (!doc["crc32"].is<uint32_t>() || doc["crc32"].as<uint32_t>() != snapshot.contentCrc)) {
-            // The generic loader can detect malformed live JSON, but a
-            // syntactically valid file can still fail this store's content
-            // checksum. In that exact case, give the same filesystem's
-            // committed rollback one semantic validation pass.
-            if (!attemptedSemanticRollback && loadResult == JsonRollbackLoadResult::LoadedLive) {
-                const JsonRollbackLoadResult rollback =
-                    loadDeviceStoreRollbackDocument(filesystem, MAX_STORE_BYTES, doc);
-                if (rollback == JsonRollbackLoadResult::Unavailable) {
-                    snapshot.status = StoreReadStatus::Unavailable;
-                    storeReadUnavailable_ = true;
-                    return snapshot;
-                }
-                if (rollback == JsonRollbackLoadResult::LoadedRollback) {
-                    attemptedSemanticRollback = true;
-                    loadResult = rollback;
-                    continue;
-                }
-            }
             snapshot.status = StoreReadStatus::Invalid;
+            if (retryFromSemanticRollback()) continue;
             return snapshot;
         }
 

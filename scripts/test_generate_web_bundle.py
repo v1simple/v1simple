@@ -27,6 +27,7 @@ class WebBundleTests(unittest.TestCase):
         for name, data in {
             'interface/package.json': b'{"scripts":{"build":"fixture"}}',
             'interface/package-lock.json': b'{"lockfileVersion":3}',
+            'include/speed_mute_limits.h': b'slider limits',
             'interface/vite.config.js': b'export default {};',
             'interface/src/routes/+page.svelte': b'<p>fixture</p>',
             'interface/static/branding/logo.png': b'fixture-logo',
@@ -150,7 +151,7 @@ class WebBundleTests(unittest.TestCase):
                      'interface/package-lock.json', 'interface/vite.config.js',
                      'interface/static/branding/logo.png', 'tools/compress_web_assets.sh',
                      'scripts/generate_web_bundle.py', 'scripts/embed_web_assets.py',
-                     'scripts/host_tools.py'):
+                     'scripts/host_tools.py', 'include/speed_mute_limits.h'):
             with self.subTest(name=name):
                 self.stamp()
                 path = self.root / name

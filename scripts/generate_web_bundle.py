@@ -95,7 +95,7 @@ def inputs(root: Path) -> dict[str, bytes]:
         for name, data in tree(root / "interface", EXCLUDED_INPUT_DIRS).items()
         if not (name.startswith("scripts/") and "/__pycache__/" in name and name.endswith(".pyc"))
     }
-    for name in ("tools/compress_web_assets.sh", "scripts/generate_web_bundle.py",
+    for name in ("include/speed_mute_limits.h", "tools/compress_web_assets.sh", "scripts/generate_web_bundle.py",
                  "scripts/embed_web_assets.py", "scripts/host_tools.py", PAGE_INVENTORY):
         path = root / name
         if path.is_symlink() or not path.is_file():

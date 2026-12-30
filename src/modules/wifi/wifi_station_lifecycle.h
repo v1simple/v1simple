@@ -24,9 +24,6 @@ class WifiStationLifecycle {
         unsigned long lowDmaCooldownMs = 0;
         bool v1Connected = false;
         unsigned long setupStartedAt = 0;
-        bool autoStarted = false;
-        bool apClientPresent = false;
-        bool uiActivityPresent = false;
     };
     struct ConnectedEffect {
         void* context;

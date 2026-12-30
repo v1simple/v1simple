@@ -31,17 +31,17 @@ inline void parse(WebServer& server, AudioSettingsUpdate& update, bool includeSp
     if (server.hasArg("speedMuteThresholdMph")) {
         const int threshold = server.arg("speedMuteThresholdMph").toInt();
         update.hasSpeedMuteThresholdMph = true;
-        update.speedMuteThresholdMph = static_cast<uint8_t>(std::max(5, std::min(threshold, 60)));
+        update.speedMuteThresholdMph = SpeedMute::thresholdMph.clamp(threshold);
     }
     if (server.hasArg("speedMuteHysteresisMph")) {
         const int hysteresis = server.arg("speedMuteHysteresisMph").toInt();
         update.hasSpeedMuteHysteresisMph = true;
-        update.speedMuteHysteresisMph = static_cast<uint8_t>(std::max(1, std::min(hysteresis, 10)));
+        update.speedMuteHysteresisMph = SpeedMute::hysteresisMph.clamp(hysteresis);
     }
     if (server.hasArg("speedMuteVolume")) {
         const int volume = server.arg("speedMuteVolume").toInt();
         update.hasSpeedMuteVolume = true;
-        update.speedMuteVolume = (volume >= 0 && volume <= 9) ? static_cast<uint8_t>(volume) : 0;
+        update.speedMuteVolume = SpeedMute::volumeOrDefault(volume);
     }
     if (includeSpeedMuteVoice) {
         parseFlag(server, "speedMuteVoice", update.hasSpeedMuteVoice, update.speedMuteVoice);

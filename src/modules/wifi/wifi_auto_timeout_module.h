@@ -29,20 +29,17 @@ struct WifiAutoTimeoutResult {
 };
 
 struct WifiNoClientTimeoutInput {
+    static constexpr unsigned long timeoutMs = 60000;
     bool maintenanceBootMode = false;
     bool clientPresent = false;
     bool staConnectInProgress = false;
-    bool autoStarted = false;
     unsigned long nowMs = 0;
     unsigned long lastAnyClientSeenMs = 0;
-    unsigned long manualTimeoutMs = 0;
-    unsigned long autoTimeoutMs = 0;
 };
 
 struct WifiNoClientTimeoutResult {
     bool refreshLastSeen = false;
     bool maintenanceSuppressed = false;
-    unsigned long timeoutMs = 0;
     bool shouldStop = false;
 };
 

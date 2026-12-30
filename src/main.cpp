@@ -81,14 +81,6 @@ void logBootCheckpoint(const char* label, uint32_t setupStartMs) {
                   static_cast<unsigned long>(millis() - setupStartMs));
 }
 
-void logBootStage(const char* stage, uint32_t setupStartMs, uint32_t& stageStartedMs) {
-    const uint32_t nowMs = millis();
-    Serial.printf("[Boot] stage=%s delta=%lu total=%lu\n", stage,
-                  static_cast<unsigned long>(nowMs - stageStartedMs),
-                  static_cast<unsigned long>(nowMs - setupStartMs));
-    stageStartedMs = nowMs;
-}
-
 esp_reset_reason_t initializeResetReason(uint32_t setupStartMs) {
     Serial.println("\n===================================");
     Serial.println("V1 Gen2 Simple Display");

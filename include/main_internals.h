@@ -4,6 +4,8 @@
 #include "boot_shutdown_evidence.h"
 #include "esp_system.h" // esp_reset_reason_t
 
+class StorageManager;
+class TouchHandler;
 class HealthJournal;
 class ProductEventLog;
 class SettingsManager;
@@ -57,6 +59,10 @@ bool stopEventWriterForRestart(ProductEventLog& events);
 /// hardware shutdown tail returns without powering down or entering deep sleep.
 void resumePersistenceAfterAbortedShutdown(ProductEventLog& events, HealthJournal& health);
 
+void logBootStage(const char* stage, uint32_t setupStartMs, uint32_t& stageStartedMs);
+void beginBootHealth(StorageManager& storage, HealthJournal& health, uint32_t& bootId, esp_reset_reason_t resetReason);
+void initializeBootControls(TouchHandler& touch);
+
 /// Emit the privacy-safe identity line shared by normal and maintenance boots.
 void logBootIdentity(uint32_t bootId, esp_reset_reason_t resetReason);
 
@@ -64,7 +70,6 @@ void logBootIdentity(uint32_t bootId, esp_reset_reason_t resetReason);
 void initializeEarlyBootDiagnostics();
 
 // Drive admits a frozen catalog on a background task and reconciles its result on the loop.
-class StorageManager;
 class V1DeviceStore;
 void updateV1DeviceStoreConnection(bool connected);
 void processV1DeviceStoreSave(uint32_t nowMs, StorageManager& storage, V1DeviceStore& devices,

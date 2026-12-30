@@ -245,7 +245,7 @@ void test_maintenance_runtime_start_reaches_saved_network_auto_join() {
     const std::string runtimeStart = extractFunctionBody(runtime, "bool MaintenanceRuntime::startMaintenanceWifi(");
     const std::string setupStart = extractFunctionBody(lifecycle, "bool WiFiManager::startSetupMode(");
 
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, runtimeStart.find("wifi_.startSetupMode(false)"));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, runtimeStart.find("wifi_.startSetupMode()"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, setupStart.find("selectSavedNetworkStart"));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, setupStart.find("station_.beginMaintenanceAutoConnectScan(stationEnvironment(), false)"));
 }

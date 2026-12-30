@@ -142,6 +142,8 @@ void test_quiet_post_uses_shared_update_but_ignores_audio_only_fields() {
     WebServer server(80);
     server.setArg("alertVolumeFadeDelaySec", "99");
     server.setArg("speedMuteVolume", "11");
+    server.setArg("speedMuteThresholdMph", "61");
+    server.setArg("speedMuteHysteresisMph", "0");
     server.setArg("stealthEnabled", "1");
     server.setArg("speedMuteVoice", "false");
     server.setArg("voiceVolume", "44");
@@ -153,6 +155,8 @@ void test_quiet_post_uses_shared_update_but_ignores_audio_only_fields() {
     TEST_ASSERT_EQUAL_INT(1, probe.applyCalls);
     TEST_ASSERT_TRUE(probe.update.hasAlertVolumeFadeDelaySec);
     TEST_ASSERT_EQUAL_UINT8(10, probe.update.alertVolumeFadeDelaySec);
+    TEST_ASSERT_EQUAL_UINT8(60, probe.update.speedMuteThresholdMph);
+    TEST_ASSERT_EQUAL_UINT8(1, probe.update.speedMuteHysteresisMph);
     TEST_ASSERT_TRUE(probe.update.hasSpeedMuteVolume);
     TEST_ASSERT_EQUAL_UINT8(0, probe.update.speedMuteVolume);
     TEST_ASSERT_TRUE(probe.update.hasStealthEnabled);
@@ -165,7 +169,8 @@ void test_quiet_post_uses_shared_update_but_ignores_audio_only_fields() {
 void test_audio_post_applies_shared_and_audio_only_fields_once() {
     Probe probe;
     WebServer server(80);
-    server.setArg("speedMuteThresholdMph", "2");
+    server.setArg("speedMuteThresholdMph", "4");
+    server.setArg("speedMuteHysteresisMph", "11");
     server.setArg("speedMuteVoice", "false");
     server.setArg("voiceVolume", "120");
 
@@ -175,6 +180,7 @@ void test_audio_post_applies_shared_and_audio_only_fields_once() {
     TEST_ASSERT_EQUAL_INT(1, probe.applyCalls);
     TEST_ASSERT_TRUE(probe.update.hasSpeedMuteThresholdMph);
     TEST_ASSERT_EQUAL_UINT8(5, probe.update.speedMuteThresholdMph);
+    TEST_ASSERT_EQUAL_UINT8(10, probe.update.speedMuteHysteresisMph);
     TEST_ASSERT_TRUE(probe.update.hasSpeedMuteVoice);
     TEST_ASSERT_FALSE(probe.update.speedMuteVoice);
     TEST_ASSERT_TRUE(probe.update.hasVoiceVolume);

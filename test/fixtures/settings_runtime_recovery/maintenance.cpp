@@ -5,7 +5,7 @@
 #include "main_runtime_state.h"
 
 // Run the actual maintenance tick and HTTP post-restore callback. Only the
-// display, WiFi transport, touch and unrelated peripheral owners are modeled.
+// display, WiFi transport, I2C and unrelated peripheral owners are modeled.
 struct MaintenanceDisplay {
     uint8_t brightness = 0;
     unsigned writes = 0;
@@ -34,9 +34,6 @@ struct MaintenanceDevices {
     bool catalogReadable() const { return true; }
     void serviceRecovery(uint32_t) {}
 };
-struct MaintenanceTouch {
-    bool begin(int, int, uint8_t, int) { return true; }
-};
 struct MaintenanceWifiCoordinator {
     template<class T> static void service(T&, uint32_t, bool) {}
 };
@@ -55,7 +52,7 @@ public:
     MaintenanceWifi wifi_;
     MaintenancePower power_;
     MaintenanceDevices devices_;
-    MaintenanceTouch touch_;
+    TouchHandler touch_;
     MainRuntimeState state_;
     bool active_ = true, idleHeapLogged_ = false, shownStation_ = false;
     // The fixture's digital input stays LOW; exclude button handling entirely.
@@ -168,6 +165,19 @@ static void exerciseDelayedRecovery(bool sd, bool preview) {
 void test_delayed_recovery_without_sd_applies_brightness() { exerciseDelayedRecovery(false, false); }
 void test_delayed_recovery_with_sd_applies_brightness_during_preview() { exerciseDelayedRecovery(true, true); }
 
+void test_touch_failure_still_applies_saved_brightness() {
+    SettingsManager owner(storage, profiles);
+    owner.mutableSettings().brightness = 87;
+    Wire.resetMock();
+    Wire.queueEndTransmission(2);
+    MaintenanceRuntime runtime(owner);
+    TEST_ASSERT_EQUAL_INT(1, Wire.beginCalls);
+    TEST_ASSERT_EQUAL_INT(17, Wire.lastBeginSda);
+    TEST_ASSERT_EQUAL_INT(18, Wire.lastBeginScl);
+    TEST_ASSERT_FALSE(runtime.touch_.isAvailable());
+    TEST_ASSERT_EQUAL_UINT8(87, runtime.display_.brightness);
+}
+
 void test_http_restore_applies_brightness_and_reboots_without_repeated_writes() {
     fs::FS fs(g_tempRoot);
     storage.setFilesystem(&fs, true);
@@ -259,6 +269,7 @@ int main() {
     RUN_TEST(test_drive_label_save_skips_radio_and_vehicle_sync_but_radio_edits_still_reach_them);
     RUN_TEST(test_delayed_recovery_without_sd_applies_brightness);
     RUN_TEST(test_delayed_recovery_with_sd_applies_brightness_during_preview);
+    RUN_TEST(test_touch_failure_still_applies_saved_brightness);
     RUN_TEST(test_http_restore_applies_brightness_and_reboots_without_repeated_writes);
     RUN_TEST(test_failed_restore_does_not_apply_uncommitted_brightness);
     RUN_TEST(test_restore_waits_for_display_availability_and_uses_latest_value);

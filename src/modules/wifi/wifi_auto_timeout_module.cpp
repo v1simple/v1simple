@@ -44,8 +44,6 @@ WifiNoClientTimeoutResult WifiAutoTimeoutModule::evaluateNoClient(const WifiNoCl
         return result;
     }
 
-    result.timeoutMs = input.autoStarted ? input.autoTimeoutMs : input.manualTimeoutMs;
-    result.shouldStop = result.timeoutMs > 0 &&
-                        static_cast<uint32_t>(input.nowMs - input.lastAnyClientSeenMs) >= result.timeoutMs;
+    result.shouldStop = static_cast<uint32_t>(input.nowMs - input.lastAnyClientSeenMs) >= input.timeoutMs;
     return result;
 }

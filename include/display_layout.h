@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #ifndef SCREEN_WIDTH
 #define SCREEN_WIDTH 640
 #endif
@@ -44,17 +46,26 @@ constexpr int FREQUENCY_FALLBACK_RIGHT_MARGIN = SIGNAL_COLUMN_WIDTH;
 constexpr float FREQUENCY_FALLBACK_SCALE = 2.5f;
 constexpr int FREQUENCY_FALLBACK_Y_OFFSET = 11;
 
-inline int frequencyOfrMaxWidth() {
-    return SCREEN_WIDTH - FREQUENCY_OFR_LEFT_MARGIN - FREQUENCY_OFR_RIGHT_MARGIN;
+constexpr int centeredFrequencyX(int width, int left, int right) {
+    return left + std::max(0, SCREEN_WIDTH - left - right - width) / 2;
 }
 
-inline int frequencyOfrY() {
+constexpr int frequencyOfrX(int width) {
+    return centeredFrequencyX(width, FREQUENCY_OFR_LEFT_MARGIN, FREQUENCY_OFR_RIGHT_MARGIN);
+}
+
+constexpr int frequencyOfrY() {
     return FREQUENCY_MUTE_ICON_BOTTOM + (CONTENT_BOTTOM_Y - FREQUENCY_MUTE_ICON_BOTTOM - FREQUENCY_OFR_FONT_SIZE) / 2 +
            FREQUENCY_OFR_Y_OFFSET;
 }
 
-inline int frequencyFallbackMaxWidth() {
-    return SCREEN_WIDTH - FREQUENCY_FALLBACK_LEFT_MARGIN - FREQUENCY_FALLBACK_RIGHT_MARGIN;
+// Clear glyph overhang without erasing the secondary cards.
+constexpr int FREQUENCY_OFR_CLEAR_PAD_X = 12;
+constexpr int FREQUENCY_OFR_CLEAR_Y = frequencyOfrY() - 8;
+constexpr int FREQUENCY_OFR_CLEAR_H = std::min(FREQUENCY_OFR_FONT_SIZE + 16, CONTENT_BOTTOM_Y - FREQUENCY_OFR_CLEAR_Y);
+
+constexpr int frequencyFallbackX(int width) {
+    return centeredFrequencyX(width, FREQUENCY_FALLBACK_LEFT_MARGIN, FREQUENCY_FALLBACK_RIGHT_MARGIN);
 }
 
 inline int frequencyFallbackY(int glyphHeight) {

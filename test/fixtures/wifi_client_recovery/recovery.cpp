@@ -295,7 +295,7 @@ void recoverSettingsAfterApOnlyBoot(bool enabled, bool hasSlot, bool manualDisco
     manager.settings_.value.wifiClientSSID = "";
     manager.settings_.pendingRecovery = true;
     mockMillis = 100;
-    require(manager.startSetupMode(false), "confirmed AP must remain available during station-only recovery");
+    require(manager.startSetupMode(), "confirmed AP must remain available during station-only recovery");
     require(manager.station_.clientState() == WIFI_CLIENT_DISABLED, "provisional client must be disabled");
     if (manualDisconnect) manager.disconnectFromNetwork();
     manager.settings_.value.wifiClientEnabled = enabled;
@@ -347,7 +347,7 @@ void checkMaintenanceApAdmission() {
     manager.settings_.apSettingsReady = false;
     stationEffects.clear();
     for (int attempt = 0; attempt < 3; ++attempt)
-        require(!manager.startSetupMode(false), "unconfirmed settings started setup");
+        require(!manager.startSetupMode(), "unconfirmed settings started setup");
     require(stationEffects.empty() && WiFi.apConfigs == 0 && WiFi.apStarts == 0 &&
             manager.server_.starts == 0, "startup touched the radio or listener before settings recovered");
 
@@ -356,49 +356,49 @@ void checkMaintenanceApAdmission() {
     settings.apPassword = "fixture-owner";
     manager.settings_.apSettingsReady = true;
     ++manager.settings_.recoveredRevision;
-    require(manager.startSetupMode(false) && manager.server_.listening, "recovery did not start setup");
+    require(manager.startSetupMode() && manager.server_.listening, "recovery did not start setup");
     require(WiFi.apStarts == 1 && manager.server_.starts == 1 &&
             !std::memcmp(WiFi.activeAp.ap.ssid, "Owner", 5) &&
             !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "fixture-owner"),
             "recovery configured the wrong credentials");
 
     ++manager.settings_.recoveredRevision;
-    require(manager.startSetupMode(false) && WiFi.apStarts == 1, "unchanged authority interrupted service");
+    require(manager.startSetupMode() && WiFi.apStarts == 1, "unchanged authority interrupted service");
     settings.apPassword = "recovered-owner";
     ++manager.settings_.recoveredRevision;
     manager.runOwnerPass();
     require(!manager.server_.listening && WiFi.radioMode == WIFI_OFF, "active listener retained replaced credentials");
-    require(manager.startSetupMode(false) && WiFi.apStarts == 2 && manager.server_.starts == 2 &&
+    require(manager.startSetupMode() && WiFi.apStarts == 2 && manager.server_.starts == 2 &&
             !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "recovered-owner"),
             "active setup did not adopt recovered credentials");
 
     manager.settings_.apSettingsReady = false;
-    require(!manager.startSetupMode(false) && !manager.server_.listening && WiFi.radioMode == WIFI_OFF,
+    require(!manager.startSetupMode() && !manager.server_.listening && WiFi.radioMode == WIFI_OFF,
             "active service remained reachable after losing authority");
     manager.setupModeState_ = WiFiManager::SETUP_MODE_STOPPING;
-    require(!manager.startSetupMode(false) && WiFi.apStarts == 2, "pending stop restarted without credentials");
+    require(!manager.startSetupMode() && WiFi.apStarts == 2, "pending stop restarted without credentials");
 
     manager.setupModeState_ = WiFiManager::SETUP_MODE_AP_ON;
     manager.apInterfaceEnabled_ = false;
     manager.server_.listening = true;
-    require(!manager.startSetupMode(false) && !manager.server_.listening && WiFi.apStarts == 2,
+    require(!manager.startSetupMode() && !manager.server_.listening && WiFi.apStarts == 2,
             "retired interface restarted without credentials");
 
     WiFiManager fresh{};
     WiFi = WiFiClass{};
-    require(fresh.startSetupMode(false) && fresh.server_.starts == 1 && WiFi.apStarts == 1 &&
+    require(fresh.startSetupMode() && fresh.server_.starts == 1 && WiFi.apStarts == 1 &&
             !std::strcmp(reinterpret_cast<const char*>(WiFi.activeAp.ap.password), "setupv1simple"),
             "confirmed fresh installation lost setup");
     fresh.apInterfaceEnabled_ = false;
     WiFi.radioMode = WIFI_STA;
     stationEffects.clear();
-    require(fresh.startSetupMode(false), "authorized AP re-enable failed");
+    require(fresh.startSetupMode(), "authorized AP re-enable failed");
     const std::vector<std::string> expected{"http:stop", "mode:2", "ap:configure", "ap:resetStations", "http:begin"};
     require(stationEffects == expected, "listener must stay closed until previous AP associations are gone");
 
     fresh.apInterfaceEnabled_ = false;
     WiFi.resetApStationsSucceeds = false;
-    require(!fresh.startSetupMode(false) && !fresh.server_.listening && WiFi.radioMode == WIFI_OFF,
+    require(!fresh.startSetupMode() && !fresh.server_.listening && WiFi.radioMode == WIFI_OFF,
             "failed AP session reset left a listener on the retired interface");
 }
 
@@ -410,7 +410,7 @@ void loadedSettingsStartOnlyOneScan() {
     manager.settings_.value.wifiStaSlots[0].ssid = "Saved";
     manager.settings_.recoveredRevision = 1;
     mockMillis = 100;
-    require(manager.startSetupMode(false), "loaded startup failed");
+    require(manager.startSetupMode(), "loaded startup failed");
     require(WiFi.scans == 1, "loaded startup must start a scan");
     mockMillis = 1000;
     manager.runOwnerPass();

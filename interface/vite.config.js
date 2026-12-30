@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import tailwindcss from '@tailwindcss/vite';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -5,7 +6,18 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig } from 'vitest/config';
 
+// Share the firmware bounds without adding fields to the settings protocol.
+const limits = readFileSync(new URL('../include/speed_mute_limits.h', import.meta.url), 'utf8');
+const speedMute = {};
+for (const [, name, min, max] of limits.matchAll(/\bRange\s+(\w+)\s*\{\s*(\d+)\s*,\s*(\d+)\s*,/g)) {
+    speedMute[name] = { min: Number(min), max: Number(max) };
+}
+if (!speedMute.thresholdMph || !speedMute.hysteresisMph || !speedMute.volume) {
+    throw new Error('Missing speed mute slider bounds');
+}
+
 export default defineConfig({
+    define: { __SPEED_MUTE__: JSON.stringify(speedMute) },
     plugins: [
         tailwindcss(),
         sveltekit({

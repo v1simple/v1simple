@@ -126,6 +126,12 @@ void test_parsed_k_frequency_is_handed_to_renderer_in_ghz_text() {
     display.ut_drawFrequency(testDisplayInputs(settings).context(), alert.frequency, alert.band);
 
     assertFrequencyText("24.150");
+    // The recording font measures the six characters as 246 px.
+    TEST_ASSERT_EQUAL_INT(164, frequencyFont().lastCursorX);
+    TEST_ASSERT_EQUAL_INT(47, frequencyFont().lastCursorY);
+    const auto& clear = canvas()->fillRectCalls.front();
+    TEST_ASSERT_EQUAL_INT(39, clear.y);
+    TEST_ASSERT_EQUAL_INT(118, clear.y + clear.h); // First row of the cards.
 }
 
 void test_laser_zero_and_alp_presentations_are_distinct() {

@@ -870,9 +870,6 @@ void WifiStationLifecycle::checkWifiClientStatus(const Environment& environment)
         const uint32_t retryNowMs = millis();
         const WifiReconnectPolicy::AttemptDecision reconnectDecision = WifiReconnectPolicy::evaluateAttempt({
             settings.wifiClientEnabled && settings.wifiClientSSID.length() > 0,
-            environment.autoStarted,
-            environment.apClientPresent,
-            environment.uiActivityPresent,
             state_.reconnectFailures,
             WIFI_MAX_RECONNECT_FAILURES,
             retryNowMs,

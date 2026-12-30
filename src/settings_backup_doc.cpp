@@ -654,11 +654,14 @@ void applyBackupAudioFields(const JsonDocument& doc, V1Settings& settings, Backu
         restoreBackupBool(doc, "speedMuteVoice", settings.speedMuteVoice);
     }
     restoreBackupBool(doc, "speedMuteEnabled", settings.speedMuteEnabled);
-    if (doc["speedMuteThresholdMph"].is<int>()) settings.speedMuteThresholdMph = clampU8(doc["speedMuteThresholdMph"], 5, 60);
-    if (doc["speedMuteHysteresisMph"].is<int>()) settings.speedMuteHysteresisMph = clampU8(doc["speedMuteHysteresisMph"], 1, 10);
+    if (doc["speedMuteThresholdMph"].is<int>()) {
+        settings.speedMuteThresholdMph = SpeedMute::thresholdMph.clamp(doc["speedMuteThresholdMph"].as<int>());
+    }
+    if (doc["speedMuteHysteresisMph"].is<int>()) {
+        settings.speedMuteHysteresisMph = SpeedMute::hysteresisMph.clamp(doc["speedMuteHysteresisMph"].as<int>());
+    }
     if (doc["speedMuteVolume"].is<int>()) {
-        const int raw = doc["speedMuteVolume"].as<int>();
-        settings.speedMuteVolume = (raw >= 0 && raw <= 9) ? static_cast<uint8_t>(raw) : 0;
+        settings.speedMuteVolume = SpeedMute::volumeOrDefault(doc["speedMuteVolume"].as<int>());
     }
     restoreBackupBool(doc, "stealthEnabled", settings.stealthEnabled);
 }
@@ -1226,9 +1229,9 @@ bool validateCurrentBackupSchema(const JsonDocument& doc) {
         !optionalExactIntRange(doc, "voiceVolume", 0, 100) ||
         !optionalExactIntRange(doc, "alertVolumeFadeDelaySec", 1, 10) ||
         !optionalExactIntRange(doc, "alertVolumeFadeVolume", 1, 9) ||
-        !optionalExactIntRange(doc, "speedMuteThresholdMph", 5, 60) ||
-        !optionalExactIntRange(doc, "speedMuteHysteresisMph", 1, 10) ||
-        !optionalExactIntRange(doc, "speedMuteVolume", 0, 9) ||
+        !optionalExactIntRange(doc, "speedMuteThresholdMph", SpeedMute::thresholdMph.min, SpeedMute::thresholdMph.max) ||
+        !optionalExactIntRange(doc, "speedMuteHysteresisMph", SpeedMute::hysteresisMph.min, SpeedMute::hysteresisMph.max) ||
+        !optionalExactIntRange(doc, "speedMuteVolume", SpeedMute::volume.min, SpeedMute::volume.max) ||
         !optionalExactIntRange(doc, "activeSlot", 0, 2)) return false;
     if (!doc["apTimeoutMinutes"].isUnbound()) {
         if (!doc["apTimeoutMinutes"].is<int>()) return false;

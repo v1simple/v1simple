@@ -20,6 +20,6 @@ if __name__ == "__main__":
         subprocess.run(compiler + [
             "-std=c++17", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
             "-fno-omit-frame-pointer", "-g", "-I" + str(FIXTURE), "-I" + str(ROOT),
-            str(FIXTURE / "recovery.cpp"), "-o", str(executable),
+            "-I" + str(ROOT / "include"), str(FIXTURE / "recovery.cpp"), "-o", str(executable),
         ], check=True)
         subprocess.run([str(executable)], check=True)

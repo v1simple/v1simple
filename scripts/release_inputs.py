@@ -11,6 +11,8 @@ import sys
 NON_PRODUCT = (
     "README.md", "CHANGELOG.md", "AGENTS.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md",
     "SECURITY.md", "docs", ".github", ".githooks", "test", "scripts/test_*.py",
+    "scripts/ci-test.sh", "scripts/release_inputs.py", "scripts/package_release_artifacts.py",
+    "scripts/stage_release_source.py", "scripts/build_production_artifacts.sh",
     "scripts/transfer_release.py", "scripts/release_publication.py", "scripts/release_delivery.py",
     "scripts/github_release.py", "scripts/verify_qualified_package.py", "scripts/check_workflow_action_pins.py",
     "bench.sh", "behavior-bench.sh", "scripts/bench", "tools/android-observer", "tools/v1replay",

@@ -112,6 +112,9 @@ with a separate `-car` destination. [Corresponding source](ARDUINO_ESP32_REBUILD
 
 ### Deliver the tested package
 
+GitHub runs the Release workflow from `main`. Its download step must support
+the staged draft before the first candidate uses this handoff.
+
 Use the saved package directory and an authenticated GitHub CLI. Stage once
 before pushing the reviewed candidate. Staging checks the package locally and
 uploads only its listed files to an unpublished `qualified-vX.Y.Z` draft.

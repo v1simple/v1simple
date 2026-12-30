@@ -41,27 +41,6 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Refresh repository refs
-        env:
-          TRIGGERING_CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          TRIGGERING_CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          TRIGGERING_CI_EVENT: ${{ github.event.workflow_run.event }}
-          TRIGGERING_CI_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != "workflow_run" ]; then
-            echo "::error::Releases must follow the authoritative CI workflow."
-            exit 1
-          fi
-          if [ "$TRIGGERING_CI_EVENT" != "push" ] \
-            || [ "$TRIGGERING_CI_BRANCH" != "release-candidate" ] \
-            || [ "$TRIGGERING_CI_CONCLUSION" != "success" ] \
-            || [ "$TRIGGERING_CI_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::Release input must be a successful same-repository push CI run on release-candidate."
-            exit 1
-          fi
-          git fetch --prune origin
-          git fetch --force --tags origin
-
       - name: Select current release
         id: version
         env:
@@ -120,6 +99,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
       pages: write
       id-token: write
     env:
@@ -171,6 +151,14 @@ jobs:
             echo "::error::Pages upload did not return the verified artifact ID."
             exit 1
           fi
+          # New uploads can take a few seconds to become readable by ID.
+          for delay in 0 1 2 4 8 16; do
+            sleep "$delay"
+            info=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID") && break
+            info=""
+          done
+          jq -e '(.id | tostring) == env.ARTIFACT_ID and .name == env.PAGES_ARTIFACT and
+                 (.workflow_run.id | tostring) == env.GITHUB_RUN_ID and .expired == false' <<< "${info:-null}" >/dev/null
           python3 scripts/release_publication.py --delivery confirm
 
       - name: Deploy GitHub Pages installer

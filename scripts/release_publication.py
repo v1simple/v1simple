@@ -394,7 +394,7 @@ def parse_args() -> argparse.Namespace:
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--check-eligibility", action="store_true")
     operation.add_argument("--qualified-candidate", action="store_true",
-                           help="Promote the package qualified by candidate CI")
+                           help="Promote the locally qualified candidate package")
     operation.add_argument("--delivery", choices=("complete", "pages", "confirm", "verify"))
     parser.add_argument("--directory", type=Path, default=ROOT / "release")
     parser.add_argument(

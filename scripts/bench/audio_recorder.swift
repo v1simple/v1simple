@@ -49,10 +49,25 @@ func nanoseconds(_ time: CMTime) throws -> Int64 {
 
 func nowNS() -> Int64 { (try? nanoseconds(CMClockGetTime(hostClock))) ?? 0 }
 
-func hostNS(_ source: CMTime, clock: CMClock) throws -> Int64 {
-    let converted = CMSyncConvertTime(source, from: clock, to: hostClock)
-    guard converted.isValid, converted.isNumeric else { throw AudioFailure.hostConversion }
-    return try nanoseconds(converted)
+// A clock adjustment between two conversions can make a continuous buffer
+// look short or long. Use one pair of anchors and one rate per buffer.
+struct AudioClockMapping {
+    private var hostAnchor = CMTime.invalid
+    private var sourceAnchor = CMTime.invalid
+    private var rate = 0.0
+
+    init(_ clock: CMClockOrTimebase) throws {
+        let status = CMSyncGetRelativeRateAndAnchorTime(hostClock, relativeTo: clock,
+            relativeRateOut: &rate, anchorTimeOut: &hostAnchor, relativeToAnchorTimeOut: &sourceAnchor)
+        guard status == noErr, hostAnchor.isNumeric, sourceAnchor.isNumeric,
+              rate.isFinite, rate > 0 else { throw AudioFailure.hostConversion }
+    }
+
+    func map(_ time: CMTime) throws -> Int64 {
+        let delta = CMTimeConvertScale(CMTimeSubtract(time, sourceAnchor),
+                                      timescale: 1_000_000_000, method: .roundHalfAwayFromZero)
+        return try nanoseconds(CMTimeAdd(hostAnchor, CMTimeMultiplyByFloat64(delta, multiplier: rate)))
+    }
 }
 
 func jsonData(_ value: [String: Any]) throws -> Data {
@@ -192,7 +207,7 @@ struct HostAudioTimeline {
         guard start <= callback else { throw AudioFailure.hostFuture }
         if let lastStart, start <= lastStart { throw AudioFailure.hostOrder }
 
-        // CMSyncConvertTime can recalibrate the source-to-host mapping between
+        // CoreMedia can recalibrate the source-to-host mapping between
         // callbacks. Source continuity is checked separately in AudioTimeline;
         // adjacent converted endpoints need not touch after recalibration.
         // Retain every observed origin, including mapping drift within a buffer,
@@ -360,8 +375,9 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
                           "source_duration_value": duration.value, "source_duration_timescale": duration.timescale,
                           "source_sample_frames": count, "source_format": observed.json]) { _, new in new }
             let relative = try timeline.admit(pts: pts, duration: duration, count: count, rate: observed.rate)
-            let begin = try hostNS(pts, clock: clock)
-            let end = try hostNS(CMTimeAdd(pts, duration), clock: clock)
+            let mapping = try AudioClockMapping(clock)
+            let begin = try mapping.map(pts)
+            let end = try mapping.map(CMTimeAdd(pts, duration))
             record.merge(["host_start_ns": begin, "host_end_ns": end,
                           "audio_pts_value": relative.value, "audio_pts_timescale": relative.timescale]) { _, new in new }
             record["previous_host_end_ns"] = lastHost as Any? ?? NSNull()
@@ -521,7 +537,26 @@ func selfTest() throws {
         } catch let failure as AudioFailure { try require(failure == expected) }
     }
     let time = CMClockGetTime(hostClock)
-    try require(try hostNS(time, clock: hostClock) == nanoseconds(time))
+    try require(try AudioClockMapping(hostClock).map(time) == nanoseconds(time))
+
+    // Recalibrate between endpoints. Only the next mapping should see the shift.
+    var timebase: CMTimebase?
+    guard CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: hostClock,
+                                         timebaseOut: &timebase) == noErr, let timebase else {
+        throw AudioFailure.selfTest
+    }
+    func anchor(_ ns: Int64) throws {
+        try require(CMTimebaseSetRateAndAnchorTime(timebase, rate: 1, anchorTime: .zero,
+            immediateSourceTime: CMTime(value: ns, timescale: 1_000_000_000)) == noErr)
+    }
+    try anchor(1_000_000_000)
+    let beforeShift = try AudioClockMapping(timebase)
+    let begin = try beforeShift.map(.zero)
+    try anchor(1_000_000_000 - 31_592)
+    let end = try beforeShift.map(nativeDuration)
+    try require(try end - begin == nanoseconds(nativeDuration))
+    try require(try AudioClockMapping(timebase).map(nativeDuration) == end - 31_592)
+
     let existing = directory.appendingPathComponent("existing.wav")
     try Data("preserve".utf8).write(to: existing)
     do {
@@ -534,7 +569,7 @@ func selfTest() throws {
     try require(try Data(contentsOf: existing) == Data("preserve".utf8))
     try emit(["schema_version": 1, "event": "self_test", "result": "PASS", "checks": ["native_pcm_writer_22050_44100_48000",
         "encoded_frame_count", "truncated_duration_rejected", "nonzero_encoded_signal", "source_gap",
-        "source_overlap", "source_order", "host_clock_conversion", "host_recalibration_origin_bounds",
+        "source_overlap", "source_order", "host_clock_conversion", "single_mapping_per_buffer", "host_recalibration_origin_bounds",
         "host_order_future_duration_rejected", "existing_output_preserved"]])
 }
 

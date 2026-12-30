@@ -11,6 +11,14 @@
 #endif
 
 namespace {
+bool activeVolumeDigit(const PacketParser& parser, uint8_t level, uint32_t boundary) {
+    const auto& panel = parser.displayVolumeObservation();
+    const auto& display = parser.getDisplayState();
+    return panel.available && panel.main == level && (!boundary || static_cast<int32_t>(panel.ingressSequence - boundary) > 0) &&
+           display.displayActive && !display.activeBands && !display.signalBars &&
+           display.bogeyCounterChar == '0' + level && display.bogeyCounterChar2 == '0' + level;
+}
+
 V1CommandOwner commandOwnerFor(QuietOwner owner) {
     switch (owner) {
     case QuietOwner::SpeedVolume: return V1CommandOwner::SpeedVolume;
@@ -539,6 +547,8 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
             return true;
         }
         v.session = session;
+        v.recheckRestore = false;
+        v.checkedZeroPanel = 0;
         v.ingress = 0;
         v.revision = ble_->volumeWriteRevision();
         if (v.phase == Phase::Read || v.phase == Phase::Restore) {
@@ -587,6 +597,18 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
     }
     if (target && v.sent && !inFlight && v.phase != Phase::Read) {
         if (v.phase == Phase::Restore) {
+            // A restore already on the radio can cross a button press. A
+            // numeric echo alone cannot tell us whether the saved pair changed.
+            if (v.owner == QuietOwner::SpeedVolume && profile_.main == NoLimit && v.reduced.main == 0 &&
+                main != 0 && activeVolumeDigit(*parser_, main, v.ingress)) {
+                v.phase = Phase::Read;
+                v.recheckRestore = true;
+                v.sent = false;
+                v.at = now;
+                v.interval = SPEED_RESTORE_RECHECK_MS;
+                v.ingress = ingress;
+                return false;
+            }
             v.phase = Phase::Watch;
             presentation_.activeVolumeOwner = QuietOwner::None;
         } else if (v.phase == Phase::Lower) v.phase = Phase::Held;
@@ -660,8 +682,41 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
             v.target = v.reduced;
     }
     if (!fresh()) return false;
+    // During a button hold the main level can still equal our speed limit.
+    // A steady zero on an otherwise clear active display is ambiguous. Never
+    // infer a saved choice from that digit. Ask again before raising volume.
+    if (v.owner == QuietOwner::SpeedVolume && v.limit == NoLimit && profile_.main == NoLimit &&
+        v.reduced.main == 0 && v.reduced.matches(reply.currentMain, reply.currentMuted)) {
+        if (v.reduced.matches(reply.savedMain, reply.savedMuted)) {
+            driverChoice();
+            return false;
+        }
+        // A press can start just before the read. Each new zero image
+        // defers the lift once, so a frozen display cannot block recovery.
+        if (activeVolumeDigit(*parser_, 0, v.checkedZeroPanel)) {
+            v.checkedZeroPanel = parser_->displayVolumeObservation().ingressSequence;
+            v.sent = false;
+            v.at = now;
+            v.interval = SPEED_RESTORE_RECHECK_MS;
+            return false;
+        }
+    }
     if (v.recheckRestore) {
         v.recheckRestore = false;
+        // Undo only our exact temporary lift over a newly saved zero.
+        // Later panel feedback or a different saved pair takes precedence.
+        uint8_t main, muted;
+        if (v.reduced.main == 0 && v.target.main > 0 && v.target.muted == v.reduced.muted &&
+            v.reduced.matches(reply.savedMain, reply.savedMuted) &&
+            v.target.matches(reply.currentMain, reply.currentMuted) &&
+            parser_->copyLatestCanonicalCurrentVolume(main, muted) && v.target.matches(main, muted)) {
+            v.target = v.reduced;
+            v.phase = Phase::Restore;
+            v.sent = false;
+            v.interval = 0;
+            v.ingress = reply.ingressSequence;
+            return true;
+        }
         if (!v.target.matches(reply.savedMain, reply.savedMuted)) {
             driverChoice();
             return false;

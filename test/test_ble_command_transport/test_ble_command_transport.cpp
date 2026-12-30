@@ -1764,6 +1764,94 @@ std::vector<uint8_t> lossFrame(uint8_t id, std::initializer_list<uint8_t> payloa
     bytes.push_back(0xAB);
     return bytes;
 }
+static void adjustmentPanel(SpeedTransport& f, uint8_t glyph, uint8_t level, uint32_t at) {
+    auto& client = f.transport.client;
+    if (!f.parser.getDisplayState().hasV1Version) {
+        uint8_t version[] = {0xAA, 0xD6, 0xEA, 2, 8, 'V', '4', '.', '1', '0', '3', '9', 0xF9, 0xAB};
+        TEST_ASSERT_TRUE(f.parser.parse(version, sizeof(version), at, client.noteV1NotificationIngress()));
+    }
+    auto p = lossFrame(PACKET_ID_DISPLAY_DATA,
+                       {glyph, glyph, 0, 0, 0, static_cast<uint8_t>(glyph == 0x18 ? 0x0C : 0x8C),
+                        0xC8, static_cast<uint8_t>(level << 4)});
+    TEST_ASSERT_TRUE(f.parser.parse(p.data(), p.size(), at, client.noteV1NotificationIngress()));
+    client.noteProcessedV1Input(client.latestV1NotificationIngressSequence());
+}
+
+void test_speed_release_rechecks_saved_volume_when_button_overlaps_read() {
+    for (unsigned timing = 0; timing < 4; ++timing) {
+        const bool savedZero = timing & 1;
+        setUp();
+        SpeedTransport f;
+        auto& wire = f.transport.command;
+        wire.setCanWrite(false);
+        wire.setCanWriteNoResponse(true);
+        f.volume(1, 0, 9500);
+        f.tick(10000, 10);
+        adjustmentPanel(f, 0x18, 0, 10100);
+        f.tick(10100, 10);
+        if (timing >= 2) adjustmentPanel(f, 0x3F, 0, 11990);
+        f.tick(12000, 60);
+        assertVolumeRead(wire, 2);
+        // A numeric zero is visible before the original read is processed.
+        // Its volume field alone looks just like the temporary reduction.
+        if (timing < 2) adjustmentPanel(f, 0x3F, 0, 12065);
+        f.allVolume(0, 0, 1, 0, 12100);
+        f.tick(12100, 60);
+        assertVolumeRead(wire, 2);
+        adjustmentPanel(f, 0x18, 0, 14200);
+        f.tick(14200, 60);
+        assertVolumeRead(wire, 3);
+        f.allVolume(0, 0, savedZero ? 0 : 1, 0, 14300);
+        f.tick(14300, 60);
+        if (savedZero) {
+            assertVolumeRead(wire, 3);
+            TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+        } else {
+            assertTemporaryVolume(wire, 4, 1, 0);
+        }
+    }
+}
+
+
+void test_button_during_speed_write_reconciles_only_confirmed_saved_zero() {
+    for (unsigned scenario = 0; scenario < 6; ++scenario) {
+        setUp();
+        SpeedTransport f;
+        beginImmediateSpeedRestore(f);
+        auto& wire = f.transport.command;
+        adjustmentPanel(f, 0x3F, 0, 12060);
+        f.tick(12060, 60);
+        adjustmentPanel(f, 0x66, 4, 12180);
+        f.tick(12180, 60);
+        f.tick(12500, 60);
+        assertVolumeRead(wire, 4);
+        // The write might have crossed a physical selection. Only undo our
+        // exact temporary pair when the detector has actually saved zero.
+        if (scenario == 0) f.allVolume(4, 0, 0, 0, 12560);
+        if (scenario == 1) f.volume(4, 0, 12560);
+        if (scenario == 2) f.volume(2, 0, 12560);
+        if (scenario == 3) {
+            f.allVolume(4, 0, 0, 0, 12560);
+            adjustmentPanel(f, 0x5B, 2, 12565);
+        }
+        if (scenario == 4) {
+            f.allVolume(4, 0, 0, 0, 12560);
+            f.transport.client.setProxyClientConnected(true);
+        }
+        if (scenario == 5) f.allVolume(4, 0, 0, 2, 12560);
+        f.tick(12570, 60);
+        if (scenario == 0) {
+            assertTemporaryVolume(wire, 5, 0, 0);
+            f.volume(0, 0, 12620);
+            f.tick(12620, 60);
+            f.tick(13000, 60);
+            assertTemporaryVolume(wire, 5, 0, 0);
+        } else {
+            assertVolumeRead(wire, 4);
+        }
+    }
+}
+
 void test_speed_restore_rechecks_a_reduced_panel_before_retrying() {
     for (unsigned scenario = 0; scenario < 5; ++scenario) {
         setUp();
@@ -2997,6 +3085,8 @@ int main() {
     RUN_TEST(test_phone_can_take_over_during_a_volume_read_without_link_loss);
     RUN_TEST(test_reentry_collects_restore_worker_before_handling_late_panel);
     RUN_TEST(test_immediate_speed_restore_waits_for_feedback_but_retries_loss);
+    RUN_TEST(test_speed_release_rechecks_saved_volume_when_button_overlaps_read);
+    RUN_TEST(test_button_during_speed_write_reconciles_only_confirmed_saved_zero);
     RUN_TEST(test_speed_restore_rechecks_a_reduced_panel_before_retrying);
     RUN_TEST(test_immediate_restore_rejection_and_failed_retry_keep_original_cadence);
     RUN_TEST(test_restore_echo_before_retry_keeps_connection);

@@ -160,6 +160,7 @@ class QuietCoordinatorModule {
         bool laser = false;
         bool verifyRelease = false;
         bool recheckRestore = false;
+        uint32_t checkedZeroPanel = 0;
     } volume_;
     Pair profile_, applying_;
     bool driverVolumeChosen_ = false;

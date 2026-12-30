@@ -32,7 +32,6 @@ class WifiMaintenanceRecoveryModule {
 
   private:
     bool downObserved_ = false;
-    unsigned long downSinceMs_ = 0;
-    unsigned long lastAttemptMs_ = 0;
+    unsigned long retryAnchorMs_ = 0;
     uint32_t attempts_ = 0;
 };

@@ -250,7 +250,6 @@ def publication_inputs_are_valid(
 
 def report_eligibility(
     decision: Decision, refs: RemoteReleaseRefs, tag: str, sha: str, output_path: Path | None,
-    already_public: bool | None = None,
 ) -> PublicationResult:
     if decision.action is Action.FAIL:
         raise PublicationError(decision.diagnostic)
@@ -259,8 +258,6 @@ def report_eligibility(
     values = {"published": str(decision.published).lower(), "deploy_pages": str(deploy).lower()}
     if decision.published:
         values["sha"] = sha
-    if already_public is not None:
-        values["already_public"] = str(already_public).lower()
     write_outputs(output_path, values)
     return PublicationResult(decision.action, decision.published, deploy, sha, refs.tag_object)
 
@@ -276,7 +273,6 @@ def publish_release(
     remote: str = "origin",
     output_path: Path | None = None,
     has_public_release: Callable[[str], bool] = lambda _tag: False,
-    check_only: bool = False,
     resume_object: str = "",
 ) -> PublicationResult:
     """Reserve an append-only tag and independently confirm publication eligibility."""
@@ -309,14 +305,8 @@ def publish_release(
             return PublicationResult(Action.SKIP_MAIN_ADVANCED, False, False, release_sha)
     already_public = (
         refs.tag_commit == release_sha and refs.marker_matches
-        and (check_only or refs.main != release_sha) and has_public_release(release_tag)
+        and refs.main != release_sha and has_public_release(release_tag)
     )
-    # Refresh the reservation after the public Release lookup.
-    if check_only:
-        checked = read_release_refs(root, remote, release_tag, release_run_id)
-        if checked.tag_object != refs.tag_object:
-            raise PublicationError(f"reservation object changed for {release_tag}")
-        refs = checked
     pre_push = decide_publication(
         PublicationFacts(
             release_sha=release_sha,
@@ -331,11 +321,7 @@ def publish_release(
         )
     )
     if pre_push.action is not Action.ATTEMPT_PUBLISH:
-        return report_eligibility(
-            pre_push, refs, release_tag, release_sha, output_path, already_public if check_only else None,
-        )
-    if check_only:
-        raise PublicationError(f"Could not verify reservation for {release_tag}.")
+        return report_eligibility(pre_push, refs, release_tag, release_sha, output_path)
 
     local_target = resolve_commit(root, f"refs/tags/{release_tag}")
     if local_target is None:
@@ -391,8 +377,7 @@ def parse_args() -> argparse.Namespace:
         "--release-run-id", default=os.environ.get("RELEASE_RUN_ID", "")
     )
     parser.add_argument("--remote", default="origin")
-    operation = parser.add_mutually_exclusive_group()
-    operation.add_argument("--check-eligibility", action="store_true")
+    operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--qualified-candidate", action="store_true",
                            help="Promote the locally qualified candidate package")
     operation.add_argument("--delivery", choices=("complete", "pages", "confirm", "verify"))
@@ -422,7 +407,7 @@ def promote_candidate(args):
 
     refspec = "+refs/heads/*:refs/remotes/origin/*"
     run_git(args.root, "fetch", "--prune", "--tags", args.remote, refspec)
-    selection = prepare_release.select_for_run(args.root, args.release_sha, args.release_run_id, candidate=True)
+    selection = prepare_release.select_for_run(args.root, args.release_sha, args.release_run_id)
     if selection["selected"] != "true":
         raise Superseded("the qualified candidate is no longer current")
     if selection["tag"] != args.release_tag or selection["resume_object"] != os.environ.get("RESUME_OBJECT", ""):
@@ -501,7 +486,7 @@ def main() -> int:
         if args.delivery:
             deliver(args)
             return 0
-        expected = promote_candidate(args) if args.qualified_candidate else None
+        expected = promote_candidate(args)
         result = publish_release(
             args.root,
             release_sha=args.release_sha,
@@ -512,13 +497,10 @@ def main() -> int:
             remote=args.remote,
             output_path=args.github_output,
             has_public_release=public_github_release,
-            check_only=args.check_eligibility,
             resume_object=os.environ.get("RESUME_OBJECT", ""),
         )
-        if result.deploy_pages and not args.check_eligibility:
-            write_outputs(args.github_output, {"tag_object": result.tag_object})
-            if expected is not None:
-                write_outputs(args.github_output, {"expected": json.dumps(expected)})
+        if result.deploy_pages:
+            write_outputs(args.github_output, {"tag_object": result.tag_object, "expected": json.dumps(expected)})
     except Superseded as exc:
         print(f"::notice::{exc}")
     except (OSError, ValueError, KeyError, TypeError, HTTPException, RuntimeError) as exc:

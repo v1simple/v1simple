@@ -69,10 +69,8 @@ class QuietCoordinatorModule {
 
     bool sendMute(QuietOwner owner, bool muted);
     SendResult sendMuteResult(QuietOwner owner, bool muted);
-    bool sendVolume(QuietOwner owner, uint8_t volume, uint8_t muteVolume);
     SendResult sendVolumeResult(QuietOwner owner, uint8_t volume, uint8_t muteVolume);
     // Apply an AutoPush profile pair without lifting an active speed-volume override.
-    bool sendAutoPushVolume(uint8_t volume, uint8_t muteVolume, uint8_t aux0 = 0);
     SendResult sendAutoPushVolumeResult(uint8_t volume, uint8_t muteVolume, uint8_t aux0);
     bool canApplyAutoPushVolumeExactly() const {
         return !volumeBusy() && presentation_.activeVolumeOwner != QuietOwner::VolumeFade;

@@ -330,35 +330,14 @@ class PublicationIntegrationTests(unittest.TestCase):
         self.assertEqual(retry.action, publication.Action.SKIP_MAIN_ADVANCED)
         self.assertFalse(retry.published or retry.deploy_pages)
 
-    def test_main_advance_while_checking_release_status_suppresses_publication(self) -> None:
-        self.repo.publish()
-        release_sha = self.repo.head
-
-        def advance_during_lookup(_tag: str) -> bool:
-            self.advance_remote_commit()
-            return False
-
-        result = publication.publish_release(
-            self.repo.root, release_sha=release_sha, base_sha=release_sha,
-            release_tag="v1.0.1", release_run_id="12345", check_only=True,
-            has_public_release=advance_during_lookup,
-        )
-        self.assertFalse(result.published or result.deploy_pages)
-
-    def test_replaced_reservation_during_eligibility_lookup_is_refused(self) -> None:
+    def test_replaced_reservation_is_refused_on_retry(self) -> None:
         reserved = self.repo.publish()
-        release_sha = self.repo.head
-
-        def replace_during_lookup(tag: str) -> bool:
-            self.repo.git("tag", "-fa", tag, "-m", "Replacement", "-m", "Release-Run-ID: 12345")
-            self.repo.git("push", "-q", "--force", "origin", f"refs/tags/{tag}")
-            return False
-
+        self.repo.git("tag", "-fa", "v1.0.1", "-m", "Replacement", "-m", "Release-Run-ID: 12345")
+        self.repo.git("push", "-q", "--force", "origin", "refs/tags/v1.0.1")
         with self.assertRaisesRegex(publication.PublicationError, "reservation object changed"):
             publication.publish_release(
-                self.repo.root, release_sha=release_sha, base_sha=release_sha,
-                release_tag="v1.0.1", release_run_id="12345", check_only=True,
-                resume_object=reserved.tag_object, has_public_release=replace_during_lookup,
+                self.repo.root, release_sha=self.repo.head, base_sha=self.repo.head,
+                release_tag="v1.0.1", release_run_id="12345", resume_object=reserved.tag_object,
             )
 
     def test_lost_push_result_recovers_matching_tag(self) -> None:

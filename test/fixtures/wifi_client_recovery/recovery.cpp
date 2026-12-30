@@ -100,8 +100,7 @@ void scanCompletedBeforeHarvest() {
     require(WiFi.scanAborts == 0, "completed scan must not be aborted");
 }
 
-void cancelConnectingCandidate() {
-    WiFiManager manager{};
+void startConnectingCandidate(WiFiManager& manager) {
     loseSavedConnection(manager);
     mockMillis = 6000;
     manager.runOwnerPass();
@@ -112,15 +111,37 @@ void cancelConnectingCandidate() {
     mockMillis = 6060;
     manager.runOwnerPass();
     require(WiFi.begins == 1, "candidate must reach the real staged begin");
+}
 
-    manager.station_.cancelMaintenanceAutoConnect(manager.stationEnvironment(), "slot_test");
+void savedTestCommitsBeforeReplacingCandidate() {
+    WiFiManager manager{};
+    startConnectingCandidate(manager);
+    manager.settings_.value.wifiStaSlots[1].ssid = "Other";
+    using Status = WifiClientApiService::SlotActionStatus;
+    manager.settings_.enabledWriteSucceeds = false;
+    stationEffects.clear();
+    require(manager.testSavedNetwork({1, "Other"}) == Status::Failed, "failed enable admitted a test");
+    require(manager.station_.pendingSlot() == 0 && WiFi.disconnects == 0, "failed save displaced the candidate");
+    require(stationEffects == std::vector<std::string>{"password:1", "enabled:1"}, "failed save touched the radio");
+
+    manager.settings_.enabledWriteSucceeds = true;
+    stationEffects.clear();
+    require(manager.testSavedNetwork({1, "Other"}) == Status::Success, "saved slot test admission");
+    require(stationEffects.size() > 1 && stationEffects[1] == "enabled:1" && WiFi.disconnects == 1, "enable must precede cancellation");
+    require(manager.station_.pendingSlot() == 1, "saved test must replace the old attempt");
+}
+
+void cancelConnectingCandidate() {
+    WiFiManager manager{};
+    startConnectingCandidate(manager);
+    manager.station_.cancelMaintenanceAutoConnect(manager.stationEnvironment(), "cancel");
     require(WiFi.disconnects == 1 && !WiFi.physicalConnected, "explicit cancellation must disconnect its candidate");
     require(manager.station_.clientState() == WIFI_CLIENT_DISCONNECTED, "cancelled candidate must not claim connected");
     require(manager.station_.pendingSlot() == -1, "cancelled candidate retained credentials");
     require(WiFi.radioMode == WIFI_AP, "unneeded STA must still be retired after explicit cancellation");
 }
 
-void explicitDisconnectStillSuppressesReconnect() {
+void explicitDisconnectUntilUserRequest(bool savedTest) {
     WiFiManager manager{};
     loseSavedConnection(manager);
     WiFi.restored();
@@ -133,6 +154,21 @@ void explicitDisconnectStillSuppressesReconnect() {
     require(!WiFi.physicalConnected && WiFi.disconnects == 2, "explicit disconnect must reject late framework recovery");
     require(manager.station_.clientState() == WIFI_CLIENT_DISCONNECTED, "suppressed reconnect must remain disconnected");
     require(manager.station_.retryAt() == 0, "explicit disconnect must not schedule automatic retry");
+
+    if (savedTest) {
+        require(manager.testSavedNetwork({0, "Saved"}) == WifiClientApiService::SlotActionStatus::Success,
+                "saved test after disconnect");
+        for (int step = 0; step < 6 && !WiFi.begins; ++step) {
+            mockMillis += 100;
+            manager.station_.processWifiClientConnectPhase(manager.stationEnvironment());
+        }
+        require(WiFi.begins == 1, "saved test must start association");
+    } else {
+        require(manager.enableWifiClientFromSavedCredentials(), "enable after disconnect");
+    }
+    WiFi.restored();
+    manager.checkWifiClientStatus();
+    require(manager.station_.connectedSlot() == 0 && WiFi.physicalConnected, "user request must allow reconnect");
 }
 
 void successWithoutPendingSlotAdvancesResolvedSlotOnce(bool persistUnchangedCredentials) {
@@ -609,7 +645,9 @@ int main() {
     run("no_active_scan", noActiveScan);
     run("completed_scan_before_harvest", scanCompletedBeforeHarvest);
     run("explicit_connecting_candidate_cancel", cancelConnectingCandidate);
-    run("explicit_disconnect", explicitDisconnectStillSuppressesReconnect);
+    run("explicit_disconnect_then_enable", [] { explicitDisconnectUntilUserRequest(false); });
+    run("explicit_disconnect_then_test", [] { explicitDisconnectUntilUserRequest(true); });
+    run("saved_test_commit_order", savedTestCommitsBeforeReplacingCandidate);
     run("direct_success_without_pending_slot", []() { successWithoutPendingSlotAdvancesResolvedSlotOnce(true); });
     run("reconnect_success_without_pending_slot", []() { successWithoutPendingSlotAdvancesResolvedSlotOnce(false); });
     run("prior_no_ssid_delayed_association", []() { candidateRetry(WL_NO_SSID_AVAIL, false, false); });

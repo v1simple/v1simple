@@ -262,7 +262,7 @@ def run(args, *, held_lease=None):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", type=Path, required=True, help="extracted qualified-standard-release directory")
+    parser.add_argument("--package", type=Path, required=True, help="locally qualified release package directory")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--port", required=True)
     parser.add_argument("--android-serial", required=True)

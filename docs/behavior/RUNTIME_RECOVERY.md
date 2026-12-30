@@ -127,6 +127,12 @@ the next drop below 30 mph can reduce volume again.
 
 ## Maintenance
 
+After **Disconnect**, [station control](../../src/modules/wifi/wifi_station_lifecycle.cpp)
+rejects automatic reconnection until an explicit request. **Test** must save
+the enabled setting before replacing a pending connection. A failed save
+leaves that attempt alone. [Offline recovery tests](../../test/fixtures/wifi_client_recovery/recovery.cpp)
+cover both **Enable** and **Test** after disconnect.
+
 Save sends edited settings only. An incomplete response keeps the draft.
 **Retry settings** reads current values without repeating a write.
 If a save or deletion loses its reply, read the current state before trying again.

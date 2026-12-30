@@ -764,7 +764,7 @@ void test_speed_owned_clear_discards_a_deferred_fade_command() {
 static void expectAutoPushBaselineAfterSpeedClear(uint8_t main, bool coalesced = false) {
     SpeedFadeRuntime runtime;
     runtime.dropDuringFade();
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(main, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(main, 3, 0));
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
     feed(PACKET_ID_RESP_ALL_VOLUME, {0, 3, main, 3}, 15050);
     if (coalesced) clearAlert(15100);
@@ -795,7 +795,7 @@ void test_coalesced_speed_clear_preserves_new_autopush_zero_baseline() {
 void test_speed_owned_clear_preserves_autopush_applied_before_speed_drop() {
     SpeedFadeRuntime runtime;
     startActiveFade();
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(8, 3, 0));
     feed(PACKET_ID_RESP_ALL_VOLUME, {8, 3, 8, 3}, 14000);
     runtime.step(15000, 0, true);
     runtime.step(15100, 0, false);
@@ -809,7 +809,7 @@ void test_speed_owned_clear_preserves_autopush_applied_before_speed_drop() {
 static void expectPendingAutoPushAtSpeedEntry(uint8_t main) {
     SpeedFadeRuntime runtime;
     startActiveFade();
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(main, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(main, 3, 0));
     TEST_ASSERT_TRUE(quiet.getDesiredState().volumePending);
     TEST_ASSERT_EQUAL_UINT8(1, parser.getDisplayState().mainVolume); // No AutoPush echo yet.
     runtime.step(15000, 0, true);
@@ -839,7 +839,7 @@ void test_speed_entry_carries_pending_autopush_zero_before_detector_echo() {
 void test_confirmed_autopush_does_not_replace_a_later_observed_manual_pair() {
     SpeedFadeRuntime runtime;
     startActiveFade();
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(8, 3, 0));
     feed(PACKET_ID_RESP_ALL_VOLUME, {8, 3, 8, 3}, 14000);
     runtime.step(14500, 50, true);
     TEST_ASSERT_FALSE(quiet.getDesiredState().volumePending);
@@ -1262,7 +1262,7 @@ void test_new_profile_supersedes_long_pending_speed_restore_including_zero() {
         runtime.step(11000, 0, false);
         ble.nextVolumeSendResult = SendResult::NOT_YET;
         runtime.step(14000, 50, false, false);
-        TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(target, 3));
+        TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(target, 3, 0));
         runtime.step(18000, 50, false, false);
         TEST_ASSERT_EQUAL_UINT8(target, ble.lastVolume);
         TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
@@ -1361,7 +1361,7 @@ void test_delayed_live_restore_sounds_before_refade_and_then_honors_new_profile(
     volume(6, 2, 20100);
     TEST_ASSERT_FALSE(quiet.executeVolumeFade(20100, &fade));
     TEST_ASSERT_TRUE(quiet.beginAutoPushVolumeTransaction());
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(0, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(0, 3, 0));
     volume(0, 3, 20200);
     quiet.endAutoPushVolumeTransaction(true);
     alert(21000);
@@ -1565,7 +1565,7 @@ void test_rejected_fade_yields_to_manual_pair_new_writer_and_session() {
         alert(12600); quiet.executeVolumeFade(12600, &fade); // Held pending retry.
         ble.onV1DisplayFlowControl(false);
         if (newer == 0) volume(7, 4, 12700); // Detector/manual observation.
-        if (newer == 1) TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
+        if (newer == 1) TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(8, 3, 0));
         if (newer == 2) ble.setSessionGeneration(2);
         const uint32_t writes = ble.volumeWriteRevision();
         for (uint32_t now = 12800; now < 15000; now += 100) {
@@ -1694,7 +1694,7 @@ void test_new_writer_retires_fade_authority_before_its_volume_echo() {
         if (confirmed) startActiveFade();
         else startUnconfirmedFade();
         ble.onV1DisplayFlowControl(false);
-        TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(0, 4));
+        TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(0, 4, 0));
         const int before = ble.setVolumeCalls;
         clearAlert(13000);
         quiet.executeVolumeFade(13000, &fade);
@@ -1901,7 +1901,7 @@ void test_low_speed_reentry_does_not_carry_superseded_pending_restore() {
 void test_new_autopush_pair_replaces_pending_restore_control() {
     SpeedFadeRuntime runtime;
     runtime.pendingSpeedRestore();
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(8, 3, 0));
     temporary(0, 2, 12100);
     runtime.step(12200, 50, false, false);
     TEST_ASSERT_EQUAL_UINT8(8, ble.lastVolume);
@@ -2283,7 +2283,7 @@ void test_pre_restore_manual_packet_parsed_late_does_not_retire_speed_recovery()
 void test_new_quiet_writer_retires_speed_restore_before_detector_echo() {
     SpeedFadeRuntime runtime;
     runtime.pendingSpeedRestore();
-    TEST_ASSERT_TRUE(quiet.sendVolume(QuietOwner::WifiCommand, 8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendVolumeResult(QuietOwner::WifiCommand, 8, 3));
     const int before = ble.setVolumeCalls;
     TEST_ASSERT_FALSE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
@@ -2294,7 +2294,7 @@ void test_failed_new_writer_does_not_cancel_speed_recovery() {
     SpeedFadeRuntime runtime;
     runtime.pendingSpeedRestore();
     ble.nextVolumeSendResult = SendResult::FAILED;
-    TEST_ASSERT_FALSE(quiet.sendVolume(QuietOwner::WifiCommand, 8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::FAILED, quiet.sendVolumeResult(QuietOwner::WifiCommand, 8, 3));
     const int before = ble.setVolumeCalls;
     TEST_ASSERT_TRUE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
@@ -2305,7 +2305,7 @@ void test_new_app_baseline_ignores_preceding_manual_observation_then_honors_late
     SpeedFadeRuntime runtime;
     runtime.pendingSpeedRestore();
     volume(3, 4, 12100);
-    TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(8, 3, 0));
     const int before = ble.setVolumeCalls;
     TEST_ASSERT_TRUE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
@@ -2343,7 +2343,7 @@ void checkSpeedReleasePriority(bool changed, bool echo, bool applyZero = false) 
     SpeedFadeRuntime runtime;
     runtime.dropDuringFade(); // Main 6/2, faded 1/2, low speed 0/2.
     if (applyZero) {
-        TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(0, 3));
+        TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendAutoPushVolumeResult(0, 3, 0));
         temporary(0, 3, 15050);
     }
     const int before = ble.setVolumeCalls;
@@ -2499,7 +2499,7 @@ void test_only_a_new_volume_write_can_displace_observation_after_speed_loss() {
         loseSpeed(runtime, 15060);
         const uint32_t revision = ble.volumeWriteRevision();
         if (!sent) ble.nextVolumeSendResult = SendResult::FAILED;
-        TEST_ASSERT_EQUAL(sent, quiet.sendVolume(QuietOwner::WifiCommand, 7, 3));
+        TEST_ASSERT_EQUAL_INT(sent ? SendResult::SENT : SendResult::FAILED, quiet.sendVolumeResult(QuietOwner::WifiCommand, 7, 3));
         TEST_ASSERT_EQUAL(sent, revision != ble.volumeWriteRevision());
         const int before = ble.setVolumeCalls;
         manualDisplayVolume(7, 3, 17000);

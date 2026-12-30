@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install the declared Linux validation dependencies for GitHub CI or Release.
+# Install the dependencies for local Linux validation.
 
 set -euo pipefail
 

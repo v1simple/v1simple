@@ -189,6 +189,14 @@ class DeliveryTests(unittest.TestCase):
             self.env["RESERVED_OBJECT"] = values["tag_object"]
         return values
 
+    def reserve(self):
+        self.env["RESERVED_OBJECT"] = self.repo.publish(tag=TAG).tag_object
+
+    def test_missing_operation_cannot_reserve_an_unverified_commit(self):
+        self.cli(success=False)
+        self.assertEqual(self.repo.git("ls-remote", "--tags", "origin"), "")
+        self.assertEqual(self.api.writes, [])
+
     def complete(self, **kwargs):
         return self.cli("--delivery", "complete", "--directory", str(self.package), **kwargs)
 
@@ -198,7 +206,7 @@ class DeliveryTests(unittest.TestCase):
             self.api.put(name, (self.package / name).read_bytes())
 
     def test_changed_local_package_leaves_no_draft(self):
-        self.cli()
+        self.reserve()
         changed = self.work / "changed"
         shutil.copytree(self.package, changed)
         (changed / "firmware-update.bin").write_bytes(b"wrong build")
@@ -208,7 +216,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIsNone(self.api.release)
 
     def test_new_release_and_two_pages_attempts(self):
-        self.cli()
+        self.reserve()
         self.api.lose_response = {"POST", "PATCH"}
         self.api.hidden_draft_listings = 1
         receipt = self.complete()["receipt"]
@@ -237,7 +245,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("changed", self.cli("--delivery", "confirm", success=False))
 
     def test_created_draft_is_confirmed_by_id_before_it_appears_in_listings(self):
-        self.cli()
+        self.reserve()
         self.api.hidden_draft_reads = 1
         self.api.hidden_draft_listings = 3
         self.complete()
@@ -361,7 +369,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(reads, [first, *package.INSTALLER_ASSETS])
 
     def test_partial_draft_interruption_and_uncertain_upload(self):
-        self.cli()
+        self.reserve()
         self.api.seed(True)
         saved = self.api.put("LICENSE", (self.package / "LICENSE").read_bytes())
         self.api.put("CC-BY-4.0.txt", b"partial")
@@ -378,7 +386,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(sum(method == "PATCH" for method, _, _ in self.api.writes), 1)
 
     def test_public_disagreements_refuse_without_writes(self):
-        self.cli()
+        self.reserve()
         self.public()
         name = "firmware-update.bin"
         original = self.api.assets[name]
@@ -395,7 +403,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_stale_inputs_skip_absent_draft_and_public(self):
-        self.cli()
+        self.reserve()
         self.repo.git("commit", "--allow-empty", "-qm", "advance")
         self.repo.git("push", "-q", "origin", "main")
         self.repo.git("checkout", "-q", "--detach", self.sha)
@@ -406,7 +414,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_main_advances_during_public_verification(self):
-        self.cli()
+        self.reserve()
         self.public()
         def advance():
             self.repo.git("commit", "--allow-empty", "-qm", "advance during download")
@@ -417,7 +425,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_public_identity_and_late_page_faults(self):
-        self.cli()
+        self.reserve()
         self.public()
         receipt = json.loads(self.complete()["receipt"])
         self.env["PUBLICATION_RECEIPT"] = json.dumps(dict(receipt, sha="a" * 40))

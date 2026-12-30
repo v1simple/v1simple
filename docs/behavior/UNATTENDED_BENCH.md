@@ -30,7 +30,7 @@ Use `--ssid` and `--base-url` for custom Maintenance connections. Add `--headed`
 | `audio` | Ka and X speech, detector-zero suppression, speaker-zero silence and recovery | 12 GB |
 | `acceptance` | Profiles, colors, clearance and audio | 24 GB |
 
-For `audio`, `warning` and `acceptance`, use `--real-v1-off` and a qualified image. Supply `--release-package` for an extracted standard package or keep `firmware.bin`, its ELF and `identity.json` together with the matching CI result. For sound, start with audible voice volume and fix the microphone at the speaker. The runner caps voice volume at 50/100.
+For `audio`, `warning` and `acceptance`, use `--real-v1-off` and a qualified image. Supply `--release-package` for the standard release package or keep `firmware.bin`, its ELF and `identity.json` together with the matching CI result. For sound, start with audible voice volume and fix the microphone at the speaker. The runner caps voice volume at 50/100.
 
 ```sh
 ./behavior-bench.sh run --suite audio --port "$dut_port" \
@@ -76,7 +76,7 @@ See `./behavior-bench.sh run --help` for options and [the runner](../../scripts/
 
 ## JBV1 release check
 
-Use a clean checkout and install the standard app from the extracted `qualified-standard-release` package. Use JBV1 2026.11.30 (2026113000). The default Android location is simulated and stationary. Supply `--replay-address` if needed to identify a changed last-connected detector.
+Use a clean checkout and install the standard app from the [local release package](../DEVELOPMENT.md#local-package). Use JBV1 2026.11.30 (2026113000). The default Android location is simulated and stationary. Supply `--replay-address` if needed to identify a changed last-connected detector.
 
 ```sh
 ./behavior-bench.sh release --package "$package" --port "$dut_port" \

@@ -285,16 +285,9 @@ int main() {
     RUN_TEST(test_drive_old_low_sample_cannot_confirm_after_sensor_loss);
     RUN_TEST(test_maintenance_old_low_sample_cannot_confirm_after_sensor_loss);
     RUN_TEST(test_maintenance_boot_duplicate_zero_poll_and_rollover);
-#ifdef CAR_MODE_PWR_SHORT
-    RUN_TEST(test_drive_delayed_trigger_recovers);
-    RUN_TEST(test_maintenance_delayed_trigger_recovers);
-    RUN_TEST(test_drive_trigger_crossing_rollover_recovers);
-    RUN_TEST(test_maintenance_warning_crossing_rollover_confirms);
-#else
+#ifndef CAR_MODE_PWR_SHORT
     RUN_TEST(test_stalled_drive_loop_cannot_cut_power_after_adc_loss);
     RUN_TEST(test_maintenance_timeout_yields_to_low_battery_confirmation);
-    RUN_TEST(test_drive_delayed_trigger_recovers);
-    RUN_TEST(test_maintenance_delayed_trigger_recovers);
     RUN_TEST(test_drive_distinct_low_confirms);
     RUN_TEST(test_maintenance_distinct_low_confirms);
     RUN_TEST(test_drive_unavailable_confirmation_cancels);
@@ -307,8 +300,10 @@ int main() {
     RUN_TEST(test_maintenance_recovered_warning_sample_cancels);
     RUN_TEST(test_drive_same_clock_trigger_recovers);
     RUN_TEST(test_maintenance_same_clock_trigger_recovers);
+#endif
+    RUN_TEST(test_drive_delayed_trigger_recovers);
+    RUN_TEST(test_maintenance_delayed_trigger_recovers);
     RUN_TEST(test_drive_trigger_crossing_rollover_recovers);
     RUN_TEST(test_maintenance_warning_crossing_rollover_confirms);
-#endif
     return UNITY_END();
 }

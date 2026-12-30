@@ -2,8 +2,7 @@
 
 void WifiMaintenanceRecoveryModule::reset() {
     downObserved_ = false;
-    downSinceMs_ = 0;
-    lastAttemptMs_ = 0;
+    retryAnchorMs_ = 0;
     attempts_ = 0;
 }
 
@@ -19,18 +18,15 @@ WifiMaintenanceRecoveryResult WifiMaintenanceRecoveryModule::evaluate(const Wifi
         // Track anchoring separately so millis()==0 and repeated evaluations
         // during that first tick cannot look like an elapsed rollover.
         downObserved_ = true;
-        downSinceMs_ = input.nowMs;
+        retryAnchorMs_ = input.nowMs;
         return result;
     }
 
-    // Unsigned subtraction is rollover-safe (repo-wide timer convention).
-    const bool firstAttemptDue = (attempts_ == 0) && ((input.nowMs - downSinceMs_) >= kFirstRetryDelayMs);
-    const bool repeatAttemptDue = (attempts_ > 0) && ((input.nowMs - lastAttemptMs_) >= kRetryIntervalMs);
-    if (firstAttemptDue || repeatAttemptDue) {
-        ++attempts_;
-        lastAttemptMs_ = input.nowMs;
+    const auto delayMs = attempts_ == 0 ? kFirstRetryDelayMs : kRetryIntervalMs;
+    if (input.nowMs - retryAnchorMs_ >= delayMs) {
+        retryAnchorMs_ = input.nowMs;
         result.attemptRestart = true;
-        result.attemptNumber = attempts_;
+        result.attemptNumber = ++attempts_;
     }
     return result;
 }

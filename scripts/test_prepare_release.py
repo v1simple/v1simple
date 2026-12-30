@@ -62,14 +62,11 @@ class TempReleaseRepo:
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def prepare(
-        self,
-        *,
-        resume_tag: str | None = None,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
-        if resume_tag is None:
-            return self.query("--prepare")
-        return self.query("--prepare", "--resume-tag", resume_tag)
+    def prepare(self):
+        return self.query("--prepare")
+
+    def select(self, run_id: str):
+        return self.query("--select-for-run", run_id, "--candidate", "--event-sha", self.git("rev-parse", "HEAD"))
 
     def query(self, *args: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
         output_path = self.root / ".git" / "query-output.txt"
@@ -95,27 +92,23 @@ class PrepareReleaseTests(unittest.TestCase):
     def test_ci_selection_skips_foreign_same_commit_and_stale_recompletion(self) -> None:
         sha = self.repo.commit_all("candidate")
         self.repo.git("update-ref", "refs/remotes/origin/main", sha)
-        def select(run_id, event_sha=sha):
-            result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(self.repo.root), "--select-for-run", run_id,
-                 "--event-sha", event_sha, "--github-output", str(self.repo.root / ".git" / "selection")],
-                capture_output=True, text=True,
-            )
-            if result.returncode:
-                return result.stderr
-            return (self.repo.root / ".git" / "selection").read_text().splitlines()[-1]
 
-        self.assertEqual(select("12345"), "bump=initial")
+        result, initial = self.repo.select("12345")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(initial["bump"], "initial")
         self.repo.git("tag", "-a", "v1.0.1", "-m", "Release-Run-ID: 12345")
-        self.assertEqual(select("12345"), "bump=rerun")
-        self.assertEqual(select("23456"), "selected=false")
+        result, retry = self.repo.select("12345")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(retry["bump"], "rerun")
+        self.assertEqual(retry["resume_object"], self.repo.git("rev-parse", "refs/tags/v1.0.1"))
+        self.assertEqual(self.repo.select("23456")[1], {"selected": "false"})
         newer = self.repo.add_change()
         self.repo.git("update-ref", "refs/remotes/origin/main", newer)
         self.repo.git("tag", "-a", "v1.0.2", "-m", "Release-Run-ID: 34567")
-        self.assertIn("differs from the triggering CI commit", select("12345", newer))
+        self.assertIn("differs from the triggering CI commit", self.repo.select("12345")[0].stderr)
         self.repo.git("checkout", "-q", "--detach", sha)
-        self.assertEqual(select("23456"), "selected=false")
-        self.assertEqual(select("12345"), "selected=false")
+        self.assertEqual(self.repo.select("23456")[1], {"selected": "false"})
+        self.assertEqual(self.repo.select("12345")[1], {"selected": "false"})
 
     def setUp(self) -> None:
         self.repo = TempReleaseRepo()
@@ -127,6 +120,16 @@ class PrepareReleaseTests(unittest.TestCase):
         self.repo.commit_all("baseline")
         self.repo.git("tag", "v1.0.1")
         return self.repo.add_change()
+
+    def test_workflow_selects_only_the_current_candidate_ahead_of_main(self) -> None:
+        main = self.repo.commit_all("baseline")
+        candidate = self.repo.add_change()
+        self.repo.git("update-ref", "refs/remotes/origin/main", main)
+        self.assertEqual(self.repo.select("12345")[1], {"selected": "false"})
+        self.repo.git("update-ref", "refs/remotes/origin/release-candidate", candidate)
+        result, selected = self.repo.select("12345")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(selected["selected"], "true")
 
     def test_patch_selection_is_read_only(self) -> None:
         head = self.tag_baseline_and_advance()
@@ -201,50 +204,18 @@ class PrepareReleaseTests(unittest.TestCase):
     def test_run_lookup_refuses_a_tag_with_two_owners(self) -> None:
         self.repo.commit_all("candidate")
         self.repo.git("tag", "-a", "v1.0.1", "-m", "Release-Run-ID: 12345", "-m", "Release-Run-ID: 67890")
-        result, outputs = self.repo.query("--lookup-run-id", "12345")
+        result, outputs = self.repo.select("12345")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ambiguous", result.stderr)
         self.assertFalse(outputs)
 
-    def test_run_lookup_resumes_annotated_release_after_main_advances(self) -> None:
-        self.tag_baseline_and_advance()
-        release_sha = self.repo.git("rev-parse", "HEAD")
-        self.repo.git(
-            "tag",
-            "-a",
-            "v1.0.2",
-            "-m",
-            "Release v1.0.2",
-            "-m",
-            "Release-Run-ID: 29336081336",
-        )
-        advanced_main_sha = self.repo.add_change("main advanced after publication")
-        self.repo.git("tag", "v1.0.3", advanced_main_sha)
-
-        lookup, resume = self.repo.query("--lookup-run-id", "29336081336")
-
-        self.assertEqual(lookup.returncode, 0, lookup.stderr)
-        self.assertEqual(resume["resume_tag"], "v1.0.2")
-        self.assertEqual(resume["resume_sha"], release_sha)
-        self.repo.git("checkout", "--detach", resume["resume_sha"])
-
-        rerun, rerun_values = self.repo.prepare(resume_tag=resume["resume_tag"])
-
-        self.assertEqual(rerun.returncode, 0, rerun.stderr)
-        self.assertEqual(rerun_values["tag"], "v1.0.2")
-        self.assertEqual(rerun_values["mode"], "rerun")
-        self.assertEqual(rerun_values["bump"], "rerun")
-        self.assertEqual(self.repo.git("rev-parse", "HEAD"), release_sha)
-        self.assertEqual(self.repo.git("rev-parse", "main"), advanced_main_sha)
-
-    def test_resume_tag_must_resolve_to_checked_out_commit(self) -> None:
-        self.tag_baseline_and_advance()
-
-        result, values = self.repo.prepare(resume_tag="v1.0.1")
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(values)
-        self.assertIn("expected HEAD", result.stderr)
+    def test_selection_skips_superseded_run_even_with_its_own_tag(self):
+        sha = self.tag_baseline_and_advance()
+        self.repo.git("tag", "-a", "v1.0.2", "-m", "Release-Run-ID: 12345")
+        self.repo.git("tag", "v1.0.3", self.repo.add_change("newer release"))
+        self.repo.git("checkout", "-q", "--detach", sha)
+        self.repo.git("update-ref", "refs/remotes/origin/main", sha)
+        self.assertEqual(self.repo.select("12345")[1], {"selected": "false"})
 
     def test_latest_tag_must_be_in_head_history(self) -> None:
         self.repo.commit_all("baseline")
@@ -346,11 +317,11 @@ class PrepareReleaseTests(unittest.TestCase):
         self.repo.git("tag", "v1.10.0")
         self.repo.git("tag", "vnot-a-release")
 
-        result, values = self.repo.query("--latest-tag")
+        result, values = self.repo.prepare()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "v1.10.0")
-        self.assertEqual(values["latest_tag"], "v1.10.0")
+        self.assertEqual(values["previous_tag"], "v1.10.0")
+        self.assertEqual(values["tag"], "v1.10.1")
 
     def test_dirty_working_tree_is_rejected_without_overwriting_it(self) -> None:
         self.repo.commit_all("baseline")

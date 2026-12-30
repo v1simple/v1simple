@@ -160,8 +160,6 @@ bool WifiStationLifecycle::testSavedNetwork(const Environment& environment, size
     if (!settings_.setWifiClientEnabled(true).success) {
         return false;
     }
-    state_.manualDisconnect = false;
-    cancelMaintenanceAutoConnect(environment, "slot_test");
     state_.candidates.collisionMask &= static_cast<uint8_t>(~(1U << index));
     resetReconnectFailures();
     if (!connectToNetwork(environment, slot.ssid, password, false, static_cast<int>(index))) return false;

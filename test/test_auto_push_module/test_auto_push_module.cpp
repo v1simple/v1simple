@@ -2992,7 +2992,7 @@ void test_speed_volume_owner_blocks_whole_plan_before_any_detector_write() {
 void test_active_volume_fade_owner_blocks_whole_plan_before_writes() {
     configureProfile();
     stageSnapshot(makeSnapshot());
-    TEST_ASSERT_TRUE(quiet.sendVolume(QuietOwner::VolumeFade, 4, 2));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, quiet.sendVolumeResult(QuietOwner::VolumeFade, 4, 2));
     ble.setVolumeCalls = 0;
     queueAndPreflight();
     TEST_ASSERT_TRUE(hasComponentReason(ApplyReason::VolumeOwnerBusy));

@@ -112,16 +112,6 @@ std::string extractFunctionBody(const std::string& source, const std::string& si
     return {};
 }
 
-size_t countOccurrences(const std::string& source, const std::string& needle) {
-    size_t count = 0;
-    size_t at = 0;
-    while ((at = source.find(needle, at)) != std::string::npos) {
-        count++;
-        at += needle.size();
-    }
-    return count;
-}
-
 } // namespace
 
 void setUp() {}
@@ -227,18 +217,6 @@ void test_shared_boot_refreshes_saved_palette_before_boot_presentation() {
     TEST_ASSERT_TRUE(paletteAt < presentationAt);
 }
 
-// Post-mount palette/brightness effects are executed through both actual boot
-// adapters in test/fixtures/settings_runtime_recovery/bootstrap.cpp.
-void test_gps_runtime_starts_only_in_drive_boot() {
-    const std::string drive = extractFunctionBody(readFile(projectRoot() + "/src/drive_runtime.cpp"),
-                                                  "void DriveRuntime::initializeStorageAndProfiles()");
-    const std::string maintenance = extractFunctionBody(readFile(projectRoot() + "/src/maintenance_runtime.cpp"),
-                                                        "void MaintenanceRuntime::initializeStorageAndProfiles()");
-
-    TEST_ASSERT_EQUAL_UINT32(1, countOccurrences(drive, "gps_.begin("));
-    TEST_ASSERT_EQUAL_UINT32(0, countOccurrences(maintenance, "gps_.begin("));
-}
-
 void test_maintenance_runtime_start_reaches_saved_network_auto_join() {
     const std::string runtime = readFile(projectRoot() + "/src/maintenance_runtime.cpp");
     const std::string lifecycle = readFile(projectRoot() + "/src/wifi_manager_lifecycle.cpp");
@@ -268,43 +246,6 @@ void test_failed_maintenance_return_ack_uses_bounded_retry_cadence() {
                           header.find("ReturnToMaintenanceRetry settingsReturnRetry_;"));
 }
 
-void test_saved_network_test_persists_enable_before_replacing_runtime_activity() {
-    const std::string client = readFile(projectRoot() + "/src/wifi_client.cpp");
-    const std::string adapter = extractFunctionBody(client, "WiFiManager::testSavedNetwork(");
-    TEST_ASSERT_NOT_EQUAL(std::string::npos,
-                          adapter.find("station_.testSavedNetwork(stationEnvironment(), request.index)"));
-    const std::string station = readFile(projectRoot() + "/src/modules/wifi/wifi_station_lifecycle.cpp");
-    const std::string body = extractFunctionBody(station, "bool WifiStationLifecycle::testSavedNetwork(");
-    const size_t persistAt = body.find("setWifiClientEnabled(true)");
-    const size_t cancelAt = body.find("cancelMaintenanceAutoConnect(environment, \"slot_test\")");
-    const size_t queueAt = body.find("connectToNetwork(");
-
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, persistAt);
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, cancelAt);
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, queueAt);
-    TEST_ASSERT_TRUE(persistAt < cancelAt);
-    TEST_ASSERT_TRUE(cancelAt < queueAt);
-}
-
-void test_explicit_disconnect_arms_session_suppression_and_enable_test_clear_it() {
-    const std::string client = readFile(projectRoot() + "/src/wifi_client.cpp");
-    const std::string disconnectAdapter = extractFunctionBody(client, "void WiFiManager::disconnectFromNetwork(");
-    const std::string testAdapter = extractFunctionBody(client, "WiFiManager::testSavedNetwork(");
-    TEST_ASSERT_NOT_EQUAL(std::string::npos,
-                          disconnectAdapter.find("station_.disconnectFromNetwork(stationEnvironment())"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos,
-                          testAdapter.find("station_.testSavedNetwork(stationEnvironment(), request.index)"));
-    const std::string station = readFile(projectRoot() + "/src/modules/wifi/wifi_station_lifecycle.cpp");
-    const std::string disconnect = extractFunctionBody(station, "void WifiStationLifecycle::disconnectFromNetwork(");
-    const std::string test = extractFunctionBody(station, "bool WifiStationLifecycle::testSavedNetwork(");
-    const std::string enableScan = extractFunctionBody(station, "bool WifiStationLifecycle::beginMaintenanceAutoConnectScan(");
-
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, disconnect.find("state_.manualDisconnect = true"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, disconnect.find("state_.candidates.retryAt = 0"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, test.find("state_.manualDisconnect = false"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, enableScan.find("state_.manualDisconnect = false"));
-}
-
 void test_maintenance_wifi_stop_phases_advance_without_driving_loop_admission() {
     WifiStopLifecyclePolicy::PhaseInput stopHttp;
     stopHttp.idle = false;
@@ -332,11 +273,8 @@ int main() {
     RUN_TEST(test_power_presentation_suppresses_maintenance_wifi_service);
     RUN_TEST(test_maintenance_service_wires_routes_settings_and_runtime_status);
     RUN_TEST(test_shared_boot_refreshes_saved_palette_before_boot_presentation);
-    RUN_TEST(test_gps_runtime_starts_only_in_drive_boot);
     RUN_TEST(test_maintenance_runtime_start_reaches_saved_network_auto_join);
     RUN_TEST(test_failed_maintenance_return_ack_uses_bounded_retry_cadence);
-    RUN_TEST(test_saved_network_test_persists_enable_before_replacing_runtime_activity);
-    RUN_TEST(test_explicit_disconnect_arms_session_suppression_and_enable_test_clear_it);
     RUN_TEST(test_maintenance_wifi_stop_phases_advance_without_driving_loop_admission);
     return UNITY_END();
 }

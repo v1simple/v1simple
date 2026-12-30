@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Choose the semantic version for an exact, already-tested release commit.
+"""Select a local build version or resume the original publication run.
 
-Normal releases increment the newest strict ``vMAJOR.MINOR.PATCH`` tag by one
-patch. A reviewed ``FIRMWARE_VERSION`` set to exactly the next minor or major
-selects that larger bump. The script never edits the checkout: Release injects
-the selected version while building and tags the tested commit directly.
-
-Only an annotated tag carrying the current GitHub Actions run ID may resume an
-interrupted publication. The newest strict tag is also reported so an older
-retry cannot replace a newer Pages installer.
+By default, increment the patch of the newest strict ``vMAJOR.MINOR.PATCH``
+tag. FIRMWARE_VERSION can request the next minor or major. Only the original
+run can resume an annotated reservation for the same commit.
 """
 
 from __future__ import annotations
@@ -255,7 +250,7 @@ def prepare_release(root: Path, resume_tag: str = "") -> dict[str, str]:
     return values
 
 
-def select_for_run(root: Path, event_sha: str, run_id: str, *, candidate: bool = False) -> dict[str, str]:
+def select_for_run(root: Path, event_sha: str, run_id: str) -> dict[str, str]:
     """Select the current qualified candidate or its original Release run."""
     if not event_sha or resolve_commit(root, "HEAD") != event_sha:
         raise ReleasePreparationError("checkout differs from the triggering CI commit")
@@ -266,10 +261,6 @@ def select_for_run(root: Path, event_sha: str, run_id: str, *, candidate: bool =
     if main is None:
         raise ReleasePreparationError("remote main is unavailable")
     if main != event_sha:
-        if not candidate:
-            require_ancestor(root, event_sha, main)
-            print("::notice::main advanced since the triggering CI run")
-            return {"selected": "false"}
         if resolve_commit(root, "refs/remotes/origin/release-candidate") != event_sha:
             print("::notice::release-candidate changed since this CI run")
             return {"selected": "false"}
@@ -305,15 +296,9 @@ def parse_args() -> argparse.Namespace:
     operation.add_argument("--prepare", action="store_true")
     operation.add_argument("--local-version", action="store_true", help="Print the build.sh firmware version")
     operation.add_argument("--select-for-run", metavar="RUN_ID")
-    parser.add_argument("--candidate", action="store_true", help="Select an exact release-candidate CI result")
+    # The workflow on main invokes the candidate checkout, which may be an older revision.
+    parser.add_argument("--candidate", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--event-sha", default=os.environ.get("EVENT_SHA", ""))
-    operation.add_argument("--lookup-run-id", metavar="RUN_ID")
-    operation.add_argument("--latest-tag", action="store_true")
-    parser.add_argument(
-        "--resume-tag",
-        default="",
-        help="Reuse this tag only after --lookup-run-id matched the same workflow run",
-    )
     parser.add_argument(
         "--github-output",
         type=Path,
@@ -329,30 +314,9 @@ def main() -> int:
             print(local_version(args.root))
             return 0
         if args.select_for_run:
-            values = select_for_run(args.root.resolve(), args.event_sha, args.select_for_run, candidate=args.candidate)
-        elif args.latest_tag:
-            if args.resume_tag:
-                raise ReleasePreparationError("--resume-tag is valid only with --prepare")
-            tags = strict_version_tags(args.root.resolve())
-            values = {"latest_tag": tags[-1].name if tags else ""}
-            print(values["latest_tag"])
-        elif args.lookup_run_id:
-            if args.resume_tag:
-                raise ReleasePreparationError("--resume-tag is valid only with --prepare")
-            match = release_for_run_id(args.root.resolve(), args.lookup_run_id)
-            values = {
-                "resume_tag": match[0].name if match else "",
-                "resume_sha": match[1] if match else "",
-            }
-            if match:
-                print(
-                    f"Found prior publication for run {args.lookup_run_id}: "
-                    f"{match[0].name} at {match[1]}"
-                )
-            else:
-                print(f"No prior publication found for run {args.lookup_run_id}")
+            values = select_for_run(args.root.resolve(), args.event_sha, args.select_for_run)
         else:
-            values = prepare_release(args.root, args.resume_tag)
+            values = prepare_release(args.root)
         write_outputs(args.github_output, values)
     except (OSError, ReleasePreparationError) as exc:
         print(f"[release-version] {exc}", file=sys.stderr)

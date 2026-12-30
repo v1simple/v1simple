@@ -202,7 +202,7 @@ void test_autopush_updates_speed_mute_restore_pair_without_lifting_temporary_vol
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
 
-    TEST_ASSERT_TRUE(module.sendAutoPushVolume(8, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, module.sendAutoPushVolumeResult(8, 3, 0));
     TEST_ASSERT_EQUAL_UINT8(0, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(3, ble.lastMuteVolume);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(QuietOwner::SpeedVolume),
@@ -220,7 +220,7 @@ void test_volume_convergence_requires_both_main_and_mute_values() {
     parser.setMainVolume(4);
     parser.setMuteVolume(1);
 
-    TEST_ASSERT_TRUE(module.sendVolume(QuietOwner::AutoPush, 7, 3));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, module.sendVolumeResult(QuietOwner::AutoPush, 7, 3));
     parser.setMainVolume(7);
     parser.setMuteVolume(1);
     (void)module.getCommittedState();
@@ -377,8 +377,8 @@ void test_phone_owns_automatic_quiet_writes_but_not_the_driver_tap() {
         TEST_ASSERT_EQUAL_INT(before, ble.setMuteCalls);
         TEST_ASSERT_TRUE(module.sendMute(QuietOwner::TapGesture, true));
         TEST_ASSERT_EQUAL_INT(before + 1, ble.setMuteCalls);
-        TEST_ASSERT_FALSE(module.sendVolume(QuietOwner::WifiCommand, 6, 2));
-        TEST_ASSERT_FALSE(module.sendAutoPushVolume(4, 0));
+        TEST_ASSERT_EQUAL_INT(SendResult::FAILED, module.sendVolumeResult(QuietOwner::WifiCommand, 6, 2));
+        TEST_ASSERT_EQUAL_INT(SendResult::FAILED, module.sendAutoPushVolumeResult(4, 0, 0));
     }
     ble.setProxyConnected(false);
     TEST_ASSERT_FALSE(module.sendMute(QuietOwner::WifiCommand, false));
@@ -387,7 +387,7 @@ void test_phone_owns_automatic_quiet_writes_but_not_the_driver_tap() {
     TEST_ASSERT_EQUAL_INT(2, ble.setMuteCalls); // Only the two driver taps.
     ble.activeProxyPhoneSession = false;
     TEST_ASSERT_TRUE(module.sendMute(QuietOwner::TapGesture, true));
-    TEST_ASSERT_TRUE(module.sendVolume(QuietOwner::WifiCommand, 6, 2));
+    TEST_ASSERT_EQUAL_INT(SendResult::SENT, module.sendVolumeResult(QuietOwner::WifiCommand, 6, 2));
 }
 
 int main() {

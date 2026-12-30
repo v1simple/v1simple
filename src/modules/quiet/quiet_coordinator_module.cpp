@@ -398,10 +398,6 @@ void QuietCoordinatorModule::processInTheBox(uint32_t nowMs) {
     }
 }
 
-bool QuietCoordinatorModule::sendVolume(QuietOwner owner, uint8_t volume, uint8_t muteVolume) {
-    return sendVolumeResult(owner, volume, muteVolume) == SendResult::SENT;
-}
-
 SendResult QuietCoordinatorModule::sendVolumeResult(QuietOwner owner, uint8_t volume, uint8_t muteVolume) {
     if (phoneConnected()) return SendResult::FAILED;
     syncCommittedState();
@@ -469,10 +465,6 @@ void QuietCoordinatorModule::endAutoPushVolumeTransaction(bool verified) {
     }
     autoPushVolumeTransactionActive_ = false;
     applying_ = {};
-}
-
-bool QuietCoordinatorModule::sendAutoPushVolume(uint8_t volume, uint8_t muted, uint8_t aux) {
-    return sendAutoPushVolumeResult(volume, muted, aux) == SendResult::SENT;
 }
 
 SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t main, uint8_t muted, uint8_t aux) {

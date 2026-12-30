@@ -489,7 +489,7 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t main, uint8_
     desired_.muteVolume = muted;
     desired_.volumePending = true;
     presentation_.activeVolumeOwner = desired_.volumeOwner;
-    if (speedActive_ || volume_.phase == Phase::Restore || volume_.phase == Phase::Read) {
+    if (speedActive_ || volume_.restoring()) {
         volume_.recheckRestore = false;
         volume_.target = {level, muted};
         if (speedActive_) volume_.reduced = volume_.target;
@@ -551,7 +551,7 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
         v.checkedZeroPanel = 0;
         v.ingress = 0;
         v.revision = ble_->volumeWriteRevision();
-        if (v.phase == Phase::Read || v.phase == Phase::Restore) {
+        if (v.restoring()) {
             v.phase = Phase::Read;
             v.sent = false;
             v.interval = SPEED_VOL_RETRY_INTERVAL_MS;
@@ -710,11 +710,7 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
             v.reduced.matches(reply.savedMain, reply.savedMuted) &&
             v.target.matches(reply.currentMain, reply.currentMuted) &&
             parser_->copyLatestCanonicalCurrentVolume(main, muted) && v.target.matches(main, muted)) {
-            v.target = v.reduced;
-            v.phase = Phase::Restore;
-            v.sent = false;
-            v.interval = 0;
-            v.ingress = reply.ingressSequence;
+            v.prepareRestore(v.reduced, reply.ingressSequence);
             return true;
         }
         if (!v.target.matches(reply.savedMain, reply.savedMuted)) {
@@ -757,11 +753,7 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
         driverChoice();
         return false;
     }
-    v.target = {reply.savedMain, reply.savedMuted};
-    v.phase = Phase::Restore;
-    v.sent = false;
-    v.interval = 0;
-    v.ingress = reply.ingressSequence;
+    v.prepareRestore({reply.savedMain, reply.savedMuted}, reply.ingressSequence);
     return true;
 }
 
@@ -846,14 +838,18 @@ bool QuietCoordinatorModule::serviceVolume(uint32_t now, uint8_t speed, uint8_t 
     // Read it on each lift, including the handoff to the remaining feature.
     Pair next{limit, muted};
     if (limit == NoLimit || (volumeBusy() && limit > v.reduced.main && v.phase != Phase::Restore)) {
-        if (v.phase != Phase::Read && v.phase != Phase::Restore) {
+        if (!v.restoring()) {
             cancelVolumeCommand();
-            v.ingress = ble_->latestV1NotificationIngressSequence();
-            v.target = v.phase == Phase::Held ? v.reduced : Pair{};
-            v.phase = profile_.main == NoLimit ? Phase::Read : Phase::Restore;
-            if (v.phase == Phase::Restore) v.target = profile_;
-            v.sent = false;
-            v.interval = 0;
+            const auto boundary = ble_->latestV1NotificationIngressSequence();
+            if (profile_.main != NoLimit) {
+                v.prepareRestore(profile_, boundary);
+            } else {
+                v.ingress = boundary;
+                v.target = v.phase == Phase::Held ? v.reduced : Pair{};
+                v.phase = Phase::Read;
+                v.sent = false;
+                v.interval = 0;
+            }
         }
         v.limit = limit;
         if (limit == NoLimit) return deliverVolume(now);
@@ -873,12 +869,4 @@ bool QuietCoordinatorModule::serviceVolume(uint32_t now, uint8_t speed, uint8_t 
     v.revision = ble_->volumeWriteRevision();
     presentation_.activeVolumeOwner = owner;
     return deliverVolume(now);
-}
-
-bool QuietCoordinatorModule::retryPendingSpeedVolRestore(uint32_t now) {
-    if (!volumeSupported() || phoneConnected() || !parser_->getDisplayState().hasVolumeData ||
-        volume_.owner != QuietOwner::SpeedVolume) return false;
-    if (observeVolume(now) || !volumeBusy()) return false;
-    deliverVolume(now);
-    return volumeBusy();
 }

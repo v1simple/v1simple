@@ -108,7 +108,7 @@ class BleQueueModule {
     DisplayPreviewModule* preview_ = nullptr;
     PowerModule* power_ = nullptr;
     QueueHandle_t queueHandle_ = nullptr;
-    std::atomic<bool> acceptNotifications_{false};
+    // Zero is closed. Publish a nonzero generation only after resetting its input state.
     std::atomic<uint32_t> sessionGeneration_{0};
     std::vector<uint8_t> rxBuffer_;
     // Parallel first-arrival provenance for every staged byte. A frame uses
@@ -155,6 +155,7 @@ class BleQueueModule {
     void markAlertStreamDiscontinuous();
     void applyPendingDiscontinuityIfStreamDrained();
     void compactRxState();
+    void resetSessionState();
     void clearRxState();
     void clearLongRxState();
 };

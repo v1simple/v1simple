@@ -550,6 +550,27 @@ void test_duplicate_long_index_restarts_candidate_without_cross_packet_splice() 
     assertParsedPacket(0, newFrame);
 }
 
+void test_closed_queue_rejects_late_callbacks_and_zero_generation() {
+    beginQueue();
+    const auto frame = makeFrame(0x58, 8, 0x52);
+    queue.closeSession();
+    TEST_ASSERT_FALSE(deliverRawNotify(frame.data(), frame.size(), kCharacteristic, kSession, 400));
+    TEST_ASSERT_FALSE(deliverRawNotify(frame.data(), frame.size(), kCharacteristic, 0, 401));
+    // A callback that passed admission just before close can still finish enqueueing.
+    TEST_ASSERT_TRUE(queue.enqueueStampedForTest(frame.data(), frame.size(), kCharacteristic, kSession));
+    TEST_ASSERT_TRUE(queue.enqueueStampedForTest(frame.data(), frame.size(), kCharacteristic, 0));
+    queue.process();
+    TEST_ASSERT_EQUAL_INT(0, parser.parseCalls);
+    TEST_ASSERT_FALSE(queue.receivedRecently(401, 1000));
+
+    queue.openSession(1);
+    TEST_ASSERT_FALSE(deliverRawNotify(frame.data(), frame.size(), kCharacteristic, UINT32_MAX, 402));
+    TEST_ASSERT_TRUE(deliverRawNotify(frame.data(), frame.size(), kCharacteristic, 1, 403));
+    queue.process();
+    TEST_ASSERT_EQUAL_INT(1, parser.parseCalls);
+    TEST_ASSERT_EQUAL_UINT32(403, parser.parseTimestamps[0]);
+}
+
 void test_session_reset_discards_old_queue_and_partial_buffer() {
     beginQueue();
     const std::vector<uint8_t> oldFrame = makeFrame(0x58, 20, 0x51);
@@ -1067,6 +1088,7 @@ int main(int, char**) {
     RUN_TEST(test_session_reset_discards_a_complete_held_long_packet);
     RUN_TEST(test_invalid_long_chunk_is_dropped_without_poisoning_next_packet);
     RUN_TEST(test_duplicate_long_index_restarts_candidate_without_cross_packet_splice);
+    RUN_TEST(test_closed_queue_rejects_late_callbacks_and_zero_generation);
     RUN_TEST(test_session_reset_discards_old_queue_and_partial_buffer);
     RUN_TEST(test_stale_stamped_packets_cannot_trigger_downstream_effects);
     RUN_TEST(test_truncated_user_bytes_response_cannot_complete_capture);

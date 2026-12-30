@@ -85,7 +85,6 @@ class QuietCoordinatorModule {
     void endAutoPushVolumeTransaction(bool verified);
 
     bool speedRestoreDueWithoutPacket(uint32_t nowMs, bool wantsMute);
-    bool retryPendingSpeedVolRestore(uint32_t nowMs);
 
     template <typename SpeedMuteLike, typename VolumeFadeLike>
     bool processSpeedVolume(uint32_t nowMs, const SpeedMuteLike& speedMute, VolumeFadeLike* volumeFade);
@@ -161,6 +160,16 @@ class QuietCoordinatorModule {
         bool verifyRelease = false;
         bool recheckRestore = false;
         uint32_t checkedZeroPanel = 0;
+
+        bool restoring() const { return phase == Phase::Read || phase == Phase::Restore; }
+
+        void prepareRestore(Pair pair, uint32_t boundary) {
+            target = pair;
+            ingress = boundary;
+            phase = Phase::Restore;
+            sent = false;
+            interval = 0;
+        }
     } volume_;
     Pair profile_, applying_;
     bool driverVolumeChosen_ = false;

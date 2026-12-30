@@ -1212,6 +1212,18 @@ void test_indexed_phone_owner_and_pending_tail_do_not_cross_reconnect() {
     TEST_ASSERT_EQUAL_UINT32(0, client.phone2v1QueueCount_);
 }
 
+void test_detector_generation_skips_zero_on_open_and_close() {
+    for (uint32_t initial : {UINT32_MAX, UINT32_MAX - 1u}) {
+        V1BLEClient client;
+        NimBLEClient link;
+        client.sessionGeneration_.store(initial);
+        preparePhoneCommandSession(client, link);
+        TEST_ASSERT_EQUAL_UINT32(initial == UINT32_MAX ? 1 : UINT32_MAX, client.sessionGeneration());
+        closePhoneCommandSession(client, link);
+        TEST_ASSERT_EQUAL_UINT32(initial == UINT32_MAX ? 2 : 1, client.sessionGeneration());
+    }
+}
+
 void test_queued_phone_command_does_not_cross_reconnect() {
     V1BLEClient client;
     NimBLEClient link;
@@ -1970,6 +1982,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_indexed_phone_tenth_chunk_is_not_a_raw_esp_header);
     RUN_TEST(test_incomplete_indexed_header_cannot_block_a_later_short_command);
     RUN_TEST(test_indexed_phone_owner_and_pending_tail_do_not_cross_reconnect);
+    RUN_TEST(test_detector_generation_skips_zero_on_open_and_close);
     RUN_TEST(test_queued_phone_command_does_not_cross_reconnect);
     RUN_TEST(test_pending_phone_command_does_not_cross_reconnect);
     RUN_TEST(test_phone_command_retry_and_new_reconnect_command_are_preserved);

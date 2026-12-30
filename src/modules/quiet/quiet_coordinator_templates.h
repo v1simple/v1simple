@@ -77,7 +77,7 @@ bool QuietCoordinatorModule::executeVolumeFade(uint32_t now, VolumeFadeLike* fad
 
 template <typename VolumeFadeLike>
 bool QuietCoordinatorModule::processVolume(uint32_t now, VolumeFadeLike* fade, uint8_t speed, bool newLow) {
-    const bool restoring = volume_.phase == Phase::Restore || volume_.phase == Phase::Read;
+    const bool restoring = volume_.restoring();
     const bool wasActive = speedActive_ || (fade && fade->hasActiveVolumeOverride());
     const auto previous = committed_;
     bool changed = observeVolume(now);

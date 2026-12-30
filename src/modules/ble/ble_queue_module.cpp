@@ -87,29 +87,15 @@ bool BleQueueModule::begin(V1BLEClient* bleClient, PacketParser* parserPtr,
         end();
     }
 
-    rxBuffer_.clear();
-    rxIngressSequences_.clear();
-    rxTimestamps_.clear();
-    rxDiscontinuities_.clear();
-    clearLongRxState();
-    longRxNeedsStart_ = false;
-    rxReadPos_ = 0;
-    lastRxMillis_ = 0;
-    receivedInSession_ = false;
-    hadSuccessfulParse_ = false;
-    backpressureActive_ = false;
-    lastDequeuedIngressSequence_ = 0;
-    pendingStreamDiscontinuity_ = false;
+    sessionGeneration_.store(0, std::memory_order_release);
+    resetSessionState();
     missingEndWarningLog_ = BleLogRateLimitState{};
-    sessionGeneration_.store(0, std::memory_order_relaxed);
-    acceptNotifications_.store(false, std::memory_order_release);
 
     queueHandle_ = xQueueCreate(config_.queueDepth, sizeof(BLEDataPacket));
     rxBufferReady_ = false;
     if (!queueHandle_) {
         Serial.printf("[BLE_QUEUE] FATAL: queue allocation failed (depth=%u item=%u)\n",
                       static_cast<unsigned>(config_.queueDepth), static_cast<unsigned>(sizeof(BLEDataPacket)));
-        backpressureActive_ = false;
         return false;
     }
 
@@ -124,16 +110,14 @@ bool BleQueueModule::begin(V1BLEClient* bleClient, PacketParser* parserPtr,
                       static_cast<unsigned>(desiredRxCap), static_cast<unsigned>(rxBuffer_.capacity()));
         vQueueDelete(queueHandle_);
         queueHandle_ = nullptr;
-        backpressureActive_ = false;
         return false;
     }
     rxBufferReady_ = true;
-    backpressureActive_ = false;
     return true;
 }
 
 void BleQueueModule::end() {
-    acceptNotifications_.store(false, std::memory_order_release);
+    sessionGeneration_.store(0, std::memory_order_release);
     if (ble_) ble_->resetV1AlertInput(0);
     if (queueHandle_ != nullptr) {
         vQueueDelete(queueHandle_);
@@ -150,13 +134,12 @@ void BleQueueModule::openSession(uint32_t sessionGeneration) {
     // Purge again before opening: an outgoing callback may have completed its
     // queue send after closeSession() drained the queue.
     closeSession();
-    sessionGeneration_.store(sessionGeneration, std::memory_order_release);
     if (ble_) ble_->resetV1AlertInput(sessionGeneration);
-    acceptNotifications_.store(true, std::memory_order_release);
+    sessionGeneration_.store(sessionGeneration, std::memory_order_release);
 }
 
 void BleQueueModule::closeSession() {
-    acceptNotifications_.store(false, std::memory_order_release);
+    sessionGeneration_.store(0, std::memory_order_release);
     if (ble_) ble_->resetV1AlertInput(0);
 
     BLEDataPacket discarded;
@@ -164,6 +147,10 @@ void BleQueueModule::closeSession() {
         // Receiving each queued item is the complete drain operation.
     }
 
+    resetSessionState();
+}
+
+void BleQueueModule::resetSessionState() {
     clearRxState();
     clearLongRxState();
     longRxNeedsStart_ = false;
@@ -182,7 +169,7 @@ void BleQueueModule::onNotify(const uint8_t* data, size_t length, uint16_t charU
 
 bool BleQueueModule::tryOnNotify(const uint8_t* data, size_t length, uint16_t charUUID, uint32_t sessionGeneration,
                                  uint32_t callbackMillis, uint32_t ingressSequence) {
-    if (!queueHandle_ || !acceptNotifications_.load(std::memory_order_acquire) ||
+    if (!queueHandle_ || sessionGeneration == 0 ||
         sessionGeneration != sessionGeneration_.load(std::memory_order_acquire))
         return false;
 
@@ -198,8 +185,7 @@ bool BleQueueModule::tryOnNotify(const uint8_t* data, size_t length, uint16_t ch
         // closeSession() can race this callback between its first admission
         // check and packet construction. Recheck before publishing; if it
         // races after this point, process() rejects the stamped generation.
-        if (!acceptNotifications_.load(std::memory_order_acquire) ||
-            sessionGeneration != sessionGeneration_.load(std::memory_order_acquire)) {
+        if (sessionGeneration != sessionGeneration_.load(std::memory_order_acquire)) {
             return false;
         }
 
@@ -508,7 +494,6 @@ bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
         receivedInSession_ = true;
         lastRxMillis_ = timestamp;
     };
-    const bool sessionOpen = acceptNotifications_.load(std::memory_order_acquire);
 
     // A completed long packet may have been held while an older partial B2CE
     // stream was parsed. Once that stream is empty, publish the assembled ESP
@@ -525,7 +510,7 @@ bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
     // the fixed indexed assembly; a completed assembly is retained across
     // process() calls when an older partial B2CE stream must finish first.
     while (queueHandle_ && xQueuePeek(queueHandle_, &pkt, 0) == pdTRUE) {
-        if (!sessionOpen || pkt.sessionGeneration != activeSessionGeneration) {
+        if (activeSessionGeneration == 0 || pkt.sessionGeneration != activeSessionGeneration) {
             (void)xQueueReceive(queueHandle_, &pkt, 0);
             continue;
         }

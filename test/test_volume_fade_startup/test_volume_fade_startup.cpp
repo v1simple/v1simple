@@ -457,6 +457,16 @@ struct SpeedFadeRuntime {
         }
     }
 
+    void pendingSpeedRestore() {
+        volume(6, 2, 9500);
+        step(10000, 0, false);
+        TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
+        step(12000, 50, false, false);
+        TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
+        TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
+        TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
+    }
+
     void dropDuringFade() {
         startActiveFade();
         step(15000, 0, true);
@@ -1780,75 +1790,70 @@ void checkFadeHistory(unsigned priorities, bool completeTable) {
 void test_all_fifteen_table_priorities_remain_faded() { checkFadeHistory(15, true); }
 void test_long_continuous_encounter_remembers_each_current_priority() { checkFadeHistory(64, false); }
 
-void pendingSpeedRestore() {
-    volume(6, 2, 9500);
-    SpeedFadeRuntime runtime;
-    runtime.step(10000, 0, false);
-    TEST_ASSERT_EQUAL_UINT8(0, parser.getDisplayState().mainVolume);
-    runtime.step(12000, 50, false, false);
-    TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
-    TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
-    TEST_ASSERT_FALSE(quiet.canApplyAutoPushVolumeExactly());
-}
-
 void test_same_detector_reconnect_keeps_normal_speed_restore_retry_interval() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     closeSession(2, 12010);
     openSession(3, 12040);
     temporary(0, 2, 12050);
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12074));
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(12074, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
-    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12075));
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(12075, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
     volume(6, 2, 12090);
-    TEST_ASSERT_FALSE(quiet.retryPendingSpeedVolRestore(12090));
+    TEST_ASSERT_FALSE(quiet.processSpeedVolume(12090, runtime.speed, &fade));
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 
 void test_speed_restore_respects_new_manual_zero() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     manualDisplayVolume(0, 4, 12100);
     const int before = ble.setVolumeCalls;
-    quiet.retryPendingSpeedVolRestore(12200);
+    quiet.processSpeedVolume(12200, runtime.speed, &fade);
     TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls,
         "Pending speed restore overwrote newer canonical driver zero/4 with old6/2");
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 void test_speed_restore_respects_new_manual_current_volume() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     feed(PACKET_ID_RESP_CURRENT_VOLUME, {3, 4}, 12100);
     const int before = ble.setVolumeCalls;
-    quiet.retryPendingSpeedVolRestore(12200);
+    quiet.processSpeedVolume(12200, runtime.speed, &fade);
     TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls,
         "Pending speed restore overwrote newer canonical driver3/4 with old6/2");
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 void test_speed_restore_respects_new_manual_all_volume() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     volume(3, 4, 12100);
     const int before = ble.setVolumeCalls;
-    quiet.retryPendingSpeedVolRestore(12200);
+    quiet.processSpeedVolume(12200, runtime.speed, &fade);
     TEST_ASSERT_EQUAL_INT_MESSAGE(before, ble.setVolumeCalls,
         "Pending speed restore overwrote newer canonical all-volume3/4 with old6/2");
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 void test_pending_restore_retries_original_reduced_pair_control() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     temporary(0, 2, 12100);
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12200));
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
     TEST_ASSERT_EQUAL_UINT8(2, ble.lastMuteVolume);
 }
 void test_matching_restore_releases_control() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     volume(6, 2, 12100);
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_FALSE(quiet.retryPendingSpeedVolRestore(12200));
+    TEST_ASSERT_FALSE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
@@ -1865,7 +1870,7 @@ void test_deferred_speed_restore_respects_new_manual_pair() {
 }
 void test_rejected_speed_restore_respects_new_manual_pair() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     feed(0x65, {0x39}, 12050);
     TEST_ASSERT_TRUE(ble.volumeWriteRejected(ble.volumeWriteRevision()));
     feed(PACKET_ID_RESP_CURRENT_VOLUME, {3, 2}, 12100);
@@ -1886,7 +1891,7 @@ void test_fade_handoff_speed_restore_respects_new_manual_pair() {
 }
 void test_low_speed_reentry_does_not_carry_superseded_pending_restore() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     volume(3, 4, 14000);
     runtime.step(14000, 0, false);
     runtime.step(16000, 50, false, false);
@@ -1895,7 +1900,7 @@ void test_low_speed_reentry_does_not_carry_superseded_pending_restore() {
 }
 void test_new_autopush_pair_replaces_pending_restore_control() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
     temporary(0, 2, 12100);
     runtime.step(12200, 50, false, false);
@@ -1907,7 +1912,7 @@ void test_new_autopush_pair_replaces_pending_restore_control() {
 }
 void test_confirmed_speed_restore_leaves_later_manual_pair_control() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     volume(6, 2, 12100);
     runtime.step(12100, 50, false, false);
     const int before = ble.setVolumeCalls;
@@ -1919,7 +1924,7 @@ void test_confirmed_speed_restore_leaves_later_manual_pair_control() {
 }
 void test_phone_takeover_retires_pending_speed_restore_control() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     const int before = ble.setVolumeCalls;
     ble.setProxyConnected(true);
     quiet.syncProxyVolumeOwnership(&fade);
@@ -1932,7 +1937,7 @@ void test_phone_takeover_retires_pending_speed_restore_control() {
 }
 void test_different_detector_retires_pending_speed_restore_control() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     const int before = ble.setVolumeCalls;
     closeSession(2, 12500);
     openSession(3, 13000, "AA:BB:CC:DD:EE:02");
@@ -2061,7 +2066,7 @@ void test_speed_and_fade_reconnect_clear_yields_to_new_driver_pair() {
 
 void test_same_detector_reconnect_preserves_recovery_control() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     closeSession(2, 12500);
     openSession(3, 13000);
     temporary(0, 2, 13100);
@@ -2270,47 +2275,50 @@ void test_pre_restore_manual_packet_parsed_late_does_not_retire_speed_recovery()
     runtime.step(12000, 50, false, false);
     feed(PACKET_ID_RESP_CURRENT_VOLUME, {3, 4}, 12100, staleIngress);
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12200));
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
 }
 
 void test_new_quiet_writer_retires_speed_restore_before_detector_echo() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     TEST_ASSERT_TRUE(quiet.sendVolume(QuietOwner::WifiCommand, 8, 3));
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_FALSE(quiet.retryPendingSpeedVolRestore(12200));
+    TEST_ASSERT_FALSE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before, ble.setVolumeCalls);
     TEST_ASSERT_TRUE(quiet.canApplyAutoPushVolumeExactly());
 }
 
 void test_failed_new_writer_does_not_cancel_speed_recovery() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     ble.nextVolumeSendResult = SendResult::FAILED;
     TEST_ASSERT_FALSE(quiet.sendVolume(QuietOwner::WifiCommand, 8, 3));
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12200));
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(6, ble.lastVolume);
 }
 
 void test_new_app_baseline_ignores_preceding_manual_observation_then_honors_later_choice() {
-    pendingSpeedRestore();
+    SpeedFadeRuntime runtime;
+    runtime.pendingSpeedRestore();
     volume(3, 4, 12100);
     TEST_ASSERT_TRUE(quiet.sendAutoPushVolume(8, 3));
     const int before = ble.setVolumeCalls;
-    TEST_ASSERT_TRUE(quiet.retryPendingSpeedVolRestore(12200));
+    TEST_ASSERT_TRUE(quiet.processSpeedVolume(12200, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(before + 1, ble.setVolumeCalls);
     TEST_ASSERT_EQUAL_UINT8(8, ble.lastVolume);
     volume(0, 4, 12300);
     const int after = ble.setVolumeCalls;
-    TEST_ASSERT_FALSE(quiet.retryPendingSpeedVolRestore(12400));
+    TEST_ASSERT_FALSE(quiet.processSpeedVolume(12400, runtime.speed, &fade));
     TEST_ASSERT_EQUAL_INT(after, ble.setVolumeCalls);
 }
 
 void test_manual_speed_restore_retirement_discards_old_fade_hint_for_next_alert() {
     SpeedFadeRuntime runtime;
-    pendingSpeedRestore();
+    runtime.pendingSpeedRestore();
     volume(3, 4, 12100);
     runtime.step(12200, 50, true, false);
     runtime.step(14300, 50, true);

@@ -176,6 +176,16 @@ void V1BLEClient::ClientCallbacks::onDisconnect(NimBLEClient* pClient_, int reas
     }
 }
 
+// Only the loop advances detector sessions. Zero keeps notification admission closed.
+uint32_t V1BLEClient::advanceSessionGeneration() {
+    uint32_t next = sessionGeneration_.load(std::memory_order_relaxed) + 1;
+    if (next == 0) next = 1;
+    sessionGeneration_.store(next, std::memory_order_release);
+    v1RequestFlowControl_.reset(true);
+    connectedFollowupRetryUsed_.reset();
+    return next;
+}
+
 bool V1BLEClient::connectToServer() {
     if (connectInProgress_) {
         return false;
@@ -197,13 +207,7 @@ bool V1BLEClient::connectToServer() {
 
     // Start a fresh ownership generation. Retries within this connection
     // sequence share it; teardown invalidates it before releasing the client.
-    uint32_t nextGeneration = sessionGeneration_.load(std::memory_order_relaxed) + 1;
-    if (nextGeneration == 0) {
-        nextGeneration = 1;
-    }
-    sessionGeneration_.store(nextGeneration, std::memory_order_release);
-    v1RequestFlowControl_.reset(true);
-    connectedFollowupRetryUsed_.reset();
+    const uint32_t nextGeneration = advanceSessionGeneration();
     pendingConnectStateUpdate_.store(false, std::memory_order_relaxed);
     pendingConnectStateGeneration_.store(0, std::memory_order_relaxed);
     sessionPublicationGate_.open(nextGeneration);
@@ -417,13 +421,7 @@ void V1BLEClient::beginClientQuiesce(bool requestHardReset) {
         acceptClientCallbacks_.store(false, std::memory_order_release);
         sessionPublicationGate_.close();
         connected_.store(false, std::memory_order_release);
-        uint32_t nextGeneration = sessionGeneration_.load(std::memory_order_relaxed) + 1;
-        if (nextGeneration == 0) {
-            nextGeneration = 1;
-        }
-        sessionGeneration_.store(nextGeneration, std::memory_order_release);
-        v1RequestFlowControl_.reset(true);
-        connectedFollowupRetryUsed_.reset();
+        const uint32_t nextGeneration = advanceSessionGeneration();
         if (sessionClosedCallback_) {
             sessionClosedCallback_(nextGeneration);
         }

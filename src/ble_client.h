@@ -1027,6 +1027,7 @@ class V1BLEClient {
 
     static void notifyCallback(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t length, bool isNotify);
 
+    uint32_t advanceSessionGeneration();
     bool connectToServer();
 };
 

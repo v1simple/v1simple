@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 import firmware_gate_receipt as gate
+from check_tracked_source_state import tracked_source_is_clean
+from test_prepare_release import TempReleaseRepo
 
 
 class FirmwareGateReceiptTests(unittest.TestCase):
@@ -103,6 +105,27 @@ class FirmwareGateReceiptTests(unittest.TestCase):
             receipt = gate.write_receipt(root, firmware, output, self.source, expected_version="2.5.2")
             self.assertEqual(self.validate(receipt), json.loads(output.read_text()))
 
+    def test_only_tracked_edits_in_the_project_or_its_submodules_invalidate_source(self):
+        parent, child = TempReleaseRepo(), TempReleaseRepo()
+        self.addCleanup(parent.close)
+        self.addCleanup(child.close)
+        child.commit_all("dependency")
+        parent.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(child.root), "dependency")
+        (parent.root / ".gitignore").write_text("ignored.txt\n")
+        parent.commit_all("baseline")
+        self.assertTrue(tracked_source_is_clean(parent.root))
+        for path in ("untracked.txt", "ignored.txt", "dependency/generated.txt"):
+            (parent.root / path).write_text("output")
+            self.assertTrue(tracked_source_is_clean(parent.root))
+        parent.write_version("2.0.0")
+        self.assertFalse(tracked_source_is_clean(parent.root))
+        parent.git("add", "include/config.h")
+        self.assertFalse(tracked_source_is_clean(parent.root))
+        parent.git("restore", "--staged", "--worktree", "include/config.h")
+        self.assertTrue(tracked_source_is_clean(parent.root))
+        (parent.root / "dependency/include/config.h").write_text("modified")
+        self.assertFalse(tracked_source_is_clean(parent.root))
+
     def test_only_firmware_qualification_invalidates_receipts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -137,6 +160,9 @@ class FirmwareGateReceiptTests(unittest.TestCase):
         self.assertLess(invalidate, text.index('if python3 scripts/check_tracked_source_state.py'))
         publish = text.index('python3 scripts/firmware_gate_receipt.py')
         self.assertGreater(publish, text.index('python3 scripts/test_http_transfer_lifecycle.py'))
+        self.assertIn('QUALIFICATION_SHA="$(git rev-parse HEAD)"', text[:publish])
+        self.assertIn('[[ -n "$QUALIFICATION_SHA" && "$(git rev-parse HEAD)" == "$QUALIFICATION_SHA" ]]', text[:publish])
+        self.assertIn('"$QUALIFICATION_SHA" > "$ROOT_DIR/.artifacts/ci-gate-passed.sha"', text[publish:])
 
 
 if __name__ == "__main__":

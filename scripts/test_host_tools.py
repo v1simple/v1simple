@@ -204,13 +204,15 @@ elif name == 'sha256sum':
     def test_complete_ci_bootstrap_consumes_declared_versions_and_hashes(self) -> None:
         self.data["node"]["version"] = "22.24.7"
         self.data["python_packages"]["pioarduino"] = "==6.3.1"
+        self.data["shellcheck"] = "0.11.1"
         self.save()
         result, calls = self.bootstrap("ci", pio_env="esp32-s3-car-install")
         self.assertEqual(result.returncode, 0, result.stderr)
         pip = [call for call in calls if call[1:4] == ["-m", "pip", "install"]]
         self.assertEqual(len(pip), 1)
         self.assertEqual(pip[0][4:], ["pioarduino==6.3.1", *CI_PACKAGES[1:]])
-        self.assertTrue(any(call[0] == "apt-get" and "libpcre3" in call for call in calls))
+        self.assertEqual(sum(call.count("libpcre3") for call in calls if call[0] == "apt-get"), 1)
+        self.assertTrue(any(call[0] == "curl" and "shellcheck-v0.11.1" in str(call) for call in calls))
         self.assertFalse(any(call[0] == "swiftc" or (call[0] == "apt-get" and
                              {"ffmpeg", "openjdk-17-jdk-headless"} & set(call)) for call in calls))
         self.assertTrue(any("check_linux_validation_environment.py" in call[1] and call[2] == "ci"
@@ -219,6 +221,7 @@ elif name == 'sha256sum':
         self.assertEqual(preparation, ["python", str(self.root / "scripts/bootstrap_platformio_packages.py"),
                                       "--env", "esp32-s3-car-install"])
         manifest = next(call for call in calls if len(call) > 1 and call[1].endswith("check_linux_validation_environment.py"))
+        self.assertEqual(manifest[0], "python")
         self.assertLess(calls.index(pip[0]), calls.index(preparation))
         self.assertLess(calls.index(preparation), calls.index(manifest))
 
@@ -262,11 +265,12 @@ elif name == 'sha256sum':
 
     def test_bench_bootstrap_installs_pinned_swift_and_capture_tools(self) -> None:
         self.data["swift"]["version"] = "6.3.4"
+        self.data["swift"]["ubuntu_archive_sha256"] = "b" * 64
         self.save()
         result, calls = self.bootstrap("bench")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any(call[0] == "curl" and any("swift-6.3.4-release" in arg for arg in call) for call in calls))
-        self.assertIn(["digest", "da8272a5fddccd65b1529ed0e52e04526e2eadd4237d58d6220efeb973c6cd19"], calls)
+        self.assertIn(["digest", "b" * 64], calls)
         self.assertTrue(any(call[0] == "apt-get" and "openjdk-17-jdk-headless" in call and "ffmpeg" in call for call in calls))
 
     def test_download_checksum_failure_stops_before_extract_and_install(self) -> None:
@@ -319,6 +323,15 @@ if name == 'docker' and args[0] == 'run':
         self.assertIn("RUN_FULL_GATE=false", args)
         self.assertIn('sha256sum --check --strict', args[-1])
         self.assertNotIn('V1_SWIFT_ROOT', args[-1])
+        self.assertIn("--platform linux/amd64 --pull=always", " ".join(args))
+        self.assertIn("SOURCE_SHA=" + "a" * 40, args)
+        self.assertIn("check_tracked_source_state.py", (self.root / "scripts/run_clean_linux_ci.sh").read_text())
+        steps = ('test "$(git -C /work/repo rev-parse HEAD)" = "$SOURCE_SHA"', 'export V1_PIO_VENV=/opt/v1-pio-venv',
+                 './scripts/bootstrap_linux_validation.sh ci', 'export PATH="$V1_PIO_VENV/bin:$PATH"',
+                 'PLATFORMIO_RUN_JOBS=1 ./scripts/ci-test.sh')
+        for step in steps:
+            self.assertEqual(args[-1].count(step), 1, step)
+        self.assertEqual(sorted(steps, key=args[-1].index), list(steps))
 
     def test_complete_release_bootstrap_omits_ci_tools(self) -> None:
         result, calls = self.bootstrap("release")

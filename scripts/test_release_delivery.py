@@ -22,7 +22,9 @@ import github_release
 import release_delivery
 import transfer_release
 import test_release_artifacts as fixtures
-from test_release_publication import TempPublicationRepo
+import release_publication as publication
+from test_prepare_release import TempReleaseRepo
+from types import SimpleNamespace
 
 
 TAG = "v2.0.3"
@@ -164,12 +166,16 @@ class DeliveryTests(unittest.TestCase):
         cls.temp.cleanup()
 
     def setUp(self):
-        self.repo = TempPublicationRepo()
+        self.repo = TempReleaseRepo()
         self.addCleanup(self.repo.close)
         self.api = ReleaseFixture()
         self.addCleanup(self.api.close)
-        self.work = self.repo.root.parent
-        self.sha = self.repo.head
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sha = self.repo.commit_all("baseline")
+        self.remote = str(self.work / "remote.git")
+        self.repo.git("init", "-q", "--bare", self.remote)
+        self.repo.git("remote", "add", "origin", self.remote)
+        self.repo.git("push", "-q", "origin", "main")
         self.env = {**os.environ, "GITHUB_REPOSITORY": "example/firmware", "GH_TOKEN": "fixture",
                     "GITHUB_API_URL": self.api.url, "EXPECTED_ASSETS": json.dumps(self.expected),
                     "BASE_SHA": self.sha, "RELEASE_SHA": self.sha, "RELEASE_RUN_ID": "12345", "RELEASE_TAG": TAG,
@@ -189,8 +195,88 @@ class DeliveryTests(unittest.TestCase):
             self.env["RESERVED_OBJECT"] = values["tag_object"]
         return values
 
-    def reserve(self):
-        self.env["RESERVED_OBJECT"] = self.repo.publish(tag=TAG).tag_object
+    def reserve(self, resume=""):
+        args = SimpleNamespace(root=self.repo.root, remote="origin", release_sha=self.sha,
+                               base_sha=self.sha, release_tag=TAG, release_run_id="12345")
+        self.env["RESERVED_OBJECT"] = publication.reserve_tag(args, resume)
+        return self.env["RESERVED_OBJECT"]
+
+    def test_dirty_or_changed_checkout_cannot_reserve(self):
+        self.repo.write_version("3.0.0")
+        with self.assertRaises(publication.PublicationError):
+            self.reserve()
+        self.repo.commit_all("different commit")
+        with self.assertRaises(publication.PublicationError):
+            self.reserve()
+        self.assertEqual(self.repo.git("ls-remote", "--tags", "origin"), "")
+
+    def test_foreign_or_replaced_reservation_cannot_be_reused(self):
+        original = self.reserve()
+        self.assertEqual(self.reserve(original), original)
+        self.assertEqual(self.repo.git("rev-parse", TAG + "^{}"), self.sha)
+        for owner in ("12345", "99999"):
+            self.repo.git("tag", "-fa", TAG, "-m", "Replacement", "-m", f"Release-Run-ID: {owner}")
+            self.repo.git("push", "-q", "--force", "origin", "refs/tags/" + TAG)
+            before = self.repo.git("ls-remote", "origin")
+            with self.assertRaisesRegex(publication.PublicationError, "reservation"):
+                self.reserve(original if owner == "12345" else "")
+            self.assertEqual(self.repo.git("ls-remote", "origin"), before)
+
+    def test_same_run_tag_swapped_during_push_is_rejected(self):
+        push = publication.push
+
+        def swap(*args):
+            push(*args)
+            self.repo.git("tag", "-fa", TAG, "-m", "Replacement", "-m", "Release-Run-ID: 12345")
+            self.repo.git("push", "-q", "--force", "origin", "refs/tags/" + TAG)
+
+        with patch.object(publication, "push", side_effect=swap), self.assertRaises(publication.PublicationError):
+            self.reserve()
+
+    def test_conflicting_target_and_newer_tag_block_publication(self):
+        for tag in (TAG, "v3.0.0"):
+            self.repo.git("tag", "-a", tag, "HEAD", "-m", "Release-Run-ID: 12345")
+            self.repo.git("push", "-q", "origin", tag)
+            self.sha = self.repo.add_change(tag)
+            self.repo.git("push", "-q", "origin", "main")
+            with self.assertRaises(publication.PublicationError if tag == TAG else publication.Superseded):
+                self.reserve()
+            self.repo.git("push", "-q", "origin", ":refs/tags/" + tag)
+            self.repo.git("tag", "-d", tag)
+
+    def test_main_advances_during_reservation(self):
+        advanced = self.repo.add_change()
+        self.repo.git("push", "-q", "origin", "main")
+        self.repo.git("checkout", "-q", "--detach", self.sha)
+        with self.assertRaises(publication.Superseded):
+            self.reserve()
+        self.assertEqual(self.repo.git("ls-remote", "--tags", "origin"), "")
+        self.repo.git("-C", self.remote, "update-ref", "refs/heads/main", self.sha)
+        hook = self.repo.root / ".git/hooks/pre-push"
+        hook.write_text(f'#!/bin/sh\ngit -C "$2" update-ref refs/heads/main {advanced} {self.sha}\n')
+        hook.chmod(0o755)
+        with self.assertRaises(publication.Superseded):
+            self.reserve()
+        hook.unlink()
+        self.assertEqual(self.repo.git("-C", self.remote, "rev-parse", TAG + "^{}"), self.sha)
+        with self.assertRaises(publication.Superseded):
+            self.reserve()
+
+    def test_push_requires_remote_confirmation_even_if_reply_is_lost(self):
+        with patch.object(publication, "push"):
+            with self.assertRaises(publication.PublicationError):
+                self.reserve()
+        git = publication.git
+
+        def lose_reply(root, *args, **kwargs):
+            result = git(root, *args, **kwargs)
+            if "push" in args:
+                result.returncode = 1
+            return result
+
+        with patch.object(publication, "git", side_effect=lose_reply):
+            reserved = self.reserve()
+        self.assertEqual(reserved, self.repo.git("-C", self.remote, "rev-parse", TAG))
 
     def test_missing_operation_cannot_reserve_an_unverified_commit(self):
         self.cli(success=False)
@@ -281,18 +367,16 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(self.api.writes, [])
 
     def test_candidate_promotion_uses_qualified_package_and_resumes_same_tag(self):
-        previous_main = self.repo.head
-        (self.repo.root / "include").mkdir()
-        (self.repo.root / "include/config.h").write_text('#define FIRMWARE_VERSION "2.0.3"\n')
-        self.repo.git("add", "include/config.h")
-        self.repo.git("commit", "-qm", "release candidate")
+        previous_main = self.sha
+        self.repo.write_version(TAG[1:])
+        tested = self.repo.commit_all("release candidate")
         self.repo.git("push", "-q", "origin", "HEAD:refs/heads/release-candidate")
-        self.env.update(BASE_SHA=self.repo.head, RELEASE_SHA=self.repo.head, GITHUB_TOKEN="fixture")
+        self.env.update(BASE_SHA=tested, RELEASE_SHA=tested, GITHUB_TOKEN="fixture")
 
         candidate = self.work / "candidate-package"
         shutil.copytree(self.package, candidate)
         with tarfile.open(candidate / package.sources.ARCHIVE_NAME, "w:gz") as archive:
-            data = json.dumps({"source_sha": self.repo.head, "tag": TAG,
+            data = json.dumps({"source_sha": tested, "tag": TAG,
                                "firmware_sha256": self.expected["firmware.bin"]["sha256"]}).encode()
             entry = tarfile.TarInfo(package.sources.RECEIPT_NAME)
             entry.size = len(data)
@@ -300,21 +384,21 @@ class DeliveryTests(unittest.TestCase):
         self.expected = package.package_inventory(candidate)
         self.env["EXPECTED_ASSETS"] = json.dumps(self.expected)
         (candidate / "qualification.json").write_text(json.dumps(
-            {"source_sha": self.repo.head, "tag": TAG, "assets": self.expected}))
+            {"source_sha": tested, "tag": TAG, "assets": self.expected}))
         firmware = candidate / "firmware-update.bin"
         original = firmware.read_bytes()
         firmware.write_bytes(b"incorrect artifact")
         error = self.cli("--qualified-candidate", "--directory", str(candidate), success=False)
         self.assertIn("differ from the qualified attachments", error)
-        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
-        self.assertEqual(self.repo.git_at(self.repo.remote, "tag"), "")
+        self.assertEqual(self.repo.git("-C", self.remote, "rev-parse", "main"), previous_main)
+        self.assertEqual(self.repo.git("-C", self.remote, "tag"), "")
         firmware.write_bytes(original)
 
         gate = candidate / "firmware-gate.json"
         receipt = {
             "schema": 1, "gate": "scripts/ci-test.sh", "result": "PASS",
             "completed_utc": "2025-01-01T00:00:00Z", "version": TAG[1:],
-            "source_sha": self.repo.head, "firmware": self.expected["firmware.bin"],
+            "source_sha": tested, "firmware": self.expected["firmware.bin"],
         }
         for invalid, message in [
             (None, "firmware-gate.json"),
@@ -328,23 +412,22 @@ class DeliveryTests(unittest.TestCase):
                     gate.write_text(json.dumps({**receipt, **invalid}))
                 error = self.cli("--qualified-candidate", "--directory", str(candidate), success=False)
                 self.assertIn(message, error)
-                self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
-                self.assertEqual(self.repo.git_at(self.repo.remote, "tag"), "")
+                self.assertEqual(self.repo.git("-C", self.remote, "rev-parse", "main"), previous_main)
+                self.assertEqual(self.repo.git("-C", self.remote, "tag"), "")
                 self.assertFalse(self.api.writes)
         gate.write_text(json.dumps(receipt))
         (self.repo.root / "README.md").write_text("Instructions")
-        self.repo.git("add", "README.md")
-        self.repo.git("commit", "-qm", "update docs after testing")
-        self.env.update(BASE_SHA=self.repo.head, RELEASE_SHA=self.repo.head)
+        candidate_sha = self.repo.commit_all("update docs after testing")
+        self.env.update(BASE_SHA=candidate_sha, RELEASE_SHA=candidate_sha)
 
-        self.repo.git_at(self.repo.remote, "update-ref", "refs/heads/release-candidate", previous_main)
+        self.repo.git("-C", self.remote, "update-ref", "refs/heads/release-candidate", previous_main)
         self.assertEqual(self.cli("--qualified-candidate", "--directory", str(candidate)), {})
-        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), previous_main)
+        self.assertEqual(self.repo.git("-C", self.remote, "rev-parse", "main"), previous_main)
         self.repo.git("push", "-q", "origin", "HEAD:refs/heads/release-candidate")
         reserved = self.cli("--qualified-candidate", "--directory", str(candidate))
         self.assertEqual(json.loads(reserved["expected"]), self.expected)
-        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", "main"), self.repo.head)
-        self.assertEqual(self.repo.git_at(self.repo.remote, "rev-parse", TAG + "^{}"), self.repo.head)
+        self.assertEqual(self.repo.git("-C", self.remote, "rev-parse", "main"), candidate_sha)
+        self.assertEqual(self.repo.git("-C", self.remote, "rev-parse", TAG + "^{}"), candidate_sha)
         self.assertTrue(self.cli("--delivery", "complete", "--directory", str(candidate))["receipt"])
         self.api.writes.clear()
         self.env["RESUME_OBJECT"] = reserved["tag_object"]

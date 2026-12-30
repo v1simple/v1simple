@@ -7,17 +7,14 @@ import argparse
 import base64
 import json
 import os
-import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum
 from http.client import HTTPException
 from pathlib import Path
 
 import prepare_release
-from prepare_release import resolve_commit, tag_is_owned_by, write_outputs
+from prepare_release import git, resolve_commit, tag_is_owned_by, write_outputs
 import github_release
 import release_delivery
 import verify_qualified_package
@@ -30,47 +27,8 @@ class PublicationError(RuntimeError):
     """Publication cannot proceed without violating a release invariant."""
 
 
-class Action(str, Enum):
-    ATTEMPT_PUBLISH = "attempt_publish"
-    PUBLISHED = "published"
-    REUSE = "reuse"
-    RECOVER = "recover"
-    SKIP_MAIN_ADVANCED = "skip_main_advanced"
-    FAIL = "fail"
-
-
-@dataclass(frozen=True)
-class PublicationFacts:
-    release_sha: str
-    base_sha: str
-    release_tag: str
-    head_sha: str
-    dirty: bool
-    remote_main_sha: str
-    existing_tag_sha: str | None = None
-    existing_marker_matches: bool = False
-    existing_release_public: bool = False
-    push_attempted: bool = False
-    push_succeeded: bool | None = None
-    updated_main_sha: str | None = None
-    updated_tag_sha: str | None = None
-    updated_marker_matches: bool = False
-
-
-@dataclass(frozen=True)
-class Decision:
-    action: Action
-    diagnostic: str
-    published: bool = False
-
-
-@dataclass(frozen=True)
-class PublicationResult:
-    action: Action
-    published: bool
-    deploy_pages: bool
-    release_sha: str
-    tag_object: str | None = None
+class Superseded(Exception):
+    """A newer release owns publication now."""
 
 
 @dataclass(frozen=True)
@@ -83,126 +41,20 @@ class RemoteReleaseRefs:
     main_tags: tuple[str, ...]
 
 
-def decide_publication(facts: PublicationFacts) -> Decision:
-    """Return the publication action for a fully explicit repository snapshot."""
-
-    if facts.head_sha != facts.release_sha:
-        return Decision(
-            Action.FAIL,
-            "Release SHA no longer matches the tested working tree.",
-        )
-    if facts.dirty:
-        return Decision(Action.FAIL, "Refusing to publish a dirty release working tree.")
-
-    if facts.existing_tag_sha is not None:
-        if facts.existing_tag_sha != facts.release_sha:
-            return Decision(
-                Action.FAIL,
-                f"Tag {facts.release_tag} already exists at {facts.existing_tag_sha}; "
-                "it will not be moved.",
-            )
-        if not facts.existing_marker_matches:
-            return Decision(
-                Action.FAIL,
-                f"{facts.release_tag} does not carry this run's publication marker.",
-            )
-        if facts.remote_main_sha != facts.base_sha and not facts.existing_release_public:
-            return Decision(
-                Action.SKIP_MAIN_ADVANCED,
-                f"main advanced before {facts.release_tag} was released; its tag remains reserved.",
-            )
-        return Decision(
-            Action.REUSE,
-            f"Tag {facts.release_tag} already points at tested commit "
-            f"{facts.release_sha}; reusing it.",
-            published=True,
-        )
-
-    if facts.remote_main_sha != facts.base_sha:
-        return Decision(
-            Action.SKIP_MAIN_ADVANCED,
-            f"main advanced from {facts.base_sha} to {facts.remote_main_sha}; "
-            "the newer merge has its own queued release.",
-        )
-
-    if not facts.push_attempted:
-        return Decision(Action.ATTEMPT_PUBLISH, "Remote state permits a release tag reservation.")
-
-    if facts.updated_tag_sha == facts.release_sha:
-        if not facts.updated_marker_matches:
-            return Decision(
-                Action.FAIL,
-                f"{facts.release_tag} reached the expected commit without this run's "
-                "publication marker.",
-            )
-    if facts.updated_main_sha != facts.base_sha:
-        return Decision(
-            Action.SKIP_MAIN_ADVANCED,
-            f"main advanced from {facts.base_sha} to {facts.updated_main_sha} during tag reservation; "
-            "the newer merge has its own queued release.",
-        )
-    if facts.updated_tag_sha == facts.release_sha:
-        return Decision(
-            Action.PUBLISHED if facts.push_succeeded else Action.RECOVER,
-            f"Verified tag {facts.release_tag} at {facts.release_sha} after the push.",
-            published=True,
-        )
-
-    return Decision(
-        Action.FAIL,
-        f"Could not verify the release tag while main remained at {facts.base_sha}.",
-    )
-
-
-def should_deploy_pages(release_tag: str, latest_release_tag: str) -> bool:
-    """Only the newest semantic release may replace the Pages installer."""
-
-    return release_tag == latest_release_tag
-
-
-def run_git(
-    root: Path,
-    *args: str,
-    check: bool = True,
-    extra_config: tuple[str, ...] = (),
-) -> subprocess.CompletedProcess[str]:
-    command = ["git", "-C", str(root)]
-    for value in extra_config:
-        command.extend(("-c", value))
-    command.extend(args)
-    result = subprocess.run(
-        command,
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if check and result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip() or "unknown git error"
-        raise PublicationError(detail)
-    return result
-
-
-def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
-    result = run_git(
-        root,
-        "merge-base",
-        "--is-ancestor",
-        ancestor,
-        descendant,
-        check=False,
-    )
-    if result.returncode not in {0, 1}:
-        raise PublicationError(result.stderr.strip() or "git merge-base failed")
-    return result.returncode == 0
+def push(root, remote, refspec, token):
+    # Either push can lose its reply. The caller confirms the remote refs.
+    config = ()
+    if token:
+        auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        config = ("-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth}")
+    git(root, *config, "push", remote, refspec, check=False)
 
 
 def read_release_refs(root: Path, remote: str, tag: str, run_id: str, *, refresh=True) -> RemoteReleaseRefs:
     if refresh:
-        run_git(root, "fetch", "--force", remote, "main")
-        run_git(root, "fetch", "--force", "--tags", remote)
+        git(root, "fetch", "--force", "--tags", remote, "main")
     # Read main and competing tags from one remote advertisement.
-    advertisement = run_git(root, "ls-remote", remote, "refs/heads/main", "refs/tags/*")
+    advertisement = git(root, "ls-remote", remote, "refs/heads/main", "refs/tags/*")
     refs = dict(line.split("\t")[::-1] for line in advertisement.stdout.splitlines())
     main = refs.get("refs/heads/main")
     if not main:
@@ -210,7 +62,7 @@ def read_release_refs(root: Path, remote: str, tag: str, run_id: str, *, refresh
     tag_ref = f"refs/tags/{tag}"
     tag_object = refs.get(tag_ref)
     peeled = refs.get(f"{tag_ref}^{{}}")
-    local_tag = run_git(root, "rev-parse", "--verify", tag_ref, check=False).stdout.strip()
+    local_tag = git(root, "rev-parse", "--verify", tag_ref, check=False).stdout.strip()
     matches = bool(peeled and tag_object == local_tag and tag_is_owned_by(root, tag, run_id))
     tags = [ref.removeprefix("refs/tags/v") for ref in refs if ref.startswith("refs/tags/v")]
     versions = [prepare_release.Version.parse(value) for value in tags if prepare_release.SEMVER_RE.fullmatch(value)]
@@ -220,151 +72,54 @@ def read_release_refs(root: Path, remote: str, tag: str, run_id: str, *, refresh
     return RemoteReleaseRefs(main, peeled or tag_object, matches, latest, tag_object, main_tags)
 
 
-def public_github_release(tag: str) -> bool:
-    if not os.environ.get("GITHUB_REPOSITORY"):
-        return False
-    api = github_release.Releases()
-    data = api.get(f"/tags/{tag}", missing_ok=True)
-    return data is not None and not api.check_release(data, tag)["draft"]
-
-
-def publication_inputs_are_valid(
-    release_sha: str,
-    base_sha: str,
-    release_tag: str,
-    release_run_id: str,
-) -> None:
-    if not release_sha or not base_sha:
-        raise PublicationError("release and base SHAs are required")
-    if release_sha != base_sha:
+def check_checkout(args):
+    if not args.release_sha or args.release_sha != args.base_sha:
         raise PublicationError("release SHA must be the qualified main SHA")
-    if not release_tag.startswith("v") or not prepare_release.SEMVER_RE.fullmatch(
-        release_tag[1:]
-    ):
-        raise PublicationError(
-            f"invalid release tag {release_tag!r}; expected vMAJOR.MINOR.PATCH"
-        )
-    if not prepare_release.RUN_ID_RE.fullmatch(release_run_id):
-        raise PublicationError(f"invalid GitHub Actions run ID: {release_run_id!r}")
+    if not args.release_tag.startswith("v") or not prepare_release.SEMVER_RE.fullmatch(args.release_tag[1:]):
+        raise PublicationError(f"invalid release tag {args.release_tag!r}")
+    if not prepare_release.RUN_ID_RE.fullmatch(args.release_run_id):
+        raise PublicationError(f"invalid GitHub Actions run ID: {args.release_run_id!r}")
+    if resolve_commit(args.root, "HEAD") != args.release_sha or git(args.root, "status", "--porcelain").stdout.strip():
+        raise PublicationError("publication requires the clean triggering CI commit")
 
 
-def report_eligibility(
-    decision: Decision, refs: RemoteReleaseRefs, tag: str, sha: str, output_path: Path | None,
-) -> PublicationResult:
-    if decision.action is Action.FAIL:
-        raise PublicationError(decision.diagnostic)
-    print(decision.diagnostic if decision.published else f"::notice::{decision.diagnostic}")
-    deploy = decision.published and refs.main == sha and should_deploy_pages(tag, refs.latest_tag)
-    values = {"published": str(decision.published).lower(), "deploy_pages": str(deploy).lower()}
-    if decision.published:
-        values["sha"] = sha
-    write_outputs(output_path, values)
-    return PublicationResult(decision.action, decision.published, deploy, sha, refs.tag_object)
+def require_reservation(refs, sha, tag, reservation):
+    if refs.tag_commit != sha or not refs.marker_matches or refs.tag_object != reservation:
+        raise PublicationError(f"run-owned reservation changed for {tag}")
+    if refs.main != sha or refs.latest_tag != tag:
+        raise Superseded(f"{tag} was superseded")
 
 
-def publish_release(
-    root: Path,
-    *,
-    release_sha: str,
-    base_sha: str,
-    release_tag: str,
-    release_run_id: str,
-    github_token: str = "",
-    remote: str = "origin",
-    output_path: Path | None = None,
-    has_public_release: Callable[[str], bool] = lambda _tag: False,
-    resume_object: str = "",
-) -> PublicationResult:
-    """Reserve an append-only tag and independently confirm publication eligibility."""
-
-    root = root.resolve()
-    publication_inputs_are_valid(release_sha, base_sha, release_tag, release_run_id)
-
-    head_sha = run_git(root, "rev-parse", "HEAD").stdout.strip()
-    dirty = bool(run_git(root, "status", "--porcelain").stdout.strip())
-    if head_sha != release_sha or dirty:
-        decision = decide_publication(
-            PublicationFacts(
-                release_sha=release_sha,
-                base_sha=base_sha,
-                release_tag=release_tag,
-                head_sha=head_sha,
-                dirty=dirty,
-                remote_main_sha="",
-            )
-        )
-        raise PublicationError(decision.diagnostic)
-
-    refs = read_release_refs(root, remote, release_tag, release_run_id)
+def reserve_tag(args, resume_object):
+    """Create or reuse only this run's annotated tag on the current main."""
+    root, remote, tag = args.root, args.remote, args.release_tag
+    sha, run = args.release_sha, args.release_run_id
+    check_checkout(args)
+    refs = read_release_refs(root, remote, tag, run)
     if resume_object and refs.tag_object != resume_object:
-        raise PublicationError(f"reservation object changed for {release_tag}")
-    if refs.tag_commit is None and refs.main == release_sha:
-        version = prepare_release.Version.parse(release_tag[1:])
-        if refs.main_tags or (refs.latest_tag and prepare_release.Version.parse(refs.latest_tag[1:]) >= version):
-            print(f"::notice::{release_tag} superseded before tag reservation")
-            return PublicationResult(Action.SKIP_MAIN_ADVANCED, False, False, release_sha)
-    already_public = (
-        refs.tag_commit == release_sha and refs.marker_matches
-        and refs.main != release_sha and has_public_release(release_tag)
-    )
-    pre_push = decide_publication(
-        PublicationFacts(
-            release_sha=release_sha,
-            base_sha=base_sha,
-            release_tag=release_tag,
-            head_sha=head_sha,
-            dirty=False,
-            remote_main_sha=refs.main,
-            existing_tag_sha=refs.tag_commit,
-            existing_marker_matches=refs.marker_matches,
-            existing_release_public=already_public and is_ancestor(root, release_sha, refs.main),
-        )
-    )
-    if pre_push.action is not Action.ATTEMPT_PUBLISH:
-        return report_eligibility(pre_push, refs, release_tag, release_sha, output_path)
+        raise PublicationError(f"reservation object changed for {tag}")
+    if refs.tag_object:
+        require_reservation(refs, sha, tag, refs.tag_object)
+        return refs.tag_object
 
-    local_target = resolve_commit(root, f"refs/tags/{release_tag}")
-    if local_target is None:
-        run_git(
-            root,
-            "tag",
-            "-a",
-            release_tag,
-            release_sha,
-            "-m",
-            f"Release {release_tag}",
-            "-m",
-            f"Release-Run-ID: {release_run_id}",
-        )
+    if refs.main != sha or refs.main_tags or (
+        refs.latest_tag and prepare_release.Version.parse(refs.latest_tag[1:]) >= prepare_release.Version.parse(tag[1:])
+    ):
+        raise Superseded(f"{tag} superseded before tag reservation")
 
-    elif local_target != release_sha or not tag_is_owned_by(root, release_tag, release_run_id):
-        raise PublicationError(f"Conflicting local reservation for {release_tag}.")
-
-    push_config: tuple[str, ...] = ()
-    if github_token:
-        auth = base64.b64encode(f"x-access-token:{github_token}".encode("utf-8")).decode("ascii")
-        push_config = (f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth}",)
-    tag_ref = f"refs/tags/{release_tag}"
-    push = run_git(root, "push", remote, f"{tag_ref}:{tag_ref}", check=False, extra_config=push_config)
-
-    # Git omits unchanged main from a push, so verify both remote refs afterward.
-    updated = read_release_refs(root, remote, release_tag, release_run_id)
-    terminal = decide_publication(
-        PublicationFacts(
-            release_sha=release_sha,
-            base_sha=base_sha,
-            release_tag=release_tag,
-            head_sha=head_sha,
-            dirty=False,
-            remote_main_sha=refs.main,
-            push_attempted=True,
-            push_succeeded=push.returncode == 0,
-            updated_main_sha=updated.main,
-            updated_tag_sha=updated.tag_commit,
-            updated_marker_matches=updated.marker_matches,
-        )
-    )
-    return report_eligibility(terminal, updated, release_tag, release_sha, output_path)
+    ref = f"refs/tags/{tag}"
+    local = resolve_commit(root, ref)
+    if local is None:
+        git(root, "tag", "-a", tag, sha, "-m", f"Release {tag}", "-m", f"Release-Run-ID: {run}")
+    elif local != sha or not tag_is_owned_by(root, tag, run):
+        raise PublicationError(f"conflicting local reservation for {tag}")
+    reservation = git(root, "rev-parse", ref).stdout.strip()
+    push(root, remote, f"{ref}:{ref}", os.environ.get("GITHUB_TOKEN", ""))
+    updated = read_release_refs(root, remote, tag, run)
+    if updated.main != sha and not updated.tag_object:
+        raise Superseded(f"main advanced while reserving {tag}")
+    require_reservation(updated, sha, tag, reservation)
+    return reservation
 
 
 def parse_args() -> argparse.Namespace:
@@ -392,31 +147,24 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-class Superseded(Exception):
-    pass
-
-
 def promote_candidate(args):
-    publication_inputs_are_valid(args.release_sha, args.base_sha, args.release_tag, args.release_run_id)
-    if resolve_commit(args.root, "HEAD") != args.release_sha:
-        raise PublicationError("checkout differs from the triggering CI commit")
     with tempfile.TemporaryDirectory() as tmp:
         expected = verify_qualified_package.verify(
             args.directory, args.release_sha, args.release_tag, Path(tmp) / "pages", args.root
         )
 
     refspec = "+refs/heads/*:refs/remotes/origin/*"
-    run_git(args.root, "fetch", "--prune", "--tags", args.remote, refspec)
+    git(args.root, "fetch", "--prune", "--tags", args.remote, refspec)
     selection = prepare_release.select_for_run(args.root, args.release_sha, args.release_run_id)
     if selection["selected"] != "true":
         raise Superseded("the qualified candidate is no longer current")
     if selection["tag"] != args.release_tag or selection["resume_object"] != os.environ.get("RESUME_OBJECT", ""):
         raise PublicationError("release selection changed since qualification")
-    if run_git(args.root, "status", "--porcelain").stdout.strip():
+    if git(args.root, "status", "--porcelain").stdout.strip():
         raise PublicationError("promotion requires a clean checkout")
 
     main_ref = "refs/heads/main"
-    refs = run_git(args.root, "ls-remote", args.remote, main_ref, "refs/heads/release-candidate").stdout
+    refs = git(args.root, "ls-remote", args.remote, main_ref, "refs/heads/release-candidate").stdout
     heads = dict(line.split("\t")[::-1] for line in refs.splitlines())
     main = resolve_commit(args.root, "refs/remotes/origin/main")
     if heads.get(main_ref) != main:
@@ -424,20 +172,14 @@ def promote_candidate(args):
     if main != args.release_sha:
         if heads.get("refs/heads/release-candidate") != args.release_sha:
             raise Superseded("release-candidate changed before promotion")
-        token = os.environ["GITHUB_TOKEN"]
-        auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        run_git(args.root, "push", args.remote, f"{args.release_sha}:{main_ref}", check=False,
-                extra_config=(f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth}",))
-        promoted = run_git(args.root, "ls-remote", args.remote, main_ref).stdout.split()
+        push(args.root, args.remote, f"{args.release_sha}:{main_ref}", os.environ["GITHUB_TOKEN"])
+        promoted = git(args.root, "ls-remote", args.remote, main_ref).stdout.split()
         if promoted != [args.release_sha, main_ref]:
             raise PublicationError("could not confirm promotion of the qualified commit to main")
     return expected
 
 
 def deliver(args):
-    publication_inputs_are_valid(args.release_sha, args.base_sha, args.release_tag, args.release_run_id)
-    if resolve_commit(args.root, "HEAD") != args.release_sha or run_git(args.root, "status", "--porcelain").stdout.strip():
-        raise PublicationError("delivery requires the clean triggering CI commit")
     api = github_release.Releases()
     refs = read_release_refs(args.root, args.remote, args.release_tag, args.release_run_id)
     identity = dict(repository=api.repository, sha=args.release_sha, run=args.release_run_id,
@@ -445,10 +187,7 @@ def deliver(args):
 
     def require_current():
         current = read_release_refs(args.root, args.remote, args.release_tag, args.release_run_id, refresh=False)
-        if current.tag_commit != args.release_sha or not current.marker_matches or current.tag_object != refs.tag_object:
-            raise PublicationError(f"run-owned reservation changed for {args.release_tag}")
-        if current.main != args.release_sha or current.latest_tag != args.release_tag:
-            raise Superseded(f"{args.release_tag} was superseded")
+        require_reservation(current, args.release_sha, args.release_tag, refs.tag_object)
 
     require_current()
     if args.delivery == "complete":
@@ -483,24 +222,14 @@ def deliver(args):
 def main() -> int:
     args = parse_args()
     try:
+        check_checkout(args)
         if args.delivery:
             deliver(args)
-            return 0
-        expected = promote_candidate(args)
-        result = publish_release(
-            args.root,
-            release_sha=args.release_sha,
-            base_sha=args.base_sha,
-            release_tag=args.release_tag,
-            release_run_id=args.release_run_id,
-            github_token=os.environ.get("GITHUB_TOKEN", ""),
-            remote=args.remote,
-            output_path=args.github_output,
-            has_public_release=public_github_release,
-            resume_object=os.environ.get("RESUME_OBJECT", ""),
-        )
-        if result.deploy_pages:
-            write_outputs(args.github_output, {"tag_object": result.tag_object, "expected": json.dumps(expected)})
+        else:
+            expected = promote_candidate(args)
+            reservation = reserve_tag(args, os.environ.get("RESUME_OBJECT", ""))
+            write_outputs(args.github_output, {"deploy_pages": "true", "tag_object": reservation,
+                                              "expected": json.dumps(expected)})
     except Superseded as exc:
         print(f"::notice::{exc}")
     except (OSError, ValueError, KeyError, TypeError, HTTPException, RuntimeError) as exc:

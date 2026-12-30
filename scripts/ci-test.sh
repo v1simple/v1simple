@@ -32,7 +32,6 @@ case "${1-}" in
     ruff check scripts/ tools/
     run_tracked_shellcheck
     python3 scripts/check_workflow_action_pins.py
-    python3 scripts/test_check_workflow_action_pins.py
     python3 scripts/test_build_context.py
     python3 scripts/test_check_memory_headroom.py
     python3 scripts/test_build_reset.py
@@ -40,12 +39,10 @@ case "${1-}" in
     python3 scripts/test_ci_gate_contract.py
     python3 scripts/test_verify_esp32s3_framework.py
     python3 scripts/test_production_warning_contract.py
-    python3 scripts/test_check_tracked_source_state.py
     python3 scripts/test_check_public_snapshot_privacy.py
     python3 scripts/test_public_privacy_hooks.py
     python3 scripts/test_check_public_commit_metadata.py
     python3 scripts/test_prepare_release.py
-    python3 scripts/test_release_publication.py
     python3 scripts/test_release_delivery.py
     python3 scripts/test_release_artifacts.py
     python3 scripts/test_firmware_gate_receipt.py

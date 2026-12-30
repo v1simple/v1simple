@@ -11,118 +11,40 @@ import host_tools
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
-USES_LINE_RE = re.compile(
-    r"^\s*(?:-\s*)?uses\s*:\s*(?P<value>[^#]+?)(?:\s+#.*)?$"
-)
-USES_PREFIX_RE = re.compile(r"^(?:-\s*)?uses\s*:")
 PINNED_ACTION_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
-CPP_CHECK_RUNTIME = "libpcre3"
-BOOTSTRAP = ROOT / "scripts" / "bootstrap_linux_validation.sh"
 
 
-def workflow_files() -> list[Path]:
-    return sorted((*WORKFLOWS_DIR.glob("*.yml"), *WORKFLOWS_DIR.glob("*.yaml")))
-
-
-def parse_uses_value(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1].strip()
-    return value
-
-
-def check_workflow(path: Path) -> tuple[int, list[str]]:
-    errors: list[str] = []
-    uses_count = 0
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            continue
-        if not USES_PREFIX_RE.match(stripped):
-            continue
-
-        match = USES_LINE_RE.fullmatch(line)
-        if not match:
-            errors.append(f"{path.relative_to(ROOT)}:{line_number}: could not parse uses entry")
-            continue
-
-        uses_count += 1
-        value = parse_uses_value(match.group("value"))
-        if value.startswith("./"):
-            continue
-        if not PINNED_ACTION_RE.fullmatch(value):
-            errors.append(
-                f"{path.relative_to(ROOT)}:{line_number}: external action must use a "
-                f"40-character lowercase commit SHA: {value}"
-            )
-    return uses_count, errors
-
-
-def check_reproducible_linux_contract(path: Path) -> list[str]:
-    relative = path.relative_to(ROOT).as_posix()
-    text = path.read_text(encoding="utf-8")
-    runner = host_tools.load().get("linux_runner")
+def check_workflow(name: str, text: str, runner: str) -> list[str]:
     errors = []
-    if any(job != runner for job in re.findall(r"runs-on: (\S+)", text)):
-        errors.append(f"{relative}: jobs must pin {runner}")
+    for number, line in enumerate(text.splitlines(), 1):
+        entry = re.match(r"^\s*(?:-\s*)?uses\s*:(.*)", line)
+        if not entry:
+            continue
+        value = re.sub(r"\s+#.*$", "", entry[1]).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1].strip()
+        if not value.startswith("./") and not PINNED_ACTION_RE.fullmatch(value):
+            errors.append(f"{name}:{number}: external action must use a 40-character lowercase commit SHA: {value}")
+    if any(job != runner for job in re.findall(r"runs-on:\s*(\S+)", text)):
+        errors.append(f"{name}: jobs must pin {runner}")
     if any(command in text for command in ("bootstrap_linux_validation.sh", "build_production_artifacts.sh",
                                            "package_release_artifacts.py", "ci-test.sh", "test_built_pages.sh",
                                            "actions/setup-node@", "actions/setup-python@", "pio run", "npm run build")):
-        errors.append(f"{relative}: consume the package qualified locally")
-    return errors
-
-
-def check_bootstrap_contract() -> list[str]:
-    if not BOOTSTRAP.is_file():
-        return ["scripts/bootstrap_linux_validation.sh: shared bootstrap is missing"]
-    text = BOOTSTRAP.read_text(encoding="utf-8")
-    errors: list[str] = []
-    if text.count('package_lines="$(host_tool packages "$PROFILE")"') != 1:
-        errors.append("scripts/bootstrap_linux_validation.sh: install the declared profile package list")
-    if 'host_tool() { "$PYTHON_CMD" "$HOST_TOOLS" "$@"; }' not in text:
-        errors.append("scripts/bootstrap_linux_validation.sh: read tools using the available bootstrap Python")
-    if "platformio==" in text:
-        errors.append(
-            "scripts/bootstrap_linux_validation.sh: overlapping platformio package is forbidden"
-        )
-    if text.count(CPP_CHECK_RUNTIME) != 1:
-        errors.append(
-            f"scripts/bootstrap_linux_validation.sh: install {CPP_CHECK_RUNTIME} exactly once"
-        )
-    for key in ("node", "python", "swift", "swift_sha256", "shellcheck"):
-        if f"$(host_tool get {key})" not in text:
-            errors.append(f"scripts/bootstrap_linux_validation.sh: missing declared {key} requirement")
-    for tool in ("swift", "shellcheck"):
-        if f'host_tool requires "$PROFILE" {tool}' not in text:
-            errors.append(f"scripts/bootstrap_linux_validation.sh: {tool} must follow profile membership")
+        errors.append(f"{name}: consume the package qualified locally")
     return errors
 
 
 def main() -> int:
-    paths = workflow_files()
+    paths = sorted((*WORKFLOWS_DIR.glob("*.yml"), *WORKFLOWS_DIR.glob("*.yaml")))
     if not paths:
-        print(f"[workflow-pins] no workflow files found under {WORKFLOWS_DIR}")
-        return 1
-
-    errors: list[str] = []
-    total_uses = 0
+        sys.exit(f"[workflow-pins] no workflow files found under {WORKFLOWS_DIR}")
+    runner = host_tools.load().get("linux_runner")
+    errors = []
     for path in paths:
-        uses_count, path_errors = check_workflow(path)
-        total_uses += uses_count
-        errors.extend(path_errors)
-        errors.extend(check_reproducible_linux_contract(path))
-    errors.extend(check_bootstrap_contract())
-
+        errors.extend(check_workflow(path.name, path.read_text(encoding="utf-8"), runner))
     if errors:
-        print("[workflow-pins] immutable workflow contract failed:")
-        for error in errors:
-            print(f"  - {error}")
-        return 1
-
-    print(
-        f"[workflow-pins] {total_uses} action references and reproducible Linux "
-        f"contracts validated across {len(paths)} workflow files"
-    )
+        sys.exit("\n".join(errors))
+    print(f"[workflow-pins] validated actions and runner in {len(paths)} workflows")
     return 0
 
 

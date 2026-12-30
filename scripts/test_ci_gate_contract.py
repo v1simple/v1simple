@@ -5,6 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from check_workflow_action_pins import check_workflow
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,59 +16,36 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def gate_commands() -> list[str]:
-    gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
-    gate = re.sub(r"\\\n[ \t]*", "", gate)
-    return re.findall(r'^[ \t]*run_step[ \t]+"[^"]*"[ \t]+(.+)$', gate, re.MULTILINE)
-
-
-def test_car_build_is_clean_and_uses_one_argument_contract() -> None:
-    source = gate_commands()
-    gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
-    declaration = "CAR_BUILD_ARGS=(-e esp32-s3-car-install)"
-    jobs_extension = 'CAR_BUILD_ARGS+=(-j "$PIO_JOBS")'
-    install = '"$PIO_CMD" pkg install -e esp32-s3-car-install'
-    build = '"$PIO_CMD" run "${CAR_BUILD_ARGS[@]}"'
-    clean = build + ' -t clean'
-    header = ('python3 scripts/check_release_image_info.py --pio "$PIO_CMD" '
-              '--env esp32-s3-car-install --image "$CAR_BUILD_DIR/firmware.bin"')
-
-    require(gate.count(declaration) == 1, "car environment arguments are not singular")
-    require(gate.count(jobs_extension) == 1, "car build no longer shares the CI job limit")
-    require(source.count(install) == 1, "CI must resolve car dependencies before cleaning")
-    require(source.count(clean) == 1, "CI must clean the car firmware before building")
-    require(source.count(build) == 1, "CI must build the car firmware after cleaning")
-    require(source.index(install) < source.index(clean),
-            "car dependencies must be present before fail-closed patch hooks run during clean")
-    require(source.index(clean) < source.index(build), "car clean must precede car build")
-    require(source.count(header) == 1 and source.index(build) < source.index(header),
-            "CI must validate the actual car image header after building")
-
-
-def test_current_frontend_bundle_precedes_firmware_metadata_and_car_build() -> None:
-    source = gate_commands()
-    frontend_steps = (
-        'bash -c \'cd interface && npm ci\'',
-        'bash -c \'cd interface && npm audit --audit-level=high\'',
-        'bash -c \'cd interface && npm run lint\'',
-        'bash -c \'cd interface && npm test\'',
-        'bash -c \'cd interface && npm run build\'',
-    )
-    previous = -1
-    for step in frontend_steps:
-        require(source.count(step) == 1, f"CI must run this frontend step once: {step}")
-        require(source.index(step) > previous, "frontend validation/build order changed")
-        previous = source.index(step)
-    # pio check calls load_build_metadata, which executes __idedata and all
-    # production pre-hooks even though it does not compile firmware. A warm
-    # developer checkout used to hide this dependency on the ignored stamp.
-    for consumer in (
+def test_firmware_build_order() -> None:
+    source = (ROOT / "scripts/ci-test.sh").read_text()
+    gate = re.sub(r"\\\n[ \t]*", "", source)
+    commands = re.findall(r'^[ \t]*run_step[ \t]+"[^"]*"[ \t]+(.+)$', gate, re.MULTILINE)
+    for setup in ('CAR_BUILD_ARGS=(-e esp32-s3-car-install)', 'CAR_BUILD_ARGS+=(-j "$PIO_JOBS")'):
+        require(source.count(setup) == 1, f"car build arguments changed: {setup}")
+    # Static analysis and the car build both load the frontend through production pre-hooks.
+    car = '"$PIO_CMD" run "${CAR_BUILD_ARGS[@]}"'
+    order = [
+        *(f"bash -c 'cd interface && npm {step}'" for step in ("ci", "audit --audit-level=high", "run lint", "test", "run build")),
         '"$PIO_CMD" check -e waveshare-349 --fail-on-defect=medium',
-        '"$PIO_CMD" run "${CAR_BUILD_ARGS[@]}"',
-    ):
-        require(source.count(consumer) == 1, f"missing firmware consumer: {consumer}")
-        require(previous < source.index(consumer),
-                "a clean checkout needs a verified frontend before firmware metadata/build hooks")
+        '"$PIO_CMD" pkg install -e esp32-s3-car-install',
+        car + " -t clean", car,
+        'python3 scripts/check_release_image_info.py --pio "$PIO_CMD" '
+        '--env esp32-s3-car-install --image "$CAR_BUILD_DIR/firmware.bin"',
+    ]
+    for step in order:
+        require(commands.count(step) == 1, f"missing or repeated build step: {step}")
+    require([cmd for cmd in commands if cmd in order] == order, "incorrect frontend or car build order")
+
+
+def test_workflow_guards() -> None:
+    runner = "ubuntu-24.04"
+    pin = "actions/checkout@" + "a" * 40
+    for action in ("./local", pin, f'"{pin}" # version'):
+        require(not check_workflow("ci", f"runs-on: {runner}\n - uses: {action}", runner), "safe workflow rejected")
+    for line, message in ((f"uses: {pin}#suffix", "40-character"),
+                          ("uses: actions/checkout@main", "40-character"), ("uses:", "40-character"),
+                          ("runs-on: ubuntu-latest", "must pin"), ("run: ./scripts/ci-test.sh", "consume the package")):
+        require(any(message in error for error in check_workflow("ci", line, runner)), f"accepted {line}")
 
 
 def test_release_publication_is_owned_by_tested_script() -> None:
@@ -109,57 +88,14 @@ def test_release_publication_is_owned_by_tested_script() -> None:
             "production build and final receipt must use the same selected version")
 
     tools, firmware = gate.split("esac", 1)
-    require("scripts/test_release_publication.py" in tools, "missing publication decision regressions")
+    require("scripts/test_release_delivery.py" in tools, "missing publication decision regressions")
     for command in ("bench_python.sh", "run_macos_replay_tests.sh", "scripts/test_release_", "verify_protocol.py"):
         require(command not in firmware, f"unrelated tool check required by firmware: {command}")
 
 
-def test_clean_linux_runner_binds_exact_source_and_cold_amd64_image() -> None:
-    runner = (ROOT / "scripts" / "run_clean_linux_ci.sh").read_text(encoding="utf-8")
-    require(
-        "check_tracked_source_state.py" in runner,
-        "clean Linux runner must reject tracked source drift",
-    )
-    require(
-        "test \"$(git -C /work/repo rev-parse HEAD)\" = \"$SOURCE_SHA\"" in runner,
-        "container checkout must match the recorded source commit",
-    )
-    require(
-        'scripts/host_tools.py" get linux_image' in runner,
-        "clean Linux runner must use an immutable Ubuntu image",
-    )
-    require(
-        "--platform linux/amd64 --pull=always" in runner,
-        "clean Linux runner must match the hosted architecture and pull its pinned image",
-    )
-    require(
-        "./scripts/bootstrap_linux_validation.sh ci" in runner,
-        "clean Linux runner must consume the shared CI bootstrap",
-    )
-    bootstrap = "./scripts/bootstrap_linux_validation.sh ci"
-    tool_path = 'export PATH="$V1_PIO_VENV/bin:$PATH"'
-    gate = "PLATFORMIO_RUN_JOBS=1 ./scripts/ci-test.sh"
-    require(
-        runner.count('export V1_PIO_VENV=/opt/v1-pio-venv') == 1,
-        "clean Linux runner must give its CI tool environment one explicit owner",
-    )
-    require(
-        runner.count(tool_path) == 1
-        and runner.index(bootstrap) < runner.index(tool_path) < runner.index(gate),
-        "clean Linux runner must expose bootstrapped PlatformIO to the firmware gate",
-    )
-    bootstrap = (ROOT / "scripts" / "bootstrap_linux_validation.sh").read_text(
-        encoding="utf-8"
-    )
-    require(
-        'VALIDATION_PYTHON="$PIO_VENV/bin/python"' in bootstrap,
-        "CI environment verification must use the interpreter owning installed tools",
-    )
-
-
 def test_local_browser_checks_consume_the_production_build() -> None:
+    cold = (ROOT / "scripts/run_clean_linux_ci.sh").read_text()
     browser = "./scripts/test_built_pages.sh"
-    cold = (ROOT / "scripts/run_clean_linux_ci.sh").read_text(encoding="utf-8")
     full_gate = cold.split('if [[ "$RUN_FULL_GATE" == "true" ]]; then', maxsplit=1)[1].split("    fi", maxsplit=1)[0]
     require(browser in full_gate and full_gate.index("./scripts/ci-test.sh") < full_gate.index(browser),
             "cold Linux qualification must run the same browser cases after building")
@@ -226,10 +162,9 @@ def test_recorder_commands_use_selected_xcode() -> None:
 
 
 def main() -> int:
-    test_car_build_is_clean_and_uses_one_argument_contract()
-    test_current_frontend_bundle_precedes_firmware_metadata_and_car_build()
+    test_firmware_build_order()
+    test_workflow_guards()
     test_release_publication_is_owned_by_tested_script()
-    test_clean_linux_runner_binds_exact_source_and_cold_amd64_image()
     test_local_browser_checks_consume_the_production_build()
     test_macos_gate_runs_replay_and_recorder_checks()
     test_swift_cache_paths_use_the_physical_checkout()

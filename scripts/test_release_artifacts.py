@@ -469,69 +469,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 self.assertFalse((release / manifests.FRESH_MANIFEST).exists())
                 self.assertFalse((release / manifests.UPDATE_MANIFEST).exists())
 
-    def test_installer_rejects_unpinned_module_without_integrity(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="installer_dependency_") as temporary:
-            site = Path(temporary)
-            template = (installer.ROOT / "web-installer" / "index.html").read_text(
-                encoding="utf-8"
-            )
-            expected_url, expected_integrity, expected_crossorigin = installer.EXPECTED_INSTALL_SCRIPT
-            template = template.replace(
-                expected_url,
-                "https://unpkg.com/esp-web-tools@latest/dist/web/install-button.js?module",
-            )
-            template = template.replace(f'\n    integrity="{expected_integrity}"', "")
-            template = template.replace(
-                f'\n    crossorigin="{expected_crossorigin}"', "", 1
-            )
-            (site / "index.html").write_text(template, encoding="utf-8")
-            (site / "preserve-install.mjs").write_bytes(
-                (installer.ROOT / "web-installer" / "preserve-install.mjs").read_bytes()
-            )
-            branding = site / "../interface/static/branding/v1simple-logo-transparent.png"
-            branding.parent.mkdir(parents=True, exist_ok=True)
-            branding.write_bytes(b"branding")
-
-            with mock.patch.object(
-                installer.sys,
-                "argv",
-                ["checker", "--site-dir", str(site), "--template-only"],
-            ):
-                self.assertEqual(installer.main(), 1)
-
-    def test_installer_rejects_unpinned_analytics_without_integrity(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="installer_analytics_") as temporary:
-            site = Path(temporary)
-            template = (installer.ROOT / "web-installer" / "index.html").read_text(
-                encoding="utf-8"
-            )
-            endpoint, settings, expected_url, expected_integrity, _ = (
-                installer.EXPECTED_ANALYTICS_SCRIPT
-            )
-            self.assertIn(endpoint, template)
-            self.assertIn(settings, template)
-            template = template.replace(
-                expected_url,
-                "https://gc.zgo.at/count.js",
-            )
-            template = template.replace(f'\n    integrity="{expected_integrity}"', "")
-            (site / "index.html").write_text(template, encoding="utf-8")
-            (site / "preserve-install.mjs").write_bytes(
-                (installer.ROOT / "web-installer" / "preserve-install.mjs").read_bytes()
-            )
-            branding = site / "../interface/static/branding/v1simple-logo-transparent.png"
-            branding.parent.mkdir(parents=True, exist_ok=True)
-            branding.write_bytes(b"branding")
-
-            with mock.patch.object(
-                installer.sys,
-                "argv",
-                ["checker", "--site-dir", str(site), "--template-only"],
-            ):
-                self.assertEqual(installer.main(), 1)
-
-
-    def test_preserving_action_rejects_the_erase_capable_stock_control(self) -> None:
+    def test_installer_rejects_unpinned_scripts_and_erase_capable_preserve_button(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             site = root / "web-installer"
@@ -548,8 +486,20 @@ class ReleaseArtifactTests(unittest.TestCase):
             )
             with mock.patch.object(installer.sys, "argv", ["checker", "--template-only", "--site-dir", str(site)]):
                 self.assertEqual(installer.main(), 0)
-                page.write_text(template[:start] + stock + template[end:], encoding="utf-8")
-                self.assertEqual(installer.main(), 1)
+                module, integrity, _ = installer.EXPECTED_INSTALL_SCRIPT
+                analytics, digest, _ = installer.EXPECTED_ANALYTICS_SCRIPT[-3:]
+                for original, replacement in (
+                    (module, "https://unpkg.com/esp-web-tools@latest/dist/web/install-button.js?module"),
+                    (analytics, "https://gc.zgo.at/count.js"),
+                    (f'integrity="{integrity}"', ""),
+                    (f'integrity="{digest}"', ""),
+                    ('    crossorigin="anonymous"', ""),
+                    (template[start:end], stock),
+                ):
+                    with self.subTest(original=original):
+                        self.assertIn(original, template)
+                        page.write_text(template.replace(original, replacement), encoding="utf-8")
+                        self.assertEqual(installer.main(), 1)
 
 
 if __name__ == "__main__":

@@ -1,22 +1,42 @@
 # V1Simple Engineering
 
-Keep V1Simple simple, in code and docs.
+**Keep V1Simple simple, in code and docs.**
 
-- This public repository is the complete source of engineering context.
-- Process for the sake of process is NOT accepted. Every plan, artifact,
-  abstraction, check, or report must directly deliver a requested product
-  outcome or prove a necessary safety property; otherwise stop before building it.
-- Run `./scripts/check_local_privacy_setup.py` at the start of every task and
-  again before any commit or handoff. Stop if it fails; do not bypass, weaken,
-  or treat `./scripts/ci-test.sh` as a substitute for this machine-local check.
-- Ground claims first in the owning code, tests, and build output; use recorded bench and camera observations for physical and visual behavior. Mark unknowns; documentation does not override behavior.
-- For USB profiles, V1 reply timing, ALP session identity, or camera field reading, start with the relevant [behavior trace](docs/behavior/README.md); it maps owners, regression tests, and proof limits.
-- Keep private context, paths, data, and excerpts out of public files, logs, commits, and artifacts.
-- Make the smallest coherent change and inspect the final diff for unrelated work or privacy leaks.
-- Work on local `main` unless asked otherwise. Do not push.
-- Never use `--no-verify` for a real commit or push, change the tracked hook
-  path, or override the verified `origin` destination.
-- Run targeted local checks while working. A push to `release-candidate`
-  runs the full gate on GitHub before promotion to `main`. Run the full local
-  gate before pushing directly to `main`. Release workflow changes also require
-  production-build and package checks.
+Simplicity, functionality and reliability are equally important.
+
+**Process for the sake of process is FORBIDDEN.**
+
+## Engineering
+
+- Respect Valentine’s Law as the foundation. Follow [V1Simple’s product philosophy](docs/VALENTINE_PHILOSOPHY.md), including its documented exceptions.
+- Understand the problem before changing anything.
+- Choose the simplest reliable solution. Remove unnecessary complexity.
+- Give each decision one owner.
+- Fix causes before adding workarounds.
+- Preserve supported functionality, compatibility and proven protections.
+- Leave the code and documentation easier to understand and maintain.
+
+## Verification
+
+- Every test must answer a question. Reuse valid evidence.
+- Repeat testing only when relevant conditions change, evidence is invalid or results conflict.
+- Test observable behavior. Preserve checks that detect distinct failures.
+- Distinguish product failures from test and equipment failures.
+- Ground conclusions in source, tests, build output and physical evidence. Identify unknowns.
+- Use [behavior traces](docs/behavior/README.md) to locate implementation, tests and verification limits.
+
+## Repository safeguards
+
+- Run `./scripts/check_local_privacy_setup.py` before starting and before handoff or commit. Stop on failure. Never bypass it or substitute CI.
+- Keep private information out of public files, logs, commits and artifacts.
+- Make the smallest coherent change and inspect the final diff.
+- Work on local `main` unless instructed otherwise. Do not push.
+- Never bypass hooks, change the tracked hook path or override the verified `origin`.
+
+## Releases
+
+- Run targeted checks while working.
+- GitHub runs the full gate on `release-candidate` before promotion to `main`.
+- Run the full local gate before pushing directly to `main`.
+- Verify production builds and packages when changing release workflows.
+- Build once, qualify once, deliver the same verified package.

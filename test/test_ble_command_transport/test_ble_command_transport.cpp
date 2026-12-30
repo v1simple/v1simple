@@ -908,6 +908,70 @@ void test_knob_before_drop_ack_keeps_connection_without_another_write() {
     TEST_ASSERT_EQUAL_UINT32(1,f.transport.command.writeValueCalls());
 }
 
+void test_speed_loss_collects_completed_drop_before_reading_saved_pair() {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    f.volume(6, 2, 10000);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    // Speed can disappear before the next scheduled poll of the completed write.
+    auto lost = [&](uint32_t now) {
+        mockMillis = now;
+        client.serviceCommandWrite();
+        f.speed.update(0, false, now);
+        f.quiet.processSpeedVolume(now, f.speed, &f.fade);
+    };
+    f.allVolume(0, 2, 6, 2, 10030);
+    lost(10030);
+    TEST_ASSERT_TRUE(client.isConnected());
+    f.finishWorker(10031);
+    assertVolumeRead(wire, 2);
+    lost(10040);
+    f.allVolume(0, 2, 6, 2, 10100);
+    lost(10100);
+    f.finishWorker(10101);
+    assertTemporaryVolume(wire, 3, 6, 2);
+    f.volume(6, 2, 10140);
+    lost(10180);
+    lost(10300);
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
+    assertTemporaryVolume(wire, 3, 6, 2);
+}
+
+void test_drop_echo_before_ack_protects_driver_choice_on_low_speed_return() {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    f.volume(6, 2, 9990);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    auto lost = [&](uint32_t now) {
+        mockMillis = now;
+        client.serviceCommandWrite();
+        f.speed.update(0, false, now);
+        f.quiet.processSpeedVolume(now, f.speed, &f.fade);
+    };
+    // The detector confirms zero before the loop collects the write.
+    f.allVolume(0, 2, 6, 2, 10020);
+    f.tick(10020, 20);
+    lost(10030);
+    f.finishWorker(10031);
+    assertVolumeRead(wire, 2);
+    lost(10040);
+    // The driver changes both levels before the saved pair comes back.
+    f.volume(4, 1, 10150);
+    lost(10150);
+    TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+    f.tick(12000, 20);
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::SpeedVolume));
+    assertVolumeRead(wire, 2);
+}
+
 void test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write() {
     SpeedTransport f;
     auto& client = f.transport.client;
@@ -957,6 +1021,59 @@ void test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write() {
     TEST_ASSERT_TRUE(client.isConnected());
 }
 
+static void checkVolumeReplyAcrossRetry(bool worker, bool split) {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    wire.setCanWrite(worker);
+    wire.setCanWriteNoResponse(!worker);
+    BleQueueModule queue;
+    TEST_ASSERT_TRUE(queue.begin(&client, &f.parser, nullptr, nullptr));
+    queue.openSession(1);
+    f.volume(6, 2, 9500);
+    f.tick(10000, 10);
+    if (worker) f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    f.allVolume(0, 2, 6, 2, 10060);
+    f.tick(10075, 10);
+    f.tick(12000, 60);
+    if (worker) f.finishWorker(12001);
+    f.tick(12010, 60);
+    assertVolumeRead(wire, 2);
+
+    // A reply starts after the first read but completes or drains after the retry.
+    const auto reply = allVolumeReply(0, 2, 6, 2);
+    const auto count = split ? 6u : reply.size();
+    const uint32_t retry = worker ? 12510 : 12500;
+    mockMillis = retry - 1;
+    const auto first = client.noteV1NotificationIngress();
+    TEST_ASSERT_TRUE(queue.tryOnNotify(reply.data(), count, 0xB2CE, 1, retry - 1, first));
+    if (split) queue.process();
+    f.tick(retry, 60);
+    if (worker) f.finishWorker(retry + 1);
+    assertVolumeRead(wire, 3);
+    if (split) {
+        TEST_ASSERT_TRUE(queue.tryOnNotify(reply.data() + count, reply.size() - count, 0xB2CE, 1,
+                                          retry + 5, client.noteV1NotificationIngress()));
+    }
+    mockMillis = retry + 10;
+    queue.process();
+    TEST_ASSERT_EQUAL_UINT32(first, f.parser.allVolumeObservation().ingressSequence);
+    queue.end();
+    f.tick(retry + 10, 60);
+    if (worker && g_mock_task_create_state.lastTaskFunction) f.finishWorker(retry + 11);
+    TEST_ASSERT_TRUE(client.isConnected());
+    assertTemporaryVolume(wire, 4, 6, 2);
+}
+
+void test_queued_volume_reply_survives_an_immediate_read_retry() {
+    checkVolumeReplyAcrossRetry(false, false);
+}
+
+void test_split_volume_reply_survives_a_worker_read_retry() {
+    checkVolumeReplyAcrossRetry(true, true);
+}
+
 static void beginImmediateSpeedRestore(SpeedTransport& f) {
     f.transport.command.setCanWrite(false);
     f.transport.command.setCanWriteNoResponse(true);
@@ -968,6 +1085,60 @@ static void beginImmediateSpeedRestore(SpeedTransport& f) {
     f.releaseSpeed(12000, 34, 4, 0, 1);
     assertTemporaryVolume(f.transport.command, 3, 4, 0);
     TEST_ASSERT_FALSE(f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
+}
+
+static void checkVolumeChoiceDuringRestore(bool split) {
+    SpeedTransport f;
+    auto& client = f.transport.client;
+    auto& command = f.transport.command;
+    command.setCanWrite(false);
+    command.setCanWriteNoResponse(true);
+    BleQueueModule queue;
+    TEST_ASSERT_TRUE(queue.begin(&client, &f.parser, nullptr, nullptr));
+    queue.openSession(1);
+    f.volume(6, 2, 9500);
+    f.tick(10000, 10);
+    assertTemporaryVolume(command, 1, 0, 2);
+    f.allVolume(0, 2, 6, 2, 10060);
+    f.tick(10060, 10);
+    f.tick(12000, 60);
+    assertVolumeRead(command, 2);
+
+    auto send = [&](const std::vector<uint8_t>& bytes, uint16_t channel) {
+        TEST_ASSERT_TRUE(queue.tryOnNotify(bytes.data(), bytes.size(), channel, 1, 12025,
+                                          client.noteV1NotificationIngress()));
+    };
+    auto reply = allVolumeReply(0, 2, 6, 2);
+    std::vector<uint8_t> choice{0xAA, 0xD6, 0xEA, 0x38, 3, 3, 1, 0, 0xAB};
+    for (size_t i = 0; i < choice.size() - 2; ++i) choice[7] += choice[i];
+    if (split) {
+        // The older reply completes after the driver's 3/1 pair arrives.
+        std::vector<uint8_t> first{0x12}, last{0x22};
+        first.insert(first.end(), reply.begin(), reply.begin() + 5);
+        last.insert(last.end(), reply.begin() + 5, reply.end());
+        send(first, 0xB4E0);
+        send(choice, 0xB2CE);
+        send(last, 0xB4E0);
+    } else {
+        // Two ordered packets in one 20-byte notification share an ingress.
+        reply.insert(reply.end(), choice.begin(), choice.end());
+        send(reply, 0xB2CE);
+    }
+    queue.process();
+    f.tick(12025, 60);
+    f.tick(12525, 60);
+    assertVolumeRead(command, 2);
+    TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+    TEST_ASSERT_EQUAL_UINT8(3, f.parser.getDisplayState().mainVolume);
+    TEST_ASSERT_EQUAL_UINT8(1, f.parser.getDisplayState().muteVolume);
+}
+
+void test_volume_choice_between_indexed_reply_chunks_wins() {
+    checkVolumeChoiceDuringRestore(true);
+}
+
+void test_volume_choice_after_reply_in_one_notification_wins() {
+    checkVolumeChoiceDuringRestore(false);
 }
 
 void test_immediate_zero_waits_for_feedback_but_retries_loss() {
@@ -1194,6 +1365,48 @@ void assertOverlappingEcho(RetryState state) {
 void test_target_echo_with_pending_identical_retry_keeps_connection() { assertOverlappingEcho(RetryState::Pending); }
 void test_target_echo_with_running_identical_retry_keeps_connection() { assertOverlappingEcho(RetryState::Running); }
 void test_target_echo_with_completed_identical_retry_keeps_connection() { assertOverlappingEcho(RetryState::Completed); }
+void test_second_volume_reply_distinguishes_saved_zero_from_a_temporary_reduction() {
+    for (bool ack : {false, true}) {
+        for (bool savedZero : {false, true}) {
+            setUp();
+            SpeedTransport f;
+            auto& wire = f.transport.command;
+            wire.setCanWrite(ack);
+            wire.setCanWriteNoResponse(!ack);
+            f.volume(6, 2, 10000);
+            f.tick(10000, 10);
+            if (ack) f.finishWorker(10001);
+            assertTemporaryVolume(wire, 1, 0, 2);
+            f.allVolume(0, 2, 6, 2, 10055);
+            f.tick(10100, 10);
+            f.tick(12000, 60);
+            if (ack) f.finishWorker(12001);
+            f.tick(12010, 60);
+            assertVolumeRead(wire, 2);
+            f.tick(12510, 60);
+            if (ack) f.finishWorker(12511);
+            f.tick(12520, 60);
+            assertVolumeRead(wire, 3);
+
+            // Both requests can receive replies. The current pair stays at the
+            // reduced level, but the second reply can report a new saved choice.
+            f.allVolume(0, 2, 6, 2, 12530);
+            f.tick(12530, 60);
+            if (ack) f.finishWorker(12531);
+            assertTemporaryVolume(wire, 4, 6, 2);
+            f.allVolume(0, 2, savedZero ? 0 : 6, 2, 12560);
+            f.tick(12560, 60);
+            f.tick(12605, 60);
+            f.tick(12680, 60);
+            if (ack && !savedZero) f.finishWorker(12681);
+            TEST_ASSERT_TRUE(f.transport.client.isConnected());
+            TEST_ASSERT_EQUAL_UINT(savedZero ? 4 : 5, wire.writeValueCalls());
+            TEST_ASSERT_EQUAL(savedZero, f.quiet.canApplyAutoPushVolumeExactly());
+            TEST_ASSERT_EQUAL(ack && !savedZero, f.transport.client.commandInFlight(V1CommandOwner::SpeedVolume));
+        }
+    }
+}
+
 void test_new_manual_pair_still_cancels_pending_restore_retry() {
     SpeedTransport f;
     f.initialRestore();
@@ -1325,6 +1538,38 @@ struct QuietPolicyTransport : SpeedTransport {
         TEST_ASSERT_EQUAL(SendResult::SENT, transport.client.requestAllVolumeResult());
     }
 };
+
+void test_late_drop_confirmation_during_read_protects_driver_choice() {
+    QuietPolicyTransport f;
+    auto& client = f.transport.client;
+    auto& wire = f.transport.command;
+    f.volume(6, 2, 9990);
+    f.tick(10000, 20);
+    f.finishWorker(10001);
+    assertTemporaryVolume(wire, 1, 0, 2);
+    auto lost = [&](uint32_t now) {
+        mockMillis = now;
+        client.serviceCommandWrite();
+        f.speed.update(0, false, now);
+        f.quiet.processSpeedVolume(now, f.speed, &f.fade);
+    };
+    lost(10030);
+    f.finishWorker(10031);
+    assertVolumeRead(wire, 2);
+    lost(10040);
+    // The panel confirms the reduction after the read has started.
+    f.packet(0x31, {6, 6, 4, 0x22, 0x22, 12, 4, 2}, 10090);
+    lost(10090);
+    assertVolumeRead(wire, 2);
+    // A different saved and current level now supersedes that reduction.
+    f.volume(4, 1, 10150);
+    lost(10150);
+    TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+    f.tick(12000, 20);
+    TEST_ASSERT_TRUE(client.isConnected());
+    TEST_ASSERT_FALSE(client.commandInFlight(V1CommandOwner::SpeedVolume));
+    assertVolumeRead(wire, 2);
+}
 
 // The reduction can reach the detector before its result or volume echo
 // reaches the owner. Changing intent must not close the detector session.
@@ -1519,6 +1764,153 @@ std::vector<uint8_t> lossFrame(uint8_t id, std::initializer_list<uint8_t> payloa
     bytes.push_back(0xAB);
     return bytes;
 }
+static void adjustmentPanel(SpeedTransport& f, uint8_t glyph, uint8_t level, uint32_t at) {
+    auto& client = f.transport.client;
+    if (!f.parser.getDisplayState().hasV1Version) {
+        uint8_t version[] = {0xAA, 0xD6, 0xEA, 2, 8, 'V', '4', '.', '1', '0', '3', '9', 0xF9, 0xAB};
+        TEST_ASSERT_TRUE(f.parser.parse(version, sizeof(version), at, client.noteV1NotificationIngress()));
+    }
+    auto p = lossFrame(PACKET_ID_DISPLAY_DATA,
+                       {glyph, glyph, 0, 0, 0, static_cast<uint8_t>(glyph == 0x18 ? 0x0C : 0x8C),
+                        0xC8, static_cast<uint8_t>(level << 4)});
+    TEST_ASSERT_TRUE(f.parser.parse(p.data(), p.size(), at, client.noteV1NotificationIngress()));
+    client.noteProcessedV1Input(client.latestV1NotificationIngressSequence());
+}
+
+void test_speed_release_rechecks_saved_volume_when_button_overlaps_read() {
+    for (unsigned timing = 0; timing < 4; ++timing) {
+        const bool savedZero = timing & 1;
+        setUp();
+        SpeedTransport f;
+        auto& wire = f.transport.command;
+        wire.setCanWrite(false);
+        wire.setCanWriteNoResponse(true);
+        f.volume(1, 0, 9500);
+        f.tick(10000, 10);
+        adjustmentPanel(f, 0x18, 0, 10100);
+        f.tick(10100, 10);
+        if (timing >= 2) adjustmentPanel(f, 0x3F, 0, 11990);
+        f.tick(12000, 60);
+        assertVolumeRead(wire, 2);
+        // A numeric zero is visible before the original read is processed.
+        // Its volume field alone looks just like the temporary reduction.
+        if (timing < 2) adjustmentPanel(f, 0x3F, 0, 12065);
+        f.allVolume(0, 0, 1, 0, 12100);
+        f.tick(12100, 60);
+        assertVolumeRead(wire, 2);
+        adjustmentPanel(f, 0x18, 0, 14200);
+        f.tick(14200, 60);
+        assertVolumeRead(wire, 3);
+        f.allVolume(0, 0, savedZero ? 0 : 1, 0, 14300);
+        f.tick(14300, 60);
+        if (savedZero) {
+            assertVolumeRead(wire, 3);
+            TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+        } else {
+            assertTemporaryVolume(wire, 4, 1, 0);
+        }
+    }
+}
+
+
+void test_button_during_speed_write_reconciles_only_confirmed_saved_zero() {
+    for (unsigned scenario = 0; scenario < 6; ++scenario) {
+        setUp();
+        SpeedTransport f;
+        beginImmediateSpeedRestore(f);
+        auto& wire = f.transport.command;
+        adjustmentPanel(f, 0x3F, 0, 12060);
+        f.tick(12060, 60);
+        adjustmentPanel(f, 0x66, 4, 12180);
+        f.tick(12180, 60);
+        f.tick(12500, 60);
+        assertVolumeRead(wire, 4);
+        // The write might have crossed a physical selection. Only undo our
+        // exact temporary pair when the detector has actually saved zero.
+        if (scenario == 0) f.allVolume(4, 0, 0, 0, 12560);
+        if (scenario == 1) f.volume(4, 0, 12560);
+        if (scenario == 2) f.volume(2, 0, 12560);
+        if (scenario == 3) {
+            f.allVolume(4, 0, 0, 0, 12560);
+            adjustmentPanel(f, 0x5B, 2, 12565);
+        }
+        if (scenario == 4) {
+            f.allVolume(4, 0, 0, 0, 12560);
+            f.transport.client.setProxyClientConnected(true);
+        }
+        if (scenario == 5) f.allVolume(4, 0, 0, 2, 12560);
+        f.tick(12570, 60);
+        if (scenario == 0) {
+            assertTemporaryVolume(wire, 5, 0, 0);
+            f.volume(0, 0, 12620);
+            f.tick(12620, 60);
+            f.tick(13000, 60);
+            assertTemporaryVolume(wire, 5, 0, 0);
+        } else {
+            assertVolumeRead(wire, 4);
+        }
+    }
+}
+
+void test_speed_restore_rechecks_a_reduced_panel_before_retrying() {
+    for (unsigned scenario = 0; scenario < 5; ++scenario) {
+        setUp();
+        SpeedTransport f;
+        beginImmediateSpeedRestore(f);
+        auto& client = f.transport.client;
+        auto& wire = f.transport.command;
+        auto panel = [&](uint8_t main, uint32_t at) {
+            auto p = lossFrame(PACKET_ID_DISPLAY_DATA,
+                               {0x18, 0x18, 0, 0, 0, 0x0C, 0xC8, static_cast<uint8_t>(main << 4)});
+            TEST_ASSERT_TRUE(f.parser.parse(p.data(), p.size(), at, client.noteV1NotificationIngress()));
+            client.noteProcessedV1Input(client.latestV1NotificationIngressSequence());
+        };
+        panel(0, 12060);
+        f.tick(12100, 34);
+        assertTemporaryVolume(wire, 3, 4, 0);
+        if (scenario == 0) {
+            // Normal delayed confirmation, followed by a driver decrease.
+            panel(4, 12180);
+            f.tick(12180, 34);
+            panel(0, 12240);
+            f.tick(12240, 34);
+            f.tick(12800, 34);
+            assertTemporaryVolume(wire, 3, 4, 0);
+            TEST_ASSERT_TRUE(f.quiet.hasDriverVolume());
+            continue;
+        }
+        if (scenario == 1) {
+            // Both updates arrive before a single policy pass.
+            panel(4, 12180);
+            panel(0, 12181);
+        }
+        f.tick(12299, 34);
+        assertTemporaryVolume(wire, 3, 4, 0);
+        f.tick(12300, 34);
+        assertVolumeRead(wire, 4);
+        if (scenario == 4) {
+            f.tick(12800, 34);
+            assertVolumeRead(wire, 5);
+            continue;
+        }
+        if (scenario == 1) f.volume(0, 0, 12360);
+        if (scenario == 2) f.volume(4, 0, 12360);
+        if (scenario == 3) f.allVolume(0, 0, 4, 0, 12360);
+        f.tick(12360, 34);
+        if (scenario == 3) {
+            // Only the still-temporary reduction permits a second write.
+            assertTemporaryVolume(wire, 5, 4, 0);
+            f.volume(4, 0, 12420);
+            f.tick(12420, 34);
+        } else {
+            assertVolumeRead(wire, 4);
+        }
+        TEST_ASSERT_EQUAL(scenario == 1, f.quiet.hasDriverVolume());
+        TEST_ASSERT_TRUE(f.quiet.canApplyAutoPushVolumeExactly());
+        TEST_ASSERT_TRUE(client.isConnected());
+    }
+}
+
 std::vector<uint8_t> lossDisplay() {
     return lossFrame(0x31, {0x06, 0x06, 1, 0x24, 0x24, 0x0C, 0x04, 0x53});
 }
@@ -2639,6 +3031,7 @@ void test_refused_scan_start_waits_for_next_retry();
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_late_drop_confirmation_during_read_protects_driver_choice);
     RUN_TEST(test_new_priority_with_completed_fade);
     RUN_TEST(test_laser_with_running_fade);
     RUN_TEST(test_clear_with_queued_fade);
@@ -2680,18 +3073,28 @@ int main() {
     RUN_TEST(test_v1_missing_key_deletion_waits_for_bond_recovery);
     RUN_TEST(test_first_restore_echo_before_ack_harvest_keeps_connection);
     RUN_TEST(test_knob_before_drop_ack_keeps_connection_without_another_write);
+    RUN_TEST(test_speed_loss_collects_completed_drop_before_reading_saved_pair);
+    RUN_TEST(test_drop_echo_before_ack_protects_driver_choice_on_low_speed_return);
     RUN_TEST(test_deferred_speed_restore_uses_only_a_reply_after_the_worker_write);
+    RUN_TEST(test_queued_volume_reply_survives_an_immediate_read_retry);
+    RUN_TEST(test_split_volume_reply_survives_a_worker_read_retry);
+    RUN_TEST(test_volume_choice_between_indexed_reply_chunks_wins);
+    RUN_TEST(test_volume_choice_after_reply_in_one_notification_wins);
     RUN_TEST(test_immediate_zero_waits_for_feedback_but_retries_loss);
     RUN_TEST(test_rejected_and_failed_zero_keep_original_retry_cadence);
     RUN_TEST(test_phone_can_take_over_during_a_volume_read_without_link_loss);
     RUN_TEST(test_reentry_collects_restore_worker_before_handling_late_panel);
     RUN_TEST(test_immediate_speed_restore_waits_for_feedback_but_retries_loss);
+    RUN_TEST(test_speed_release_rechecks_saved_volume_when_button_overlaps_read);
+    RUN_TEST(test_button_during_speed_write_reconciles_only_confirmed_saved_zero);
+    RUN_TEST(test_speed_restore_rechecks_a_reduced_panel_before_retrying);
     RUN_TEST(test_immediate_restore_rejection_and_failed_retry_keep_original_cadence);
     RUN_TEST(test_restore_echo_before_retry_keeps_connection);
     RUN_TEST(test_restore_echo_after_retry_harvest_keeps_connection);
     RUN_TEST(test_target_echo_with_pending_identical_retry_keeps_connection);
     RUN_TEST(test_target_echo_with_running_identical_retry_keeps_connection);
     RUN_TEST(test_target_echo_with_completed_identical_retry_keeps_connection);
+    RUN_TEST(test_second_volume_reply_distinguishes_saved_zero_from_a_temporary_reduction);
     RUN_TEST(test_new_manual_pair_still_cancels_pending_restore_retry);
     RUN_TEST(test_same_target_confirmation_does_not_hide_blocked_retry_timeout);
     RUN_TEST(test_fade_clear_confirmation_with_pending_retry);

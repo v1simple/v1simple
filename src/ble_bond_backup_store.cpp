@@ -182,6 +182,8 @@ bool restoreBondRecord(int type, const ble_store_value_sec& sec, bool resuming) 
         if (ble_store_iterate(type, findExistingBond, &existing) != 0) return false;
         if (existing.found) return true;
     }
+    // Only an overflow from this write can excuse its failure during a join.
+    gBondTableFull = false;
     const int result = type == BLE_STORE_OBJ_TYPE_OUR_SEC ? ble_store_write_our_sec(&sec)
                                                         : ble_store_write_peer_sec(&sec);
     if (result != 0 && gJoiningCardList && gBondTableFull) {
@@ -206,7 +208,6 @@ int restoreBleBondBackupContents(BondBackupContents& contents, bool resuming) {
     if (!storeRecoveryState(true)) return -1;
     // Restoring into an empty table is now protected by the recovery marker.
     if (gCardListDue.load(std::memory_order_acquire) && !gJoiningCardList) storeCardListDue(false);
-    gBondTableFull = false;
     for (uint32_t i = 0; i < header.ourSecCount; ++i) {
         if (!restoreBondRecord(BLE_STORE_OBJ_TYPE_OUR_SEC, contents.ourSecs[i], resuming)) return -1;
     }

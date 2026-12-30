@@ -126,8 +126,13 @@ void TapGestureModule::process(unsigned long nowMs, bool profileCycleAllowed) {
         }
 
         if (tapAge >= TAP_DEBOUNCE_MS) {
-            tapCount_++;
-            lastTapTime_ = nowMs;
+            // Report the contact even when the phone blocks profile gestures.
+            if (!hasActiveAlert && (ble_->isProxyClientConnected() || ble_->hasActiveProxyPhoneSession())) {
+                tapCount_ = 0;
+            } else {
+                tapCount_++;
+                lastTapTime_ = nowMs;
+            }
 
             Serial.printf("Tap detected: count=%d, x=%d, y=%d, hasAlert=%d\n", tapCount_, touchX, touchY, hasActiveAlert);
 

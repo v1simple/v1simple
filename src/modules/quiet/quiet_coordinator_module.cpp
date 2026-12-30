@@ -11,6 +11,14 @@
 #endif
 
 namespace {
+bool activeVolumeDigit(const PacketParser& parser, uint8_t level, uint32_t boundary) {
+    const auto& panel = parser.displayVolumeObservation();
+    const auto& display = parser.getDisplayState();
+    return panel.available && panel.main == level && (!boundary || static_cast<int32_t>(panel.ingressSequence - boundary) > 0) &&
+           display.displayActive && !display.activeBands && !display.signalBars &&
+           display.bogeyCounterChar == '0' + level && display.bogeyCounterChar2 == '0' + level;
+}
+
 V1CommandOwner commandOwnerFor(QuietOwner owner) {
     switch (owner) {
     case QuietOwner::SpeedVolume: return V1CommandOwner::SpeedVolume;
@@ -482,6 +490,7 @@ SendResult QuietCoordinatorModule::sendAutoPushVolumeResult(uint8_t main, uint8_
     desired_.volumePending = true;
     presentation_.activeVolumeOwner = desired_.volumeOwner;
     if (speedActive_ || volume_.phase == Phase::Restore || volume_.phase == Phase::Read) {
+        volume_.recheckRestore = false;
         volume_.target = {level, muted};
         if (speedActive_) volume_.reduced = volume_.target;
         volume_.phase = speedActive_ ? Phase::Lower : Phase::Restore;
@@ -533,7 +542,13 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
     const auto owner = commandOwnerFor(v.owner);
     const auto session = ble_->sessionGeneration();
     if (v.session != session) {
+        if (v.verifyRelease) {
+            driverChoice();
+            return true;
+        }
         v.session = session;
+        v.recheckRestore = false;
+        v.checkedZeroPanel = 0;
         v.ingress = 0;
         v.revision = ble_->volumeWriteRevision();
         if (v.phase == Phase::Read || v.phase == Phase::Restore) {
@@ -582,38 +597,150 @@ bool QuietCoordinatorModule::observeVolume(uint32_t now) {
     }
     if (target && v.sent && !inFlight && v.phase != Phase::Read) {
         if (v.phase == Phase::Restore) {
+            // A restore already on the radio can cross a button press. A
+            // numeric echo alone cannot tell us whether the saved pair changed.
+            if (v.owner == QuietOwner::SpeedVolume && profile_.main == NoLimit && v.reduced.main == 0 &&
+                main != 0 && activeVolumeDigit(*parser_, main, v.ingress)) {
+                v.phase = Phase::Read;
+                v.recheckRestore = true;
+                v.sent = false;
+                v.at = now;
+                v.interval = SPEED_RESTORE_RECHECK_MS;
+                v.ingress = ingress;
+                return false;
+            }
             v.phase = Phase::Watch;
             presentation_.activeVolumeOwner = QuietOwner::None;
         } else if (v.phase == Phase::Lower) v.phase = Phase::Held;
         v.ingress = ingress;
         return false;
     }
+    // A second read can confirm that the driver saved the reduced pair
+    // while restoration was pending. A panel alone cannot establish this.
+    if (v.phase == Phase::Restore && reduced && !target && profile_.main == NoLimit) {
+        const auto& all = parser_->allVolumeObservation();
+        if (all.available && static_cast<int32_t>(all.ingressSequence - v.ingress) > 0 &&
+            v.reduced.matches(all.currentMain, all.currentMuted) && v.reduced.matches(all.savedMain, all.savedMuted)) {
+            // Let delivery collect an already started write before retiring the retry.
+            if (inFlight && ble_->commandIngressBoundary(owner)) return false;
+            driverChoice();
+            return true;
+        }
+    }
     if (target || (reduced && v.phase != Phase::Watch)) return false;
     if (v.phase == Phase::Lower && main == previous.mainVolume && muted == previous.muteVolume) return false;
     if (v.phase == Phase::Lower && inFlight && ble_->commandIngressBoundary(owner)) {
         if (sendVolumeResult(v.owner, v.target.main, v.target.muted) == SendResult::IN_FLIGHT) return true;
     }
+    // A startup snapshot can arrive after the detector has echoed our zero.
+    // Yield to the apparent button press immediately. Keep only enough evidence
+    // to check for our temporary zero if it reappears at speed release.
+    const bool checkZero = v.owner == QuietOwner::SpeedVolume && v.phase == Phase::Held &&
+                           v.reduced.main == 0 && profile_.main == NoLimit && main != 0;
+    const Pair reducedPair = v.reduced;
     driverChoice();
+    if (checkZero) {
+        v.verifyRelease = true;
+        v.reduced = reducedPair;
+        v.session = session;
+        v.revision = ble_->volumeWriteRevision();
+    }
     return true;
 }
 
 bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
     auto& v = volume_;
     const auto owner = commandOwnerFor(v.owner);
-    if (!v.sent) {
-        if (now - v.at < v.interval && !ble_->commandInFlight(owner)) return false;
+    const auto& reply = parser_->allVolumeObservation();
+    const auto fresh = [&] {
+        return reply.available && static_cast<int32_t>(reply.ingressSequence - v.ingress) > 0;
+    };
+    // Retries ask the same question. A reply already queued or split across
+    // notifications still belongs to the first successful read of this release.
+    const bool collecting = ble_->commandInFlight(owner);
+    if (collecting || ((!v.sent || !fresh()) && now - v.at >= v.interval)) {
         V1BLEClient::CommandScope scope(*ble_, owner);
         const auto result = ble_->requestAllVolumeResult();
         v.at = now;
-        v.interval = result == SendResult::IN_FLIGHT ? 0 : FADE_RETRY_INTERVAL_MS;
-        if (result != SendResult::SENT) return false;
-        v.ingress = ble_->commandIngressBoundary(owner);
+        if (result != SendResult::SENT) {
+            v.interval = result == SendResult::IN_FLIGHT ? 0 : FADE_RETRY_INTERVAL_MS;
+            return false;
+        }
+        if (!v.sent) v.ingress = ble_->commandIngressBoundary(owner);
         v.sent = true;
+        v.interval = 500;
     }
-    const auto& reply = parser_->allVolumeObservation();
-    if (!reply.available || static_cast<int32_t>(reply.ingressSequence - v.ingress) <= 0) {
-        if (now - v.at >= 500) v.sent = false;
-        return false;
+    if (!v.sent) return false;
+    // A panel or current-volume reply can confirm the drop during the read.
+    // Keep that evidence even if the saved pair arrives in the same loop.
+    if (v.owner == QuietOwner::SpeedVolume && v.target.main == NoLimit) {
+        const auto confirmsDrop = [&](const auto& observation) {
+            return observation.available && static_cast<int32_t>(observation.ingressSequence - v.ingress) > 0 &&
+                   v.reduced.matches(observation.main, observation.muted);
+        };
+        if (confirmsDrop(parser_->displayVolumeObservation()) || confirmsDrop(parser_->currentVolumeObservation()))
+            v.target = v.reduced;
+    }
+    if (!fresh()) return false;
+    // During a button hold the main level can still equal our speed limit.
+    // A steady zero on an otherwise clear active display is ambiguous. Never
+    // infer a saved choice from that digit. Ask again before raising volume.
+    if (v.owner == QuietOwner::SpeedVolume && v.limit == NoLimit && profile_.main == NoLimit &&
+        v.reduced.main == 0 && v.reduced.matches(reply.currentMain, reply.currentMuted)) {
+        if (v.reduced.matches(reply.savedMain, reply.savedMuted)) {
+            driverChoice();
+            return false;
+        }
+        // A press can start just before the read. Each new zero image
+        // defers the lift once, so a frozen display cannot block recovery.
+        if (activeVolumeDigit(*parser_, 0, v.checkedZeroPanel)) {
+            v.checkedZeroPanel = parser_->displayVolumeObservation().ingressSequence;
+            v.sent = false;
+            v.at = now;
+            v.interval = SPEED_RESTORE_RECHECK_MS;
+            return false;
+        }
+    }
+    if (v.recheckRestore) {
+        v.recheckRestore = false;
+        // Undo only our exact temporary lift over a newly saved zero.
+        // Later panel feedback or a different saved pair takes precedence.
+        uint8_t main, muted;
+        if (v.reduced.main == 0 && v.target.main > 0 && v.target.muted == v.reduced.muted &&
+            v.reduced.matches(reply.savedMain, reply.savedMuted) &&
+            v.target.matches(reply.currentMain, reply.currentMuted) &&
+            parser_->copyLatestCanonicalCurrentVolume(main, muted) && v.target.matches(main, muted)) {
+            v.target = v.reduced;
+            v.phase = Phase::Restore;
+            v.sent = false;
+            v.interval = 0;
+            v.ingress = reply.ingressSequence;
+            return true;
+        }
+        if (!v.target.matches(reply.savedMain, reply.savedMuted)) {
+            driverChoice();
+            return false;
+        }
+        if (v.target.matches(reply.currentMain, reply.currentMuted)) {
+            v.phase = Phase::Watch;
+            v.ingress = reply.ingressSequence;
+            presentation_.activeVolumeOwner = QuietOwner::None;
+            observeVolume(now);
+            return false;
+        }
+        if (!v.reduced.matches(reply.currentMain, reply.currentMuted)) {
+            driverChoice();
+            return false;
+        }
+    }
+    if (v.verifyRelease) {
+        // Only a fresh temporary reduction warrants a write. A saved zero,
+        // a new button choice or a changed muted level belongs to the driver.
+        if (!v.reduced.matches(reply.currentMain, reply.currentMuted) || reply.savedMain == 0) {
+            driverChoice();
+            return false;
+        }
+        v.verifyRelease = false;
     }
     // A knob turn can be reported in the reply itself, or by a panel
     // notification queued behind it. Neither permits a restore over it.
@@ -623,9 +750,9 @@ bool QuietCoordinatorModule::readRestorePair(uint32_t now) {
         return false;
     }
     uint8_t main, muted;
-    uint32_t ingress;
-    if (parser_->copyLatestCanonicalCurrentVolume(main, muted, &ingress) &&
-        static_cast<int32_t>(ingress - reply.ingressSequence) > 0 &&
+    // The reply itself is a candidate. A different latest pair supersedes
+    // it even when the two packets shared a notification.
+    if (parser_->copyLatestCanonicalCurrentVolume(main, muted) &&
         (main != reply.currentMain || muted != reply.currentMuted)) {
         driverChoice();
         return false;
@@ -649,6 +776,22 @@ bool QuietCoordinatorModule::deliverVolume(uint32_t now) {
     const bool collecting = ble_->commandInFlight(owner);
     const auto wait = rejected && !fading ? SPEED_VOL_RETRY_INTERVAL_MS : v.interval;
     if (now - v.at < wait) return !v.sent;
+    // After a restore, a new panel at the reduced level can also be a
+    // deliberate button change. Recheck the saved pair before writing again.
+    if (v.phase == Phase::Restore && v.owner == QuietOwner::SpeedVolume && v.sent &&
+        profile_.main == NoLimit && !rejected && !collecting) {
+        const auto& panel = parser_->displayVolumeObservation();
+        if (panel.available && static_cast<int32_t>(panel.ingressSequence - v.ingress) > 0 &&
+            v.reduced.matches(panel.main, panel.muted)) {
+            if (now - v.at < SPEED_RESTORE_RECHECK_MS) return false;
+            v.phase = Phase::Read;
+            v.recheckRestore = true;
+            v.sent = false;
+            v.interval = 0;
+            readRestorePair(now);
+            return volumeBusy();
+        }
+    }
     v.at = now;
     const auto result = sendVolumeResult(v.owner, v.target.main, v.target.muted);
     v.interval = fading ? FADE_RETRY_INTERVAL_MS : SPEED_VOL_RETRY_INTERVAL_MS;
@@ -672,10 +815,18 @@ bool QuietCoordinatorModule::serviceVolume(uint32_t now, uint8_t speed, uint8_t 
     const uint8_t muted = profile_.main != NoLimit ? profile_.muted : committed_.muteVolume;
     if (!volumeBusy() && (limit == NoLimit || limit > committed_.mainVolume)) return false;
 
-    if (limit != NoLimit && v.phase == Phase::Restore && ble_->commandInFlight(commandOwnerFor(v.owner))) {
+    // A speed drop can reach the detector just before speed expires. Collect
+    // that write before requesting the saved pair. Never start a stale drop.
+    const bool releasingDrop = v.phase == Phase::Lower && v.owner == QuietOwner::SpeedVolume &&
+                               limit > v.limit && ble_->commandIngressBoundary(V1CommandOwner::SpeedVolume);
+    if ((releasingDrop || (limit != NoLimit && v.phase == Phase::Restore)) &&
+        ble_->commandInFlight(commandOwnerFor(v.owner))) {
         v.interval = 0;
         deliverVolume(now);
         if (ble_->commandInFlight(commandOwnerFor(v.owner))) return true;
+        // An echo received before collection can now confirm the drop.
+        // Keep that evidence to recognize a later turn in the saved pair.
+        if (releasingDrop && v.sent && observeVolume(now)) return false;
     }
     if (limit != NoLimit && (v.phase == Phase::Lower || v.phase == Phase::Held) && v.limit == limit)
         return v.phase == Phase::Lower && deliverVolume(now);

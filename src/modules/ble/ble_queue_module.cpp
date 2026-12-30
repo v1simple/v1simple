@@ -16,6 +16,61 @@
 static constexpr size_t RX_BUFFER_MAX = 1024;
 static constexpr size_t RX_COMPACT_THRESHOLD = RX_BUFFER_MAX / 2;
 
+// A split AA or AA Dx is still a possible start. Check each address as
+// soon as it arrives, before trusting a length from a damaged payload.
+static bool possibleEspStart(const uint8_t* bytes, size_t size) {
+    return size && bytes[0] == ESP_PACKET_START &&
+        (size < 2 || (bytes[1] & 0xF0) == 0xD0) &&
+        (size < 3 || (bytes[2] & 0xF0) == 0xE0);
+}
+
+static bool v1ResponseStart(const uint8_t* bytes) {
+    return bytes[0] == ESP_PACKET_START && (bytes[1] == 0xD6 || bytes[1] == 0xD8) &&
+        (bytes[2] == 0xE9 || bytes[2] == 0xEA);
+}
+
+// The low frequency byte of a following row may itself be AB. Its first
+// eight bytes then fill the previous row through the expected trailer.
+// Never split an intact checksummed row. Without a checksum, require both
+// an impossible combined band (see decodeBand) and a canonical inner header.
+static bool borrowedAlertTrailer(const uint8_t* bytes, size_t size) {
+    const uint8_t* next = bytes + size - 8;
+    if (!v1ResponseStart(next) || next[3] != PACKET_ID_ALERT_DATA ||
+        !V1PacketFraming::hasCanonicalResponseWidth(next, 6 + next[4], 7)) return false;
+    if (bytes[2] == 0xEA) return !V1PacketFraming::hasCanonicalResponseEvidence(bytes, size, 7);
+    const uint8_t band = bytes[10] & 0x1F;
+    return (band & (band - 1)) != 0;
+}
+
+// Frequency low byte and both strengths can mimic AA Dx Ex. In a priority
+// row the apparent payload length would then be at least 128. Keep enough
+// context across fragments to check the real row boundary. Preserve earlier
+// starts in truncated headers and genuine short replies at the same offset.
+// Return zero only while waiting for the boundary of a possible false start.
+static size_t damagedAlertAdvance(const uint8_t* bytes, size_t size, size_t rowSize) {
+    constexpr size_t frequencyLow = 7;
+    constexpr size_t bandArrow = 10;
+    constexpr size_t priorityFlags = 11;
+    for (size_t i = 4; i < frequencyLow && i + 2 < size; ++i) {
+        if (possibleEspStart(bytes + i, size - i)) return 1;
+    }
+    if (size > frequencyLow && !possibleEspStart(bytes + frequencyLow, size - frequencyLow)) return 1;
+    if (size > priorityFlags && !(bytes[priorityFlags] & 0x80)) return 1;
+    if (size < rowSize) return 0;
+
+    if (bytes[rowSize - 1] != ESP_PACKET_END) {
+        // A truncated row can end before its trailer. Retain any new prefix
+        // following the address-like strengths, including a lone start byte.
+        for (size_t i = bandArrow; i < rowSize; ++i) {
+            if (possibleEspStart(bytes + i, size - i)) return i;
+        }
+    }
+    // No other prefix survived. The start at frequencyLow would need
+    // at least 128 payload bytes, so it cannot be a short response.
+    // Resume at the row boundary regardless of the indexed reply's order.
+    return rowSize;
+}
+
 // The RX buffer reassembles a framed byte stream across BLE notifications. Queue
 // admission is the ownership boundary: after tryOnNotify() returns true, process()
 // must either consume that whole notification or leave it queued. It may never
@@ -414,7 +469,8 @@ void BleQueueModule::process() {
     const bool previewActive = preview_ && preview_->isRunning();
     const uint32_t generation = sessionGeneration_.load(std::memory_order_acquire);
     const size_t queueDepth = queueHandle_ ? uxQueueMessagesWaiting(queueHandle_) : 0;
-    const bool blockedOnCompleteLong = stageNotifications(generation);
+    const bool blockedOnLong = stageNotifications(generation);
+    const bool blockedOnGap = blockedOnLong && !longRxComplete();
     if (ble_) ble_->processProxyQueue();
 
     bool waitingForShortCompletion = false;
@@ -423,13 +479,14 @@ void BleQueueModule::process() {
         waitingForShortCompletion = parseStagedPackets(generation, budget, previewActive);
     }
 
-    if (blockedOnCompleteLong && longRxComplete() && waitingForShortCompletion) {
-        // The short tail may be queued behind the next long notification.
-        // Abandon only this unfinished frame to break that circular wait;
-        // complete frames and parse-budget exhaustion never take this path.
+    if (blockedOnLong && waitingForShortCompletion && (blockedOnGap || longRxComplete())) {
+        // An older short fragment cannot cross a known loss. A second
+        // indexed packet can also block the tail behind it. Only the
+        // latter is a new drop. If that held packet was just dispatched,
+        // a newer short fragment can still finish normally.
+        if (!blockedOnGap) HealthCounters::recordInputDrop();
         markAlertStreamDiscontinuous();
         clearRxState();
-        HealthCounters::recordInputDrop();
     }
 
     if (rxReadPos_ >= rxBuffer_.size()) {
@@ -443,7 +500,7 @@ void BleQueueModule::process() {
     refreshBackpressureState();
 }
 
-// True only when a completed long frame prevents draining the next notification.
+// True when an indexed notification must wait for the older short stream to drain.
 bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
     BLEDataPacket pkt;
     // A valid notification can arrive exactly at millis rollover.
@@ -480,10 +537,15 @@ bool BleQueueModule::stageNotifications(uint32_t activeSessionGeneration) {
             if (longRxComplete()) {
                 return true;
             }
-            bool beginsAfterDiscontinuity = ingressWouldBeDiscontinuous(pkt.ingressSequence) ||
-                                            pendingStreamDiscontinuity_;
+            if (ingressWouldBeDiscontinuous(pkt.ingressSequence)) {
+                // The gap belongs before this chunk, even if the indexed
+                // reply finishes after newer short rows. Leave the chunk
+                // queued until pre-gap bytes have been consumed in order.
+                if (rxReadPos_ < rxBuffer_.size()) return true;
+                markAlertStreamDiscontinuous();
+            }
             acceptIngressSequence(pkt.ingressSequence);
-            const bool acceptedChunk = appendLongRxChunk(pkt, beginsAfterDiscontinuity);
+            const bool acceptedChunk = appendLongRxChunk(pkt, pendingStreamDiscontinuity_);
             pendingStreamDiscontinuity_ = !acceptedChunk;
             (void)xQueueReceive(queueHandle_, &pkt, 0);
             noteReceipt(pkt.tsMs);
@@ -619,19 +681,54 @@ bool BleQueueModule::parseStagedPackets(uint32_t activeSessionGeneration, size_t
                 continue;
             }
         }
+        if (!dispatchLong && !possibleEspStart(dataBegin, availableBytes)) {
+            markAlertStreamDiscontinuous();
+            ++rxReadPos_;
+            continue;
+        }
         if (availableBytes < MIN_HEADER_SIZE) {
             return true;
         }
 
+        // A truncated address pair can precede a whole new header. The
+        // second start is not a packet ID followed by a Dx-byte payload.
+        if (!dispatchLong && v1ResponseStart(dataBegin) && v1ResponseStart(dataBegin + 3)) {
+            markAlertStreamDiscontinuous();
+            rxReadPos_ += 3;
+            continue;
+        }
         const uint8_t lenField = dataBegin[4];
+        // A V1 alert row has seven data bytes. An impossible length must not
+        // hold the next notification or consume its end marker as our own.
+        // Indexed long packets already have an independent framing boundary.
+        const bool alertHeader = !dispatchLong && v1ResponseStart(dataBegin) && dataBegin[3] == PACKET_ID_ALERT_DATA;
+        const size_t packetSize = MIN_HEADER_SIZE + lenField;
+        if (alertHeader) {
+            const size_t rowSize = MIN_HEADER_SIZE + (dataBegin[2] == 0xEA ? 8 : 7);
+            const bool complete = availableBytes >= rowSize && nextDiscontinuity >= rowSize;
+            const bool hasEnd = complete && dataBegin[rowSize - 1] == ESP_PACKET_END;
+            const bool badWidth = !V1PacketFraming::hasCanonicalResponseWidth(dataBegin, packetSize, 7);
+            if (badWidth || (complete && (!hasEnd || borrowedAlertTrailer(dataBegin, rowSize)))) {
+                markAlertStreamDiscontinuous();
+                const size_t advance = nextDiscontinuity < rowSize ? 1 :
+                    damagedAlertAdvance(dataBegin, availableBytes, rowSize);
+                if (!advance) {
+                    if (!longRxComplete()) return true;
+                    // A known bad width cannot own the indexed reply. Dispatch
+                    // it without losing the context for the remaining short bytes.
+                    longRx_.shortStreamEnd = rxReadPos_;
+                    continue;
+                }
+                rxReadPos_ += advance;
+                continue;
+            }
+        }
         if (lenField == 0) {
             markAlertStreamDiscontinuous();
-            rxReadPos_++;
+            ++rxReadPos_;
             continue;
         }
 
-        // The single-byte length bounds a frame to 261 bytes including framing.
-        const size_t packetSize = MIN_HEADER_SIZE + lenField;
         if (nextDiscontinuity < packetSize) {
             markAlertStreamDiscontinuous();
             rxReadPos_ += nextDiscontinuity;

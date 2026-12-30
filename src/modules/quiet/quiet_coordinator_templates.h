@@ -33,6 +33,19 @@ bool QuietCoordinatorModule::processSpeedVolume(uint32_t now, const SpeedMuteLik
     if (state.volumeEpisodeOpen || state.muteActive) speedEpisode_ = state.volumeEpisode;
     else speedEpisode_.reset();
     if (speedEpisode_ != driverEpisode_) driverEpisode_.reset();
+    auto& v = volume_;
+    if (v.phase == Phase::Idle && v.verifyRelease && (!state.muteActive || newLow)) {
+        const auto& current = parser_->getDisplayState();
+        if (newLow || v.session != ble_->sessionGeneration() || v.revision != ble_->volumeWriteRevision() ||
+            !current.hasVolumeData || !v.reduced.matches(current.mainVolume, current.muteVolume)) {
+            v = {};
+        } else {
+            v.owner = QuietOwner::SpeedVolume;
+            v.phase = Phase::Read;
+            v.target = v.reduced;
+            v.ingress = ble_->latestV1NotificationIngressSequence();
+        }
+    }
     const bool busy = speedActive_ || (volumeBusy() && volume_.owner == QuietOwner::SpeedVolume);
     if (!parser_->getDisplayState().hasVolumeData) return busy;
     const bool apply = state.muteActive && !driverEpisode_;
@@ -85,7 +98,10 @@ bool QuietCoordinatorModule::processVolume(uint32_t now, VolumeFadeLike* fade, u
     c.currentVolume = committed_.mainVolume;
     c.volumeOwnerChanged = changed && wasActive;
     c.restoring = volume_.phase == Phase::Restore || (volume_.phase == Phase::Read && volume_.limit == NoLimit);
-    c.waitingForSound = c.restoring && !c.alertEpisodeEnded && c.currentVolume < volume_.target.main;
+    // During the read, target can still be the old reduced pair. That
+    // time does not count toward the new priority's full-volume delay.
+    c.waitingForSound = c.restoring && !c.alertEpisodeEnded &&
+                        (volume_.phase == Phase::Read || c.currentVolume < volume_.target.main);
     c.reducedBySpeed = speed != NoLimit;
     c.now = now;
     if (c.hasAlert) {
@@ -106,7 +122,12 @@ bool QuietCoordinatorModule::processVolume(uint32_t now, VolumeFadeLike* fade, u
     if (changed) driverEpisode_.reset();
     const bool action = serviceVolume(now, speed, fadeLimit, c.priorityIsLaser);
     if (fade && volume_.phase == Phase::Watch && action) fade->restored(now);
-    if (fade && restoring && volume_.phase == Phase::Idle && driverVolumeChosen_) fade->reset();
+    if (fade && restoring && volume_.phase == Phase::Idle && driverVolumeChosen_) {
+        // A restore read can establish a driver choice after the first fade
+        // pass. Protect this alert just as for a turn observed before it.
+        c.volumeOwnerChanged = true;
+        fade->process(c);
+    }
     if (!volumeBusy() && fade) {
         presentation_.activeVolumeOwner = fade->hasActiveVolumeOverride() ? QuietOwner::VolumeFade : QuietOwner::None;
     }

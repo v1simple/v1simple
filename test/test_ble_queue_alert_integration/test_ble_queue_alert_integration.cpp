@@ -121,7 +121,7 @@ void test_publication_order_controls_all_short_and_drain_between() {
 
 void test_held_long_waits_only_for_the_older_short_frame() {
     for (const bool clearMiddle : {false, true}) {
-        for (const size_t prefix : {size_t{1}, size_t{8}, size_t{13}}) {
+        for (const size_t prefix : {size_t{1}, size_t{3}, size_t{8}, size_t{13}}) {
             for (const bool combineTail : {false, true}) {
                 checkPublicationOrder(clearMiddle, true, false, 100, 1, prefix, combineTail);
             }
@@ -503,6 +503,222 @@ void test_long_characteristic_alert_envelopes_reach_real_parser_and_clear() {
     TEST_ASSERT_EQUAL(DIR_FRONT, priority.direction);
 }
 
+void test_bad_alert_length_cannot_delay_the_next_valid_row() {
+    for (uint8_t destination : {0xD6, 0xD8}) {
+        for (uint8_t origin : {0xE9, 0xEA}) {
+            auto good = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
+            good[1] = destination;
+            good[2] = origin;
+            if (origin == 0xE9) {
+                good.erase(good.end() - 2);
+                good[4] = 7;
+            } else {
+                good[good.size() - 2] -= 0xD8 - destination;
+            }
+            // A truncated header can also put a real start at the length byte.
+            setUp();
+            deliver(std::vector<uint8_t>(good.begin(), good.begin() + 4), 1, 1000);
+            deliver(good, 2, 1010);
+            TEST_ASSERT_TRUE(queue.consumeParsedFlag());
+            tearDown();
+            for (unsigned length = 0; length <= 255; ++length) {
+                if (length == good[4]) continue;
+                for (size_t split = 1; split <= good.size(); ++split) {
+                    setUp();
+                    auto damaged = good;
+                    damaged[4] = static_cast<uint8_t>(length);
+                    deliver(damaged, 1, 1000);
+                    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                    deliver(std::vector<uint8_t>(good.begin(), good.begin() + split), 2, 1010);
+                    if (split < good.size()) {
+                        TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                        deliver(std::vector<uint8_t>(good.begin() + split, good.end()), 3, 1020);
+                    }
+                    TEST_ASSERT_TRUE(queue.consumeParsedFlag());
+                    AlertData priority;
+                    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+                    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+                    tearDown();
+                }
+            }
+        }
+    }
+}
+
+void test_bad_alert_length_with_embedded_start_cannot_delay_ka() {
+    // 24.234 GHz has a low byte of AA. It is data even when the length is damaged.
+    auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+    damaged[4] ^= 1;
+    deliver(damaged, 1, 100);
+    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+
+    deliver(makeAlertFrame(1, 1, 34700, 0x22, 0x80), 2, 110);
+    AlertData priority;
+    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+    TEST_ASSERT_TRUE(parser.hasFreshAlertTable(110, 0));
+}
+
+void test_damaged_row_with_address_like_strengths_preserves_next_alert() {
+    // The low frequency byte and both RSSI bytes can look like AA Dx Ex.
+    // The priority bit then looks like a 128-byte payload length.
+    // Row ten of ten adds a second AA at the first data byte.
+    for (uint8_t row : {1, 10}) {
+        for (bool checksum : {false, true}) {
+            auto damaged = makeAlertFrame(row, row, 24234, 0x24, 0x80);
+            damaged[8] = 0xD0;
+            damaged[9] = 0xE0;
+            if (checksum) {
+                damaged[12] = static_cast<uint8_t>(damaged[12] - 0x90 + 0xD0 + 0xE0);
+            } else {
+                damaged[2] = 0xE9;
+                damaged[4] = 7;
+                damaged.erase(damaged.end() - 2);
+            }
+            damaged[4] ^= 1;
+            const auto good = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
+            for (size_t split = 1; split < damaged.size(); ++split) {
+                for (bool indexed : {false, true}) {
+                    setUp();
+                    deliver(std::vector<uint8_t>(damaged.begin(), damaged.begin() + split), 1, 100);
+                    deliver(std::vector<uint8_t>(damaged.begin() + split, damaged.end()), 2, 101);
+                    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                    if (indexed) {
+                        auto chunk = good;
+                        chunk.insert(chunk.begin(), 0x11);
+                        TEST_ASSERT_TRUE(queue.tryOnNotify(chunk.data(), chunk.size(), 0xB4E0, kSession, 110, 3));
+                        queue.process();
+                    } else {
+                        deliver(good, 3, 110);
+                    }
+                    AlertData priority;
+                    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+                    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+                    tearDown();
+                }
+            }
+        }
+    }
+}
+
+void test_bad_alert_trailer_with_address_like_strengths_cannot_delay_ka() {
+    for (bool checksum : {false, true}) {
+        auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+        damaged[8] = 0xD0;
+        damaged[9] = 0xE0;
+        if (checksum) {
+            damaged[12] = static_cast<uint8_t>(damaged[12] - 0x90 + 0xD0 + 0xE0);
+        } else {
+            damaged[2] = 0xE9;
+            damaged[4] = 7;
+            damaged.erase(damaged.end() - 2);
+        }
+        const auto good = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
+        for (uint8_t bit = 0; bit < 8; ++bit) {
+            damaged.back() = static_cast<uint8_t>(ESP_PACKET_END ^ (1u << bit));
+            for (bool together : {false, true}) {
+                setUp();
+                TEST_ASSERT_TRUE(queue.tryOnNotify(damaged.data(), damaged.size(), kCharacteristic,
+                                                   kSession, 100, 1));
+                if (!together) queue.process();
+                deliver(good, 2, 110);
+                AlertData priority;
+                TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+                TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+                TEST_ASSERT_TRUE(parser.hasFreshAlertTable(110, 0));
+                tearDown();
+            }
+        }
+    }
+}
+
+void test_extra_byte_before_trailer_cannot_delay_next_alert() {
+    auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+    damaged[8] = 0xD6;
+    damaged[9] = 0xEA;
+    damaged[12] = static_cast<uint8_t>(damaged[12] - 0x90 + 0xD6 + 0xEA);
+    damaged.insert(damaged.end() - 1, 0);
+    deliver(damaged, 1, 100);
+    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+    deliver(makeAlertFrame(1, 1, 34700, 0x22, 0x80), 2, 110);
+    AlertData priority;
+    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+    TEST_ASSERT_TRUE(parser.hasFreshAlertTable(110, 0));
+}
+
+void test_truncated_v1_prefix_before_a_new_warning_preserves_split_headers() {
+    for (size_t keep : {3, 10, 11, 12, 13}) {
+        auto prior = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+        prior[8] = 0xD6;
+        prior[9] = 0xEA;
+        prior[12] = static_cast<uint8_t>(prior[12] - 0x90 + 0xD6 + 0xEA);
+        prior.resize(keep);
+        const auto valid = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
+        for (size_t split = 1; split <= valid.size(); ++split) {
+            setUp();
+            deliver(prior, 1, 100);
+            TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+            deliver(std::vector<uint8_t>(valid.begin(), valid.begin() + split), 2, 110);
+            if (split != valid.size()) {
+                TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+                deliver(std::vector<uint8_t>(valid.begin() + split, valid.end()), 3, 111);
+            }
+            AlertData priority;
+            TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+            TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+            tearDown();
+        }
+    }
+}
+
+void test_truncated_alert_cannot_borrow_a_frequency_as_its_end_marker() {
+    for (bool checksum : {false, true}) {
+        setUp();
+        auto partial = makeAlertFrame(1, 1, 24150, 0x24, 0x80);
+        if (!checksum) {
+            partial[2] = 0xE9;
+            partial[4] = 7;
+        }
+        partial.resize(checksum ? 6 : 5);
+        deliver(partial, 1, 100);
+        const auto next = makeAlertFrame(1, 1, 24235, 0x24, 0x80);
+        TEST_ASSERT_EQUAL_HEX8(ESP_PACKET_END, next[7]);
+        deliver(std::vector<uint8_t>(next.begin(), next.begin() + 8), 2, 110);
+        TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+        deliver(std::vector<uint8_t>(next.begin() + 8, next.end()), 3, 111);
+        AlertData priority;
+        TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+        TEST_ASSERT_EQUAL_UINT16(24235, priority.frequency);
+        tearDown();
+    }
+}
+
+void test_truncated_alert_does_not_swallow_a_complete_seven_byte_reply() {
+    auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+    damaged[4] ^= 1;
+    damaged.resize(7);
+    deliver(damaged, 1, 100);
+    // The reply's end coincides with the missing alert's usual trailer.
+    deliver({ESP_PACKET_START, 0xD6, 0xE9, PACKET_ID_RESP_MAX_SWEEP_INDEX, 1, 3, ESP_PACKET_END}, 2, 110);
+    TEST_ASSERT_TRUE(queue.consumeParsedFlag());
+    TEST_ASSERT_TRUE(parser.sweepMaxObservation().available);
+    TEST_ASSERT_EQUAL_UINT8(3, parser.sweepMaxObservation().maxIndex);
+}
+
+void test_damaged_length_followed_by_destination_like_row_does_not_block_recovery() {
+    // AA DD resembles a start and destination, but the frequency is not an originator.
+    auto damaged = makeAlertFrame(13, 13, 24150, 0x24, 0);
+    damaged[4] = ESP_PACKET_START;
+    deliver(damaged, 1, 100);
+    TEST_ASSERT_FALSE(queue.consumeParsedFlag());
+
+    deliver(makeAlertFrame(1, 1, 34700, 0x22, 0x80), 2, 110);
+    AlertData priority;
+    TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+    TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+}
+
 void test_alert_destination_compatibility_keeps_origin_checksum_and_shape_validation() {
     // Valid baseline, then rejected rows must neither replace nor clear it.
     const auto baseline = makeAlertFrame(1, 1, 34700, 0x22, 0x80);
@@ -684,6 +900,34 @@ void checkOverflowSweepCapture(bool checksum, bool shortReportsGap, uint32_t ing
     TEST_ASSERT_EQUAL_UINT32(firstFreshIngress, parser.sweepSectionsObservation().ingressSequence);
     TEST_ASSERT_EQUAL_UINT32(2, HealthCounters::inputDrops());
     tearDown();
+}
+
+void test_sweep_between_damaged_alert_fragments_preserves_next_warning() {
+    auto damaged = makeAlertFrame(1, 1, 24234, 0x24, 0x80);
+    damaged[8] = 0xD6;
+    damaged[9] = 0xEA;
+    damaged[12] = static_cast<uint8_t>(damaged[12] - 0x90 + 0xD6 + 0xEA);
+    damaged[4] ^= 1;
+    const auto sections = makeOverflowSweepSections(true, true);
+    const auto head = sweepSectionChunk(sections, false);
+    const auto tail = sweepSectionChunk(sections, true);
+    for (size_t split = 1; split < damaged.size(); ++split) {
+        for (bool drain : {false, true}) {
+            setUp();
+            client.beginSessionSweepSectionsCapture(1);
+            deliver({damaged.begin(), damaged.begin() + split}, 1, 100);
+            TEST_ASSERT_TRUE(queue.tryOnNotify(head.data(), head.size(), 0xB4E0, kSession, 101, 2));
+            TEST_ASSERT_TRUE(queue.tryOnNotify(tail.data(), tail.size(), 0xB4E0, kSession, 102, 3));
+            if (drain) queue.process();
+            deliver({damaged.begin() + split, damaged.end()}, 4, 103);
+            deliver(makeAlertFrame(1, 1, 34700, 0x22, 0x80), 5, 110);
+            AlertData priority;
+            TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(priority));
+            TEST_ASSERT_EQUAL_UINT16(34700, priority.frequency);
+            assertOverflowSweepSections(true, true);
+            tearDown();
+        }
+    }
 }
 
 void test_overflow_cannot_mix_checksummed_sweep_fragments() {
@@ -900,6 +1144,59 @@ void test_sweep_replies_without_request_boundaries_still_parse() {
     }
 }
 
+void test_gap_seen_by_indexed_packet_cannot_splice_short_alert_fragments() {
+    for (bool checksummed : {false, true}) {
+        setUp();
+        auto prior = makeAlertFrame(1, 1, 34500, 0x22, 0x80);
+        auto next = makeAlertFrame(1, 1, 34755, 0x82, 0x80);
+        if (!checksummed) {
+            for (auto* row : {&prior, &next}) {
+                (*row)[2] = 0xE9;
+                --(*row)[4];
+                row->erase(row->end() - 2);
+            }
+        }
+        // Lose the old tail and new head. Their sums collide even for EA.
+        deliver(std::vector<uint8_t>(prior.begin(), prior.begin() + 8), 1, 100);
+        auto volume = makeSweepResponse(PACKET_ID_RESP_CURRENT_VOLUME, {5, 3});
+        volume.insert(volume.begin(), 0x11);
+        TEST_ASSERT_TRUE(queue.tryOnNotify(volume.data(), volume.size(), 0xB4E0, kSession, 103, 4));
+        deliver(std::vector<uint8_t>(next.begin() + 8, next.end()), 5, 104);
+        queue.process();
+        TEST_ASSERT_TRUE(parser.getDisplayState().hasVolumeData);
+        TEST_ASSERT_EQUAL_UINT8(5, parser.getDisplayState().mainVolume);
+        TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+        deliver(next, 6, 105);
+        AlertData alert;
+        TEST_ASSERT_TRUE(parser.getRenderablePriorityAlert(alert));
+        TEST_ASSERT_EQUAL_UINT16(34755, alert.frequency);
+        TEST_ASSERT_EQUAL(DIR_REAR, alert.direction);
+        tearDown();
+    }
+}
+
+void test_indexed_head_after_loss_invalidates_older_table_before_short_rows() {
+    const auto before = makeAlertFrame(1, 2, 24150, 0x24, 0x80);
+    const auto priorTail = makeAlertFrame(2, 2, 34700, 0x22, 0);
+    const auto fresh = makeAlertFrame(1, 2, 24200, 0x24, 0x80);
+    const auto response = makeSweepResponse(PACKET_ID_RESP_CURRENT_VOLUME, {5, 3});
+    std::vector<uint8_t> head{0x12}, tail{0x22};
+    head.insert(head.end(), response.begin(), response.begin() + 5);
+    tail.insert(tail.end(), response.begin() + 5, response.end());
+    deliver(before, 1, 100);
+    TEST_ASSERT_TRUE(queue.tryOnNotify(head.data(), head.size(), 0xB4E0, kSession, 101, 3));
+    deliver(priorTail, 4, 102);
+    TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+    deliver(fresh, 5, 103);
+    TEST_ASSERT_EQUAL_UINT32(0, parser.getAlertCount());
+    // Completing the indexed reply must not invalidate the fresh row again.
+    TEST_ASSERT_TRUE(queue.tryOnNotify(tail.data(), tail.size(), 0xB4E0, kSession, 104, 6));
+    deliver(priorTail, 7, 105);
+    TEST_ASSERT_EQUAL_UINT32(2, parser.getAlertCount());
+    TEST_ASSERT_EQUAL_UINT16(24200, parser.getAllAlerts()[0].frequency);
+    TEST_ASSERT_EQUAL_UINT8(5, parser.getDisplayState().mainVolume);
+}
+
 void test_short_frame_gap_rejects_hybrid_and_recovers_after_overflow() {
     for (bool checksummed : {false, true}) {
         for (uint32_t firstSequence : {uint32_t{1}, UINT32_MAX - 24u}) {
@@ -998,6 +1295,17 @@ void test_short_frame_split_without_gap_remains_valid_for_both_origins() {
 
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_bad_alert_length_cannot_delay_the_next_valid_row);
+    RUN_TEST(test_bad_alert_length_with_embedded_start_cannot_delay_ka);
+    RUN_TEST(test_damaged_row_with_address_like_strengths_preserves_next_alert);
+    RUN_TEST(test_bad_alert_trailer_with_address_like_strengths_cannot_delay_ka);
+    RUN_TEST(test_extra_byte_before_trailer_cannot_delay_next_alert);
+    RUN_TEST(test_truncated_v1_prefix_before_a_new_warning_preserves_split_headers);
+    RUN_TEST(test_truncated_alert_cannot_borrow_a_frequency_as_its_end_marker);
+    RUN_TEST(test_truncated_alert_does_not_swallow_a_complete_seven_byte_reply);
+    RUN_TEST(test_damaged_length_followed_by_destination_like_row_does_not_block_recovery);
+    RUN_TEST(test_gap_seen_by_indexed_packet_cannot_splice_short_alert_fragments);
+    RUN_TEST(test_indexed_head_after_loss_invalidates_older_table_before_short_rows);
     RUN_TEST(test_short_frame_gap_rejects_hybrid_and_recovers_after_overflow);
     RUN_TEST(test_short_gap_preserves_complete_frames_and_resyncs_split_headers);
     RUN_TEST(test_short_frame_split_without_gap_remains_valid_for_both_origins);
@@ -1021,6 +1329,7 @@ int main(int, char**) {
     RUN_TEST(test_long_characteristic_alert_envelopes_reach_real_parser_and_clear);
     RUN_TEST(test_alert_destination_compatibility_keeps_origin_checksum_and_shape_validation);
     RUN_TEST(test_fresh_max_after_retry_cannot_complete_capture_from_old_definitions);
+    RUN_TEST(test_sweep_between_damaged_alert_fragments_preserves_next_warning);
     RUN_TEST(test_overflow_cannot_mix_checksummed_sweep_fragments);
     RUN_TEST(test_overflow_cannot_mix_checksum_free_sweep_fragments);
     RUN_TEST(test_short_notification_gap_also_discards_incomplete_long_sweep);

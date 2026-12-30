@@ -10,19 +10,32 @@ namespace {
 constexpr uint32_t kRetryUnheardMs = 100;
 constexpr uint32_t kRetryUnavailableMs = 1000;
 
-bool pendingVoiceActionStillCurrent(const VoiceAction& action, const V1VoiceObservation& alerts) {
-    const auto matches = [&](const AlertData& alert) {
-        const bool isPhoto = alert.band == BAND_K && alert.photoType != 0;
-        return isPhoto == action.sourcePhoto && alert.band == action.sourceBand &&
-               static_cast<uint16_t>(alert.frequency) == action.freq && alert.direction == action.sourceDirection;
-    };
+bool matchesVoiceSource(const VoiceAction& action, const AlertData& alert) {
+    const bool isPhoto = alert.band == BAND_K && alert.photoType != 0;
+    return isPhoto == action.sourcePhoto && alert.band == action.sourceBand &&
+           static_cast<uint16_t>(alert.frequency) == action.freq && alert.direction == action.sourceDirection;
+}
 
+// A tail drain can retire one source while another keeps the encounter open.
+// Only check for disappearance here. The prepared frame still selects priority.
+bool pendingVoiceSourcePresent(const VoiceAction& action, const PacketParser& parser) {
+    if (action.sourceBand == BAND_LASER) return matchesVoiceSource(action, parser.getPriorityAlert());
+    if (!parser.canPresentRadarTable()) return false;
+    const auto& rows = parser.getAllAlerts();
+    const size_t count = parser.getAlertCount();
+    for (size_t i = 0; i < count; ++i) {
+        if (rows[i].isValid && matchesVoiceSource(action, rows[i])) return true;
+    }
+    return false;
+}
+
+bool pendingVoiceActionStillCurrent(const VoiceAction& action, const V1VoiceObservation& alerts) {
     if (action.type == VoiceAction::Type::ANNOUNCE_PRIORITY ||
         action.type == VoiceAction::Type::ANNOUNCE_DIRECTION) {
-        return alerts.hasPriority && matches(alerts.priority);
+        return alerts.hasPriority && matchesVoiceSource(action, alerts.priority);
     }
     for (int i = 0; i < alerts.count; ++i) {
-        if (matches(alerts.alerts[i])) {
+        if (matchesVoiceSource(action, alerts.alerts[i])) {
             return true;
         }
     }
@@ -132,7 +145,8 @@ void VoicePlaybackCoordinator::submit(const VoiceAction& action, const VoiceSett
 
 void VoicePlaybackCoordinator::servicePendingCancellation() {
     if (!hasPendingPlayback() || !parser_ || !voice_ || !ble_) return;
-    if (parser_->alertLifetime() != voiceAcceptedLifetime_) {
+    if (parser_->alertLifetime() != voiceAcceptedLifetime_ ||
+        !pendingVoiceSourcePresent(pendingVoiceAction_, *parser_)) {
         // The alert cleared or was replaced before its speech started.
         (void)voicePlaybackReceipt_.requestCancellation();
         return;
@@ -155,6 +169,12 @@ void VoicePlaybackCoordinator::servicePendingCancellation() {
 void VoicePlaybackCoordinator::onParsedPresentation(const V1VoiceObservation& observation,
                                                     const VoiceSettings& settings, uint32_t nowMs) {
     servicePendingCancellation();
+    // A different live target can keep the encounter open after this
+    // announcement becomes obsolete. Never reuse the receipt until the
+    // worker acknowledges cancellation. A first PCM commit wins the race.
+    if (hasPendingPlayback() && !pendingVoiceActionStillCurrent(pendingVoiceAction_, observation)) {
+        (void)voicePlaybackReceipt_.requestCancellation();
+    }
     // A queue drain can clear and reopen an encounter before we see its idle
     // frame. Re-arm voice from the parser's episode boundary, including an
     // identical frequency, without resetting cooldown on ordinary row updates.

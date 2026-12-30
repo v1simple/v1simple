@@ -262,18 +262,67 @@ void test_unmute_before_cleanup_does_not_resurrect_cancelled_job() {
     runAcceptedJob();
 }
 
-void test_priority_change_without_clear_preserves_accepted_job_and_announces_new_priority_once() {
+static void checkPriorityChangeBeforeStart(bool present) {
+    SuppressionRuntime runtime;
+    runtime.settings.settings.voiceAlertMode = VOICE_MODE_BAND_FREQ;
+    runtime.currentAlert();
+    auto* receipt = sdAudioReceipt;
+    assertPending(receipt);
+    TEST_ASSERT_NOT_NULL(strstr(g_sdAudioTaskParams.filePaths[1], "tens_34"));
+    const auto lifetime = runtime.parser.alertLifetime();
+    runtime.frequency = 35500;
+    if (present) {
+        runtime.currentAlert();
+    } else {
+        // A second queue drain can replace the alert before another frame.
+        runtime.installCurrentAlert();
+        runtime.coordinator.servicePendingCancellation();
+    }
+    TEST_ASSERT_EQUAL_UINT32(lifetime, runtime.parser.alertLifetime());
+    TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::CancelRequested, receipt->state.load());
+    TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+    runAcceptedJob();
+    assertCancelled(receipt);
+    mockMillis += 101;
+    runtime.currentAlert();
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+    TEST_ASSERT_NOT_NULL(strstr(g_sdAudioTaskParams.filePaths[1], "tens_35"));
+    runAcceptedJob();
+    TEST_ASSERT_TRUE(g_mock_i2s_state.writeCalls > 0);
+    for (unsigned i = 0; i < 30; ++i) {
+        mockMillis += 100;
+        runtime.currentAlert();
+    }
+    TEST_ASSERT_EQUAL_UINT(2, g_mock_task_notify_state.giveCalls);
+}
+
+void test_priority_change_before_start_retires_old_audio_without_cooldown() {
+    checkPriorityChangeBeforeStart(true);
+}
+
+void test_tail_replacement_before_presentation_discards_unstarted_speech() {
+    checkPriorityChangeBeforeStart(false);
+}
+
+void test_priority_change_without_clear_preserves_started_job_and_announces_new_priority_once() {
     SuppressionRuntime runtime;
     runtime.settings.settings.voiceAlertMode = VOICE_MODE_BAND_FREQ;
     runtime.currentAlert();
     const auto lifetime = runtime.parser.alertLifetime();
-    runtime.frequency = 35500;
-    runtime.currentAlert();
-    TEST_ASSERT_EQUAL_UINT32(lifetime, runtime.parser.alertLifetime());
-    runtime.coordinator.servicePendingCancellation();
+    auto* receipt = sdAudioReceipt;
+    assertPending(receipt);
     TEST_ASSERT_NOT_NULL(strstr(g_sdAudioTaskParams.filePaths[1], "tens_34"));
-    TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+    g_mock_i2s_state.onWrite = [&] {
+        if (g_mock_i2s_state.writeCalls != 1) return;
+        TEST_ASSERT_EQUAL(AudioPlaybackReceipt::State::Started, receipt->state.load());
+        runtime.frequency = 35500;
+        runtime.currentAlert();
+        TEST_ASSERT_EQUAL_UINT32(lifetime, runtime.parser.alertLifetime());
+        TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
+    };
     runAcceptedJob();
+    g_mock_i2s_state.onWrite = nullptr;
+    TEST_ASSERT_EQUAL_UINT16(35500, runtime.frequency);
     mockMillis += 101;
     runtime.currentAlert();
     TEST_ASSERT_EQUAL_UINT(1, g_mock_task_notify_state.giveCalls);
@@ -462,7 +511,9 @@ int main() {
     RUN_TEST(test_clear_before_startup_discards_the_announcement_without_replay);
     RUN_TEST(test_clear_and_new_episode_cannot_reuse_cancel_requested_receipt);
     RUN_TEST(test_unmute_before_cleanup_does_not_resurrect_cancelled_job);
-    RUN_TEST(test_priority_change_without_clear_preserves_accepted_job_and_announces_new_priority_once);
+    RUN_TEST(test_priority_change_before_start_retires_old_audio_without_cooldown);
+    RUN_TEST(test_tail_replacement_before_presentation_discards_unstarted_speech);
+    RUN_TEST(test_priority_change_without_clear_preserves_started_job_and_announces_new_priority_once);
     RUN_TEST(test_all_suppression_gates_preserve_already_started_speech);
     RUN_TEST(test_local_speaker_zero_is_applied_before_every_audio_submission);
     RUN_TEST(test_direct_test_speech_does_not_inherit_cancelled_alert_receipt);

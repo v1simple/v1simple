@@ -427,10 +427,15 @@ assert sys.argv[1:] in (['run', 'build'], ['run', 'deploy:built'])
 ''')
         env = dict(os.environ, PATH=str(self.root / "bin") + os.pathsep + os.environ['PATH'],
                    PIO_CMD=str(self.pio), PIO_ENV='esp32-s3-car-install', PLATFORMIO_RUN_JOBS='2')
-        result = subprocess.run(['bash', str(self.root / 'scripts/build_production_artifacts.sh')],
-                                env=env, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        for options in ([], ['--from-local-gate']):
+            self.log.write_text("")
+            result = subprocess.run(['bash', str(self.root / 'scripts/build_production_artifacts.sh'), *options],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+            self.assertEqual(calls.count(['npm', 'run', 'build']), int(not options))
+            self.assertEqual(calls.count(['npm', 'run', 'deploy:built']), 1)
+            self.assertEqual(sum('scripts/check_platformio_core_version.py' in call for call in calls), int(not options))
         pio_commands = [call[1:] for call in calls if call[0] == 'pio' and call[1] in ('run', 'pkg')]
         self.assertEqual(pio_commands, [['pkg', 'install', '-e', 'esp32-s3-car-install'],
             ['run', '-e', 'esp32-s3-car-install', '-j', '2', '-t', 'clean'],

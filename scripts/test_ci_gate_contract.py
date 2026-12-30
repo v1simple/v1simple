@@ -102,7 +102,7 @@ def test_release_publication_is_owned_by_tested_script() -> None:
                   "--history-base", "fetch-depth: 0", "contents: read"):
         require(check in hosted_ci, f"missing public privacy check: {check}")
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
-    require('build_production_artifacts.sh --frontend-built' in gate
+    require('build_production_artifacts.sh --from-local-gate' in gate
             and 'SELECTED_VERSION="${V1_CANDIDATE_VERSION:-${V1_RELEASE_VERSION:-}}"' in gate
             and 'env V1_RELEASE_VERSION="$SELECTED_VERSION"' in gate
             and '--expected-version "$SELECTED_VERSION"' in gate,

@@ -2,7 +2,7 @@
 # Build and validate the production firmware and LittleFS inputs.
 #
 # Callers install the pinned npm and Python dependencies first. The local gate
-# already built the frontend before the first PlatformIO step.
+# already verified PlatformIO and built the frontend before the first PlatformIO step.
 
 set -euo pipefail
 
@@ -76,8 +76,9 @@ echo "Production Artifact Build"
 echo "============================================"
 
 section "Toolchain"
-run_step "PlatformIO Core version" \
-  python3 scripts/check_platformio_core_version.py --pio "$PIO_CMD"
+if [[ "${1:-}" != "--from-local-gate" ]]; then
+  run_step "PlatformIO Core version" python3 scripts/check_platformio_core_version.py --pio "$PIO_CMD"
+fi
 run_step "PlatformIO project dependencies" \
   "$PIO_CMD" pkg install -e "$PIO_ENV"
 
@@ -87,7 +88,7 @@ PARTITION_TABLE="$(python3 scripts/build_context.py --pio "$PIO_CMD" --env "$PIO
 section "Frontend"
 (
   cd interface
-  if [[ "${1:-}" != "--frontend-built" ]]; then
+  if [[ "${1:-}" != "--from-local-gate" ]]; then
     run_step "Frontend build" npm run build
   fi
   run_step "Frontend deploy" npm run deploy:built

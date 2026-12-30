@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 RELEASE_PACKAGES = ["pioarduino==6.2.0", "esptool==5.4.0", "esp-idf-size==2.2.1",
                     "Pillow>=13,<14", "littlefs-python==0.18.0"]
-CI_PACKAGES = [*RELEASE_PACKAGES, "ruff==0.16.0", "cryptography>=41", "numpy>=2,<3"]
+CI_PACKAGES = [*RELEASE_PACKAGES, "ruff==0.16.0"]
 
 
 class HostToolsTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(self.cli("packages", "release").stdout.splitlines(), RELEASE_PACKAGES)
         self.assertEqual(self.cli("packages", "ci").stdout.splitlines(), CI_PACKAGES)
         self.assertEqual(self.cli("requires", "release", "swift").returncode, 1)
-        self.assertEqual(self.cli("requires", "ci", "swift").returncode, 0)
+        self.assertEqual(self.cli("requires", "ci", "swift").returncode, 1)
 
     def test_malformed_or_missing_manifest_fails_before_output(self) -> None:
         original = copy.deepcopy(self.data)
@@ -204,16 +204,15 @@ elif name == 'sha256sum':
     def test_complete_ci_bootstrap_consumes_declared_versions_and_hashes(self) -> None:
         self.data["node"]["version"] = "22.24.7"
         self.data["python_packages"]["pioarduino"] = "==6.3.1"
-        self.data["swift"]["version"] = "6.3.4"
         self.save()
         result, calls = self.bootstrap("ci", pio_env="esp32-s3-car-install")
         self.assertEqual(result.returncode, 0, result.stderr)
         pip = [call for call in calls if call[1:4] == ["-m", "pip", "install"]]
         self.assertEqual(len(pip), 1)
         self.assertEqual(pip[0][4:], ["pioarduino==6.3.1", *CI_PACKAGES[1:]])
-        self.assertTrue(any(call[0] == "curl" and any("swift-6.3.4-release" in arg for arg in call) for call in calls))
-        self.assertIn(["digest", "da8272a5fddccd65b1529ed0e52e04526e2eadd4237d58d6220efeb973c6cd19"], calls)
-        self.assertTrue(any(call[0] == "apt-get" and "libpcre3" in call and "ffmpeg" in call for call in calls))
+        self.assertTrue(any(call[0] == "apt-get" and "libpcre3" in call for call in calls))
+        self.assertFalse(any(call[0] == "swiftc" or (call[0] == "apt-get" and
+                             {"ffmpeg", "openjdk-17-jdk-headless"} & set(call)) for call in calls))
         self.assertTrue(any("check_linux_validation_environment.py" in call[1] and call[2] == "ci"
                             for call in calls if len(call) > 2))
         preparation = next(call for call in calls if len(call) > 1 and call[1].endswith("bootstrap_platformio_packages.py"))
@@ -261,8 +260,17 @@ elif name == 'sha256sum':
                 self.assertIn(diagnostic, result.stderr)
                 self.assertFalse(any(call[0] in {"apt-get", "curl", "npm"} or "pip" in call for call in calls))
 
+    def test_bench_bootstrap_installs_pinned_swift_and_capture_tools(self) -> None:
+        self.data["swift"]["version"] = "6.3.4"
+        self.save()
+        result, calls = self.bootstrap("bench")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(call[0] == "curl" and any("swift-6.3.4-release" in arg for arg in call) for call in calls))
+        self.assertIn(["digest", "da8272a5fddccd65b1529ed0e52e04526e2eadd4237d58d6220efeb973c6cd19"], calls)
+        self.assertTrue(any(call[0] == "apt-get" and "openjdk-17-jdk-headless" in call and "ffmpeg" in call for call in calls))
+
     def test_download_checksum_failure_stops_before_extract_and_install(self) -> None:
-        result, calls = self.bootstrap("ci", checksum_fails=True)
+        result, calls = self.bootstrap("bench", checksum_fails=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(any(call[0] == "sha256sum" for call in calls))
         self.assertFalse(any(call[0] in {"tar", "install", "npm"} or "pip" in call for call in calls))
@@ -310,7 +318,7 @@ if name == 'docker' and args[0] == 'run':
         self.assertIn("docker.io/library/ubuntu@sha256:" + "b" * 64, args)
         self.assertIn("RUN_FULL_GATE=false", args)
         self.assertIn('sha256sum --check --strict', args[-1])
-        self.assertIn('python3 scripts/host_tools.py get swift', args[-1])
+        self.assertNotIn('V1_SWIFT_ROOT', args[-1])
 
     def test_complete_release_bootstrap_omits_ci_tools(self) -> None:
         result, calls = self.bootstrap("release")

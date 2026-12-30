@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 
+PROFILES = ("ci", "release", "bench")
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[1] / "config" / "host_tools.json"
 
 
@@ -40,7 +41,7 @@ class HostTools:
             raise ValueError("unknown host-tool value: " + name) from exc
 
     def required_tools(self, profile: str) -> tuple[str, ...]:
-        if profile not in ("ci", "release"):
+        if profile not in PROFILES:
             raise ValueError("unknown host-tool profile: " + profile)
         return self.profiles["common"] + self.profiles[profile]
 
@@ -82,7 +83,7 @@ def load(path: Path = DEFAULT_MANIFEST) -> HostTools:
     macos = _object(data["macos"], {"developer_dir"}, "macos")
     package_names = {"pioarduino", "esptool", "esp-idf-size", "Pillow", "littlefs-python", "ruff", "cryptography", "numpy"}
     packages = _object(data["python_packages"], package_names, "python_packages")
-    profiles = _object(data["profiles"], {"common", "ci", "release"}, "profiles")
+    profiles = _object(data["profiles"], {"common", *PROFILES}, "profiles")
     version = r"[0-9]+\.[0-9]+\.[0-9]+"
     values = {
         "python": _text(data["python"], r"[0-9]+\.[0-9]+", "Python version"),
@@ -116,7 +117,7 @@ def load(path: Path = DEFAULT_MANIFEST) -> HostTools:
                 or len(tools) != len(set(tools))):
             raise ValueError("invalid host-tool membership: " + profile)
         validated_profiles[profile] = tuple(tools)
-    if any(set(validated_profiles["common"]) & set(validated_profiles[profile]) for profile in ("ci", "release")):
+    if any(set(validated_profiles["common"]) & set(validated_profiles[profile]) for profile in PROFILES):
         raise ValueError("profile repeats common host tools")
     return HostTools(values, requirements, validated_profiles)
 
@@ -126,9 +127,9 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("get").add_argument("name")
-    commands.add_parser("packages").add_argument("profile", choices=("ci", "release"))
+    commands.add_parser("packages").add_argument("profile", choices=PROFILES)
     requires = commands.add_parser("requires")
-    requires.add_argument("profile", choices=("ci", "release"))
+    requires.add_argument("profile", choices=PROFILES)
     requires.add_argument("tool")
     commands.add_parser("workflow").add_argument("platform", choices=("linux", "macos"))
     args = parser.parse_args()

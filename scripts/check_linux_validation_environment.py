@@ -123,8 +123,8 @@ def collect_snapshot(profile_name: str, root: Path) -> EnvironmentSnapshot:
         ])),
         ruff_version=first_version(command_output(["ruff", "--version"])),
         shellcheck_version=first_version(command_output(["shellcheck", "--version"])),
-        swift_version=first_version(command_output(["swiftc", "--version"])),
-        ffmpeg_version=first_version(command_output(["ffmpeg", "-version"])),
+        swift_version=first_version(command_output(["swiftc", "--version"])) if profile_name == "bench" else "",
+        ffmpeg_version=first_version(command_output(["ffmpeg", "-version"])) if profile_name == "bench" else "",
         libpcre3_available="libpcre.so.3" in ldconfig,
     )
 
@@ -132,7 +132,7 @@ def collect_snapshot(profile_name: str, root: Path) -> EnvironmentSnapshot:
 def validate_snapshot(snapshot: EnvironmentSnapshot, tools: host_tools.HostTools | None = None) -> list[str]:
     tools = tools or host_tools.load()
     errors: list[str] = []
-    if snapshot.profile not in {"ci", "release"}:
+    if snapshot.profile not in host_tools.PROFILES:
         return [f"unsupported validation profile {snapshot.profile!r}"]
     required = tools.required_tools(snapshot.profile)
     for field_name, value in (("os_id", tools.get("linux_id")), ("os_version", tools.get("linux_version"))):
@@ -180,7 +180,7 @@ def write_manifest(path: Path, snapshot: EnvironmentSnapshot, errors: list[str])
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("ci", "release"))
+    parser.add_argument("profile", choices=host_tools.PROFILES)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument(
         "--manifest",

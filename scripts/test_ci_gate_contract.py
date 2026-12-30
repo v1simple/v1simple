@@ -107,10 +107,11 @@ def test_release_publication_is_owned_by_tested_script() -> None:
             and 'env V1_RELEASE_VERSION="$SELECTED_VERSION"' in gate
             and '--expected-version "$SELECTED_VERSION"' in gate,
             "production build and final receipt must use the same selected version")
-    require(
-        gate.count("python3 scripts/test_release_publication.py") == 1,
-        "authoritative gate must run publication decision regressions",
-    )
+
+    tools, firmware = gate.split("esac", 1)
+    require("scripts/test_release_publication.py" in tools, "missing publication decision regressions")
+    for command in ("bench_python.sh", "run_macos_replay_tests.sh", "scripts/test_release_", "verify_protocol.py"):
+        require(command not in firmware, f"unrelated tool check required by firmware: {command}")
 
 
 def test_clean_linux_runner_binds_exact_source_and_cold_amd64_image() -> None:
@@ -136,20 +137,16 @@ def test_clean_linux_runner_binds_exact_source_and_cold_amd64_image() -> None:
         "clean Linux runner must consume the shared CI bootstrap",
     )
     bootstrap = "./scripts/bootstrap_linux_validation.sh ci"
-    tool_path = 'export PATH="$V1_SWIFT_ROOT/usr/bin:$V1_PIO_VENV/bin:$PATH"'
+    tool_path = 'export PATH="$V1_PIO_VENV/bin:$PATH"'
     gate = "PLATFORMIO_RUN_JOBS=1 ./scripts/ci-test.sh"
     require(
         runner.count('export V1_PIO_VENV=/opt/v1-pio-venv') == 1,
         "clean Linux runner must give its CI tool environment one explicit owner",
     )
     require(
-        runner.count('export V1_SWIFT_ROOT="/opt/swift-$(python3 scripts/host_tools.py get swift)"') == 1,
-        "clean Linux runner must give its Swift toolchain one explicit owner",
-    )
-    require(
         runner.count(tool_path) == 1
         and runner.index(bootstrap) < runner.index(tool_path) < runner.index(gate),
-        "clean Linux runner must expose bootstrapped PlatformIO and Swift to the full gate",
+        "clean Linux runner must expose bootstrapped PlatformIO to the firmware gate",
     )
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_validation.sh").read_text(
         encoding="utf-8"
@@ -179,10 +176,10 @@ def test_local_browser_checks_consume_the_production_build() -> None:
 
 def test_macos_gate_runs_replay_and_recorder_checks() -> None:
     gate = (ROOT / "scripts" / "ci-test.sh").read_text(encoding="utf-8")
-    host_tools = gate.split('if [[ "$(uname -s)" == "Darwin" ]]', maxsplit=1)[1].split("\nelse", maxsplit=1)[0]
+    host_tools = gate.split('if [[ "$(uname -s)" == "Darwin" ]]', maxsplit=1)[1].split("\n    fi", maxsplit=1)[0]
     commands = re.findall(r' (\./scripts/run_macos_replay_tests\.sh.*)$', host_tools, re.MULTILINE)
     require(commands == ["./scripts/run_macos_replay_tests.sh", "./scripts/run_macos_replay_tests.sh recorders"],
-            "local macOS gate must run the replay and recorder checks once")
+            "offline macOS checks must run the replay and recorder checks once")
     replay = (ROOT / "scripts/run_macos_replay_tests.sh").read_text(encoding="utf-8")
     require('all) swift_tests; lifecycle_tests ;;' in replay
             and 'xcrun swift test --package-path tools/v1replay' in replay

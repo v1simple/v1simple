@@ -11,10 +11,10 @@ HOST_TOOLS="$ROOT_DIR/scripts/host_tools.py"
 host_tool() { "$PYTHON_CMD" "$HOST_TOOLS" "$@"; }
 
 usage() {
-  echo "Usage: scripts/bootstrap_linux_validation.sh <ci|release>" >&2
+  echo "Usage: scripts/bootstrap_linux_validation.sh <ci|release|bench>" >&2
 }
 
-if [[ "$PROFILE" != "ci" && "$PROFILE" != "release" ]]; then
+if [[ "$PROFILE" != "ci" && "$PROFILE" != "release" && "$PROFILE" != "bench" ]]; then
   usage
   exit 2
 fi
@@ -65,7 +65,7 @@ if [[ "$EUID" -ne 0 ]]; then
 fi
 
 SYSTEM_PACKAGES=()
-if [[ "$PROFILE" == "ci" ]]; then
+if [[ "$PROFILE" == "bench" ]]; then
   SYSTEM_PACKAGES+=(openjdk-17-jdk-headless)
 fi
 for package in ffmpeg libpcre3; do
@@ -115,7 +115,7 @@ if host_tool requires "$PROFILE" shellcheck; then
   "${install_cmd[@]}" "/tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
 fi
 
-if [[ "$PROFILE" == "ci" ]]; then
+if [[ "$PROFILE" != "release" ]]; then
   # The framework manages core_dir/penv independently of these validation pins.
   PIO_VENV="${V1_PIO_VENV:-$ROOT_DIR/.artifacts/$(host_tool get pio_venv_name)}"
   "$PYTHON_CMD" -m venv --copies "$PIO_VENV"

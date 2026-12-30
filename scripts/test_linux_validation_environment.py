@@ -64,7 +64,9 @@ class LinuxValidationEnvironmentTests(unittest.TestCase):
         )
 
     def test_missing_swift_fails_before_protocol_contract(self) -> None:
-        errors = checker.validate_snapshot(valid_snapshot(swift_version=""))
+        self.assertEqual(checker.validate_snapshot(valid_snapshot(swift_version="", ffmpeg_version="")), [])
+        errors = checker.validate_snapshot(valid_snapshot("bench", swift_version="", ffmpeg_version=""))
+        self.assertIn("ffmpeg is missing", errors)
         self.assertIn("swift_version is missing; required 6.3.3", errors)
 
     def test_memory_size_dependency_is_required_by_ci_and_release(self) -> None:

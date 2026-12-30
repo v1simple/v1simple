@@ -34,7 +34,14 @@ python3 scripts/run_native_tests_serial.py --env native_car
 | macOS replay | `./scripts/run_macos_replay_tests.sh`. Append `swift` or `lifecycle` for one suite. |
 | macOS recorder self-tests | `./scripts/run_macos_replay_tests.sh recorders` |
 | Offline Android checks, JDK 17+ | `PYTHONPATH=scripts/bench:scripts "$(./scripts/bench_python.sh --visual)" scripts/run_android_host_tests.py` |
-| Full local gate | `./scripts/ci-test.sh` |
+| Firmware qualification, including both hardware builds | `./scripts/ci-test.sh` |
+| CI, privacy, packaging, installer or delivery tooling changes | `./scripts/ci-test.sh --release-tools` |
+| Bench tooling, replay or detector protocol changes | `./scripts/ci-test.sh --bench-tools` (offline, with JDK 17+, Swift and FFmpeg) |
+
+Run the relevant checks independently. Neither tools command qualifies firmware
+or clears an existing qualification. On Ubuntu, run
+`./scripts/bootstrap_linux_validation.sh bench` for the offline tools. On macOS, the
+offline suite also checks the native replay and recording tools.
 
 For [installed firmware](behavior/UNATTENDED_BENCH.md), use `behavior-bench.sh`. The following commands **upload code**. Set `DEVICE_PORT` to the intended board first.
 
@@ -82,8 +89,8 @@ and firmware hash. Privacy checks still apply to every push.
 
 Use a clean checkout without untracked or ignored source inputs. On the
 [supported Ubuntu image](../config/host_tools.json), run
-`./scripts/bootstrap_linux_validation.sh ci` to install the full gate’s tools
-and frontend dependencies.
+`./scripts/bootstrap_linux_validation.sh ci` to install the firmware validation tools.
+Use the resulting Python environment on your PATH. The gate installs frontend dependencies.
 
 Run `python3 scripts/prepare_release.py --prepare` and set `release_version` to
 the numeric version shown as `selected`. Use a new or empty output directory.

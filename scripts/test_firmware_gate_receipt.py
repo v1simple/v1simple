@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
-import os
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -104,7 +103,7 @@ class FirmwareGateReceiptTests(unittest.TestCase):
             receipt = gate.write_receipt(root, firmware, output, self.source, expected_version="2.5.2")
             self.assertEqual(self.validate(receipt), json.loads(output.read_text()))
 
-    def test_failed_ci_start_removes_previous_pass_receipts(self):
+    def test_only_firmware_qualification_invalidates_receipts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scripts = root / "scripts"
@@ -115,10 +114,20 @@ class FirmwareGateReceiptTests(unittest.TestCase):
             artifacts.mkdir()
             for name in ("ci-gate-passed.sha", "firmware-gate.json"):
                 (artifacts / name).write_text("old successful receipt")
-            result = subprocess.run(["bash", str(scripts / "ci-test.sh")],
-                                    env={**os.environ, "PLATFORMIO_RUN_JOBS": "invalid"},
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 2)
+            # Fail the first command of each tools-only run in this isolated directory.
+            for program in ("ruff", "python3"):
+                stub = root / program
+                stub.write_text('#!/bin/sh\nexit 23\n')
+                stub.chmod(0o755)
+            for args, expected in ((["--release-tools"], 23), (["--bench-tools"], 23),
+                                   (["--bench-tools", "--release-tools"], 2), ([], 2)):
+                result = subprocess.run(["/bin/bash", str(scripts / "ci-test.sh"), *args],
+                                        env={"PATH": f"{root}:/usr/bin:/bin", "PLATFORMIO_RUN_JOBS": "invalid"},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if args:
+                    for name in ("ci-gate-passed.sha", "firmware-gate.json"):
+                        self.assertEqual((artifacts / name).read_text(), "old successful receipt")
             self.assertFalse((artifacts / "ci-gate-passed.sha").exists())
             self.assertFalse((artifacts / "firmware-gate.json").exists())
 

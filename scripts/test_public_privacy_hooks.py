@@ -213,7 +213,8 @@ def test_main_reuses_the_gate_only_for_unchanged_inputs() -> None:
     with tempfile.TemporaryDirectory(prefix="privacy-hooks-") as raw:
         repo = make_repo(Path(raw))
         tested = git(repo, "rev-parse", "HEAD")
-        for path in ("README.md", "CHANGELOG.md", "docs/guide.md", "src/main.cpp"):
+        for path in ("README.md", "CHANGELOG.md", "docs/guide.md", "scripts/bench_python.sh",
+                     "scripts/requirements-bench-visual.txt", "scripts/release_delivery.py", "src/main.cpp"):
             file = repo / path
             file.parent.mkdir(exist_ok=True)
             file.write_text("change")
@@ -221,7 +222,7 @@ def test_main_reuses_the_gate_only_for_unchanged_inputs() -> None:
             git(repo, "commit", "-qm", "update")
             result = invoke_pre_push(repo, local_ref="refs/heads/main", local_sha=git(repo, "rev-parse", "HEAD"),
                                      remote_ref="refs/heads/main", remote_sha=tested, gate_marker=tested)
-            assert (result.returncode == 0) == path.endswith(".md"), result.stderr
+            assert (result.returncode == 0) == (path != "src/main.cpp"), result.stderr
 
 
 def test_pre_push_blocks_unapproved_remote_without_echoing_it() -> None:

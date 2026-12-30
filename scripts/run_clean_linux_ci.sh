@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reproduce the GitHub Ubuntu gate from an exact clean local commit.
+# Run firmware checks on Ubuntu from an exact clean local commit.
 
 set -euo pipefail
 
@@ -119,7 +119,6 @@ result=0
     trap retain_reports EXIT
     export V1_VALIDATION_MANIFEST=/host-artifacts/linux-validation-environment.txt
     export V1_PIO_VENV=/opt/v1-pio-venv
-    export V1_SWIFT_ROOT="/opt/swift-$(python3 scripts/host_tools.py get swift)"
     stage() {
       local name="$1" start="$SECONDS" result=0
       shift
@@ -131,7 +130,7 @@ result=0
       return "$result"
     }
     stage bootstrap ./scripts/bootstrap_linux_validation.sh ci
-    export PATH="$V1_SWIFT_ROOT/usr/bin:$V1_PIO_VENV/bin:$PATH"
+    export PATH="$V1_PIO_VENV/bin:$PATH"
     if [[ "$RUN_FULL_GATE" == "true" ]]; then
       PLATFORMIO_RUN_JOBS=1 ./scripts/ci-test.sh 2>&1 | tee /host-artifacts/ci-test.log
       ./scripts/test_built_pages.sh 2>&1 | tee /host-artifacts/browser.log
@@ -140,10 +139,7 @@ result=0
       stage validation-interpreter python3 scripts/test_linux_validation_environment.py
       stage npm-install npm --prefix interface ci
       stage npm-audit npm --prefix interface audit --audit-level=high
-      visual_python="$(./scripts/bench_python.sh --visual)"
-      stage encounter-camera "$visual_python" -m unittest discover -v -s scripts -p "test_behavior_encounter.py"
       stage product-event-log python3 scripts/run_native_tests_serial.py --env native-sanitized test_product_event_log
-      stage android-host env PYTHONPATH=scripts/bench:scripts "$visual_python" scripts/run_android_host_tests.py
     fi
   ' 2>&1 | tee "$OUTPUT_DIR/run.log" || result=$?
 

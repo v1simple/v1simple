@@ -31,7 +31,8 @@
   },
   "profiles": {
     "common": ["python", "node", "npm", "pioarduino", "esptool", "esp-idf-size", "Pillow", "littlefs-python"],
-    "ci": ["ruff", "cryptography", "numpy", "shellcheck", "swift", "ffmpeg", "libpcre3"],
+    "ci": ["ruff", "shellcheck", "libpcre3"],
+    "bench": ["cryptography", "numpy", "swift", "ffmpeg"],
     "release": []
   }
 }

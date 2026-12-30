@@ -15,6 +15,10 @@ NON_PRODUCT = (
     "scripts/stage_release_source.py", "scripts/build_production_artifacts.sh",
     "scripts/transfer_release.py", "scripts/release_publication.py", "scripts/release_delivery.py",
     "scripts/github_release.py", "scripts/verify_qualified_package.py", "scripts/check_workflow_action_pins.py",
+    "scripts/bench_python.sh", "scripts/requirements-bench*.txt", "scripts/behavior_bench.py",
+    "scripts/run_android_host_tests.py", "scripts/run_macos_replay_tests.sh", "scripts/cleanup_camera_videos.py",
+    "scripts/jbv1_release.py", "scripts/jbv1_release_status.py", "scripts/usb_profiles.py",
+    "scripts/run_clean_linux_ci.sh", "scripts/test_built_pages.sh", "scripts/test_preserve_install.mjs",
     "bench.sh", "behavior-bench.sh", "scripts/bench", "tools/android-observer", "tools/v1replay",
 )
 
